@@ -11,6 +11,8 @@ from tests.test_pe_loader import make_pe
 from tests.test_pe_imports import make_import_pe
 from tests.test_pe_relocations import make_reloc_pe
 from tests.test_experimental_kernelx import make_console_type_pe
+from serio_emu.__main__ import MAX_CLI_STEPS
+from serio_emu.tracing import MAX_TRACE_STEPS
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -160,6 +162,30 @@ class CLITests(unittest.TestCase):
         self.assertEqual(traced.stderr.count("trace step="), 3)
         self.assertIn("trace step=1 rip=0x140001000", traced.stderr)
         self.assertIn("execution exceeded 3 instructions", traced.stderr)
+
+
+    def test_run_pe_rejects_invalid_instruction_limits_before_execution(self):
+        data = make_pe()
+        data[0x200] = 0xf4
+        cases = (
+            ("0", False, "instruction limit"),
+            ("-1", False, "instruction limit"),
+            (str(MAX_CLI_STEPS + 1), False, "instruction limit"),
+            (str(MAX_TRACE_STEPS + 1), True, "trace limit"),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "limits.exe"
+            path.write_bytes(data)
+            for max_steps, trace, message in cases:
+                with self.subTest(max_steps=max_steps, trace=trace):
+                    args = ["run-pe", str(path), "--max-steps", max_steps]
+                    if trace:
+                        args.append("--trace")
+                    result = run_cli(*args)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(message, result.stderr)
+                    self.assertNotIn("trace step=", result.stderr)
+                    self.assertNotIn("Test PE executed", result.stdout)
 
     def test_trace_reports_faulting_instruction_without_changing_error(self):
         data = make_pe()

@@ -38,7 +38,7 @@ With Microsoft x64 `cl.exe` and `link.exe` available on `PATH`, `python -m examp
 
 `python -m examples.msvc_cmdline_demo` builds a separate fixture that imports `GetCommandLineW`, reads explicitly supplied UTF-16 guest data and returns a value derived from it. This controlled example opts into ignoring exception-directory metadata; exception dispatch and unwinding remain unsupported.
 
-`check-pe` reports known loader restrictions and unresolved imports without executing the file. It is a partial diagnostic: a clean result does not check the instructions the program uses or establish Xbox compatibility. `run-pe --trace` writes the instruction address, RAX and RSP before each step to standard error, bounded by the instruction limit.
+`check-pe` reports known loader restrictions and unresolved imports without executing the file. It is a partial diagnostic: a clean result does not check the instructions the program uses or establish Xbox compatibility. `run-pe` accepts at most 1,000,000 instructions; `run-pe --trace` writes the instruction address, RAX and RSP before each step to standard error and is capped at 10,000 trace lines.
 
 For controlled tests only, `--ignore-exception-directory` allows execution without processing PE exception metadata. It does not implement exception handling or stack unwinding, and both commands print a warning when the option is enabled. The directory is rejected by default.
 

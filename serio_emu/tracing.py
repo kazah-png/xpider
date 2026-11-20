@@ -5,6 +5,9 @@ from typing import TextIO
 from .cpu import CPU, StepLimitExceeded
 
 
+MAX_TRACE_STEPS = 10_000
+
+
 def run_with_trace(cpu: CPU, max_steps: int, output: TextIO) -> int:
     """Run at most max_steps and print register state before each attempted step.
 
@@ -12,8 +15,11 @@ def run_with_trace(cpu: CPU, max_steps: int, output: TextIO) -> int:
     never reads guest memory, so it cannot introduce an execute-permission or
     unmapped-memory fault before the instruction itself is attempted.
     """
-    if max_steps <= 0:
+    if (not isinstance(max_steps, int) or isinstance(max_steps, bool)
+            or max_steps <= 0):
         raise ValueError("max_steps must be positive")
+    if max_steps > MAX_TRACE_STEPS:
+        raise ValueError(f"max_steps exceeds trace limit of {MAX_TRACE_STEPS}")
     steps = 0
     while not cpu.halted and steps < max_steps:
         print(f"trace step={steps + 1} rip={cpu.rip:#x} "

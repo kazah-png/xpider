@@ -10,7 +10,11 @@ from .experimental_kernelx import kernelx_services
 from .memory import Memory, MemoryFault
 from .pe_runner import create_pe_cpu
 from .preflight import preflight
-from .tracing import run_with_trace
+from .tracing import MAX_TRACE_STEPS, run_with_trace
+
+
+DEFAULT_MAX_STEPS = 100_000
+MAX_CLI_STEPS = 1_000_000
 
 
 def run_demo() -> int:
@@ -83,9 +87,23 @@ def check_pe(path: Path, load_base: int | None = None, *,
     return 1 if report.issues else 0
 
 
+
+def validate_run_limit(max_steps: int, trace: bool) -> None:
+    """Reject CLI execution quotas before reading or mapping a guest file."""
+    if not isinstance(max_steps, int) or isinstance(max_steps, bool) or max_steps <= 0:
+        raise ValueError("instruction limit must be a positive integer")
+    if max_steps > MAX_CLI_STEPS:
+        raise ValueError(f"instruction limit exceeds {MAX_CLI_STEPS}")
+    if not isinstance(trace, bool):
+        raise ValueError("trace must be a boolean")
+    if trace and max_steps > MAX_TRACE_STEPS:
+        raise ValueError(f"trace limit exceeds {MAX_TRACE_STEPS}")
+
+
 def run_pe(path: Path, max_steps: int, load_base: int | None = None,
            trace: bool = False, *, return_from_entry: bool = False,
            experimental_kernelx: bool = False, ignore_exception_directory: bool = False) -> int:
+    validate_run_limit(max_steps, trace)
     services = kernelx_services() if experimental_kernelx else None
     cpu = create_pe_cpu(read_pe(path), services, load_base=load_base,
                         return_from_entry=return_from_entry,
@@ -117,7 +135,8 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--ignore-exception-directory", action="store_true", help="ignore exception metadata for controlled tests")
     run = commands.add_parser("run-pe", help="run a self-contained test PE")
     run.add_argument("path", type=Path, help="path to the PE file")
-    run.add_argument("--max-steps", type=int, default=100_000, help="instruction limit")
+    run.add_argument("--max-steps", type=int, default=DEFAULT_MAX_STEPS,
+                     help=f"instruction limit (1..{MAX_CLI_STEPS}; trace: 1..{MAX_TRACE_STEPS})")
     run.add_argument("--load-base", type=lambda value: int(value, 0),
                      help="experimental PE load address (decimal or 0x-prefixed hex)")
     run.add_argument("--trace", action="store_true", help="print pre-step register state to stderr")

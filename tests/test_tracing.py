@@ -5,7 +5,7 @@ from examples.import_service_demo import make_example_pe
 from pe_loader import parse_pe
 from serio_emu.host_services import GuestMemoryService
 from serio_emu.pe_runner import SERVICE_BASE, create_pe_cpu
-from serio_emu.tracing import run_with_trace
+from serio_emu.tracing import MAX_TRACE_STEPS, run_with_trace
 
 
 class TraceTests(unittest.TestCase):
@@ -22,6 +22,16 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(traced.rip, normal.rip)
         self.assertIn(f"rip={SERVICE_BASE:#x}", output.getvalue())
         self.assertEqual(len(output.getvalue().splitlines()), expected_steps)
+
+
+    def test_trace_quota_produces_no_output(self):
+        image = parse_pe(make_example_pe())
+        services = {("example.dll", "WriteHello"): lambda a, b, c, d: 0}
+        cpu = create_pe_cpu(image, services)
+        output = io.StringIO()
+        with self.assertRaisesRegex(ValueError, "trace limit"):
+            run_with_trace(cpu, MAX_TRACE_STEPS + 1, output)
+        self.assertEqual(output.getvalue(), "")
 
     def test_invalid_step_limit_produces_no_trace(self):
         image = parse_pe(make_example_pe())
