@@ -1,0 +1,224 @@
+"""A deliberately small x86-64 interpreter, not an Xbox One emulator.
+
+Supports NOP, HLT, MOV immediate/register, ADD, SUB, XOR, CMP,
+short/near JMP, JZ/JNZ, PUSH/POP registers, near CALL, and RET.
+MOV and arithmetic support 64-bit ModRM addressing with 32/64-bit operands.
+No SIMD, interrupts, OS services, or privilege modes.
+"""
+
+from .memory import Memory
+
+
+class CPUError(Exception):
+    pass
+
+
+class UnsupportedInstruction(CPUError):
+    pass
+
+
+class StepLimitExceeded(CPUError):
+    pass
+
+
+REGISTERS = ("rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
+             "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15")
+MASK64 = (1 << 64) - 1
+
+
+class CPU:
+    def __init__(self, memory: Memory, rip: int = 0) -> None:
+        self.memory = memory
+        self.regs = {name: 0 for name in REGISTERS}
+        self.rip = rip
+        self.flags = {"cf": False, "zf": False, "sf": False, "of": False}
+        self.halted = False
+
+    def _fetch(self, size: int, signed: bool = False) -> int:
+        value = int.from_bytes(self.memory.read(self.rip, size, execute=True), "little", signed=signed)
+        self.rip = (self.rip + size) & MASK64
+        return value
+
+    def _read_reg(self, index: int, width: int) -> int:
+        return self.regs[REGISTERS[index]] & ((1 << width) - 1)
+
+    def _write_reg(self, index: int, value: int, width: int) -> None:
+        self.regs[REGISTERS[index]] = value & ((1 << width) - 1)
+
+    def _arithmetic(self, kind: str, a: int, b: int, width: int) -> int:
+        mask = (1 << width) - 1
+        sign = 1 << (width - 1)
+        if kind == "add":
+            full = a + b
+            result = full & mask
+            self.flags["cf"] = full > mask
+            self.flags["of"] = bool((~(a ^ b) & (a ^ result)) & sign)
+        elif kind in ("sub", "cmp"):
+            result = (a - b) & mask
+            self.flags["cf"] = a < b
+            self.flags["of"] = bool(((a ^ b) & (a ^ result)) & sign)
+        else:
+            result = a ^ b
+            self.flags["cf"] = self.flags["of"] = False
+        self.flags["zf"] = result == 0
+        self.flags["sf"] = bool(result & sign)
+        return result
+
+    def _modrm(self, rex: int) -> tuple[int, int, tuple[str, int]]:
+        value = self._fetch(1)
+        mod = value >> 6
+        extension = (value >> 3) & 7
+        reg = extension | (8 if rex & 4 else 0)
+        rm_bits = value & 7
+        rm = rm_bits | (8 if rex & 1 else 0)
+        if mod == 3:
+            return extension, reg, ("reg", rm)
+
+        base = 0
+        rip_relative = False
+        if rm_bits == 4:
+            sib = self._fetch(1)
+            scale = 1 << (sib >> 6)
+            index_bits = (sib >> 3) & 7
+            base_bits = sib & 7
+            if index_bits != 4 or rex & 2:
+                base += self._read_reg(index_bits | (8 if rex & 2 else 0), 64) * scale
+            if mod == 0 and base_bits == 5:
+                base += self._fetch(4, signed=True)
+            else:
+                base += self._read_reg(base_bits | (8 if rex & 1 else 0), 64)
+        elif mod == 0 and rm_bits == 5:
+            rip_relative = True
+            base += self._fetch(4, signed=True)
+        else:
+            base += self._read_reg(rm, 64)
+        if mod == 1:
+            base += self._fetch(1, signed=True)
+        elif mod == 2:
+            base += self._fetch(4, signed=True)
+        return extension, reg, ("rip" if rip_relative else "mem", base)
+
+    def _operand_address(self, operand: tuple[str, int]) -> int:
+        kind, value = operand
+        return (value + (self.rip if kind == "rip" else 0)) & MASK64
+
+    def _read_operand(self, operand: tuple[str, int], width: int) -> int:
+        if operand[0] == "reg":
+            return self._read_reg(operand[1], width)
+        return int.from_bytes(self.memory.read(self._operand_address(operand), width // 8), "little")
+
+    def _write_operand(self, operand: tuple[str, int], value: int, width: int) -> None:
+        if operand[0] == "reg":
+            self._write_reg(operand[1], value, width)
+        else:
+            self.memory.write(self._operand_address(operand), value.to_bytes(width // 8, "little"))
+
+    def _check_operand_write(self, operand: tuple[str, int], width: int) -> None:
+        if operand[0] != "reg":
+            self.memory.check_write(self._operand_address(operand), width // 8)
+
+    def _push(self, value: int) -> None:
+        address = (self.regs["rsp"] - 8) & MASK64
+        self.memory.write(address, value.to_bytes(8, "little"))
+        self.regs["rsp"] = address
+
+    def _pop(self) -> int:
+        address = self.regs["rsp"]
+        value = int.from_bytes(self.memory.read(address, 8), "little")
+        self.regs["rsp"] = (address + 8) & MASK64
+        return value
+
+    def step(self) -> None:
+        if self.halted:
+            raise CPUError("CPU is halted")
+        start = self.rip
+        opcode = self._fetch(1)
+        rex = 0
+        if 0x40 <= opcode <= 0x4F:
+            rex = opcode
+            opcode = self._fetch(1)
+        width = 64 if rex & 8 else 32
+        if opcode == 0x90 and rex & 1:
+            # REX.B turns 90 into XCHG EAX/RAX, R8D/R8.
+            a, b = self._read_reg(0, width), self._read_reg(8, width)
+            self._write_reg(0, b, width)
+            self._write_reg(8, a, width)
+            return
+        if opcode == 0x90:
+            return
+        if opcode == 0xF4:
+            self.halted = True
+            return
+        if 0xB8 <= opcode <= 0xBF:
+            reg = (opcode - 0xB8) | (8 if rex & 1 else 0)
+            self._write_reg(reg, self._fetch(8 if width == 64 else 4), width)
+            return
+        if 0x50 <= opcode <= 0x57:
+            reg = (opcode - 0x50) | (8 if rex & 1 else 0)
+            self._push(self._read_reg(reg, 64))
+            return
+        if 0x58 <= opcode <= 0x5F:
+            reg = (opcode - 0x58) | (8 if rex & 1 else 0)
+            self._write_reg(reg, self._pop(), 64)
+            return
+        if opcode in (0x89, 0x8B, 0x01, 0x29, 0x31, 0x39):
+            _, reg, rm = self._modrm(rex)
+            if opcode == 0x89:
+                self._write_operand(rm, self._read_reg(reg, width), width)
+            elif opcode == 0x8B:
+                self._write_reg(reg, self._read_operand(rm, width), width)
+            else:
+                kind = {0x01: "add", 0x29: "sub", 0x31: "xor", 0x39: "cmp"}[opcode]
+                left = self._read_operand(rm, width)
+                if kind != "cmp":
+                    self._check_operand_write(rm, width)
+                result = self._arithmetic(kind, left, self._read_reg(reg, width), width)
+                if kind != "cmp":
+                    self._write_operand(rm, result, width)
+            return
+        if opcode == 0x83:
+            extension, _, rm = self._modrm(rex)
+            if extension not in (0, 5, 7):
+                raise UnsupportedInstruction(f"unsupported 83 /{extension} at {start:#x}")
+            kind = {0: "add", 5: "sub", 7: "cmp"}[extension]
+            immediate = self._fetch(1, signed=True) & ((1 << width) - 1)
+            left = self._read_operand(rm, width)
+            if kind != "cmp":
+                self._check_operand_write(rm, width)
+            result = self._arithmetic(kind, left, immediate, width)
+            if kind != "cmp":
+                self._write_operand(rm, result, width)
+            return
+        if opcode == 0xFF:
+            extension, _, rm = self._modrm(rex)
+            if extension not in (2, 4):
+                raise UnsupportedInstruction(f"unsupported ff /{extension} at {start:#x}")
+            # In 64-bit mode, near indirect calls and jumps use 64-bit targets,
+            # even without REX.W. Read before pushing in case the operand uses RSP.
+            target = self._read_operand(rm, 64)
+            if extension == 2:
+                self._push(self.rip)
+            self.rip = target
+            return
+        if opcode in (0xEB, 0x74, 0x75, 0xE9, 0xE8):
+            displacement = self._fetch(4 if opcode in (0xE9, 0xE8) else 1, signed=True)
+            if opcode == 0xE8:
+                self._push(self.rip)
+            if opcode in (0xEB, 0xE9, 0xE8) or (opcode == 0x74 and self.flags["zf"]) or (opcode == 0x75 and not self.flags["zf"]):
+                self.rip = (self.rip + displacement) & MASK64
+            return
+        if opcode == 0xC3:
+            self.rip = self._pop()
+            return
+        raise UnsupportedInstruction(f"unsupported opcode {opcode:#x} at {start:#x}")
+
+    def run(self, max_steps: int = 100_000) -> int:
+        if max_steps <= 0:
+            raise ValueError("max_steps must be positive")
+        steps = 0
+        while not self.halted and steps < max_steps:
+            self.step()
+            steps += 1
+        if not self.halted:
+            raise StepLimitExceeded(f"execution exceeded {max_steps} instructions")
+        return steps

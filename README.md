@@ -1,1 +1,35 @@
-# serio-X
+# Serio-X: experimental x86-64 foundation
+
+This project is an early research foundation for a future emulator. **It is not yet a functional Xbox One emulator and cannot run Xbox One games.** It runs synthetic programs and can inspect certain 64-bit PE32+ files. Successfully inspecting a file does not mean it can be executed.
+
+## Requirements and usage
+
+Python 3.10 or later is required; no additional packages are needed. From the project directory:
+
+```powershell
+python -m serio_emu demo
+python -m unittest discover -s tests -v
+python -m serio_emu inspect-pe path\file.exe
+python -m serio_emu run-pe path\test.exe --max-steps 100000
+```
+
+The demo runs x86-64 instructions that compute `40 + 2`; it should display `RAX: 42` and three instructions. The `inspect-pe` command examines the headers and sections of AMD64 PE32+ files up to 64 MiB. It does not execute the file or resolve its dependencies.
+
+`run-pe` is intended for test programs that end with `HLT` and use only implemented instructions. It maps the image at its preferred base, respects section permissions, creates a stack and limits the number of instructions. Python callers can explicitly register test services to resolve imports by name or ordinal; the command-line interface registers none and rejects unresolved imports. It does not implement Windows startup or Xbox services and cannot run general-purpose applications.
+
+For controlled Python tests, `create_pe_cpu(image, services)` accepts a dictionary whose keys are `(dll_name, name_or_ordinal)` and whose values are trusted Python functions. They receive the four integer arguments in RCX, RDX, R8 and R9, and return a 64-bit integer in RAX. Stack arguments and floating-point arguments are not supported. The guest program must reserve the call space and align the stack according to the Windows x64 calling convention. This mechanism provides no Xbox APIs.
+
+## Components
+
+- `serio_emu/cpu.py`: educational interpreter for a limited subset of x86-64, including basic operations, jumps and stack operations. Execution stops on HLT or an unsupported instruction.
+- `serio_emu/memory.py`: address space with bounded regions and read, write and execute permissions.
+- `serio_emu/pe_runner.py`: mapping and CPU setup for supported test PE files.
+- `serio_emu/host_services.py`: explicit calls to synthetic test services.
+- `pe_loader.py`: basic parsing and mapping of AMD64 PE32+ headers and sections, plus limited import parsing; relocations are not applied.
+- `tests/`: automated tests using synthetic programs and files; no games or console files are included.
+
+## Scope and next steps
+
+The interpreter does not implement the complete instruction set, every addressing mode, SIMD, interrupts or privileged modes. Missing components include Xbox services and libraries, startup, GPU support, and input and audio integration. Game compatibility will also require research into each title's formats and execution environment. Protected or encrypted files are not supported. This foundation contains no firmware, keys or games.
+
+Each memory access must fit completely within a single region, even when two regions are adjacent. An instruction that fails may have advanced the program counter; do not resume execution after such a failure without restoring the state.

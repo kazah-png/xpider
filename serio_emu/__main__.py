@@ -1,0 +1,83 @@
+"""Command-line interface for the experimental CPU and PE inspector."""
+
+import argparse
+from pathlib import Path
+import sys
+
+from pe_loader import PEFormatError, parse_pe
+from .cpu import CPU, CPUError
+from .memory import Memory, MemoryFault
+from .pe_runner import create_pe_cpu
+
+
+def run_demo() -> int:
+    # mov eax, 40; add eax, 2; hlt. All bytes are part of this project.
+    program = bytes.fromhex("b8 28 00 00 00 83 c0 02 f4")
+    memory = Memory()
+    memory.map(0x1000, len(program), permissions="rx", data=program)
+    cpu = CPU(memory, rip=0x1000)
+    steps = cpu.run(max_steps=100)
+    print("Synthetic x86-64 demo completed")
+    print(f"Instructions: {steps}")
+    print(f"RAX: {cpu.regs['rax']} (expected: 42)")
+    return 0 if cpu.regs["rax"] == 42 else 1
+
+
+def read_pe(path: Path):
+    # Inspection is limited to avoid loading arbitrarily large files into memory.
+    with path.open("rb") as file:
+        data = file.read(64 * 1024 * 1024 + 1)
+    if len(data) > 64 * 1024 * 1024:
+        raise ValueError("file exceeds the 64 MiB inspection limit")
+    return parse_pe(data)
+
+
+def inspect_pe(path: Path) -> int:
+    image = read_pe(path)
+    print("PE32+ AMD64 valid for the supported inspection subset")
+    print(f"Image base: 0x{image.image_base:x}")
+    print(f"Entry point: 0x{image.entry_point:x} (RVA 0x{image.entry_point_rva:x})")
+    print(f"Image size: {image.size_of_image} bytes")
+    print(f"Sections: {len(image.sections)}")
+    for section in image.sections:
+        print(f"  {section.name}: RVA 0x{section.virtual_address:x}, "
+              f"virtual {section.virtual_size} bytes, file {section.raw_size} bytes, "
+              f"executable {'yes' if section.executable else 'no'}")
+    print("Inspection does not imply that the executable can run.")
+    return 0
+
+
+def run_pe(path: Path, max_steps: int) -> int:
+    cpu = create_pe_cpu(read_pe(path))
+    steps = cpu.run(max_steps=max_steps)
+    print("Test PE executed until HLT")
+    print(f"Instructions: {steps}")
+    print(f"RAX: {cpu.regs['rax']}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Experimental x86-64 foundation; does not yet run Xbox One games."
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("demo", help="run the included synthetic program")
+    inspect = commands.add_parser("inspect-pe", help="inspect an AMD64 PE32+ file")
+    inspect.add_argument("path", type=Path, help="path to the PE file")
+    run = commands.add_parser("run-pe", help="run a self-contained test PE")
+    run.add_argument("path", type=Path, help="path to the PE file")
+    run.add_argument("--max-steps", type=int, default=100_000, help="instruction limit")
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "demo":
+            return run_demo()
+        if args.command == "run-pe":
+            return run_pe(args.path, args.max_steps)
+        return inspect_pe(args.path)
+    except (OSError, ValueError, PEFormatError, CPUError, MemoryFault) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

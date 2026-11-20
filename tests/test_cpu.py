@@ -1,0 +1,176 @@
+import unittest
+
+from serio_emu.cpu import CPU, StepLimitExceeded, UnsupportedInstruction
+from serio_emu.memory import Memory, MemoryFault
+
+
+def cpu_for(code: bytes) -> CPU:
+    memory = Memory()
+    memory.map(0x1000, len(code), "rx", code)
+    memory.map(0x2000, 0x100, "rw")
+    cpu = CPU(memory, rip=0x1000)
+    cpu.regs["rsp"] = 0x2100
+    return cpu
+
+
+class MemoryTests(unittest.TestCase):
+    def test_permissions_and_bounds(self):
+        memory = Memory()
+        memory.map(0x1000, 4, "rx", b"abc")
+        self.assertEqual(memory.read(0x1000, 4), b"abc\0")
+        self.assertEqual(memory.read(0x1000, 1, execute=True), b"a")
+        with self.assertRaises(MemoryFault):
+            memory.write(0x1000, b"x")
+        with self.assertRaises(MemoryFault):
+            memory.read(0x1003, 2)
+        with self.assertRaises(ValueError):
+            memory.map(0x1003, 4)
+
+    def test_execute_requires_permission(self):
+        memory = Memory()
+        memory.map(0x1000, 1, "rw", b"\xf4")
+        with self.assertRaises(MemoryFault):
+            CPU(memory, 0x1000).step()
+
+
+class CPUTests(unittest.TestCase):
+    def test_loop_registers_and_halt(self):
+        # mov ecx,3; xor eax,eax; add eax,ecx; sub ecx,1; jnz add; hlt
+        cpu = cpu_for(bytes.fromhex("b9 03 00 00 00 31 c0 01 c8 83 e9 01 75 f9 f4"))
+        self.assertEqual(cpu.run(), 12)
+        self.assertEqual(cpu.regs["rax"], 6)
+        self.assertEqual(cpu.regs["rcx"], 0)
+        self.assertTrue(cpu.flags["zf"])
+        self.assertTrue(cpu.halted)
+
+    def test_64bit_registers_and_32bit_zero_extension(self):
+        # mov r8, -1; mov eax, 0xffffffff; mov rax, r8; mov eax, 1
+        cpu = cpu_for(bytes.fromhex("49 b8 ff ff ff ff ff ff ff ff b8 ff ff ff ff 4c 89 c0 b8 01 00 00 00 f4"))
+        cpu.run()
+        self.assertEqual(cpu.regs["r8"], (1 << 64) - 1)
+        self.assertEqual(cpu.regs["rax"], 1)
+
+    def test_rex_b_90_exchanges_registers(self):
+        cpu = cpu_for(bytes.fromhex("41 90 f4"))
+        cpu.regs["rax"] = 0x100000001
+        cpu.regs["r8"] = 0x200000002
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 2)
+        self.assertEqual(cpu.regs["r8"], 1)
+
+    def test_subtract_signed_immediate_and_overflow(self):
+        # mov eax,0x7fffffff; add eax,1
+        cpu = cpu_for(bytes.fromhex("b8 ff ff ff 7f 83 c0 01 f4"))
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x80000000)
+        self.assertTrue(cpu.flags["of"])
+        self.assertTrue(cpu.flags["sf"])
+        self.assertFalse(cpu.flags["cf"])
+
+        cpu = cpu_for(bytes.fromhex("48 b8 00 00 00 00 00 00 00 00 48 83 e8 ff f4"))
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 1)
+        self.assertTrue(cpu.flags["cf"])
+
+    def test_call_return_and_stack(self):
+        # call function; hlt; function: mov eax,42; ret
+        cpu = cpu_for(bytes.fromhex("e8 01 00 00 00 f4 b8 2a 00 00 00 c3"))
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 42)
+        self.assertEqual(cpu.regs["rsp"], 0x2100)
+
+    def test_indirect_call_register_and_return(self):
+        # call r8; hlt; function: mov eax,42; ret
+        cpu = cpu_for(bytes.fromhex("41 ff d0 f4 b8 2a 00 00 00 c3"))
+        cpu.regs["r8"] = 0x1004
+        cpu.step()
+        self.assertEqual(cpu.rip, 0x1004)
+        self.assertEqual(cpu.regs["rsp"], 0x20f8)
+        self.assertEqual(int.from_bytes(cpu.memory.read(0x20f8, 8), "little"), 0x1003)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 42)
+        self.assertEqual(cpu.regs["rsp"], 0x2100)
+
+    def test_indirect_call_rip_relative_and_jump_through_stack(self):
+        # call qword [rip+0x100a]; hlt; mov eax,42; ret
+        cpu = cpu_for(bytes.fromhex("ff 15 0a 10 00 00 f4 b8 2a 00 00 00 c3"))
+        cpu.memory.write(0x2010, (0x1007).to_bytes(8, "little"))
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 42)
+        self.assertEqual(cpu.regs["rsp"], 0x2100)
+        # The target is read before CALL changes RSP.
+        cpu = cpu_for(bytes.fromhex("ff 14 24 f4 c3"))
+        cpu.regs["rsp"] = 0x20f0
+        cpu.memory.write(0x20f0, (0x1004).to_bytes(8, "little"))
+        cpu.run()
+        self.assertEqual(cpu.regs["rsp"], 0x20f0)
+        # jmp qword [rsp] leaves the stack unchanged.
+        cpu = cpu_for(bytes.fromhex("ff 24 24 f4"))
+        cpu.regs["rsp"] = 0x20f0
+        cpu.memory.write(0x20f0, (0x1003).to_bytes(8, "little"))
+        cpu.run()
+        self.assertEqual(cpu.regs["rsp"], 0x20f0)
+
+    def test_indirect_call_fault_and_unsupported_group(self):
+        cpu = cpu_for(bytes.fromhex("ff 10"))
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.regs["rsp"], 0x2100)
+        cpu = cpu_for(bytes.fromhex("ff c0"))  # INC is not implemented.
+        with self.assertRaises(UnsupportedInstruction):
+            cpu.step()
+
+    def test_step_limit_and_unsupported_instruction(self):
+        cpu = cpu_for(bytes.fromhex("eb fe"))
+        with self.assertRaises(StepLimitExceeded):
+            cpu.run(5)
+        cpu = cpu_for(bytes.fromhex("0f 0b"))
+        with self.assertRaises(UnsupportedInstruction):
+            cpu.run()
+
+    def test_memory_operands_with_base_displacement_and_sib(self):
+        # mov [rbx+rcx*4-8],rax; add qword [rbx+rcx*4-8],1;
+        # mov rdx,[rbx+rcx*4-8]
+        cpu = cpu_for(bytes.fromhex("48 89 44 8b f8 48 83 44 8b f8 01 48 8b 54 8b f8 f4"))
+        cpu.regs.update(rax=41, rbx=0x2020, rcx=3)
+        cpu.run()
+        self.assertEqual(cpu.regs["rdx"], 42)
+        self.assertEqual(cpu.memory.read(0x2024, 8), (42).to_bytes(8, "little"))
+
+    def test_rip_relative_address_uses_end_of_instruction(self):
+        # add dword [rip+disp32],1: immediate follows displacement.
+        cpu = cpu_for(bytes.fromhex("83 05 09 10 00 00 01 f4"))
+        cpu.memory.write(0x2010, (41).to_bytes(4, "little"))
+        cpu.run()
+        self.assertEqual(int.from_bytes(cpu.memory.read(0x2010, 4), "little"), 42)
+
+    def test_extended_sib_registers_and_absolute_displacement(self):
+        # mov eax,[r12+r9*2]; mov ecx,[absolute 0x2010]
+        cpu = cpu_for(bytes.fromhex("43 8b 04 4c 8b 0c 25 10 20 00 00 f4"))
+        cpu.regs.update(r12=0x2000, r9=8)
+        cpu.memory.write(0x2010, (0x12345678).to_bytes(4, "little"))
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x12345678)
+        self.assertEqual(cpu.regs["rcx"], 0x12345678)
+
+    def test_memory_operand_enforces_permissions_and_bounds(self):
+        cpu = cpu_for(bytes.fromhex("48 89 03 f4"))
+        cpu.regs["rbx"] = 0x1000
+        with self.assertRaises(MemoryFault):
+            cpu.run()
+        # Arithmetic on read-only data must not change flags if the write fails.
+        cpu = cpu_for(bytes.fromhex("83 03 01 f4"))
+        cpu.regs["rbx"] = 0x1000
+        cpu.flags["zf"] = True
+        original = cpu.flags.copy()
+        with self.assertRaises(MemoryFault):
+            cpu.run()
+        self.assertEqual(cpu.flags, original)
+        cpu = cpu_for(bytes.fromhex("48 8b 03 f4"))
+        cpu.regs["rbx"] = 0x20fc
+        with self.assertRaises(MemoryFault):
+            cpu.run()
+
+
+if __name__ == "__main__":
+    unittest.main()

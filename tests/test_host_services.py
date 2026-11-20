@@ -1,0 +1,94 @@
+import unittest
+
+from serio_emu.cpu import StepLimitExceeded
+from serio_emu.host_services import HostServiceCPU, HostServiceError
+from serio_emu.memory import Memory, MemoryFault
+
+
+def make_cpu(code: bytes) -> HostServiceCPU:
+    memory = Memory()
+    memory.map(0x1000, len(code), "rx", code)
+    memory.map(0x2000, 0x100, "rw")
+    cpu = HostServiceCPU(memory, rip=0x1000)
+    cpu.regs["rsp"] = 0x2100
+    return cpu
+
+
+class HostServiceTests(unittest.TestCase):
+    def test_integer_arguments_and_return_via_indirect_call(self):
+        # sub rsp, 32; call rax; add rsp, 32; hlt
+        cpu = make_cpu(bytes.fromhex("48 83 ec 20 ff d0 48 83 c4 20 f4"))
+        cpu.regs.update(rax=0x3000, rcx=10, rdx=20, r8=5, r9=7, rbx=123)
+        seen = []
+
+        def service(a, b, c, d):
+            seen.append((a, b, c, d))
+            return a + b + c + d
+
+        cpu.register_service(0x3000, service)
+        self.assertEqual(cpu.run(), 5)
+        self.assertEqual(seen, [(10, 20, 5, 7)])
+        self.assertEqual(cpu.regs["rax"], 42)
+        self.assertEqual(cpu.regs["rsp"], 0x2100)
+        self.assertEqual(cpu.regs["rbx"], 123)
+
+    def test_invalid_stack_prevents_callback(self):
+        cpu = make_cpu(b"\xf4")
+        cpu.rip = 0x3000
+        called = []
+        cpu.register_service(0x3000, lambda *args: called.append(True) or 0)
+        with self.assertRaises(HostServiceError):
+            cpu.step()
+        self.assertEqual(called, [])
+        # Aligned return slot, but missing 32-byte shadow area.
+        cpu.regs["rsp"] = 0x20f8
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(called, [])
+
+    def test_invalid_result_and_callback_exception_stop_without_return(self):
+        for callback in (lambda *_: -1, lambda *_: 1 << 64, lambda *_: None):
+            cpu = make_cpu(b"\xf4")
+            cpu.rip = 0x3000
+            cpu.regs["rsp"] = 0x20d8
+            cpu.memory.write(0x20d8, (0x1000).to_bytes(8, "little"))
+            cpu.register_service(0x3000, callback)
+            with self.assertRaises(HostServiceError):
+                cpu.step()
+            self.assertEqual(cpu.rip, 0x3000)
+            self.assertEqual(cpu.regs["rsp"], 0x20d8)
+
+        cpu = make_cpu(b"\xf4")
+        cpu.rip = 0x3000
+        cpu.regs["rsp"] = 0x20d8
+        cpu.memory.write(0x20d8, (0x1000).to_bytes(8, "little"))
+
+        def fail(*args):
+            raise RuntimeError("service failed")
+
+        cpu.register_service(0x3000, fail)
+        with self.assertRaisesRegex(HostServiceError, "service failed"):
+            cpu.step()
+
+    def test_registration_is_explicit_and_unique(self):
+        cpu = make_cpu(b"\xf4")
+        cpu.register_service(0x3000, lambda *_: 0)
+        with self.assertRaises(ValueError):
+            cpu.register_service(0x3000, lambda *_: 0)
+        with self.assertRaises(ValueError):
+            cpu.register_service(-1, lambda *_: 0)
+        with self.assertRaises(TypeError):
+            cpu.register_service(0x3001, None)
+
+    def test_host_service_counts_towards_step_limit(self):
+        cpu = make_cpu(bytes.fromhex("48 83 ec 20 ff d0 f4"))
+        cpu.regs["rax"] = 0x3000
+        cpu.register_service(0x3000, lambda *_: 42)
+        with self.assertRaises(StepLimitExceeded):
+            cpu.run(max_steps=2)
+        self.assertEqual(cpu.rip, 0x3000)
+        self.assertEqual(cpu.run(max_steps=2), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

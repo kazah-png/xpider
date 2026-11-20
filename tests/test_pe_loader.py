@@ -1,0 +1,94 @@
+import struct
+import unittest
+
+from pe_loader import MAX_IMAGE_SIZE, PEFormatError, parse_pe
+
+
+def make_pe():
+    """Build a tiny self-contained PE32+ fixture, not a real application."""
+    data = bytearray(0x400)
+    data[:2] = b"MZ"
+    struct.pack_into("<I", data, 0x3c, 0x80)
+    data[0x80:0x84] = b"PE\0\0"
+    struct.pack_into("<HHIIIHH", data, 0x84, 0x8664, 1, 0, 0, 0, 0xf0, 0x22)
+    opt = 0x98
+    struct.pack_into("<H", data, opt, 0x20b)
+    struct.pack_into("<I", data, opt + 16, 0x1000)
+    struct.pack_into("<Q", data, opt + 24, 0x140000000)
+    struct.pack_into("<II", data, opt + 32, 0x1000, 0x200)
+    struct.pack_into("<II", data, opt + 56, 0x2000, 0x200)
+    struct.pack_into("<I", data, opt + 108, 16)
+    section = opt + 0xf0
+    data[section:section + 8] = b".text\0\0\0"
+    struct.pack_into("<IIII", data, section + 8, 0x300, 0x1000, 0x200, 0x200)
+    struct.pack_into("<I", data, section + 36, 0x60000020)
+    data[0x200:0x204] = b"\x90\x90\xcc\xc3"
+    return data
+
+
+class PEReaderTests(unittest.TestCase):
+    def test_maps_section_at_rva_and_zero_fills_tail(self):
+        pe = parse_pe(make_pe())
+        image = pe.map_image()
+        self.assertEqual(pe.entry_point, 0x140001000)
+        self.assertEqual(pe.sections[0].name, ".text")
+        self.assertTrue(pe.sections[0].executable)
+        self.assertEqual(image[:2], b"MZ")
+        self.assertEqual(image[0x1000:0x1004], b"\x90\x90\xcc\xc3")
+        self.assertEqual(image[0x1200:0x1300], bytes(0x100))
+        image[0] = 0
+        self.assertEqual(pe.map_image()[0], ord("M"))
+
+    def test_rejects_truncation_and_wrong_architecture(self):
+        data = make_pe()
+        for cut in (0, 63, 0x97, 0x180, 0x3ff):
+            with self.subTest(cut=cut), self.assertRaises(PEFormatError):
+                parse_pe(data[:cut])
+        struct.pack_into("<H", data, 0x84, 0x14c)
+        with self.assertRaises(PEFormatError):
+            parse_pe(data)
+
+    def test_rejects_oversized_image_and_section_outside_image(self):
+        data = make_pe()
+        struct.pack_into("<I", data, 0x98 + 56, MAX_IMAGE_SIZE + 1)
+        with self.assertRaises(PEFormatError):
+            parse_pe(data)
+        data = make_pe()
+        struct.pack_into("<I", data, 0x188 + 12, 0x1f00)
+        with self.assertRaises(PEFormatError):
+            parse_pe(data)
+
+    def test_rejects_section_raw_data_in_headers(self):
+        data = make_pe()
+        struct.pack_into("<I", data, 0x188 + 20, 0x100)
+        with self.assertRaises(PEFormatError):
+            parse_pe(data)
+
+    def test_rejects_excess_data_directory_count(self):
+        data = make_pe()
+        struct.pack_into("<I", data, 0x98 + 108, 17)
+        with self.assertRaises(PEFormatError):
+            parse_pe(data)
+
+    def test_rejects_overlapping_sections(self):
+        data = make_pe()
+        struct.pack_into("<H", data, 0x86, 2)
+        section = 0x188 + 40
+        data[section:section + 8] = b".data\0\0\0"
+        struct.pack_into("<IIII", data, section + 8, 0x100, 0x1100, 0, 0)
+        with self.assertRaises(PEFormatError):
+            parse_pe(data)
+
+    def test_rejects_sections_sharing_file_bytes(self):
+        data = make_pe()
+        struct.pack_into("<H", data, 0x86, 2)
+        section = 0x188 + 40
+        data[section:section + 8] = b".data\0\0\0"
+        # Distinct virtual ranges must not alias the same raw file bytes.
+        struct.pack_into("<IIII", data, section + 8, 0x100, 0x1500, 0x100, 0x280)
+        with self.assertRaisesRegex(PEFormatError, "overlapping section raw data"):
+            parse_pe(data)
+
+
+if __name__ == "__main__":
+    unittest.main()

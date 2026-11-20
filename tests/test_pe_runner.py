@@ -1,0 +1,83 @@
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+from pe_loader import parse_pe
+from serio_emu.cpu import StepLimitExceeded
+from serio_emu.memory import MemoryFault
+from serio_emu.pe_runner import create_pe_cpu, PEExecutionError
+from tests.test_cli import run_cli
+from tests.test_pe_loader import make_pe
+from tests.test_pe_imports import make_import_pe
+
+
+def executable_fixture(code=bytes.fromhex("e8 01 00 00 00 f4 b8 2a 00 00 00 c3")):
+    data = make_pe()
+    data[0x200:0x200 + len(code)] = code
+    return data
+
+
+class PERunnerTests(unittest.TestCase):
+    def test_executes_entry_point_and_uses_stack(self):
+        cpu = create_pe_cpu(parse_pe(executable_fixture()))
+        original_rsp = cpu.regs["rsp"]
+        self.assertEqual(cpu.run(), 4)
+        self.assertEqual(cpu.regs["rax"], 42)
+        self.assertEqual(cpu.regs["rsp"], original_rsp)
+        self.assertEqual(cpu.memory.read(0x140000000, 2), b"MZ")
+        self.assertEqual(cpu.memory.read(0x140001200, 0x100), bytes(0x100))
+        with self.assertRaises(MemoryFault):
+            cpu.memory.write(0x140001000, b"\x90")
+
+    def test_rejects_unsupported_runtime_and_nonexecutable_entry(self):
+        data = executable_fixture()
+        struct.pack_into("<II", data, 0x98 + 112 + 16, 0x1100, 16)
+        with self.assertRaisesRegex(PEExecutionError, "directories"):
+            create_pe_cpu(parse_pe(data))
+        data = executable_fixture()
+        struct.pack_into("<I", data, 0x188 + 36, 0x40000040)
+        with self.assertRaisesRegex(PEExecutionError, "executable"):
+            create_pe_cpu(parse_pe(data))
+        data = executable_fixture()
+        struct.pack_into("<I", data, 0x98 + 16, 0)
+        with self.assertRaisesRegex(PEExecutionError, "no entry point"):
+            create_pe_cpu(parse_pe(data))
+
+    def test_execution_is_bounded(self):
+        cpu = create_pe_cpu(parse_pe(executable_fixture(bytes.fromhex("eb fe"))))
+        with self.assertRaises(StepLimitExceeded):
+            cpu.run(max_steps=10)
+
+    def test_imported_service_runs_through_read_only_iat(self):
+        data = make_import_pe()
+        # Reserve the Windows x64 home area, pass 40 and 2, call IAT slot,
+        # then restore the stack. The section (including the IAT) is RX.
+        code = bytes.fromhex("48 83 ec 20 b9 28 00 00 00 ba 02 00 00 00 ff 15 8c 00 00 00 48 83 c4 20 f4")
+        data[0x200:0x200 + len(code)] = code
+        services = {("TEST.DLL", "Ping"): lambda a, b, c, d: a + b,
+                    ("test.dll", 17): lambda a, b, c, d: 0}
+        cpu = create_pe_cpu(parse_pe(data), services)
+        original_rsp = cpu.regs["rsp"]
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 42)
+        self.assertEqual(cpu.regs["rsp"], original_rsp)
+        with self.assertRaises(MemoryFault):
+            cpu.memory.write(0x1400010a0, bytes(8))
+
+    def test_unknown_import_is_rejected_before_execution(self):
+        with self.assertRaisesRegex(PEExecutionError, "unresolved import"):
+            create_pe_cpu(parse_pe(make_import_pe()))
+
+    def test_cli_runs_synthetic_pe(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fixture.exe"
+            path.write_bytes(executable_fixture())
+            result = run_cli("run-pe", str(path), "--max-steps", "20")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("RAX: 42", result.stdout)
+        self.assertIn("Instructions: 4", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
