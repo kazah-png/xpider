@@ -20,6 +20,10 @@ DIVISION_SOURCE = (
     "unsigned int entry(void) { volatile int numerator = -84; "
     "volatile int divisor = -2; return (unsigned int)(numerator / divisor); }\n"
 )
+PREDICATE_SOURCE = (
+    "unsigned int entry(void) { volatile unsigned int flags = 0x00114000u; "
+    "if (flags & 0x00104000u) return 37u; return 5u; }\n"
+)
 
 
 def compiler_available() -> bool:
@@ -59,6 +63,11 @@ def run_demo() -> tuple[int, int]:
 def run_division_demo() -> tuple[int, int]:
     """Build and run a signed runtime-division fixture."""
     return _run_source(DIVISION_SOURCE)
+
+
+def run_predicate_demo() -> tuple[int, int]:
+    """Build and run a bit-test and conditional-branch fixture."""
+    return _run_source(PREDICATE_SOURCE)
 
 
 def main() -> int:

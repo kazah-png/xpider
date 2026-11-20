@@ -18,8 +18,10 @@ All notable changes to Serio-X are documented here.
   deterministic preservation of architecturally undefined status flags.
 - `CWDE`/`CDQE` and `CDQ`/`CQO` sign-extension setup for controlled signed
   division fixtures.
-- A controlled MSVC runtime-division fixture alongside byte-level division
-  coverage.
+- 32- and 64-bit `TEST r/m, imm32` (`F7 /0`) with RIP-relative and
+  read-only-memory coverage.
+- Controlled MSVC runtime-division and bit-predicate fixtures alongside
+  byte-level instruction coverage.
 - An isolated source/wheel distribution build and installed-wheel smoke test in
   CI, plus contribution conduct and pull-request guidance.
 

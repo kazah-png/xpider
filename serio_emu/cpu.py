@@ -491,6 +491,14 @@ class CPU:
         if opcode == 0xF7:
             # The ModRM extension is not REX.R-extended for group opcodes.
             extension, _, rm = self._modrm(rex)
+            if extension == 0:
+                # Fetch the immediate before resolving a RIP-relative source:
+                # RIP must point past the full instruction. In 64-bit form,
+                # the imm32 is sign-extended before TEST.
+                immediate = self._fetch(4, signed=True) & ((1 << width) - 1)
+                value = self._read_operand(rm, width)
+                self._arithmetic("test", value, immediate, width)
+                return
             if extension in (6, 7):
                 # DIV/IDIV consume r/m32 or r/m64 and the implicit RDX:RAX
                 # dividend. Read the divisor before touching either result.

@@ -762,8 +762,53 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.regs["rax"], 0x8000)
         self.assertEqual(cpu.flags, {"cf": False, "pf": False, "zf": False, "sf": True, "of": False})
 
+    def test_f7_test_immediate_flags_memory_and_rip_relative(self):
+        original_flags = {"cf": True, "pf": False, "zf": True, "sf": False, "of": True}
 
+        # TEST r/m32,imm32 updates flags without changing its register source.
+        cpu = cpu_for(bytes.fromhex("f7 c0 00 00 00 80"))
+        cpu.regs["rax"] = 0x1122334480000000
+        cpu.flags.update(original_flags)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x1122334480000000)
+        self.assertEqual(cpu.flags, {"cf": False, "pf": True, "zf": False, "sf": True, "of": False})
 
+        # REX.W sign-extends the immediate before the 64-bit test.
+        cpu = cpu_for(bytes.fromhex("48 f7 c0 00 00 00 80"))
+        cpu.regs["rax"] = 0xffffffff80000000
+        cpu.flags.update(original_flags)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0xffffffff80000000)
+        self.assertEqual(cpu.flags, {"cf": False, "pf": True, "zf": False, "sf": True, "of": False})
+
+        # TEST is read-only, so it accepts a readable non-writable guest region.
+        cpu = cpu_for(bytes.fromhex("f7 03 00 00 00 80"))
+        cpu.memory.map(0x3000, 4, "r", (0x80000000).to_bytes(4, "little"))
+        cpu.regs["rbx"] = 0x3000
+        cpu.flags.update(original_flags)
+        cpu.step()
+        self.assertEqual(cpu.memory.read(0x3000, 4), (0x80000000).to_bytes(4, "little"))
+        self.assertEqual(cpu.flags, {"cf": False, "pf": True, "zf": False, "sf": True, "of": False})
+
+        # The immediate follows the RIP-relative displacement. The data at
+        # RIP+1 is after HLT, so resolving the source before fetching imm32
+        # would address the HLT instead.
+        cpu = cpu_for(bytes.fromhex("f7 05 01 00 00 00 ff 00 00 00 f4 ff 00 00 00"))
+        cpu.flags.update(original_flags)
+        self.assertEqual(cpu.run(), 2)
+        self.assertEqual(cpu.flags, {"cf": False, "pf": True, "zf": False, "sf": False, "of": False})
+
+        # A source-read fault comes after the immediate fetch but before flags.
+        cpu = cpu_for(bytes.fromhex("f7 03 01 00 00 00"))
+        cpu.regs["rbx"] = 0x4000
+        registers, flags = cpu.regs.copy(), original_flags.copy()
+        cpu.flags.update(flags)
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.rip, 0x1006)
+        self.assertEqual(cpu.regs, registers)
+        self.assertEqual(cpu.flags, flags)
+        self.assertTrue(cpu.faulted)
 
     def test_cdqe_cdq_cqo_and_signed_division_sequence(self):
         # CWDE sign-extends AX into EAX and zero-extends the 32-bit result.
@@ -1125,9 +1170,11 @@ class CPUTests(unittest.TestCase):
         self.assertTrue(cpu.faulted)
 
         # Other F7 group members remain explicitly unsupported.
-        cpu = cpu_for(bytes.fromhex("f7 c0"))
-        with self.assertRaises(UnsupportedInstruction):
-            cpu.step()
+        for code in ("f7 c8", "f7 e0", "f7 e8"):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                with self.assertRaises(UnsupportedInstruction):
+                    cpu.step()
 
     def test_imul_immediate_forms_overflow_and_faults(self):
         # imul eax,ecx,7 zero-extends its 32-bit destination.
