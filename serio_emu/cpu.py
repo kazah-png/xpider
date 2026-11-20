@@ -348,6 +348,12 @@ class CPU:
                      if self._read_reg(0, width) & sign else 0)
             self._write_reg(2, value, width)
             return
+        if opcode == 0xA9:
+            # TEST accumulator, imm32. REX.W selects RAX and sign-extends the
+            # immediate; the default long-mode form uses EAX.
+            immediate = self._fetch(4, signed=True) & ((1 << width) - 1)
+            self._arithmetic("test", self._read_reg(0, width), immediate, width)
+            return
         if opcode == 0x90 and rex & 1:
             # REX.B turns 90 into XCHG EAX/RAX, R8D/R8.
             a, b = self._read_reg(0, width), self._read_reg(8, width)

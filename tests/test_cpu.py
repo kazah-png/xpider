@@ -762,7 +762,7 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.regs["rax"], 0x8000)
         self.assertEqual(cpu.flags, {"cf": False, "pf": False, "zf": False, "sf": True, "of": False})
 
-    def test_f7_test_immediate_flags_memory_and_rip_relative(self):
+    def test_immediate_test_flags_memory_and_rip_relative(self):
         original_flags = {"cf": True, "pf": False, "zf": True, "sf": False, "of": True}
 
         # TEST r/m32,imm32 updates flags without changing its register source.
@@ -775,6 +775,22 @@ class CPUTests(unittest.TestCase):
 
         # REX.W sign-extends the immediate before the 64-bit test.
         cpu = cpu_for(bytes.fromhex("48 f7 c0 00 00 00 80"))
+        cpu.regs["rax"] = 0xffffffff80000000
+        cpu.flags.update(original_flags)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0xffffffff80000000)
+        self.assertEqual(cpu.flags, {"cf": False, "pf": True, "zf": False, "sf": True, "of": False})
+
+        # The accumulator-specific form can avoid a ModRM byte. It has the
+        # same default EAX width and REX.W sign-extension behavior.
+        cpu = cpu_for(bytes.fromhex("a9 00 00 00 80"))
+        cpu.regs["rax"] = 0x1122334480000000
+        cpu.flags.update(original_flags)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x1122334480000000)
+        self.assertEqual(cpu.flags, {"cf": False, "pf": True, "zf": False, "sf": True, "of": False})
+
+        cpu = cpu_for(bytes.fromhex("48 a9 00 00 00 80"))
         cpu.regs["rax"] = 0xffffffff80000000
         cpu.flags.update(original_flags)
         cpu.step()
