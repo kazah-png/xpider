@@ -2,6 +2,13 @@
 
 All notable changes to Serio-X are documented here.
 
+## [Unreleased]
+
+### Added
+
+- 32- and 64-bit unary `NOT` and `NEG` instruction support, including
+  deterministic flag, memory-permission, and terminal-fault tests.
+
 ## [0.1.0a1] - 2026-11-20
 
 ### Added

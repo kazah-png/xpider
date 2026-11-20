@@ -15,7 +15,7 @@ from pe_loader import parse_pe
 from serio_emu.pe_runner import create_pe_cpu
 
 
-SOURCE = "unsigned int entry(void) { volatile unsigned int value = 40; return value + 2; }\n"
+SOURCE = "unsigned int entry(void) { volatile int value = -40; return (unsigned int)(-value + 2); }\n"
 
 
 def compiler_available() -> bool:

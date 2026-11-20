@@ -1,7 +1,7 @@
 """A deliberately small x86-64 interpreter, not an Xbox One emulator.
 
 Supports NOP (including 0F 1F /0), HLT, MOV, LEA, ADD, SUB, INC, DEC, AND, OR, XOR, CMP, TEST, SHL, SHR, SAR,
-CMOVcc, IMUL, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
+CMOVcc, IMUL, NOT, NEG, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
 short/near JMP and conditional branches, PUSH/POP registers,
 near CALL, and RET.
 Register/memory MOV and TEST support byte operands; other basic arithmetic
@@ -428,6 +428,29 @@ class CPU:
             self._check_operand_write(rm, width)
             result = self._shift(extension, value, count, width) if count else value
             self._write_operand(rm, result, width)
+            return
+        if opcode == 0xF7:
+            # This small interpreter intentionally implements only the unary
+            # r/m32 and r/m64 group members needed by controlled test code.
+            # The ModRM extension is not REX.R-extended for group opcodes.
+            extension, _, rm = self._modrm(rex)
+            if extension not in (2, 3):
+                raise UnsupportedInstruction(f"unsupported f7 /{extension} at {start:#x}")
+            value = self._read_operand(rm, width)
+            self._check_operand_write(rm, width)
+            if extension == 2:  # NOT leaves all flags unchanged.
+                self._write_operand(rm, (~value) & ((1 << width) - 1), width)
+                return
+            # NEG is 0 - r/m. Compute its flag values without mutating state
+            # before the destination write has been validated and completed.
+            result = (-value) & ((1 << width) - 1)
+            self._write_operand(rm, result, width)
+            sign = 1 << (width - 1)
+            self.flags["cf"] = value != 0
+            self.flags["of"] = value == sign
+            self.flags["zf"] = result == 0
+            self.flags["sf"] = bool(result & sign)
+            self.flags["pf"] = (result & 0xff).bit_count() % 2 == 0
             return
         if opcode == 0xFF:
             extension, _, rm = self._modrm(rex)

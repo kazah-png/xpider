@@ -810,6 +810,76 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.regs["rax"], 0x12345678)
         self.assertEqual(cpu.flags, original_flags)
 
+    def test_unary_not_neg_results_flags_memory_and_faults(self):
+        # NOT writes a 32-bit destination and preserves every modeled flag.
+        cpu = cpu_for(bytes.fromhex("f7 d0"))
+        cpu.regs["rax"] = 0x1122334455667788
+        original_flags = {"cf": True, "pf": False, "zf": True, "sf": False, "of": True}
+        cpu.flags.update(original_flags)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0xaa998877)
+        self.assertEqual(cpu.flags, original_flags)
+
+        # REX.B extends the r/m register; a r32 result clears R8's high half.
+        cpu = cpu_for(bytes.fromhex("41 f7 d0"))
+        cpu.regs["r8"] = 0x1122334455667788
+        cpu.step()
+        self.assertEqual(cpu.regs["r8"], 0xaa998877)
+
+        # NOT qword [rbx] supports a REX.W memory destination and leaves flags.
+        cpu = cpu_for(bytes.fromhex("48 f7 13"))
+        cpu.regs["rbx"] = 0x2020
+        cpu.memory.write(0x2020, (0x0123456789abcdef).to_bytes(8, "little"))
+        original_flags = {"cf": True, "pf": True, "zf": False, "sf": True, "of": False}
+        cpu.flags.update(original_flags)
+        cpu.step()
+        self.assertEqual(
+            int.from_bytes(cpu.memory.read(0x2020, 8), "little"),
+            0xfedcba9876543210,
+        )
+        self.assertEqual(cpu.flags, original_flags)
+
+        # NEG updates arithmetic flags exactly, including signed-minimum overflow.
+        cases = (
+            (0, 0, {"cf": False, "pf": True, "zf": True, "sf": False, "of": False}),
+            (1, 0xffffffff, {"cf": True, "pf": True, "zf": False, "sf": True, "of": False}),
+            (0xffffffff, 1, {"cf": True, "pf": False, "zf": False, "sf": False, "of": False}),
+            (0x80000000, 0x80000000, {"cf": True, "pf": True, "zf": False, "sf": True, "of": True}),
+        )
+        for value, expected, expected_flags in cases:
+            with self.subTest(value=value):
+                cpu = cpu_for(bytes.fromhex("f7 d8"))
+                cpu.regs["rax"] = 0xaabbccdd00000000 | value
+                cpu.step()
+                self.assertEqual(cpu.regs["rax"], expected)
+                self.assertEqual(cpu.flags, expected_flags)
+
+        # The 64-bit signed minimum also overflows but remains unchanged.
+        cpu = cpu_for(bytes.fromhex("48 f7 d8"))
+        cpu.regs["rax"] = 0x8000000000000000
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x8000000000000000)
+        self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": False, "sf": True, "of": True})
+
+        # A failed write must not change memory or flags before terminal faulting.
+        # Pad the RX code mapping so the 32-bit read succeeds and only the
+        # subsequent write-permission check fails.
+        cpu = cpu_for(bytes.fromhex("f7 1b 90 90"))
+        cpu.regs["rbx"] = 0x1000
+        original_flags = {"cf": True, "pf": False, "zf": True, "sf": True, "of": False}
+        cpu.flags.update(original_flags)
+        before = cpu.memory.read(0x1000, 4)
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.memory.read(0x1000, 4), before)
+        self.assertEqual(cpu.flags, original_flags)
+        self.assertTrue(cpu.faulted)
+
+        # Other F7 group members remain explicitly unsupported.
+        cpu = cpu_for(bytes.fromhex("f7 c0"))
+        with self.assertRaises(UnsupportedInstruction):
+            cpu.step()
+
     def test_two_operand_imul_results_overflow_and_faults(self):
         # imul eax,ecx: a 32-bit destination is zero-extended into RAX.
         cpu = cpu_for(bytes.fromhex("0f af c1"))
