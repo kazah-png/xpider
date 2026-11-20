@@ -8,7 +8,7 @@ unless the caller explicitly registers a trusted Python callback.
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from .cpu import CPU, MASK64
+from .cpu import CPU, CPUError, MASK64
 from .memory import Memory
 
 
