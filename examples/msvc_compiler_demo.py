@@ -16,6 +16,10 @@ from serio_emu.pe_runner import create_pe_cpu
 
 
 SOURCE = "unsigned int entry(void) { volatile int value = -40; return (unsigned int)(-value + 2); }\n"
+DIVISION_SOURCE = (
+    "unsigned int entry(void) { volatile int numerator = -84; "
+    "volatile int divisor = -2; return (unsigned int)(numerator / divisor); }\n"
+)
 
 
 def compiler_available() -> bool:
@@ -23,8 +27,8 @@ def compiler_available() -> bool:
     return sys.platform == "win32" and bool(shutil.which("cl.exe") and shutil.which("link.exe"))
 
 
-def run_demo() -> tuple[int, int]:
-    """Build the no-CRT executable in a temporary directory and emulate it."""
+def _run_source(source_text: str) -> tuple[int, int]:
+    """Build one controlled no-CRT executable in a temporary directory."""
     if not compiler_available():
         raise RuntimeError("MSVC cl.exe and link.exe must be available on PATH on Windows")
     with tempfile.TemporaryDirectory(prefix="serio-msvc-") as directory:
@@ -32,7 +36,7 @@ def run_demo() -> tuple[int, int]:
         source = work / "fixture.c"
         obj = work / "fixture.obj"
         exe = work / "fixture.exe"
-        source.write_text(SOURCE, encoding="ascii")
+        source.write_text(source_text, encoding="ascii")
         subprocess.run([
             "cl.exe", "/nologo", "/c", "/O2", "/GS-", "/Zl",
             f"/Fo{obj}", str(source),
@@ -45,6 +49,16 @@ def run_demo() -> tuple[int, int]:
         cpu = create_pe_cpu(image, return_from_entry=True)
         steps = cpu.run(max_steps=100)
         return steps, cpu.regs["rax"]
+
+
+def run_demo() -> tuple[int, int]:
+    """Build and run the basic unary-arithmetic fixture."""
+    return _run_source(SOURCE)
+
+
+def run_division_demo() -> tuple[int, int]:
+    """Build and run a signed runtime-division fixture."""
+    return _run_source(DIVISION_SOURCE)
 
 
 def main() -> int:
