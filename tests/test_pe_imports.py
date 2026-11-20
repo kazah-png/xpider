@@ -36,6 +36,22 @@ class PEImportsTests(unittest.TestCase):
     def test_empty_directory(self):
         self.assertEqual(parse_pe(make_pe()).imports(), ())
 
+    def test_rejects_an_iat_entry_overlapping_another_table_terminator(self):
+        data = make_import_pe()
+        # Two import descriptors followed by a null descriptor. The second
+        # lookup table has one named entry; its IAT slot aliases the first
+        # table's required null terminator at RVA 0x10b0.
+        struct.pack_into("<II", data, 0x98 + 112 + 8, 0x1040, 60)
+        struct.pack_into("<IIIII", data, 0x254, 0x10e0, 0, 0, 0x10c0, 0x10b0)
+        struct.pack_into("<QQ", data, 0x2e0, 0x10d0, 0)
+        with self.assertRaisesRegex(PEFormatError, "overlapping import IAT"):
+            parse_pe(data).imports()
+
+        # A separate slot range is accepted, even when the same symbol and
+        # library name appear in both descriptors.
+        struct.pack_into("<I", data, 0x254 + 16, 0x10f0)
+        self.assertEqual(len(parse_pe(data).imports()), 2)
+
     def test_iat_directory_encloses_entries_and_terminator(self):
         data = make_import_pe()
         struct.pack_into("<II", data, 0x98 + 112 + 12 * 8, 0x10a0, 24)

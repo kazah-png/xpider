@@ -1,6 +1,7 @@
 """End-to-end checks for the public command-line entry point."""
 
 import subprocess
+import struct
 import sys
 import tempfile
 import unittest
@@ -125,6 +126,25 @@ class CLITests(unittest.TestCase):
             result = run_cli("run-pe", str(path), "--return-from-entry")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("RAX: 42", result.stdout)
+
+    def test_exception_metadata_requires_explicit_opt_in(self):
+        data = make_pe()
+        data[0x200:0x206] = bytes.fromhex("b8 2a 00 00 00 f4")
+        struct.pack_into("<II", data, 0x98 + 112 + 3 * 8, 0x1100, 12)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "unwind.exe"
+            path.write_bytes(data)
+            default_check = run_cli("check-pe", str(path))
+            opted_check = run_cli("check-pe", str(path), "--ignore-exception-directory")
+            default_run = run_cli("run-pe", str(path))
+            opted_run = run_cli("run-pe", str(path), "--ignore-exception-directory")
+        self.assertEqual(default_check.returncode, 1)
+        self.assertEqual(default_run.returncode, 1)
+        self.assertEqual(opted_check.returncode, 0, opted_check.stderr)
+        self.assertEqual(opted_run.returncode, 0, opted_run.stderr)
+        self.assertIn("guest exception handling is unsupported", opted_check.stdout)
+        self.assertIn("guest exception handling is unsupported", opted_run.stderr)
+        self.assertIn("RAX: 42", opted_run.stdout)
 
     def test_trace_is_opt_in_and_bounded(self):
         data = make_pe()

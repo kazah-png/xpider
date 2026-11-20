@@ -27,13 +27,19 @@ With Microsoft x64 `cl.exe` and `link.exe` available on `PATH`, `python -m examp
 
 `python -m examples.msvc_kernelx_demo` additionally uses `lib.exe` to build a temporary import library and compile a PE importing `kernelx.dll!GetConsoleType`. An optional test also runs a separate compiler-built fixture natively on Windows and compares its exit status with the emulated result. Generated binaries remain in temporary directories.
 
+`python -m examples.msvc_cmdline_demo` builds a separate fixture that imports `GetCommandLineW`, reads explicitly supplied UTF-16 guest data and returns a value derived from it. This controlled example opts into ignoring exception-directory metadata; exception dispatch and unwinding remain unsupported.
+
 `check-pe` reports known loader restrictions and unresolved imports without executing the file. It is a partial diagnostic: a clean result does not check the instructions the program uses or establish Xbox compatibility. `run-pe --trace` writes the instruction address, RAX and RSP before each step to standard error, bounded by the instruction limit.
+
+For controlled tests only, `--ignore-exception-directory` allows execution without processing PE exception metadata. It does not implement exception handling or stack unwinding, and both commands print a warning when the option is enabled. The directory is rejected by default.
 
 `run-pe` is intended for test programs that end with `HLT` and use only implemented instructions. It maps the image at its preferred base, respects section permissions, creates a stack and limits the number of instructions. `--return-from-entry` sets up a synthetic caller and stops on return from the entry point; it is not real process startup or exit. `--load-base` requests a different base for an image with a supported relocation table; only AMD64 `DIR64` fixups and `ABSOLUTE` padding are supported. Debug-directory metadata is ignored. Imports must be explicitly resolved; the default command-line mode registers no services and cannot run general-purpose applications.
 
 `--experimental-kernelx` opts into `kernelx.dll!GetConsoleType` for both `check-pe` and `run-pe`. It follows the behavior of the [SlimEra reference](https://github.com/XWine1/SlimEra) and returns the Xbox One console-type constant. The Python service registry also supports an explicitly bound `GetCommandLineW` with synthetic guest data; it never exposes the host command line. These experiments do not implement the rest of KernelX or establish Xbox compatibility. The reference's license is included in `third_party/SlimEra.LICENSE`.
 
 To supply a synthetic command line to `GetCommandLineW`, create a `CommandLineW` binding and pass it as `kernelx_services(command_line=binding)` when creating the CPU. Before running the CPU, map the desired data with `map_startup_data(cpu.memory, address, command_line=...)` and call `binding.bind(startup, cpu.memory)` with the returned descriptor. The data is read-only and belongs to the guest; this does not create a Windows or Xbox process environment block.
+
+For tests of `GetLastError` and `SetLastError`, pass an explicit `LastError` context as `kernelx_services(last_error=context)`. Each context represents one simulated thread and starts at a synthetic zero. There is no thread or TEB implementation, and other services do not update this value.
 
 For controlled Python tests, `create_pe_cpu(image, services)` accepts a dictionary whose keys are `(dll_name, name_or_ordinal)` and whose values are trusted Python functions. They receive the four integer arguments in RCX, RDX, R8 and R9, and return a 64-bit integer in RAX. Stack arguments and floating-point arguments are not supported. The guest program must reserve the call space and align the stack according to the Windows x64 calling convention.
 

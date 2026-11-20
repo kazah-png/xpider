@@ -36,7 +36,8 @@ class PreflightReport:
 
 
 def preflight(image: PEImage, services=None, *, load_base=None,
-              return_from_entry: bool = False) -> PreflightReport:
+              return_from_entry: bool = False,
+              ignore_exception_directory: bool = False) -> PreflightReport:
     """Collect known runner restrictions without allocating or executing an image.
 
     ``services`` is the same explicit ``(DLL name, name-or-ordinal)`` to
@@ -49,8 +50,11 @@ def preflight(image: PEImage, services=None, *, load_base=None,
     def add(code, message):
         issues.append(PreflightIssue(code, message))
 
+    if not isinstance(ignore_exception_directory, bool):
+        add("exception_directory", "ignore_exception_directory must be a boolean")
     for index, (rva, size) in enumerate(image.data_directories):
-        if (rva or size) and index not in SUPPORTED_DIRECTORIES:
+        if ((rva or size) and index not in SUPPORTED_DIRECTORIES
+                and not (index == 3 and ignore_exception_directory is True)):
             name = DIRECTORY_NAMES[index] if index < len(DIRECTORY_NAMES) else "unknown"
             add("unsupported_directory", f"unsupported PE directory {index} ({name})")
 

@@ -143,11 +143,18 @@ class PEImage:
 
         modules = []
         total_symbols = 0
+        iat_slots = []
         offset = 0
         while offset + 20 <= size:
             fields = struct.unpack("<IIIII", self._read_rva(rva + offset, 20))
             offset += 20
             if not any(fields):
+                # Every table includes a null terminator. If it overlaps a
+                # different table's entry, resolving imports would overwrite
+                # that terminator and silently corrupt the table layout.
+                ordered_slots = sorted(iat_slots)
+                if any(b < a + 8 for a, b in zip(ordered_slots, ordered_slots[1:])):
+                    raise PEFormatError("overlapping import IAT entries or terminators")
                 return tuple(modules)
             if len(modules) >= MAX_IMPORT_MODULES:
                 raise PEFormatError("too many import modules")
@@ -166,6 +173,7 @@ class PEImage:
                 if iat_range and not (iat_range[0] <= slot_rva and slot_rva + 8 <= iat_range[1]):
                     raise PEFormatError("import IAT entry lies outside IAT directory")
                 iat_entry = self._read_rva(slot_rva, 8)
+                iat_slots.append(slot_rva)
                 if not thunk:
                     # The IAT has the same shape as the lookup table; binding
                     # can replace symbol entries but not the null terminator.

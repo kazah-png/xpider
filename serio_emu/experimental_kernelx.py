@@ -6,6 +6,9 @@ https://github.com/XWine1/SlimEra/blob/397807a9563f62b56cf7aaea9809b6fa635ba651/
 SlimEra forwards GetCommandLineW to the Windows API; this experiment uses
 explicit synthetic guest data rather than the host process command line:
 https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-getcommandlinew
+SlimEra also forwards GetLastError and SetLastError to Kernel32:
+https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-getlasterror
+https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-setlasterror
 Copyright (c) 2025 XWine1. See third_party/SlimEra.LICENSE for the MIT license.
 """
 
@@ -76,7 +79,29 @@ class CommandLineW:
         return self._address
 
 
-def kernelx_services(*, command_line: CommandLineW | None = None) -> dict[tuple[str, str], object]:
+class LastError:
+    """An explicitly supplied last-error value for one simulated thread.
+
+    The initial zero is a synthetic choice. This does not implement threads,
+    a TEB, or error updates by other APIs. Create a separate context for each
+    simulated thread; no host thread-local state is consulted or changed.
+    """
+
+    def __init__(self) -> None:
+        self._value = 0
+
+    def get(self, _rcx: int, _rdx: int, _r8: int, _r9: int) -> int:
+        return self._value
+
+    def set(self, rcx: int, _rdx: int, _r8: int, _r9: int) -> int:
+        self._value = rcx & 0xFFFFFFFF
+        # Windows specifies a void return; zero satisfies the callback
+        # interface and must not be relied upon as guest-visible API behavior.
+        return 0
+
+
+def kernelx_services(*, command_line: CommandLineW | None = None,
+                     last_error: LastError | None = None) -> dict[tuple[str, str], object]:
     """Create an opt-in service registry for supported experimental ERA imports.
 
     This is not automatically registered by the PE runner or command line. It
@@ -87,4 +112,9 @@ def kernelx_services(*, command_line: CommandLineW | None = None) -> dict[tuple[
         if not isinstance(command_line, CommandLineW):
             raise TypeError("command_line must be a CommandLineW binding")
         services[("kernelx.dll", "GetCommandLineW")] = GuestMemoryService(command_line)
+    if last_error is not None:
+        if not isinstance(last_error, LastError):
+            raise TypeError("last_error must be a LastError context")
+        services[("kernelx.dll", "GetLastError")] = last_error.get
+        services[("kernelx.dll", "SetLastError")] = last_error.set
     return services

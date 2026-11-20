@@ -60,6 +60,22 @@ class PERunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(PEExecutionError, "directories"):
             create_pe_cpu(parse_pe(data))
 
+    def test_exception_metadata_requires_explicit_opt_in(self):
+        data = executable_fixture()
+        struct.pack_into("<II", data, 0x98 + 112 + 3 * 8, 0x1140, 12)
+        image = parse_pe(data)
+        with self.assertRaisesRegex(PEExecutionError, "directories"):
+            create_pe_cpu(image)
+        cpu = create_pe_cpu(image, ignore_exception_directory=True)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 42)
+        with self.assertRaisesRegex(ValueError, "boolean"):
+            create_pe_cpu(image, ignore_exception_directory=1)
+        # Explicitly skipping unwind metadata does not allow unsupported TLS.
+        struct.pack_into("<II", data, 0x98 + 112 + 9 * 8, 0x1140, 12)
+        with self.assertRaisesRegex(PEExecutionError, "directories"):
+            create_pe_cpu(parse_pe(data), ignore_exception_directory=True)
+
     def test_execution_is_bounded(self):
         cpu = create_pe_cpu(parse_pe(executable_fixture(bytes.fromhex("eb fe"))))
         with self.assertRaises(StepLimitExceeded):

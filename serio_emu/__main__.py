@@ -65,26 +65,33 @@ def safe_name(name: str) -> str:
 
 
 def check_pe(path: Path, load_base: int | None = None, *,
-             return_from_entry: bool = False, experimental_kernelx: bool = False) -> int:
+             return_from_entry: bool = False, experimental_kernelx: bool = False,
+             ignore_exception_directory: bool = False) -> int:
     services = kernelx_services() if experimental_kernelx else None
     report = preflight(read_pe(path), services, load_base=load_base,
-                       return_from_entry=return_from_entry)
+                       return_from_entry=return_from_entry,
+                       ignore_exception_directory=ignore_exception_directory)
     if report.issues:
         print(f"Known loader issues: {len(report.issues)}")
         for issue in report.issues:
             print(f"  [{issue.code}] {safe_name(issue.message)}")
     else:
         print("No known loader issues found by the partial check.")
+    if ignore_exception_directory:
+        print("Warning: exception metadata is ignored; guest exception handling is unsupported.")
     print("This check does not verify instruction coverage or Xbox compatibility.")
     return 1 if report.issues else 0
 
 
 def run_pe(path: Path, max_steps: int, load_base: int | None = None,
            trace: bool = False, *, return_from_entry: bool = False,
-           experimental_kernelx: bool = False) -> int:
+           experimental_kernelx: bool = False, ignore_exception_directory: bool = False) -> int:
     services = kernelx_services() if experimental_kernelx else None
     cpu = create_pe_cpu(read_pe(path), services, load_base=load_base,
-                        return_from_entry=return_from_entry)
+                        return_from_entry=return_from_entry,
+                        ignore_exception_directory=ignore_exception_directory)
+    if ignore_exception_directory:
+        print("Warning: exception metadata is ignored; guest exception handling is unsupported.", file=sys.stderr)
     steps = run_with_trace(cpu, max_steps, sys.stderr) if trace else cpu.run(max_steps=max_steps)
     print("Test PE executed until HLT")
     print(f"Instructions: {steps}")
@@ -107,6 +114,7 @@ def main(argv: list[str] | None = None) -> int:
                        help="experimental PE load address (decimal or 0x-prefixed hex)")
     check.add_argument("--return-from-entry", action="store_true", help="check synthetic entry return setup")
     check.add_argument("--experimental-kernelx", action="store_true", help="enable experimental GetConsoleType service")
+    check.add_argument("--ignore-exception-directory", action="store_true", help="ignore exception metadata for controlled tests")
     run = commands.add_parser("run-pe", help="run a self-contained test PE")
     run.add_argument("path", type=Path, help="path to the PE file")
     run.add_argument("--max-steps", type=int, default=100_000, help="instruction limit")
@@ -115,6 +123,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--trace", action="store_true", help="print pre-step register state to stderr")
     run.add_argument("--return-from-entry", action="store_true", help="stop when entry point returns to a synthetic caller")
     run.add_argument("--experimental-kernelx", action="store_true", help="enable experimental GetConsoleType service")
+    run.add_argument("--ignore-exception-directory", action="store_true", help="ignore exception metadata for controlled tests")
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -122,10 +131,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "run-pe":
             return run_pe(args.path, args.max_steps, args.load_base, args.trace,
                           return_from_entry=args.return_from_entry,
-                          experimental_kernelx=args.experimental_kernelx)
+                          experimental_kernelx=args.experimental_kernelx,
+                          ignore_exception_directory=args.ignore_exception_directory)
         if args.command == "check-pe":
             return check_pe(args.path, args.load_base, return_from_entry=args.return_from_entry,
-                            experimental_kernelx=args.experimental_kernelx)
+                            experimental_kernelx=args.experimental_kernelx,
+                            ignore_exception_directory=args.ignore_exception_directory)
         return inspect_pe(args.path, args.imports)
     except (OSError, ValueError, PEFormatError, CPUError, MemoryFault) as exc:
         print(f"Error: {exc}", file=sys.stderr)

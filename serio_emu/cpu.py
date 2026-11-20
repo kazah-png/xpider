@@ -1,6 +1,7 @@
 """A deliberately small x86-64 interpreter, not an Xbox One emulator.
 
-Supports NOP, HLT, MOV, LEA, ADD, SUB, AND, OR, XOR, CMP, TEST, SHL, SHR, SAR,
+Supports NOP (including 0F 1F /0), HLT, MOV, LEA, ADD, SUB, INC, DEC, AND, OR, XOR, CMP, TEST, SHL, SHR, SAR,
+MOVZX, MOVSX, MOVSXD (32-to-64 bit),
 short/near JMP and conditional branches, PUSH/POP registers,
 near CALL, and RET.
 MOV and arithmetic support 64-bit ModRM addressing with 32/64-bit operands.
@@ -145,6 +146,19 @@ class CPU:
             return self._read_reg(operand[1], width)
         return int.from_bytes(self.memory.read(self._operand_address(operand), width // 8), "little")
 
+    def _read_extend_source(self, operand: tuple[str, int], width: int, rex: int) -> int:
+        # Without a REX prefix, byte register encodings 4..7 select AH..BH.
+        # With any REX prefix they select SPL..DIL (or R8B..R15B with REX.B).
+        if width == 8 and operand[0] == "reg" and not rex and 4 <= operand[1] <= 7:
+            return (self.regs[REGISTERS[operand[1] - 4]] >> 8) & 0xff
+        return self._read_operand(operand, width)
+
+    @staticmethod
+    def _sign_extend(value: int, source_width: int, target_width: int) -> int:
+        if value & (1 << (source_width - 1)):
+            value -= 1 << source_width
+        return value & ((1 << target_width) - 1)
+
     def _write_operand(self, operand: tuple[str, int], value: int, width: int) -> None:
         if operand[0] == "reg":
             self._write_reg(operand[1], value, width)
@@ -199,6 +213,13 @@ class CPU:
             0xe: zf or sf != of, 0xf: not zf and sf == of,
         }[code]
 
+    def _multi_byte_nop(self, rex: int, start: int) -> None:
+        # Decode the entire effective-address encoding but never access its
+        # target. Multi-byte NOP uses the ModRM reg field as opcode /0.
+        extension, _, _ = self._modrm(rex)
+        if extension != 0:
+            raise UnsupportedInstruction(f"unsupported 0f 1f /{extension} at {start:#x}")
+
     def step(self) -> None:
         if self.halted:
             raise CPUError("CPU is halted")
@@ -216,6 +237,9 @@ class CPU:
             if opcode != 0x0f:
                 raise UnsupportedInstruction(f"unsupported prefixed opcode {opcode:#x} at {start:#x}")
             second = self._fetch(1)
+            if mandatory_prefix == 0x66 and second == 0x1f:
+                self._multi_byte_nop(rex, start)
+                return
             if second in (0x6f, 0x7f):
                 _, reg, rm = self._modrm(rex)
                 aligned = mandatory_prefix == 0x66
@@ -260,6 +284,13 @@ class CPU:
                 raise UnsupportedInstruction(f"LEA requires a memory operand at {start:#x}")
             # LEA computes the address only; it does not access guest memory.
             self._write_reg(reg, self._operand_address(rm), width)
+            return
+        if opcode == 0x63:
+            if width != 64:
+                raise UnsupportedInstruction(f"MOVSXD requires REX.W at {start:#x}")
+            _, reg, rm = self._modrm(rex)
+            value = self._read_operand(rm, 32)
+            self._write_reg(reg, self._sign_extend(value, 32, 64), 64)
             return
         if opcode == 0xC7:
             extension, _, rm = self._modrm(rex)
@@ -323,6 +354,16 @@ class CPU:
             return
         if opcode == 0xFF:
             extension, _, rm = self._modrm(rex)
+            if extension in (0, 1):
+                # INC and DEC affect the arithmetic status flags except CF.
+                # Validate memory writes before updating any flags.
+                value = self._read_operand(rm, width)
+                self._check_operand_write(rm, width)
+                carry = self.flags["cf"]
+                result = self._arithmetic("add" if extension == 0 else "sub", value, 1, width)
+                self.flags["cf"] = carry
+                self._write_operand(rm, result, width)
+                return
             if extension not in (2, 4):
                 raise UnsupportedInstruction(f"unsupported ff /{extension} at {start:#x}")
             # In 64-bit mode, near indirect calls and jumps use 64-bit targets,
@@ -340,6 +381,17 @@ class CPU:
             return
         if opcode == 0x0f:
             second = self._fetch(1)
+            if second == 0x1f:
+                self._multi_byte_nop(rex, start)
+                return
+            if second in (0xb6, 0xb7, 0xbe, 0xbf):
+                _, reg, rm = self._modrm(rex)
+                source_width = 8 if second in (0xb6, 0xbe) else 16
+                value = self._read_extend_source(rm, source_width, rex)
+                if second in (0xbe, 0xbf):
+                    value = self._sign_extend(value, source_width, width)
+                self._write_reg(reg, value, width)
+                return
             if 0x80 <= second <= 0x8f:
                 take_branch = self._condition(second & 0xf, start)
                 displacement = self._fetch(4, signed=True)

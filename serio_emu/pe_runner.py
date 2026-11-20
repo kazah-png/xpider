@@ -17,7 +17,8 @@ class PEExecutionError(ValueError):
 
 
 def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
-                  return_from_entry: bool = False) -> HostServiceCPU:
+                  return_from_entry: bool = False,
+                  ignore_exception_directory: bool = False) -> HostServiceCPU:
     """Map a PE using explicitly registered services and optional relocation.
 
     This is deliberately restricted to test programs: no operating system,
@@ -27,17 +28,23 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     ordinal); values are trusted callbacks. When return_from_entry is enabled,
     a synthetic caller supplies a return address and Windows x64 home space;
     RET from the entry point reaches a one-byte HLT sentinel. This does not
-    implement operating-system process startup or exit.
+    implement operating-system process startup or exit. Explicitly setting
+    ignore_exception_directory permits ordinary execution of controlled test
+    images without parsing unwind metadata; exception handling and unwinding
+    remain unsupported and execution errors still stop the interpreter.
     """
     if not image.entry_point_rva:
         raise PEExecutionError("PE has no entry point")
     if not isinstance(return_from_entry, bool):
         raise ValueError("return_from_entry must be a boolean")
+    if not isinstance(ignore_exception_directory, bool):
+        raise ValueError("ignore_exception_directory must be a boolean")
     if load_base is None:
         load_base = image.image_base
     if not isinstance(load_base, int) or isinstance(load_base, bool) or load_base < 0 or load_base + image.size_of_image > 1 << 64:
         raise PEExecutionError("invalid image load base")
-    if any((rva or size) and i not in (1, 5, 6, 12)
+    allowed_directories = (1, 3, 5, 6, 12) if ignore_exception_directory else (1, 5, 6, 12)
+    if any((rva or size) and i not in allowed_directories
            for i, (rva, size) in enumerate(image.data_directories)):
         raise PEExecutionError("PE directories are not supported for execution")
     if not any(s.executable and s.virtual_address <= image.entry_point_rva

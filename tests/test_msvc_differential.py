@@ -15,8 +15,7 @@ from serio_emu.pe_runner import create_pe_cpu
 
 
 class MSVCDifferentialTests(unittest.TestCase):
-    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
-    def test_native_exit_status_matches_emulated_entry_result(self):
+    def check_native_result(self, program, expected):
         with tempfile.TemporaryDirectory(prefix="serio-differential-") as directory:
             work = Path(directory)
             source = work / "fixture.c"
@@ -24,7 +23,7 @@ class MSVCDifferentialTests(unittest.TestCase):
             exe = work / "fixture.exe"
             # Preserve a pointer fixup so Windows can relocate the fixture
             # when its preferred address is unavailable.
-            source.write_text(SOURCE + "void * volatile relocation_anchor = (void *)&entry;\n", encoding="ascii")
+            source.write_text(program + "\nvoid * volatile relocation_anchor = (void *)&entry;\n", encoding="ascii")
             subprocess.run(
                 ["cl.exe", "/nologo", "/c", "/O2", "/GS-", "/Zl", f"/Fo{obj}", str(source)],
                 cwd=work, check=True, capture_output=True, timeout=30,
@@ -37,8 +36,19 @@ class MSVCDifferentialTests(unittest.TestCase):
             cpu = create_pe_cpu(parse_pe(exe.read_bytes()), return_from_entry=True)
             cpu.run(max_steps=100)
             native = subprocess.run([str(exe)], cwd=work, capture_output=True, timeout=10)
-        self.assertEqual(native.returncode, 42)
+        self.assertEqual(native.returncode, expected)
         self.assertEqual(cpu.regs["rax"], native.returncode)
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_native_exit_status_matches_emulated_entry_result(self):
+        self.check_native_result(SOURCE, 42)
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_loop_matches_native_execution(self):
+        source = ("unsigned int entry(void) { volatile unsigned int n = 5; "
+                  "volatile unsigned int sum = 0; while (n) { sum += n; --n; } "
+                  "return sum; }")
+        self.check_native_result(source, 15)
 
 
 if __name__ == "__main__":

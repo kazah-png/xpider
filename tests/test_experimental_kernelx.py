@@ -4,7 +4,7 @@ import struct
 import unittest
 
 from pe_loader import parse_pe
-from serio_emu.experimental_kernelx import CommandLineW, CONSOLE_TYPE_XBOX_ONE, kernelx_services
+from serio_emu.experimental_kernelx import CommandLineW, CONSOLE_TYPE_XBOX_ONE, LastError, kernelx_services
 from serio_emu.host_services import HostServiceError
 from serio_emu.memory import Memory, MemoryFault
 from serio_emu.pe_runner import PEExecutionError, create_pe_cpu
@@ -31,6 +31,22 @@ def make_command_line_pe():
     # Call twice through IAT and compare the returned pointers for stability.
     code = bytes.fromhex("48 83 ec 20 ff 15 96 00 00 00 48 89 c3 "
                          "ff 15 8d 00 00 00 48 39 d8 48 83 c4 20 f4")
+    data[0x200:0x200 + len(code)] = code
+    return data
+
+
+def make_last_error_pe():
+    data = make_import_pe()
+    struct.pack_into("<QQQ", data, 0x280, 0x10d0, 0x10e8, 0)
+    struct.pack_into("<QQQ", data, 0x2a0, 0x10d0, 0x10e8, 0)
+    data[0x2c0:0x2cc] = b"kernelx.dll\0"
+    struct.pack_into("<H", data, 0x2d0, 0)
+    data[0x2d2:0x2df] = b"GetLastError\0"
+    struct.pack_into("<H", data, 0x2e8, 0)
+    data[0x2ea:0x2f7] = b"SetLastError\0"
+    # Reserve the x64 home area, set the error, then retrieve it via the IAT.
+    code = bytes.fromhex("48 83 ec 20 b9 ef be ad de ff 15 99 00 00 00 "
+                         "ff 15 8b 00 00 00 48 83 c4 20 f4")
     data[0x200:0x200 + len(code)] = code
     return data
 
@@ -106,6 +122,30 @@ class ExperimentalKernelXTests(unittest.TestCase):
             binding.bind(startup, writable)
         with self.assertRaises(TypeError):
             kernelx_services(command_line=startup)
+
+    def test_last_error_is_explicit_and_guest_can_set_and_get(self):
+        image = parse_pe(make_last_error_pe())
+        with self.assertRaisesRegex(PEExecutionError, "unresolved import"):
+            create_pe_cpu(image, kernelx_services())
+        context = LastError()
+        cpu = create_pe_cpu(image, kernelx_services(last_error=context))
+        cpu.run(max_steps=30)
+        self.assertEqual(cpu.regs["rax"], 0xDEADBEEF)
+
+    def test_last_error_contexts_are_isolated_and_use_dword(self):
+        first = LastError()
+        second = LastError()
+        services = kernelx_services(last_error=first)
+        other = kernelx_services(last_error=second)
+        get_first = services[("kernelx.dll", "GetLastError")]
+        set_first = services[("kernelx.dll", "SetLastError")]
+        get_second = other[("kernelx.dll", "GetLastError")]
+        self.assertEqual(get_first(0, 0, 0, 0), 0)
+        set_first(0x12345678DEADBEEF, 0, 0, 0)
+        self.assertEqual(get_first(0, 0, 0, 0), 0xDEADBEEF)
+        self.assertEqual(get_second(0, 0, 0, 0), 0)
+        with self.assertRaises(TypeError):
+            kernelx_services(last_error=object())
 
 
 if __name__ == "__main__":

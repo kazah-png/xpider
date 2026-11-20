@@ -309,9 +309,50 @@ class CPUTests(unittest.TestCase):
         with self.assertRaises(MemoryFault):
             cpu.step()
         self.assertEqual(cpu.regs["rsp"], 0x2100)
-        cpu = cpu_for(bytes.fromhex("ff c0"))  # INC is not implemented.
+        cpu = cpu_for(bytes.fromhex("ff d8"))  # Far indirect CALL is not implemented.
         with self.assertRaises(UnsupportedInstruction):
             cpu.step()
+
+    def test_inc_dec_registers_preserve_carry_and_update_flags(self):
+        # inc eax wraps at 32 bits and zero-extends into RAX.
+        cpu = cpu_for(bytes.fromhex("ff c0"))
+        cpu.regs["rax"] = 0x12345678ffffffff
+        cpu.flags.update(cf=True, pf=False, zf=False, sf=True, of=True)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0)
+        self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": True,
+                                     "sf": False, "of": False})
+        # dec r8 overflows from the most negative signed 64-bit value.
+        cpu = cpu_for(bytes.fromhex("49 ff c8"))
+        cpu.regs["r8"] = 0x8000000000000000
+        cpu.flags.update(cf=False, of=False)
+        cpu.step()
+        self.assertEqual(cpu.regs["r8"], 0x7fffffffffffffff)
+        self.assertEqual(cpu.flags, {"cf": False, "pf": True, "zf": False,
+                                     "sf": False, "of": True})
+
+    def test_inc_dec_memory_requires_write_without_mutating_flags_on_fault(self):
+        # inc dword [rbx], followed by dec dword [rbx].
+        cpu = cpu_for(bytes.fromhex("ff 03 ff 0b"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, (0x7fffffff).to_bytes(4, "little"))
+        cpu.flags["cf"] = True
+        cpu.step()
+        self.assertEqual(cpu.memory.read(0x2000, 4), (0x80000000).to_bytes(4, "little"))
+        self.assertTrue(cpu.flags["cf"])
+        self.assertTrue(cpu.flags["of"])
+        cpu.step()
+        self.assertEqual(cpu.memory.read(0x2000, 4), (0x7fffffff).to_bytes(4, "little"))
+        self.assertTrue(cpu.flags["cf"])
+        self.assertTrue(cpu.flags["of"])
+        # Readable, non-writable guest memory faults before flags change.
+        cpu = cpu_for(bytes.fromhex("ff 03"))
+        cpu.regs["rbx"] = 0x1000
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        before = cpu.flags.copy()
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.flags, before)
 
     def test_step_limit_and_unsupported_instruction(self):
         cpu = cpu_for(bytes.fromhex("eb fe"))
@@ -320,6 +361,33 @@ class CPUTests(unittest.TestCase):
         cpu = cpu_for(bytes.fromhex("0f 0b"))
         with self.assertRaises(UnsupportedInstruction):
             cpu.run()
+
+    def test_multibyte_nop_decodes_address_without_accessing_it(self):
+        for code in (
+            # nop dword [rax+0x11223344], an unmapped target
+            "0f 1f 80 44 33 22 11",
+            # Operand-size override, REX, extended SIB, and displacement.
+            "66 4b 0f 1f 84 cc 44 33 22 11",
+            # Register-direct form and REX.R must not alter opcode /0.
+            "44 0f 1f c0",
+        ):
+            with self.subTest(code=code):
+                raw = bytes.fromhex(code)
+                cpu = cpu_for(raw)
+                cpu.regs.update(rax=0xdeadbeef, r9=2, r12=0x90000000)
+                cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+                registers, flags = cpu.regs.copy(), cpu.flags.copy()
+                cpu.step()
+                self.assertEqual(cpu.rip, 0x1000 + len(raw))
+                self.assertEqual(cpu.regs, registers)
+                self.assertEqual(cpu.flags, flags)
+
+    def test_multibyte_nop_rejects_other_opcode_extensions(self):
+        for code in ("0f 1f c8", "66 0f 1f c8", "f3 0f 1f 00"):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                with self.assertRaises(UnsupportedInstruction):
+                    cpu.step()
 
     def test_memory_operands_with_base_displacement_and_sib(self):
         # mov [rbx+rcx*4-8],rax; add qword [rbx+rcx*4-8],1;
@@ -362,6 +430,63 @@ class CPUTests(unittest.TestCase):
         with self.assertRaises(UnsupportedInstruction):
             cpu.step()
         self.assertEqual(cpu.regs["rax"], 123)
+
+    def test_movzx_selects_high_and_rex_byte_registers(self):
+        cases = (
+            # Without REX, register number 4 means AH, not SPL.
+            ("0f b6 c4", {"rax": 0xff80, "rsp": 0x55}, "rax", 0xff),
+            # Any REX prefix switches that encoding to SPL.
+            ("40 0f b6 c4", {"rax": 0xff80, "rsp": 0xab}, "rax", 0xab),
+            ("44 0f b6 c4", {"r8": 0xffffffffffffffff, "rsp": 0x9a}, "r8", 0x9a),
+            ("41 0f b6 c4", {"rax": 0, "r12": 0x1234}, "rax", 0x34),
+        )
+        for code, registers, dest, expected in cases:
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.regs.update(registers)
+                cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+                flags = cpu.flags.copy()
+                cpu.step()
+                self.assertEqual(cpu.regs[dest], expected)
+                self.assertEqual(cpu.flags, flags)
+
+    def test_movsx_and_movzx_source_widths_and_sign_extension(self):
+        cases = (
+            # movsx ecx,ah: sign-extend to 32 bits, then zero-extend RCX.
+            ("0f be cc", {"rax": 0x8000, "rcx": 0xffffffffffffffff}, "rcx", 0xffffff80),
+            # REX.W changes the result to a full 64-bit sign extension.
+            ("48 0f bf c1", {"rcx": 0xff80}, "rax", 0xffffffffffffff80),
+            ("4d 63 ca", {"r10": 0x80000000}, "r9", 0xffffffff80000000),
+            ("48 0f b7 c1", {"rcx": 0xffff8001}, "rax", 0x8001),
+        )
+        for code, registers, dest, expected in cases:
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.regs.update(registers)
+                flags = cpu.flags.copy()
+                cpu.step()
+                self.assertEqual(cpu.regs[dest], expected)
+                self.assertEqual(cpu.flags, flags)
+
+    def test_mov_extend_memory_rip_relative_and_faults(self):
+        # movzx eax,word [rip+0x1009]; movsx rdx,byte [rbx]; hlt
+        cpu = cpu_for(bytes.fromhex("0f b7 05 09 10 00 00 48 0f be 13 f4"))
+        cpu.regs["rbx"] = 0x2020
+        cpu.memory.write(0x2010, b"\x34\x82")
+        cpu.memory.write(0x2020, b"\x80")
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x8234)
+        self.assertEqual(cpu.regs["rdx"], 0xffffffffffffff80)
+        cpu = cpu_for(bytes.fromhex("0f b7 03"))
+        cpu.regs.update(rax=123, rbx=0x20ff)
+        original_flags = cpu.flags.copy()
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.regs["rax"], 123)
+        self.assertEqual(cpu.flags, original_flags)
+        cpu = cpu_for(bytes.fromhex("63 c0"))
+        with self.assertRaises(UnsupportedInstruction):
+            cpu.step()
 
     def test_mov_immediate_sign_extends_and_uses_instruction_end(self):
         # mov qword [rip+0x1005],-1; mov r8,-2147483648; mov eax,0xffffffff
