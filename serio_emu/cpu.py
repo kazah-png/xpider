@@ -348,6 +348,11 @@ class CPU:
                      if self._read_reg(0, width) & sign else 0)
             self._write_reg(2, value, width)
             return
+        if opcode == 0xA8:
+            # TEST AL, imm8 always has byte width; a REX prefix does not
+            # promote it to the accumulator-sized A9 form.
+            self._arithmetic("test", self._read_byte_reg(0, rex), self._fetch(1), 8)
+            return
         if opcode == 0xA9:
             # TEST accumulator, imm32. REX.W selects RAX and sign-extends the
             # immediate; the default long-mode form uses EAX.
@@ -493,6 +498,15 @@ class CPU:
             self._check_operand_write(rm, width)
             result = self._shift(extension, value, count, width) if count else value
             self._write_operand(rm, result, width)
+            return
+        if opcode == 0xF6:
+            # Only TEST r/m8, imm8 is needed for controlled byte predicates.
+            # The immediate comes before resolving a RIP-relative source.
+            extension, _, rm = self._modrm(rex)
+            if extension != 0:
+                raise UnsupportedInstruction(f"unsupported f6 /{extension} at {start:#x}")
+            immediate = self._fetch(1)
+            self._arithmetic("test", self._read_byte_operand(rm, rex), immediate, 8)
             return
         if opcode == 0xF7:
             # The ModRM extension is not REX.R-extended for group opcodes.

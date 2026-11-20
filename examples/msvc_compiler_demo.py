@@ -24,6 +24,10 @@ PREDICATE_SOURCE = (
     "unsigned int entry(void) { volatile unsigned int flags = 0x00114000u; "
     "if (flags & 0x00104000u) return 37u; return 5u; }\n"
 )
+BYTE_PREDICATE_SOURCE = (
+    "unsigned int entry(void) { volatile unsigned char flags = 0x84u; "
+    "if (flags & 0x80u) return 37u; return 5u; }\n"
+)
 
 
 def compiler_available() -> bool:
@@ -68,6 +72,11 @@ def run_division_demo() -> tuple[int, int]:
 def run_predicate_demo() -> tuple[int, int]:
     """Build and run a bit-test and conditional-branch fixture."""
     return _run_source(PREDICATE_SOURCE)
+
+
+def run_byte_predicate_demo() -> tuple[int, int]:
+    """Build and run a byte-mask predicate fixture."""
+    return _run_source(BYTE_PREDICATE_SOURCE)
 
 
 def main() -> int:
