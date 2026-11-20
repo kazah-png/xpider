@@ -84,6 +84,52 @@ class CLITests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"RAX: {0x150001234}", result.stdout)
 
+    def test_check_pe_reports_all_unresolved_imports(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "imports.exe"
+            path.write_bytes(make_import_pe())
+            result = run_cli("check-pe", str(path))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("test.dll!Ping", result.stdout)
+        self.assertIn("test.dll!17", result.stdout)
+        self.assertIn("does not verify instruction coverage or Xbox compatibility", result.stdout)
+
+    def test_check_pe_clean_result_is_not_a_compatibility_claim(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "simple.exe"
+            path.write_bytes(make_pe())
+            result = run_cli("check-pe", str(path))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("partial check", result.stdout)
+        self.assertIn("does not verify instruction coverage or Xbox compatibility", result.stdout)
+
+    def test_trace_is_opt_in_and_bounded(self):
+        data = make_pe()
+        data[0x200:0x202] = bytes.fromhex("eb fe")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "loop.exe"
+            path.write_bytes(data)
+            normal = run_cli("run-pe", str(path), "--max-steps", "3")
+            traced = run_cli("run-pe", str(path), "--max-steps", "3", "--trace")
+        self.assertEqual(normal.returncode, 1)
+        self.assertNotIn("trace step=", normal.stderr)
+        self.assertEqual(traced.returncode, 1)
+        self.assertEqual(traced.stderr.count("trace step="), 3)
+        self.assertIn("trace step=1 rip=0x140001000", traced.stderr)
+        self.assertIn("execution exceeded 3 instructions", traced.stderr)
+
+    def test_trace_reports_faulting_instruction_without_changing_error(self):
+        data = make_pe()
+        # Jump outside mapped memory; tracing the next step must not access it.
+        data[0x200:0x205] = bytes.fromhex("e9 fb 3f 00 00")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fault.exe"
+            path.write_bytes(data)
+            traced = run_cli("run-pe", str(path), "--trace")
+        self.assertEqual(traced.returncode, 1)
+        self.assertIn("trace step=2 rip=0x140005000", traced.stderr)
+        self.assertIn("unmapped memory", traced.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

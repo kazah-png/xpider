@@ -8,6 +8,8 @@ from pe_loader import PEFormatError, parse_pe
 from .cpu import CPU, CPUError
 from .memory import Memory, MemoryFault
 from .pe_runner import create_pe_cpu
+from .preflight import preflight
+from .tracing import run_with_trace
 
 
 def run_demo() -> int:
@@ -61,9 +63,22 @@ def safe_name(name: str) -> str:
     return name.encode("unicode_escape").decode("ascii")
 
 
-def run_pe(path: Path, max_steps: int, load_base: int | None = None) -> int:
+def check_pe(path: Path, load_base: int | None = None) -> int:
+    report = preflight(read_pe(path), load_base=load_base)
+    if report.issues:
+        print(f"Known loader issues: {len(report.issues)}")
+        for issue in report.issues:
+            print(f"  [{issue.code}] {safe_name(issue.message)}")
+    else:
+        print("No known loader issues found by the partial check.")
+    print("This check does not verify instruction coverage or Xbox compatibility.")
+    return 1 if report.issues else 0
+
+
+def run_pe(path: Path, max_steps: int, load_base: int | None = None,
+           trace: bool = False) -> int:
     cpu = create_pe_cpu(read_pe(path), load_base=load_base)
-    steps = cpu.run(max_steps=max_steps)
+    steps = run_with_trace(cpu, max_steps, sys.stderr) if trace else cpu.run(max_steps=max_steps)
     print("Test PE executed until HLT")
     print(f"Instructions: {steps}")
     print(f"RAX: {cpu.regs['rax']}")
@@ -79,17 +94,24 @@ def main(argv: list[str] | None = None) -> int:
     inspect = commands.add_parser("inspect-pe", help="inspect an AMD64 PE32+ file")
     inspect.add_argument("path", type=Path, help="path to the PE file")
     inspect.add_argument("--imports", action="store_true", help="list imported symbols")
+    check = commands.add_parser("check-pe", help="report known loader restrictions without executing")
+    check.add_argument("path", type=Path, help="path to the PE file")
+    check.add_argument("--load-base", type=lambda value: int(value, 0),
+                       help="experimental PE load address (decimal or 0x-prefixed hex)")
     run = commands.add_parser("run-pe", help="run a self-contained test PE")
     run.add_argument("path", type=Path, help="path to the PE file")
     run.add_argument("--max-steps", type=int, default=100_000, help="instruction limit")
     run.add_argument("--load-base", type=lambda value: int(value, 0),
                      help="experimental PE load address (decimal or 0x-prefixed hex)")
+    run.add_argument("--trace", action="store_true", help="print pre-step register state to stderr")
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
             return run_demo()
         if args.command == "run-pe":
-            return run_pe(args.path, args.max_steps, args.load_base)
+            return run_pe(args.path, args.max_steps, args.load_base, args.trace)
+        if args.command == "check-pe":
+            return check_pe(args.path, args.load_base)
         return inspect_pe(args.path, args.imports)
     except (OSError, ValueError, PEFormatError, CPUError, MemoryFault) as exc:
         print(f"Error: {exc}", file=sys.stderr)

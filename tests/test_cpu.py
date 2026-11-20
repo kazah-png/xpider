@@ -43,6 +43,45 @@ class CPUTests(unittest.TestCase):
         self.assertTrue(cpu.flags["zf"])
         self.assertTrue(cpu.halted)
 
+    def test_conditional_branch_truth_tables(self):
+        # Test every tracked flag combination in both x64 Jcc encodings.
+        # These expressions are the x86 condition definitions, independent
+        # of whether any particular flags can occur together in arithmetic.
+        for bits in range(16):
+            cf, zf, sf, of = (bool(bits & (1 << bit)) for bit in range(4))
+            expected = {
+                0x0: of, 0x1: not of, 0x2: cf, 0x3: not cf,
+                0x4: zf, 0x5: not zf, 0x6: cf or zf,
+                0x7: not (cf or zf), 0x8: sf, 0x9: not sf,
+                0xc: sf != of, 0xd: sf == of,
+                0xe: zf or sf != of, 0xf: not zf and sf == of,
+            }
+            for condition, taken in expected.items():
+                for near in (False, True):
+                    with self.subTest(flags=bits, condition=condition, near=near):
+                        code = (bytes([0x0f, 0x80 | condition, 2, 0, 0, 0])
+                                if near else bytes([0x70 | condition, 2]))
+                        cpu = cpu_for(code)
+                        cpu.flags.update(cf=cf, zf=zf, sf=sf, of=of)
+                        original_flags = cpu.flags.copy()
+                        cpu.step()
+                        self.assertEqual(cpu.rip, 0x1000 + len(code) + (2 if taken else 0))
+                        self.assertEqual(cpu.flags, original_flags)
+
+    def test_conditional_near_backwards_loop(self):
+        # sub ecx,1; jne back to sub; hlt
+        cpu = cpu_for(bytes.fromhex("83 e9 01 0f 85 f7 ff ff ff f4"))
+        cpu.regs["rcx"] = 3
+        self.assertEqual(cpu.run(), 7)
+        self.assertEqual(cpu.regs["rcx"], 0)
+
+    def test_parity_branches_are_explicitly_unsupported(self):
+        for code in ("7a 00", "7b 00", "0f 8a 00 00 00 00", "0f 8b 00 00 00 00"):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                with self.assertRaisesRegex(UnsupportedInstruction, "parity"):
+                    cpu.step()
+
     def test_64bit_registers_and_32bit_zero_extension(self):
         # mov r8, -1; mov eax, 0xffffffff; mov rax, r8; mov eax, 1
         cpu = cpu_for(bytes.fromhex("49 b8 ff ff ff ff ff ff ff ff b8 ff ff ff ff 4c 89 c0 b8 01 00 00 00 f4"))

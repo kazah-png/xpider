@@ -1,7 +1,8 @@
 """A deliberately small x86-64 interpreter, not an Xbox One emulator.
 
 Supports NOP, HLT, MOV, LEA, ADD, SUB, AND, OR, XOR, CMP, TEST,
-short/near JMP, JZ/JNZ, PUSH/POP registers, near CALL, and RET.
+short/near JMP and conditional branches except parity, PUSH/POP registers,
+near CALL, and RET.
 MOV and arithmetic support 64-bit ModRM addressing with 32/64-bit operands.
 No SIMD, interrupts, OS services, or privilege modes.
 """
@@ -130,6 +131,21 @@ class CPU:
         self.regs["rsp"] = (address + 8) & MASK64
         return value
 
+    def _condition(self, code: int, start: int) -> bool:
+        """Evaluate a Jcc condition using the flags modeled by this CPU."""
+        cf, zf, sf, of = (self.flags[name] for name in ("cf", "zf", "sf", "of"))
+        if code in (0xa, 0xb):
+            raise UnsupportedInstruction(f"parity conditional branch is not supported at {start:#x}")
+        return {
+            0x0: of, 0x1: not of,
+            0x2: cf, 0x3: not cf,
+            0x4: zf, 0x5: not zf,
+            0x6: cf or zf, 0x7: not cf and not zf,
+            0x8: sf, 0x9: not sf,
+            0xc: sf != of, 0xd: sf == of,
+            0xe: zf or sf != of, 0xf: not zf and sf == of,
+        }[code]
+
     def step(self) -> None:
         if self.halted:
             raise CPUError("CPU is halted")
@@ -227,12 +243,26 @@ class CPU:
                 self._push(self.rip)
             self.rip = target
             return
-        if opcode in (0xEB, 0x74, 0x75, 0xE9, 0xE8):
+        if 0x70 <= opcode <= 0x7f:
+            take_branch = self._condition(opcode & 0xf, start)
+            displacement = self._fetch(1, signed=True)
+            if take_branch:
+                self.rip = (self.rip + displacement) & MASK64
+            return
+        if opcode == 0x0f:
+            second = self._fetch(1)
+            if 0x80 <= second <= 0x8f:
+                take_branch = self._condition(second & 0xf, start)
+                displacement = self._fetch(4, signed=True)
+                if take_branch:
+                    self.rip = (self.rip + displacement) & MASK64
+                return
+            raise UnsupportedInstruction(f"unsupported opcode 0f {second:02x} at {start:#x}")
+        if opcode in (0xEB, 0xE9, 0xE8):
             displacement = self._fetch(4 if opcode in (0xE9, 0xE8) else 1, signed=True)
             if opcode == 0xE8:
                 self._push(self.rip)
-            if opcode in (0xEB, 0xE9, 0xE8) or (opcode == 0x74 and self.flags["zf"]) or (opcode == 0x75 and not self.flags["zf"]):
-                self.rip = (self.rip + displacement) & MASK64
+            self.rip = (self.rip + displacement) & MASK64
             return
         if opcode == 0xC3:
             self.rip = self._pop()
