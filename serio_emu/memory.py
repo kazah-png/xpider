@@ -7,6 +7,14 @@ class MemoryFault(Exception):
     """An address is unmapped, outside its region, or lacks permission."""
 
 
+class MemoryLimitError(MemoryError):
+    """A mapping exceeds an explicit guest-memory quota."""
+
+
+MAX_REGION_SIZE = 256 * 1024 * 1024
+MAX_MAPPED_SIZE = 272 * 1024 * 1024
+
+
 @dataclass
 class _Region:
     start: int
@@ -20,20 +28,45 @@ class _Region:
 
 
 class Memory:
-    def __init__(self) -> None:
+    def __init__(self, *, max_region_size: int = MAX_REGION_SIZE,
+                 max_total_size: int = MAX_MAPPED_SIZE) -> None:
+        if (not isinstance(max_region_size, int) or isinstance(max_region_size, bool)
+                or not isinstance(max_total_size, int) or isinstance(max_total_size, bool)
+                or max_region_size <= 0 or max_total_size <= 0
+                or max_region_size > max_total_size):
+            raise ValueError("invalid memory quota")
         self._regions: list[_Region] = []
+        self._max_region_size = max_region_size
+        self._max_total_size = max_total_size
+        self._mapped_size = 0
+
+    @property
+    def mapped_size(self) -> int:
+        """Return total mapped guest bytes without exposing mappings."""
+        return self._mapped_size
 
     def map(self, address: int, size: int, permissions: str = "rw", data: bytes = b"") -> object:
-        if address < 0 or size <= 0 or address + size > 1 << 64:
+        if (not isinstance(address, int) or isinstance(address, bool)
+                or not isinstance(size, int) or isinstance(size, bool)
+                or address < 0 or size <= 0 or address + size > 1 << 64):
             raise ValueError("invalid mapping range")
-        if not permissions or any(p not in "rwx" for p in permissions):
+        if not isinstance(permissions, str) or not permissions or any(p not in "rwx" for p in permissions):
             raise ValueError("permissions must contain only r, w, x")
         if len(data) > size:
             raise ValueError("initial data exceeds region size")
+        if size > self._max_region_size:
+            raise MemoryLimitError("mapping exceeds per-region memory limit")
+        if size > self._max_total_size - self._mapped_size:
+            raise MemoryLimitError("mapping exceeds total memory limit")
         if any(address < region.end and region.start < address + size for region in self._regions):
             raise ValueError("overlapping memory mapping")
-        region = _Region(address, bytearray(data) + bytearray(size - len(data)), permissions)
+        # Allocate once, and do not record the region until its initial data
+        # has been copied. A failed allocation or copy leaves memory unchanged.
+        contents = bytearray(size)
+        contents[:len(data)] = data
+        region = _Region(address, contents, permissions)
         self._regions.append(region)
+        self._mapped_size += size
         return region.token
 
     def mapped_ranges(self) -> tuple[tuple[int, int], ...]:
@@ -56,12 +89,15 @@ class Memory:
                 if token is not None and token is not region.token:
                     raise ValueError("mapping ownership mismatch")
                 del self._regions[index]
+                self._mapped_size -= len(region.data)
                 return
         raise ValueError("no exact matching mapping")
 
     def _locate(self, address: int, size: int, permission: str) -> tuple[_Region, int]:
-        if address < 0 or size < 0 or address + size > 1 << 64:
-            raise MemoryFault(f"invalid memory range: {address:#x}, {size}")
+        if (not isinstance(address, int) or isinstance(address, bool)
+                or not isinstance(size, int) or isinstance(size, bool)
+                or address < 0 or size < 0 or address + size > 1 << 64):
+            raise MemoryFault("invalid memory range")
         for region in self._regions:
             if region.start <= address and address + size <= region.end:
                 if permission not in region.permissions:

@@ -1,7 +1,7 @@
 import unittest
 
 from serio_emu.cpu import CPU, StepLimitExceeded, UnsupportedInstruction
-from serio_emu.memory import Memory, MemoryFault
+from serio_emu.memory import Memory, MemoryFault, MemoryLimitError
 
 
 def cpu_for(code: bytes) -> CPU:
@@ -25,6 +25,49 @@ class MemoryTests(unittest.TestCase):
             memory.read(0x1003, 2)
         with self.assertRaises(ValueError):
             memory.map(0x1003, 4)
+
+
+    def test_mapping_quotas_are_atomic_and_reclaimed_on_unmap(self):
+        memory = Memory(max_region_size=8, max_total_size=12)
+        token = memory.map(0x1000, 8, "rw", b"original")
+        self.assertEqual(memory.mapped_size, 8)
+        for address, size, pattern in ((0x2000, 9, "per-region"),
+                                       (0x2000, 5, "total")):
+            with self.subTest(address=address, size=size), self.assertRaisesRegex(
+                    MemoryLimitError, pattern):
+                memory.map(address, size)
+            self.assertEqual(memory.mapped_ranges(), ((0x1000, 0x1008),))
+            self.assertEqual(memory.mapped_size, 8)
+            self.assertEqual(memory.read(0x1000, 8), b"original")
+
+        memory.unmap(0x1000, 8, token=token)
+        self.assertEqual(memory.mapped_size, 0)
+        memory.map(0x2000, 8, "rw")
+        self.assertEqual(memory.mapped_size, 8)
+
+    def test_mapping_rejects_invalid_quotas_and_boolean_ranges(self):
+        for kwargs in (
+            {"max_region_size": 0},
+            {"max_total_size": 0},
+            {"max_region_size": True},
+            {"max_total_size": True},
+            {"max_region_size": 4, "max_total_size": 3},
+            {"max_region_size": 1.5},
+            {"max_total_size": "12"},
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                Memory(**kwargs)
+
+        memory = Memory(max_region_size=8, max_total_size=12)
+        for address, size in ((True, 1), (0x1000, True), (0x1000, 1.5)):
+            with self.subTest(address=address, size=size), self.assertRaises(ValueError):
+                memory.map(address, size)
+        self.assertEqual(memory.mapped_ranges(), ())
+        self.assertEqual(memory.mapped_size, 0)
+
+        memory.map(0, 8, "rw")
+        with self.assertRaises(MemoryFault):
+            memory.read(True, 1)
 
     def test_execute_requires_permission(self):
         memory = Memory()

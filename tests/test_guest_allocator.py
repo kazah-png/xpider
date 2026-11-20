@@ -91,6 +91,14 @@ class GuestArenaTests(unittest.TestCase):
         self.assertEqual((arena.used_bytes, arena.allocation_count), (0, 0))
         self.assertEqual(arena.allocate(16), 0x4800)
 
+
+    def test_memory_quota_is_treated_as_arena_exhaustion(self):
+        memory = Memory(max_region_size=16, max_total_size=16)
+        arena = GuestArena(memory, 0x4800, 32, max_allocation=16)
+        self.assertEqual(arena.allocate(16), 0x4800)
+        self.assertIsNone(arena.allocate(1))
+        self.assertEqual((arena.used_bytes, arena.allocation_count), (16, 1))
+
     def test_allocation_at_end_of_64bit_address_space(self):
         memory = Memory()
         arena = GuestArena(memory, (1 << 64) - 32, 32)
