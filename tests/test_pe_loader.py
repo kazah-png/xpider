@@ -94,8 +94,10 @@ class PEReaderTests(unittest.TestCase):
         struct.pack_into("<H", data, 0x86, 2)
         section = 0x188 + 40
         data[section:section + 8] = b".data\0\0\0"
-        # Distinct virtual ranges must not alias the same raw file bytes.
-        struct.pack_into("<IIII", data, section + 8, 0x100, 0x1500, 0x100, 0x280)
+        # Distinct, section-aligned virtual ranges must not alias the same
+        # aligned raw file bytes.
+        struct.pack_into("<I", data, 0x98 + 56, 0x3000)
+        struct.pack_into("<IIII", data, section + 8, 0x100, 0x2000, 0x200, 0x200)
         with self.assertRaisesRegex(PEFormatError, "overlapping section raw data"):
             parse_pe(data)
 
