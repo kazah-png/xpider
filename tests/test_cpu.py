@@ -335,6 +335,77 @@ class CPUTests(unittest.TestCase):
         with self.assertRaises(MemoryFault):
             cpu.run()
 
+    def test_sse2_unaligned_load_store_and_extended_register_xor(self):
+        # movdqu xmm8,[rbx+1]; pxor xmm8,xmm9; movdqu [rbx+17],xmm8
+        code = "f3 44 0f 6f 43 01 66 45 0f ef c1 f3 44 0f 7f 43 11 f4"
+        cpu = cpu_for(bytes.fromhex(code))
+        cpu.regs["rbx"] = 0x2000
+        source = bytes(range(16))
+        mask = bytes([0xaa] * 16)
+        cpu.memory.write(0x2001, source)
+        cpu.xmm["xmm9"] = int.from_bytes(mask, "little")
+        flags = cpu.flags.copy()
+        cpu.run()
+        expected = bytes(a ^ b for a, b in zip(source, mask))
+        self.assertEqual(cpu.memory.read(0x2011, 16), expected)
+        self.assertEqual(cpu.xmm["xmm8"], int.from_bytes(expected, "little"))
+        self.assertEqual(cpu.xmm["xmm9"], int.from_bytes(mask, "little"))
+        self.assertEqual(cpu.flags, flags)
+
+    def test_sse2_aligned_movdqa_and_rip_relative_load(self):
+        # movdqa xmm0,[rip+0x1008]; movdqa xmm1,xmm0;
+        # movdqa [rbx],xmm1; hlt. RIP target is 0x2010.
+        code = "66 0f 6f 05 08 10 00 00 66 0f 6f c8 66 0f 7f 0b f4"
+        cpu = cpu_for(bytes.fromhex(code))
+        cpu.regs["rbx"] = 0x2030
+        value = bytes(range(16))
+        cpu.memory.write(0x2010, value)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], int.from_bytes(value, "little"))
+        self.assertEqual(cpu.xmm["xmm1"], int.from_bytes(value, "little"))
+        self.assertEqual(cpu.memory.read(0x2030, 16), value)
+
+    def test_sse2_extended_sib_and_aligned_memory_xor(self):
+        # movdqu xmm8,[r12+r9*2]; pxor xmm8,[r12+r9*2]
+        code = "f3 47 0f 6f 04 4c 66 47 0f ef 04 4c f4"
+        cpu = cpu_for(bytes.fromhex(code))
+        cpu.regs.update(r12=0x2000, r9=8)
+        cpu.memory.write(0x2010, bytes(range(16)))
+        cpu.step()
+        self.assertEqual(cpu.xmm["xmm8"], int.from_bytes(bytes(range(16)), "little"))
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm8"], 0)
+
+    def test_sse2_aligned_memory_and_permissions_are_enforced(self):
+        for code in ("66 0f 6f 03", "66 0f 7f 03", "66 0f ef 03"):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.regs["rbx"] = 0x2001
+                cpu.xmm["xmm0"] = 42
+                before = cpu.memory.read(0x2000, 32)
+                with self.assertRaisesRegex(MemoryFault, "unaligned"):
+                    cpu.step()
+                self.assertEqual(cpu.xmm["xmm0"], 42)
+                self.assertEqual(cpu.memory.read(0x2000, 32), before)
+        # MOVDQU does not bypass the memory access permissions.
+        cpu = cpu_for(bytes.fromhex("f3 0f 7f 03"))
+        cpu.regs["rbx"] = 0x1000
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        cpu = cpu_for(bytes.fromhex("f3 0f 6f 03"))
+        cpu.regs["rbx"] = 0x20f1
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+
+    def test_sse2_rejects_unsupported_prefix_combinations(self):
+        for code in ("66 90", "f3 0f ef c0", "f3 66 0f 6f c0"):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.xmm["xmm0"] = 42
+                with self.assertRaises(UnsupportedInstruction):
+                    cpu.step()
+                self.assertEqual(cpu.xmm["xmm0"], 42)
+
 
 if __name__ == "__main__":
     unittest.main()

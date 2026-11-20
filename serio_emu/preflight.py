@@ -7,7 +7,7 @@ program will run, determine instruction coverage, or assess Xbox compatibility.
 from dataclasses import dataclass
 
 from pe_loader import PEFormatError, PEImage, ImportModule
-from .pe_runner import SERVICE_BASE, SERVICE_SIZE, STACK_BASE, STACK_SIZE
+from .pe_runner import ENTRY_RETURN_ADDRESS, SERVICE_BASE, SERVICE_SIZE, STACK_BASE, STACK_SIZE
 
 
 DIRECTORY_NAMES = (
@@ -15,7 +15,7 @@ DIRECTORY_NAMES = (
     "debug", "architecture", "global pointer", "TLS", "load config", "bound import",
     "IAT", "delay import", "CLR", "reserved",
 )
-SUPPORTED_DIRECTORIES = frozenset((1, 5, 12))
+SUPPORTED_DIRECTORIES = frozenset((1, 5, 6, 12))  # Debug data is ignored.
 
 
 @dataclass(frozen=True)
@@ -35,7 +35,8 @@ class PreflightReport:
     issues: tuple[PreflightIssue, ...]
 
 
-def preflight(image: PEImage, services=None, *, load_base=None) -> PreflightReport:
+def preflight(image: PEImage, services=None, *, load_base=None,
+              return_from_entry: bool = False) -> PreflightReport:
     """Collect known runner restrictions without allocating or executing an image.
 
     ``services`` is the same explicit ``(DLL name, name-or-ordinal)`` to
@@ -67,14 +68,22 @@ def preflight(image: PEImage, services=None, *, load_base=None) -> PreflightRepo
         add("load_base", "invalid image load base")
     elif load_base < STACK_BASE + STACK_SIZE and STACK_BASE < load_base + image.size_of_image:
         add("stack_overlap", "experimental stack overlaps the image")
+    if not isinstance(return_from_entry, bool):
+        add("entry_return", "return_from_entry must be a boolean")
+    elif (return_from_entry and valid_base
+          and load_base <= ENTRY_RETURN_ADDRESS < load_base + image.size_of_image):
+        add("entry_return", "entry return sentinel overlaps the image")
 
     has_relocations = len(image.data_directories) > 5 and any(image.data_directories[5])
     try:
         image.relocations()
     except PEFormatError as exc:
         add("relocations", f"invalid or unsupported relocations: {exc}")
-    if valid_base and load_base != image.image_base and not has_relocations:
-        add("relocations", "cannot relocate image without relocation directory")
+    if valid_base and load_base != image.image_base:
+        if image.relocations_stripped:
+            add("relocations", "cannot relocate image marked RELOCS_STRIPPED")
+        elif not has_relocations:
+            add("relocations", "cannot relocate image without relocation directory")
 
     registry = {(module.casefold(), symbol): callback
                 for (module, symbol), callback in (services or {}).items()}

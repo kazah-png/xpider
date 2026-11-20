@@ -6,6 +6,7 @@ import sys
 
 from pe_loader import PEFormatError, parse_pe
 from .cpu import CPU, CPUError
+from .experimental_kernelx import kernelx_services
 from .memory import Memory, MemoryFault
 from .pe_runner import create_pe_cpu
 from .preflight import preflight
@@ -63,8 +64,11 @@ def safe_name(name: str) -> str:
     return name.encode("unicode_escape").decode("ascii")
 
 
-def check_pe(path: Path, load_base: int | None = None) -> int:
-    report = preflight(read_pe(path), load_base=load_base)
+def check_pe(path: Path, load_base: int | None = None, *,
+             return_from_entry: bool = False, experimental_kernelx: bool = False) -> int:
+    services = kernelx_services() if experimental_kernelx else None
+    report = preflight(read_pe(path), services, load_base=load_base,
+                       return_from_entry=return_from_entry)
     if report.issues:
         print(f"Known loader issues: {len(report.issues)}")
         for issue in report.issues:
@@ -76,8 +80,11 @@ def check_pe(path: Path, load_base: int | None = None) -> int:
 
 
 def run_pe(path: Path, max_steps: int, load_base: int | None = None,
-           trace: bool = False) -> int:
-    cpu = create_pe_cpu(read_pe(path), load_base=load_base)
+           trace: bool = False, *, return_from_entry: bool = False,
+           experimental_kernelx: bool = False) -> int:
+    services = kernelx_services() if experimental_kernelx else None
+    cpu = create_pe_cpu(read_pe(path), services, load_base=load_base,
+                        return_from_entry=return_from_entry)
     steps = run_with_trace(cpu, max_steps, sys.stderr) if trace else cpu.run(max_steps=max_steps)
     print("Test PE executed until HLT")
     print(f"Instructions: {steps}")
@@ -98,20 +105,27 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("path", type=Path, help="path to the PE file")
     check.add_argument("--load-base", type=lambda value: int(value, 0),
                        help="experimental PE load address (decimal or 0x-prefixed hex)")
+    check.add_argument("--return-from-entry", action="store_true", help="check synthetic entry return setup")
+    check.add_argument("--experimental-kernelx", action="store_true", help="enable experimental GetConsoleType service")
     run = commands.add_parser("run-pe", help="run a self-contained test PE")
     run.add_argument("path", type=Path, help="path to the PE file")
     run.add_argument("--max-steps", type=int, default=100_000, help="instruction limit")
     run.add_argument("--load-base", type=lambda value: int(value, 0),
                      help="experimental PE load address (decimal or 0x-prefixed hex)")
     run.add_argument("--trace", action="store_true", help="print pre-step register state to stderr")
+    run.add_argument("--return-from-entry", action="store_true", help="stop when entry point returns to a synthetic caller")
+    run.add_argument("--experimental-kernelx", action="store_true", help="enable experimental GetConsoleType service")
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
             return run_demo()
         if args.command == "run-pe":
-            return run_pe(args.path, args.max_steps, args.load_base, args.trace)
+            return run_pe(args.path, args.max_steps, args.load_base, args.trace,
+                          return_from_entry=args.return_from_entry,
+                          experimental_kernelx=args.experimental_kernelx)
         if args.command == "check-pe":
-            return check_pe(args.path, args.load_base)
+            return check_pe(args.path, args.load_base, return_from_entry=args.return_from_entry,
+                            experimental_kernelx=args.experimental_kernelx)
         return inspect_pe(args.path, args.imports)
     except (OSError, ValueError, PEFormatError, CPUError, MemoryFault) as exc:
         print(f"Error: {exc}", file=sys.stderr)

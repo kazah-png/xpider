@@ -9,6 +9,7 @@ from pathlib import Path
 from tests.test_pe_loader import make_pe
 from tests.test_pe_imports import make_import_pe
 from tests.test_pe_relocations import make_reloc_pe
+from tests.test_experimental_kernelx import make_console_type_pe
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -102,6 +103,28 @@ class CLITests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("partial check", result.stdout)
         self.assertIn("does not verify instruction coverage or Xbox compatibility", result.stdout)
+
+    def test_experimental_kernelx_is_explicit_opt_in(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "kernelx.exe"
+            path.write_bytes(make_console_type_pe())
+            default_check = run_cli("check-pe", str(path))
+            opt_in_check = run_cli("check-pe", str(path), "--experimental-kernelx")
+            result = run_cli("run-pe", str(path), "--experimental-kernelx")
+        self.assertEqual(default_check.returncode, 1)
+        self.assertEqual(opt_in_check.returncode, 0, opt_in_check.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("RAX: 1", result.stdout)
+
+    def test_entry_return_is_opt_in(self):
+        data = make_pe()
+        data[0x200:0x206] = bytes.fromhex("b8 2a 00 00 00 c3")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "return.exe"
+            path.write_bytes(data)
+            result = run_cli("run-pe", str(path), "--return-from-entry")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("RAX: 42", result.stdout)
 
     def test_trace_is_opt_in_and_bounded(self):
         data = make_pe()

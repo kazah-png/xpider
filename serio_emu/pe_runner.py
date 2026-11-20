@@ -9,27 +9,35 @@ STACK_BASE = 0x7FFF00000000
 STACK_SIZE = 0x10000
 SERVICE_BASE = 0x7FFE00000000
 SERVICE_SIZE = 0x100000
+ENTRY_RETURN_ADDRESS = 0x7FFD00000000
 
 
 class PEExecutionError(ValueError):
     """The image needs a loader feature unavailable to the interpreter."""
 
 
-def create_pe_cpu(image: PEImage, services=None, *, load_base=None) -> HostServiceCPU:
+def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
+                  return_from_entry: bool = False) -> HostServiceCPU:
     """Map a PE using explicitly registered services and optional relocation.
 
     This is deliberately restricted to test programs: no operating system,
-    process startup or other PE runtime metadata are provided. The
+    process startup or other PE runtime metadata are provided. PE debug
+    directory metadata is ignored rather than parsed or executed. The
     optional mapping keys are (case-insensitive DLL name, symbol name or
-    ordinal); values are trusted callbacks. The image must terminate with HLT.
+    ordinal); values are trusted callbacks. When return_from_entry is enabled,
+    a synthetic caller supplies a return address and Windows x64 home space;
+    RET from the entry point reaches a one-byte HLT sentinel. This does not
+    implement operating-system process startup or exit.
     """
     if not image.entry_point_rva:
         raise PEExecutionError("PE has no entry point")
+    if not isinstance(return_from_entry, bool):
+        raise ValueError("return_from_entry must be a boolean")
     if load_base is None:
         load_base = image.image_base
     if not isinstance(load_base, int) or isinstance(load_base, bool) or load_base < 0 or load_base + image.size_of_image > 1 << 64:
         raise PEExecutionError("invalid image load base")
-    if any((rva or size) and i not in (1, 5, 12)
+    if any((rva or size) and i not in (1, 5, 6, 12)
            for i, (rva, size) in enumerate(image.data_directories)):
         raise PEExecutionError("PE directories are not supported for execution")
     if not any(s.executable and s.virtual_address <= image.entry_point_rva
@@ -37,6 +45,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None) -> HostServi
         raise PEExecutionError("entry point is outside an executable section")
     if load_base < STACK_BASE + STACK_SIZE and STACK_BASE < load_base + image.size_of_image:
         raise PEExecutionError("experimental stack overlaps the image")
+    if return_from_entry and load_base <= ENTRY_RETURN_ADDRESS < load_base + image.size_of_image:
+        raise PEExecutionError("entry return sentinel overlaps the image")
 
     # Validate any relocation directory even at the preferred base. Only
     # allocate a full relocated image when the requested base differs.
@@ -93,8 +103,16 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None) -> HostServi
         memory.map(STACK_BASE, STACK_SIZE, "rw")
     except ValueError as exc:
         raise PEExecutionError("experimental stack overlaps the image") from exc
+    if return_from_entry:
+        # Synthetic caller: at function entry RSP is 8 mod 16. The return
+        # address is followed by 32 bytes of caller-provided home space.
+        memory.map(ENTRY_RETURN_ADDRESS, 1, "x", b"\xf4")
+        stack_pointer = STACK_BASE + STACK_SIZE - 40
+        memory.write(stack_pointer, ENTRY_RETURN_ADDRESS.to_bytes(8, "little"))
+    else:
+        stack_pointer = STACK_BASE + STACK_SIZE
     cpu = HostServiceCPU(memory, rip=load_base + image.entry_point_rva)
-    cpu.regs["rsp"] = STACK_BASE + STACK_SIZE
+    cpu.regs["rsp"] = stack_pointer
     for address, callback in callbacks:
         cpu.register_service(address, callback)
     return cpu

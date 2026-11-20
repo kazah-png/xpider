@@ -20,6 +20,7 @@ MAX_IMPORT_MODULES = 4096
 MAX_IMPORT_SYMBOLS = 65536
 MAX_IMPORT_NAME = 1024
 MAX_RELOCATIONS = 1_000_000
+IMAGE_FILE_RELOCS_STRIPPED = 0x0001
 
 
 @dataclass(frozen=True)
@@ -61,11 +62,17 @@ class PEImage:
     size_of_headers: int
     sections: tuple[Section, ...]
     data_directories: tuple[tuple[int, int], ...]
+    characteristics: int
     _source: bytes
 
     @property
     def entry_point(self):
         return self.image_base + self.entry_point_rva
+
+    @property
+    def relocations_stripped(self):
+        """Whether the COFF header requires loading at the preferred base."""
+        return bool(self.characteristics & IMAGE_FILE_RELOCS_STRIPPED)
 
     def header_data(self):
         """Return the file-backed portion of the PE headers."""
@@ -240,6 +247,8 @@ class PEImage:
         if (not isinstance(load_base, int) or isinstance(load_base, bool)
                 or load_base < 0 or load_base + self.size_of_image > 1 << 64):
             raise PEFormatError("invalid image load base")
+        if load_base != self.image_base and self.relocations_stripped:
+            raise PEFormatError("cannot relocate image with relocations stripped")
         has_directory = (len(self.data_directories) > 5
                          and any(self.data_directories[5]))
         targets = self.relocations()
@@ -287,7 +296,7 @@ def parse_pe(data):
     need(pe_offset, 24, "PE header")
     if data[pe_offset:pe_offset + 4] != b"PE\0\0":
         raise PEFormatError("missing PE signature")
-    machine, section_count, _, _, _, optional_size, _ = unpack(
+    machine, section_count, _, _, _, optional_size, coff_characteristics = unpack(
         "<HHIIIHH", pe_offset + 4, "COFF header"
     )
     if machine != 0x8664:
@@ -347,4 +356,4 @@ def parse_pe(data):
                     raise PEFormatError("overlapping section raw data")
         sections.append(section)
     return PEImage(image_base, entry_rva, size_image, size_headers,
-                   tuple(sections), directories, data)
+                   tuple(sections), directories, coff_characteristics, data)

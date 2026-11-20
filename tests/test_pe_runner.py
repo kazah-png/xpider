@@ -7,7 +7,7 @@ from pe_loader import parse_pe
 from serio_emu.cpu import StepLimitExceeded
 from serio_emu.host_services import GuestExit, GuestMemoryService
 from serio_emu.memory import MemoryFault
-from serio_emu.pe_runner import create_pe_cpu, PEExecutionError
+from serio_emu.pe_runner import create_pe_cpu, ENTRY_RETURN_ADDRESS, PEExecutionError
 from tests.test_cli import run_cli
 from tests.test_pe_loader import make_pe
 from tests.test_pe_imports import make_import_pe
@@ -46,10 +46,55 @@ class PERunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(PEExecutionError, "no entry point"):
             create_pe_cpu(parse_pe(data))
 
+    def test_debug_directory_is_ignored(self):
+        data = executable_fixture()
+        # Debug data is file metadata; even opaque records are not parsed or
+        # executed by this limited runner. TLS and other runtime features
+        # remain unsupported.
+        struct.pack_into("<II", data, 0x98 + 112 + 6 * 8, 0x1140, 28)
+        data[0x340:0x35c] = b"\xff" * 28
+        cpu = create_pe_cpu(parse_pe(data))
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 42)
+        struct.pack_into("<II", data, 0x98 + 112 + 9 * 8, 0x1140, 28)
+        with self.assertRaisesRegex(PEExecutionError, "directories"):
+            create_pe_cpu(parse_pe(data))
+
     def test_execution_is_bounded(self):
         cpu = create_pe_cpu(parse_pe(executable_fixture(bytes.fromhex("eb fe"))))
         with self.assertRaises(StepLimitExceeded):
             cpu.run(max_steps=10)
+
+    def test_entry_can_return_to_synthetic_caller(self):
+        # A typical x64 prologue reserves its own home space and alignment.
+        code = bytes.fromhex("48 83 ec 28 b8 2a 00 00 00 48 83 c4 28 c3")
+        image = parse_pe(executable_fixture(code))
+        cpu = create_pe_cpu(image, return_from_entry=True)
+        entry_rsp = cpu.regs["rsp"]
+        self.assertEqual(entry_rsp % 16, 8)
+        self.assertEqual(int.from_bytes(cpu.memory.read(entry_rsp, 8), "little"),
+                         ENTRY_RETURN_ADDRESS)
+        cpu.memory.write(entry_rsp + 8, bytes(32))
+        with self.assertRaises(MemoryFault):
+            cpu.memory.write(ENTRY_RETURN_ADDRESS, b"\x90")
+        self.assertEqual(cpu.run(), 5)
+        self.assertEqual(cpu.regs["rax"], 42)
+        self.assertEqual(cpu.regs["rsp"], entry_rsp + 8)
+        self.assertIsNone(cpu.exit_code)
+
+    def test_entry_return_sentinel_cannot_overlap_image(self):
+        data = executable_fixture(bytes.fromhex("b8 2a 00 00 00 c3"))
+        struct.pack_into("<Q", data, 0x98 + 24, ENTRY_RETURN_ADDRESS)
+        image = parse_pe(data)
+        with self.assertRaisesRegex(PEExecutionError, "sentinel overlaps"):
+            create_pe_cpu(image, return_from_entry=True)
+        # The same address remains valid without this optional caller.
+        create_pe_cpu(image)
+
+    def test_entry_return_requires_boolean(self):
+        image = parse_pe(executable_fixture())
+        with self.assertRaisesRegex(ValueError, "boolean"):
+            create_pe_cpu(image, return_from_entry=1)
 
     def test_relocated_image_executes_at_requested_base(self):
         data = make_reloc_pe()

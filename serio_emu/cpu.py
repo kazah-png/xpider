@@ -4,10 +4,11 @@ Supports NOP, HLT, MOV, LEA, ADD, SUB, AND, OR, XOR, CMP, TEST,
 short/near JMP and conditional branches, PUSH/POP registers,
 near CALL, and RET.
 MOV and arithmetic support 64-bit ModRM addressing with 32/64-bit operands.
-No SIMD, interrupts, OS services, or privilege modes.
+SSE2 support is limited to MOVDQA, MOVDQU and PXOR on XMM registers.
+No interrupts, OS services, or privilege modes.
 """
 
-from .memory import Memory
+from .memory import Memory, MemoryFault
 
 
 class CPUError(Exception):
@@ -31,6 +32,8 @@ class CPU:
     def __init__(self, memory: Memory, rip: int = 0) -> None:
         self.memory = memory
         self.regs = {name: 0 for name in REGISTERS}
+        # XMM registers are represented as unsigned 128-bit integers.
+        self.xmm = {f"xmm{i}": 0 for i in range(16)}
         self.rip = rip
         self.flags = {"cf": False, "pf": False, "zf": False, "sf": False, "of": False}
         self.halted = False
@@ -122,6 +125,25 @@ class CPU:
         if operand[0] != "reg":
             self.memory.check_write(self._operand_address(operand), width // 8)
 
+    def _xmm_address(self, operand: tuple[str, int], aligned: bool) -> int:
+        address = self._operand_address(operand)
+        if aligned and address & 15:
+            raise MemoryFault(f"unaligned 128-bit SIMD memory operand at {address:#x}")
+        return address
+
+    def _read_xmm_operand(self, operand: tuple[str, int], *, aligned: bool) -> int:
+        if operand[0] == "reg":
+            return self.xmm[f"xmm{operand[1]}"]
+        address = self._xmm_address(operand, aligned)
+        return int.from_bytes(self.memory.read(address, 16), "little")
+
+    def _write_xmm_operand(self, operand: tuple[str, int], value: int, *, aligned: bool) -> None:
+        if operand[0] == "reg":
+            self.xmm[f"xmm{operand[1]}"] = value
+        else:
+            address = self._xmm_address(operand, aligned)
+            self.memory.write(address, value.to_bytes(16, "little"))
+
     def _push(self, value: int) -> None:
         address = (self.regs["rsp"] - 8) & MASK64
         self.memory.write(address, value.to_bytes(8, "little"))
@@ -152,10 +174,32 @@ class CPU:
             raise CPUError("CPU is halted")
         start = self.rip
         opcode = self._fetch(1)
+        mandatory_prefix = 0
+        if opcode in (0x66, 0xF3):
+            mandatory_prefix = opcode
+            opcode = self._fetch(1)
         rex = 0
         if 0x40 <= opcode <= 0x4F:
             rex = opcode
             opcode = self._fetch(1)
+        if mandatory_prefix:
+            if opcode != 0x0f:
+                raise UnsupportedInstruction(f"unsupported prefixed opcode {opcode:#x} at {start:#x}")
+            second = self._fetch(1)
+            if second in (0x6f, 0x7f):
+                _, reg, rm = self._modrm(rex)
+                aligned = mandatory_prefix == 0x66
+                if second == 0x6f:
+                    self.xmm[f"xmm{reg}"] = self._read_xmm_operand(rm, aligned=aligned)
+                else:
+                    self._write_xmm_operand(rm, self.xmm[f"xmm{reg}"], aligned=aligned)
+                return
+            if mandatory_prefix == 0x66 and second == 0xef:
+                _, reg, rm = self._modrm(rex)
+                source = self._read_xmm_operand(rm, aligned=True)
+                self.xmm[f"xmm{reg}"] ^= source
+                return
+            raise UnsupportedInstruction(f"unsupported prefixed opcode 0f {second:02x} at {start:#x}")
         width = 64 if rex & 8 else 32
         if opcode == 0x90 and rex & 1:
             # REX.B turns 90 into XCHG EAX/RAX, R8D/R8.

@@ -5,7 +5,7 @@ import unittest
 
 from pe_loader import parse_pe
 from serio_emu.memory import MemoryFault
-from serio_emu.pe_runner import SERVICE_BASE, STACK_BASE, create_pe_cpu
+from serio_emu.pe_runner import ENTRY_RETURN_ADDRESS, SERVICE_BASE, STACK_BASE, create_pe_cpu
 from serio_emu.preflight import preflight
 from tests.test_pe_imports import make_import_pe
 from tests.test_pe_loader import make_pe
@@ -64,9 +64,20 @@ class PreflightTests(unittest.TestCase):
         report = preflight(imported, load_base=SERVICE_BASE)
         self.assertIn("service_overlap", [i.code for i in report.issues])
 
+    def test_reports_entry_return_sentinel_collision(self):
+        image = parse_pe(make_reloc_pe())
+        report = preflight(image, load_base=ENTRY_RETURN_ADDRESS, return_from_entry=True)
+        self.assertIn("entry_return", [i.code for i in report.issues])
+
     def test_relocation_directory_allows_alternate_base(self):
         report = preflight(parse_pe(make_reloc_pe()), load_base=0x150000000)
         self.assertEqual(report.issues, ())
+
+    def test_relocation_flag_rejects_alternate_base(self):
+        data = make_reloc_pe()
+        struct.pack_into("<H", data, 0x84 + 18, 0x23)
+        report = preflight(parse_pe(data), load_base=0x150000000)
+        self.assertTrue(any("RELOCS_STRIPPED" in issue.message for issue in report.issues))
 
     def test_execute_only_iat_is_reported_even_when_imports_resolve(self):
         data = make_import_pe()

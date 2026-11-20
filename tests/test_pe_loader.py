@@ -89,6 +89,25 @@ class PEReaderTests(unittest.TestCase):
         with self.assertRaisesRegex(PEFormatError, "overlapping section raw data"):
             parse_pe(data)
 
+    def test_relocations_stripped_flag_restricts_load_base(self):
+        data = make_pe()
+        # Even a contradictory relocation directory must not override the
+        # COFF flag requiring the image to load at its preferred address.
+        struct.pack_into("<H", data, 0x84 + 18, 0x23)
+        struct.pack_into("<II", data, 0x98 + 112 + 5 * 8, 0x1100, 12)
+        struct.pack_into("<IIHH", data, 0x300, 0x1000, 12, 0xA040, 0)
+        struct.pack_into("<Q", data, 0x240, 0x140001234)
+        image = parse_pe(data)
+        self.assertTrue(image.relocations_stripped)
+        self.assertEqual(struct.unpack_from("<Q", image.map_image(), 0x1040)[0], 0x140001234)
+        with self.assertRaisesRegex(PEFormatError, "relocations stripped"):
+            image.map_image(0x150000000)
+
+        struct.pack_into("<H", data, 0x84 + 18, 0x22)
+        image = parse_pe(data)
+        self.assertFalse(image.relocations_stripped)
+        self.assertEqual(struct.unpack_from("<Q", image.map_image(0x150000000), 0x1040)[0], 0x150001234)
+
 
 if __name__ == "__main__":
     unittest.main()
