@@ -8,6 +8,9 @@ All notable changes to Serio-X are documented here.
 
 - 32- and 64-bit unary `NOT` and `NEG` instruction support, including
   deterministic flag, memory-permission, and terminal-fault tests.
+- Signed immediate forms of two-operand `IMUL` (`6B` and `69`), with
+  explicit overflow and sign-extension coverage.
+
 
 ## [0.1.0a1] - 2026-11-20
 

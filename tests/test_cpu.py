@@ -880,6 +880,58 @@ class CPUTests(unittest.TestCase):
         with self.assertRaises(UnsupportedInstruction):
             cpu.step()
 
+    def test_imul_immediate_forms_overflow_and_faults(self):
+        # imul eax,ecx,7 zero-extends its 32-bit destination.
+        cpu = cpu_for(bytes.fromhex("6b c1 07"))
+        cpu.regs.update(rax=0x1122334455667788, rcx=6)
+        cpu.flags.update(cf=True, pf=False, zf=True, sf=True, of=True)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 42)
+        self.assertEqual(cpu.flags, {"cf": False, "pf": False, "zf": True, "sf": True, "of": False})
+
+        # REX.R and REX.B extend the independent destination and source fields.
+        cpu = cpu_for(bytes.fromhex("45 6b c8 02"))
+        cpu.regs.update(r8=9, r9=0x1122334455667788)
+        cpu.flags.update(cf=True, pf=True, zf=False, sf=True, of=True)
+        cpu.step()
+        self.assertEqual(cpu.regs["r9"], 18)
+        self.assertEqual(cpu.flags, {"cf": False, "pf": True, "zf": False, "sf": True, "of": False})
+
+        # imm8 is sign-extended when multiplying a 64-bit operand.
+        cpu = cpu_for(bytes.fromhex("48 6b c1 fe"))
+        cpu.regs.update(rax=0x1234, rcx=21)
+        cpu.flags.update(cf=True, pf=True, zf=False, sf=True, of=True)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], (1 << 64) - 42)
+        self.assertEqual(cpu.flags, {"cf": False, "pf": True, "zf": False, "sf": True, "of": False})
+
+        # imm32 remains sign-extended, rather than becoming 0xffffffff, with REX.W.
+        cpu = cpu_for(bytes.fromhex("48 69 c1 ff ff ff ff"))
+        cpu.regs.update(rax=0x1234, rcx=3)
+        cpu.flags.update(cf=True, pf=False, zf=True, sf=False, of=True)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], (1 << 64) - 3)
+        self.assertEqual(cpu.flags, {"cf": False, "pf": False, "zf": True, "sf": False, "of": False})
+
+        # Signed 32-bit overflow truncates the result and sets CF and OF only.
+        cpu = cpu_for(bytes.fromhex("69 c1 00 00 00 40"))
+        cpu.regs.update(rax=0x1122334455667788, rcx=4)
+        cpu.flags.update(cf=False, pf=True, zf=False, sf=True, of=False)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0)
+        self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": False, "sf": True, "of": True})
+
+        # A memory-source fault does not alter the destination or any flag.
+        cpu = cpu_for(bytes.fromhex("6b 03 07"))
+        cpu.regs.update(rax=0x1122334455667788, rbx=0x3000)
+        original_flags = {"cf": True, "pf": True, "zf": True, "sf": True, "of": True}
+        cpu.flags.update(original_flags)
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x1122334455667788)
+        self.assertEqual(cpu.flags, original_flags)
+        self.assertTrue(cpu.faulted)
+
     def test_two_operand_imul_results_overflow_and_faults(self):
         # imul eax,ecx: a 32-bit destination is zero-extended into RAX.
         cpu = cpu_for(bytes.fromhex("0f af c1"))

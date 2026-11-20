@@ -402,6 +402,21 @@ class CPU:
                     else:
                         self._write_operand(rm, result, width)
             return
+        if opcode in (0x69, 0x6B):
+            # IMUL r, r/m, imm: source and immediate are both signed. The
+            # immediate is sign-extended from imm8 or imm32 even with REX.W.
+            _, reg, rm = self._modrm(rex)
+            immediate = self._fetch(1 if opcode == 0x6B else 4, signed=True)
+            source = self._as_signed(self._read_operand(rm, width), width)
+            product = source * immediate
+            minimum = -(1 << (width - 1))
+            maximum = (1 << (width - 1)) - 1
+            overflow = not minimum <= product <= maximum
+            self._write_reg(reg, product, width)
+            # PF, ZF, and SF are undefined for IMUL and remain stable here,
+            # matching the existing two-operand IMUL behavior.
+            self.flags["cf"] = self.flags["of"] = overflow
+            return
         if opcode in (0x81, 0x83):
             extension, _, rm = self._modrm(rex)
             if extension not in (0, 1, 4, 5, 6, 7):
