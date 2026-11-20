@@ -78,6 +78,13 @@ The interpreter does not implement the complete instruction set, every addressin
 Each memory access must fit completely within a single region, even when two regions are adjacent. An instruction error makes that CPU instance terminal: the partial state remains observable, but `step`, `run` and tracing cannot resume it. There is no rollback; create a new CPU or restore an explicit snapshot after a failure.
 
 
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development and test expectations.
+Use [SECURITY.md](SECURITY.md) for vulnerability-reporting guidance. Please do
+not submit games, firmware, keys, protected content, or other proprietary
+binaries.
+
 ## License
 
 Serio-X's original source is available under the [MIT License](LICENSE). Third-party attribution and licensing are retained in [third_party/SlimEra.LICENSE](third_party/SlimEra.LICENSE).

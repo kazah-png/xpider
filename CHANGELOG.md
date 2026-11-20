@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes to Serio-X are documented here.
+
+## [0.1.0a1] - 2026-11-20
+
+### Added
+
+- Installable `serio-x` command and CI verification from outside the source tree.
+- Original project icon, root MIT license, and third-party license attribution.
+- Support for byte `TEST`, all `SETcc` forms, signed two-operand `IMUL`,
+  and 32/64-bit `CMOVcc`.
+- Controlled MSVC differential fixtures for comparisons, multiplication, and
+  minimum-like expressions.
+- Configurable guest-memory quotas and validated PE alignment/layout checks.
+- Bounded command-line execution and trace limits.
+- Terminal fault state for instruction and synthetic-service errors.
+
+### Changed
+
+- Instruction faults leave partial state observable but make that CPU instance
+  non-resumable.
+- PE parsing rejects inconsistent section/file alignment before image mapping.
+
+### Limits
+
+- This release runs only constrained, self-authored test programs.
+- It does not run Xbox One games or implement Xbox firmware, keys, protected
+  content, general Xbox services, GPU, audio, or input support.
