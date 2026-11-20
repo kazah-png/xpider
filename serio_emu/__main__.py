@@ -42,22 +42,27 @@ def inspect_pe(path: Path, show_imports: bool = False) -> int:
     print(f"Image size: {image.size_of_image} bytes")
     print(f"Sections: {len(image.sections)}")
     for section in image.sections:
-        print(f"  {section.name}: RVA 0x{section.virtual_address:x}, "
+        print(f"  {safe_name(section.name)}: RVA 0x{section.virtual_address:x}, "
               f"virtual {section.virtual_size} bytes, file {section.raw_size} bytes, "
               f"executable {'yes' if section.executable else 'no'}")
     if show_imports:
         print(f"Import modules: {len(imports)}")
         for module in imports:
-            print(f"  {module.name}:")
+            print(f"  {safe_name(module.name)}:")
             for symbol in module.symbols:
                 name = symbol.name if symbol.name is not None else f"ordinal {symbol.ordinal}"
-                print(f"    {name} (IAT RVA 0x{symbol.iat_rva:x})")
+                print(f"    {safe_name(name)} (IAT RVA 0x{symbol.iat_rva:x})")
     print("Inspection does not imply that the executable can run.")
     return 0
 
 
-def run_pe(path: Path, max_steps: int) -> int:
-    cpu = create_pe_cpu(read_pe(path))
+def safe_name(name: str) -> str:
+    """Escape file-controlled text before writing it to a terminal."""
+    return name.encode("unicode_escape").decode("ascii")
+
+
+def run_pe(path: Path, max_steps: int, load_base: int | None = None) -> int:
+    cpu = create_pe_cpu(read_pe(path), load_base=load_base)
     steps = cpu.run(max_steps=max_steps)
     print("Test PE executed until HLT")
     print(f"Instructions: {steps}")
@@ -77,12 +82,14 @@ def main(argv: list[str] | None = None) -> int:
     run = commands.add_parser("run-pe", help="run a self-contained test PE")
     run.add_argument("path", type=Path, help="path to the PE file")
     run.add_argument("--max-steps", type=int, default=100_000, help="instruction limit")
+    run.add_argument("--load-base", type=lambda value: int(value, 0),
+                     help="experimental PE load address (decimal or 0x-prefixed hex)")
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
             return run_demo()
         if args.command == "run-pe":
-            return run_pe(args.path, args.max_steps)
+            return run_pe(args.path, args.max_steps, args.load_base)
         return inspect_pe(args.path, args.imports)
     except (OSError, ValueError, PEFormatError, CPUError, MemoryFault) as exc:
         print(f"Error: {exc}", file=sys.stderr)

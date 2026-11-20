@@ -11,6 +11,7 @@ from serio_emu.pe_runner import create_pe_cpu, PEExecutionError
 from tests.test_cli import run_cli
 from tests.test_pe_loader import make_pe
 from tests.test_pe_imports import make_import_pe
+from tests.test_pe_relocations import make_reloc_pe
 
 
 def executable_fixture(code=bytes.fromhex("e8 01 00 00 00 f4 b8 2a 00 00 00 c3")):
@@ -49,6 +50,19 @@ class PERunnerTests(unittest.TestCase):
         cpu = create_pe_cpu(parse_pe(executable_fixture(bytes.fromhex("eb fe"))))
         with self.assertRaises(StepLimitExceeded):
             cpu.run(max_steps=10)
+
+    def test_relocated_image_executes_at_requested_base(self):
+        data = make_reloc_pe()
+        # mov rax,[rip+0x39]; hlt: load the relocated pointer at RVA 0x1040.
+        data[0x200:0x208] = bytes.fromhex("48 8b 05 39 00 00 00 f4")
+        cpu = create_pe_cpu(parse_pe(data), load_base=0x150000000)
+        self.assertEqual(cpu.rip, 0x150001000)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x150001234)
+
+    def test_relocation_rejects_image_without_fixups(self):
+        with self.assertRaisesRegex(ValueError, "without relocation directory"):
+            create_pe_cpu(parse_pe(executable_fixture()), load_base=0x150000000)
 
     def test_imported_service_runs_through_read_only_iat(self):
         data = make_import_pe()

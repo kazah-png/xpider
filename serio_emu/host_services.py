@@ -102,7 +102,7 @@ class HostServiceCPU(CPU):
             raise HostServiceError("host call stack is not aligned for Windows x64")
         # Check both the return address and the caller-provided 32-byte home
         # area before invoking a callback or altering the emulated registers.
-        return_address = int.from_bytes(self.memory.read(rsp, 8), "little")
+        self.memory.read(rsp, 8)
         self.memory.check_write(rsp + 8, 32)
         args = tuple(self.regs[name] for name in ("rcx", "rdx", "r8", "r9"))
         try:
@@ -114,6 +114,9 @@ class HostServiceCPU(CPU):
             raise HostServiceError(f"host service at {self.rip:#x} failed: {exc}") from exc
         if not isinstance(result, int) or isinstance(result, bool) or not 0 <= result <= MASK64:
             raise HostServiceError("host service result must be an unsigned 64-bit integer")
+        # A service can legitimately modify guest memory, including the saved
+        # return address. Like RET, read the return target at return time.
+        return_address = int.from_bytes(self.memory.read(rsp, 8), "little")
         self.regs["rax"] = result
         self.regs["rsp"] = (rsp + 8) & MASK64
         self.rip = return_address

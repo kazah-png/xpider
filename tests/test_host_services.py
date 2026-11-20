@@ -123,6 +123,22 @@ class HostServiceTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             GuestMemoryService(None)
 
+    def test_guest_memory_service_return_uses_current_stack_value(self):
+        cpu = make_cpu(b"\xf4")
+        cpu.rip = 0x3000
+        cpu.regs["rsp"] = 0x20d8
+        cpu.memory.write(0x20d8, (0x1000).to_bytes(8, "little"))
+
+        def redirect(memory, *_):
+            memory.write(0x20d8, (0x1234).to_bytes(8, "little"))
+            return 42
+
+        cpu.register_service(0x3000, GuestMemoryService(redirect))
+        cpu.step()
+        self.assertEqual(cpu.rip, 0x1234)
+        self.assertEqual(cpu.regs["rsp"], 0x20e0)
+        self.assertEqual(cpu.regs["rax"], 42)
+
 
 if __name__ == "__main__":
     unittest.main()

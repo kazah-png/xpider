@@ -8,15 +8,19 @@ Python 3.10 or later is required; no additional packages are needed. From the pr
 
 ```powershell
 python -m serio_emu demo
+python -m examples.import_service_demo
 python -m unittest discover -s tests -v
 python -m serio_emu inspect-pe path\file.exe
 python -m serio_emu inspect-pe path\file.exe --imports
 python -m serio_emu run-pe path\test.exe --max-steps 100000
+python -m serio_emu run-pe path\relocatable.exe --load-base 0x150000000
 ```
 
 The demo runs x86-64 instructions that compute `40 + 2`; it should display `RAX: 42` and three instructions. The `inspect-pe` command examines the headers and sections of AMD64 PE32+ files up to 64 MiB. Add `--imports` to list imported modules, symbols and IAT addresses. Inspection does not execute the file or resolve its dependencies.
 
-`run-pe` is intended for test programs that end with `HLT` and use only implemented instructions. It maps the image at its preferred base, respects section permissions, creates a stack and limits the number of instructions. Python callers can explicitly register test services to resolve imports by name or ordinal; the command-line interface registers none and rejects unresolved imports. It does not implement Windows startup or Xbox services and cannot run general-purpose applications.
+The import-service example builds a synthetic PE in memory and calls an invented service which writes `hello` to guest memory. It is not an Xbox executable or API.
+
+`run-pe` is intended for test programs that end with `HLT` and use only implemented instructions. It maps the image at its preferred base, respects section permissions, creates a stack and limits the number of instructions. `--load-base` requests a different base for an image with a supported relocation table; only AMD64 `DIR64` fixups and `ABSOLUTE` padding are supported. Python callers can explicitly register test services to resolve imports by name or ordinal; the command-line interface registers none and rejects unresolved imports. It does not implement Windows startup or Xbox services and cannot run general-purpose applications.
 
 For controlled Python tests, `create_pe_cpu(image, services)` accepts a dictionary whose keys are `(dll_name, name_or_ordinal)` and whose values are trusted Python functions. They receive the four integer arguments in RCX, RDX, R8 and R9, and return a 64-bit integer in RAX. Stack arguments and floating-point arguments are not supported. The guest program must reserve the call space and align the stack according to the Windows x64 calling convention. This mechanism provides no Xbox APIs.
 
@@ -28,7 +32,7 @@ To let a trusted service read or write guest memory, wrap its callback in `Guest
 - `serio_emu/memory.py`: address space with bounded regions and read, write and execute permissions.
 - `serio_emu/pe_runner.py`: mapping and CPU setup for supported test PE files.
 - `serio_emu/host_services.py`: explicit calls to synthetic test services.
-- `pe_loader.py`: basic parsing and mapping of AMD64 PE32+ headers and sections, plus limited import parsing; relocations are not applied.
+- `pe_loader.py`: basic parsing and mapping of AMD64 PE32+ headers and sections, limited import parsing, and `DIR64` base relocation support.
 - `tests/`: automated tests using synthetic programs and files; no games or console files are included.
 
 ## Scope and next steps

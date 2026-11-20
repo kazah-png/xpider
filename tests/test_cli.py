@@ -8,6 +8,7 @@ from pathlib import Path
 
 from tests.test_pe_loader import make_pe
 from tests.test_pe_imports import make_import_pe
+from tests.test_pe_relocations import make_reloc_pe
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,6 +61,28 @@ class CLITests(unittest.TestCase):
         self.assertIn("test.dll", result.stdout)
         self.assertIn("Ping (IAT RVA 0x10a0)", result.stdout)
         self.assertIn("ordinal 17", result.stdout)
+
+    def test_inspect_escapes_terminal_control_characters(self):
+        data = make_import_pe()
+        data[0x188:0x190] = b".x\x1b[31m\0"
+        data[0x2c0:0x2c9] = b"x\x1b[31m!\0\0"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "imports.exe"
+            path.write_bytes(data)
+            result = run_cli("inspect-pe", str(path), "--imports")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("\x1b", result.stdout)
+        self.assertIn(r"\x1b[31m", result.stdout)
+
+    def test_run_pe_at_relocated_base(self):
+        data = make_reloc_pe()
+        data[0x200:0x208] = bytes.fromhex("48 8b 05 39 00 00 00 f4")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "reloc.exe"
+            path.write_bytes(data)
+            result = run_cli("run-pe", str(path), "--load-base", "0x150000000")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"RAX: {0x150001234}", result.stdout)
 
 
 if __name__ == "__main__":

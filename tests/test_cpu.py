@@ -72,6 +72,78 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.regs["rax"], 1)
         self.assertTrue(cpu.flags["cf"])
 
+    def test_logical_operations_and_test_set_tracked_flags(self):
+        # AND and OR use both operand directions and 32-bit zero extension.
+        cases = (
+            ("21 c8", 0xf0, 0x3c, 0x30),
+            ("09 c8", 0x80, 0x03, 0x83),
+            ("23 c1", 0xf0, 0x3c, 0x30),
+            ("0b c1", 0x80, 0x03, 0x83),
+        )
+        for code, a, b, expected in cases:
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code + " f4"))
+                cpu.regs.update(rax=(1 << 32) | a, rcx=b)
+                cpu.flags.update(cf=True, of=True)
+                cpu.run()
+                self.assertEqual(cpu.regs["rax"], expected)
+                self.assertFalse(cpu.flags["cf"])
+                self.assertFalse(cpu.flags["of"])
+                self.assertFalse(cpu.flags["zf"])
+                self.assertFalse(cpu.flags["sf"])
+
+        # TEST reads a read-only memory operand and never modifies it or RAX.
+        cpu = cpu_for(bytes.fromhex("48 85 03 f4"))
+        cpu.memory.map(0x3000, 8, "r", (0x80).to_bytes(8, "little"))
+        cpu.regs.update(rax=0x100, rbx=0x3000)
+        cpu.flags.update(cf=True, of=True)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x100)
+        self.assertEqual(cpu.memory.read(0x3000, 8), (0x80).to_bytes(8, "little"))
+        self.assertEqual(cpu.flags, {"cf": False, "of": False, "zf": True, "sf": False})
+
+    def test_immediate_logical_ops_sign_extend(self):
+        for code, original, expected in (
+            ("48 83 c8 80", 1, 0xffffffffffffff81),
+            ("48 83 e0 f0", 0xff, 0xf0),
+            ("48 83 f0 ff", 0, 0xffffffffffffffff),
+            ("48 81 c8 00 00 00 80", 1, 0xffffffff80000001),
+        ):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code + " f4"))
+                cpu.regs["rax"] = original
+                cpu.flags.update(cf=True, of=True)
+                cpu.run()
+                self.assertEqual(cpu.regs["rax"], expected)
+                self.assertEqual(cpu.flags["sf"], bool(expected & (1 << 63)))
+                self.assertFalse(cpu.flags["cf"])
+                self.assertFalse(cpu.flags["of"])
+
+    def test_reverse_sub_and_cmp_use_correct_operand_order(self):
+        cpu = cpu_for(bytes.fromhex("2b 03 3b 03 f4"))
+        cpu.regs.update(rax=10, rbx=0x2000)
+        cpu.memory.write(0x2000, (3).to_bytes(4, "little"))
+        cpu.step()  # sub eax,[rbx]
+        self.assertEqual(cpu.regs["rax"], 7)
+        cpu.step()  # cmp eax,[rbx]
+        self.assertEqual(cpu.regs["rax"], 7)
+        self.assertFalse(cpu.flags["cf"])
+        self.assertFalse(cpu.flags["zf"])
+
+    def test_immediate_memory_op_uses_instruction_end_and_write_permissions(self):
+        # and dword [rip+0x1006],0xf0; hlt
+        cpu = cpu_for(bytes.fromhex("81 25 06 10 00 00 f0 00 00 00 f4"))
+        cpu.memory.write(0x2010, (0xff).to_bytes(4, "little"))
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2010, 4), (0xf0).to_bytes(4, "little"))
+        cpu = cpu_for(bytes.fromhex("83 23 01"))
+        cpu.regs["rbx"] = 0x1000
+        cpu.flags.update(cf=True, zf=True, of=True)
+        old_flags = cpu.flags.copy()
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.flags, old_flags)
+
     def test_call_return_and_stack(self):
         # call function; hlt; function: mov eax,42; ret
         cpu = cpu_for(bytes.fromhex("e8 01 00 00 00 f4 b8 2a 00 00 00 c3"))

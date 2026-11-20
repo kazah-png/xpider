@@ -15,24 +15,33 @@ class PEExecutionError(ValueError):
     """The image needs a loader feature unavailable to the interpreter."""
 
 
-def create_pe_cpu(image: PEImage, services=None) -> HostServiceCPU:
-    """Map a PE at its preferred address using explicitly registered services.
+def create_pe_cpu(image: PEImage, services=None, *, load_base=None) -> HostServiceCPU:
+    """Map a PE using explicitly registered services and optional relocation.
 
     This is deliberately restricted to test programs: no operating system,
-    process startup, relocations or PE runtime metadata are provided. The
+    process startup or other PE runtime metadata are provided. The
     optional mapping keys are (case-insensitive DLL name, symbol name or
     ordinal); values are trusted callbacks. The image must terminate with HLT.
     """
     if not image.entry_point_rva:
         raise PEExecutionError("PE has no entry point")
-    if any((rva or size) and i not in (1, 12)
+    if load_base is None:
+        load_base = image.image_base
+    if not isinstance(load_base, int) or isinstance(load_base, bool) or load_base < 0 or load_base + image.size_of_image > 1 << 64:
+        raise PEExecutionError("invalid image load base")
+    if any((rva or size) and i not in (1, 5, 12)
            for i, (rva, size) in enumerate(image.data_directories)):
         raise PEExecutionError("PE directories are not supported for execution")
     if not any(s.executable and s.virtual_address <= image.entry_point_rva
                < s.virtual_address + s.mapped_size for s in image.sections):
         raise PEExecutionError("entry point is outside an executable section")
-    if image.image_base < STACK_BASE + STACK_SIZE and STACK_BASE < image.image_base + image.size_of_image:
+    if load_base < STACK_BASE + STACK_SIZE and STACK_BASE < load_base + image.size_of_image:
         raise PEExecutionError("experimental stack overlaps the image")
+
+    # Validate any relocation directory even at the preferred base. Only
+    # allocate a full relocated image when the requested base differs.
+    image.relocations()
+    relocated = image.map_image(load_base) if load_base != image.image_base else None
 
     imports = image.imports()
     registry = {(module.casefold(), symbol): callback
@@ -56,7 +65,7 @@ def create_pe_cpu(image: PEImage, services=None) -> HostServiceCPU:
                 raise PEExecutionError("too many imports")
             patches[symbol.iat_rva] = address.to_bytes(8, "little")
             callbacks.append((address, registry[key]))
-    if callbacks and image.image_base < SERVICE_BASE + SERVICE_SIZE and SERVICE_BASE < image.image_base + image.size_of_image:
+    if callbacks and load_base < SERVICE_BASE + SERVICE_SIZE and SERVICE_BASE < load_base + image.size_of_image:
         raise PEExecutionError("service region overlaps the image")
 
     def patched_data(rva, data):
@@ -67,7 +76,8 @@ def create_pe_cpu(image: PEImage, services=None) -> HostServiceCPU:
         return result
 
     memory = Memory()
-    memory.map(image.image_base, image.size_of_headers, "r", patched_data(0, image.header_data()))
+    headers = image.header_data() if relocated is None else relocated[:image.size_of_headers]
+    memory.map(load_base, image.size_of_headers, "r", patched_data(0, headers))
     for section in image.sections:
         if not section.mapped_size:
             continue
@@ -75,13 +85,15 @@ def create_pe_cpu(image: PEImage, services=None) -> HostServiceCPU:
         permissions = ("r" if flags & 0x40000000 else "") + (
             "w" if flags & 0x80000000 else "") + ("x" if flags & 0x20000000 else "")
         if permissions:
-            memory.map(image.image_base + section.virtual_address, section.mapped_size,
-                       permissions, patched_data(section.virtual_address, image.section_data(section)))
+            data = image.section_data(section) if relocated is None else relocated[
+                section.virtual_address:section.virtual_address + section.mapped_size]
+            memory.map(load_base + section.virtual_address, section.mapped_size,
+                       permissions, patched_data(section.virtual_address, data))
     try:
         memory.map(STACK_BASE, STACK_SIZE, "rw")
     except ValueError as exc:
         raise PEExecutionError("experimental stack overlaps the image") from exc
-    cpu = HostServiceCPU(memory, rip=image.entry_point)
+    cpu = HostServiceCPU(memory, rip=load_base + image.entry_point_rva)
     cpu.regs["rsp"] = STACK_BASE + STACK_SIZE
     for address, callback in callbacks:
         cpu.register_service(address, callback)

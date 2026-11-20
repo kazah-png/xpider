@@ -1,6 +1,6 @@
 """A deliberately small x86-64 interpreter, not an Xbox One emulator.
 
-Supports NOP, HLT, MOV, LEA, ADD, SUB, XOR, CMP,
+Supports NOP, HLT, MOV, LEA, ADD, SUB, AND, OR, XOR, CMP, TEST,
 short/near JMP, JZ/JNZ, PUSH/POP registers, near CALL, and RET.
 MOV and arithmetic support 64-bit ModRM addressing with 32/64-bit operands.
 No SIMD, interrupts, OS services, or privilege modes.
@@ -57,9 +57,11 @@ class CPU:
             result = (a - b) & mask
             self.flags["cf"] = a < b
             self.flags["of"] = bool(((a ^ b) & (a ^ result)) & sign)
-        else:
-            result = a ^ b
+        elif kind in ("and", "test", "or", "xor"):
+            result = {"and": a & b, "test": a & b, "or": a | b, "xor": a ^ b}[kind]
             self.flags["cf"] = self.flags["of"] = False
+        else:
+            raise ValueError(f"unknown operation: {kind}")
         self.flags["zf"] = result == 0
         self.flags["sf"] = bool(result & sign)
         return result
@@ -176,27 +178,37 @@ class CPU:
             value = self._fetch(4, signed=width == 64) & ((1 << width) - 1)
             self._write_operand(rm, value, width)
             return
-        if opcode in (0x89, 0x8B, 0x01, 0x29, 0x31, 0x39):
+        if opcode in (0x89, 0x8B, 0x01, 0x03, 0x09, 0x0B, 0x21, 0x23,
+                      0x29, 0x2B, 0x31, 0x33, 0x39, 0x3B, 0x85):
             _, reg, rm = self._modrm(rex)
             if opcode == 0x89:
                 self._write_operand(rm, self._read_reg(reg, width), width)
             elif opcode == 0x8B:
                 self._write_reg(reg, self._read_operand(rm, width), width)
             else:
-                kind = {0x01: "add", 0x29: "sub", 0x31: "xor", 0x39: "cmp"}[opcode]
-                left = self._read_operand(rm, width)
-                if kind != "cmp":
+                kind = {0x01: "add", 0x03: "add", 0x09: "or", 0x0B: "or",
+                        0x21: "and", 0x23: "and", 0x29: "sub", 0x2B: "sub",
+                        0x31: "xor", 0x33: "xor", 0x39: "cmp", 0x3B: "cmp",
+                        0x85: "test"}[opcode]
+                reverse = opcode in (0x03, 0x0B, 0x23, 0x2B, 0x33, 0x3B)
+                rm_value = self._read_operand(rm, width)
+                reg_value = self._read_reg(reg, width)
+                left, right = (reg_value, rm_value) if reverse else (rm_value, reg_value)
+                if kind not in ("cmp", "test") and not reverse:
                     self._check_operand_write(rm, width)
-                result = self._arithmetic(kind, left, self._read_reg(reg, width), width)
-                if kind != "cmp":
-                    self._write_operand(rm, result, width)
+                result = self._arithmetic(kind, left, right, width)
+                if kind not in ("cmp", "test"):
+                    if reverse:
+                        self._write_reg(reg, result, width)
+                    else:
+                        self._write_operand(rm, result, width)
             return
-        if opcode == 0x83:
+        if opcode in (0x81, 0x83):
             extension, _, rm = self._modrm(rex)
-            if extension not in (0, 5, 7):
-                raise UnsupportedInstruction(f"unsupported 83 /{extension} at {start:#x}")
-            kind = {0: "add", 5: "sub", 7: "cmp"}[extension]
-            immediate = self._fetch(1, signed=True) & ((1 << width) - 1)
+            if extension not in (0, 1, 4, 5, 6, 7):
+                raise UnsupportedInstruction(f"unsupported {opcode:02x} /{extension} at {start:#x}")
+            kind = {0: "add", 1: "or", 4: "and", 5: "sub", 6: "xor", 7: "cmp"}[extension]
+            immediate = self._fetch(1 if opcode == 0x83 else 4, signed=True) & ((1 << width) - 1)
             left = self._read_operand(rm, width)
             if kind != "cmp":
                 self._check_operand_write(rm, width)

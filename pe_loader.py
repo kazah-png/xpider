@@ -1,8 +1,8 @@
 """Small, defensive PE32+ AMD64 image reader.
 
-This module maps the raw bytes of a standard PE image at its preferred base.
+This module maps standard PE images and can apply bounded AMD64 relocations.
 It can parse imports but is not an operating-system loader: it does not resolve
-imports or handle relocations, TLS, exceptions, signatures or platform formats.
+imports or handle TLS, exceptions, signatures or platform formats.
 Never treat successful parsing as evidence that a program can be executed.
 """
 
@@ -19,6 +19,7 @@ MAX_SECTIONS = 96
 MAX_IMPORT_MODULES = 4096
 MAX_IMPORT_SYMBOLS = 65536
 MAX_IMPORT_NAME = 1024
+MAX_RELOCATIONS = 1_000_000
 
 
 @dataclass(frozen=True)
@@ -177,11 +178,73 @@ class PEImage:
             modules.append(ImportModule(name, tuple(symbols)))
         raise PEFormatError("unterminated import directory")
 
-    def map_image(self):
-        """Return an independent, zero-filled bytearray at the preferred base.
+    def relocations(self):
+        """Return DIR64 target RVAs after validating the base relocation table.
 
-        Offsets in the returned array are RVAs. No fixups are applied.
+        ABSOLUTE padding entries are ignored. Relocation metadata must be
+        file-backed and each eight-byte target must fit in a single mapped
+        header or section region. Other relocation types are not supported.
         """
+        if len(self.data_directories) <= 5:
+            return ()
+        rva, size = self.data_directories[5]
+        if not rva and not size:
+            return ()
+        if not rva or not size or rva + size > self.size_of_image:
+            raise PEFormatError("invalid relocation directory range")
+        directory = self._read_rva(rva, size)
+        targets = []
+        offset = 0
+        entry_count = 0
+        while offset < size:
+            if size - offset < 8:
+                raise PEFormatError("truncated relocation block header")
+            page_rva, block_size = struct.unpack_from("<II", directory, offset)
+            if (page_rva & 0xfff or block_size < 8 or block_size % 4
+                    or block_size > size - offset):
+                raise PEFormatError("invalid relocation block")
+            count = (block_size - 8) // 2
+            entry_count += count
+            if entry_count > MAX_RELOCATIONS:
+                raise PEFormatError("too many relocation entries")
+            for index in range(count):
+                entry, = struct.unpack_from("<H", directory, offset + 8 + index * 2)
+                kind, in_page = entry >> 12, entry & 0xfff
+                if kind == 0:
+                    continue
+                if kind != 10:
+                    raise PEFormatError(f"unsupported relocation type {kind}")
+                target = page_rva + in_page
+                in_header = target < self.size_of_headers and target + 8 <= self.size_of_headers
+                in_section = any(section.virtual_address <= target
+                                 and target + 8 <= section.virtual_address + section.mapped_size
+                                 for section in self.sections if section.mapped_size)
+                if target + 8 > self.size_of_image or not (in_header or in_section):
+                    raise PEFormatError("relocation target lies outside a mapped region")
+                targets.append(target)
+            offset += block_size
+        ordered = sorted(targets)
+        if any(b < a + 8 for a, b in zip(ordered, ordered[1:])):
+            raise PEFormatError("overlapping relocation targets")
+        return tuple(targets)
+
+    def map_image(self, load_base=None):
+        """Return an independent, zero-filled bytearray for the selected base.
+
+        Offsets in the returned array are RVAs. The default is the preferred
+        base. An alternate base requires a relocation directory; DIR64 fixups
+        are applied modulo 2**64. Import resolution remains separate.
+        """
+        if load_base is None:
+            load_base = self.image_base
+        if (not isinstance(load_base, int) or isinstance(load_base, bool)
+                or load_base < 0 or load_base + self.size_of_image > 1 << 64):
+            raise PEFormatError("invalid image load base")
+        has_directory = (len(self.data_directories) > 5
+                         and any(self.data_directories[5]))
+        targets = self.relocations()
+        if load_base != self.image_base and not has_directory:
+            raise PEFormatError("cannot relocate image without relocation directory")
         result = bytearray(self.size_of_image)
         result[:self.size_of_headers] = self._source[:self.size_of_headers]
         for section in self.sections:
@@ -190,6 +253,11 @@ class PEImage:
                 result[start:start + section.raw_size] = self._source[
                     section.raw_offset:section.raw_offset + section.raw_size
                 ]
+        delta = load_base - self.image_base
+        if delta:
+            for target in targets:
+                original, = struct.unpack_from("<Q", result, target)
+                struct.pack_into("<Q", result, target, (original + delta) & ((1 << 64) - 1))
         return result
 
 
