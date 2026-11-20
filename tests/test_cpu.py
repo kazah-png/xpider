@@ -836,7 +836,7 @@ class CPUTests(unittest.TestCase):
         cpu.flags.update(original_flags)
         cpu.step()
         self.assertEqual(cpu.regs["rax"], 0x1122334455668001)
-        self.assertEqual(cpu.flags, {"cf": False, "pf": True, "zf": False, "sf": True, "of": False})
+        self.assertEqual(cpu.flags, {"cf": False, "pf": False, "zf": False, "sf": True, "of": False})
 
         # A REX prefix changes the same encoding to SPL rather than AH.
         cpu = cpu_for(bytes.fromhex("40 f6 c4 80"))
@@ -845,7 +845,7 @@ class CPUTests(unittest.TestCase):
         cpu.step()
         self.assertEqual(cpu.regs["rax"], 0x1122334455660001)
         self.assertEqual(cpu.regs["rsp"], 0x2080)
-        self.assertEqual(cpu.flags, {"cf": False, "pf": True, "zf": False, "sf": True, "of": False})
+        self.assertEqual(cpu.flags, {"cf": False, "pf": False, "zf": False, "sf": True, "of": False})
 
         # A8 always tests AL, even with REX.W.
         cpu = cpu_for(bytes.fromhex("48 a8 80"))
@@ -853,7 +853,7 @@ class CPUTests(unittest.TestCase):
         cpu.flags.update(original_flags)
         cpu.step()
         self.assertEqual(cpu.regs["rax"], 0xffffffff80000080)
-        self.assertEqual(cpu.flags, {"cf": False, "pf": True, "zf": False, "sf": True, "of": False})
+        self.assertEqual(cpu.flags, {"cf": False, "pf": False, "zf": False, "sf": True, "of": False})
 
         # TEST byte memory is read-only and leaves the guest byte intact.
         cpu = cpu_for(bytes.fromhex("f6 03 80"))
@@ -862,7 +862,7 @@ class CPUTests(unittest.TestCase):
         cpu.flags.update(original_flags)
         cpu.step()
         self.assertEqual(cpu.memory.read(0x3000, 1), b"\x80")
-        self.assertEqual(cpu.flags, {"cf": False, "pf": True, "zf": False, "sf": True, "of": False})
+        self.assertEqual(cpu.flags, {"cf": False, "pf": False, "zf": False, "sf": True, "of": False})
 
         # With F6, the imm8 follows the displacement. The source data is
         # after HLT, so this asserts that RIP includes the immediate byte.
