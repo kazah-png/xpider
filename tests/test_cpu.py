@@ -765,6 +765,46 @@ class CPUTests(unittest.TestCase):
 
 
 
+    def test_cdqe_cdq_cqo_and_signed_division_sequence(self):
+        # CWDE sign-extends AX into EAX and zero-extends the 32-bit result.
+        cpu = cpu_for(bytes.fromhex("98"))
+        cpu.regs["rax"] = 0x1122334455668001
+        original_flags = {"cf": True, "pf": False, "zf": True, "sf": False, "of": True}
+        cpu.flags.update(original_flags)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0xffff8001)
+        self.assertEqual(cpu.flags, original_flags)
+
+        # CDQE uses EAX as its source, while CDQ/CQO form EDX/RDX from sign.
+        cpu = cpu_for(bytes.fromhex("48 98"))
+        cpu.regs["rax"] = 0x1122334480000001
+        cpu.flags.update(original_flags)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0xffffffff80000001)
+        self.assertEqual(cpu.flags, original_flags)
+
+        cpu = cpu_for(bytes.fromhex("99"))
+        cpu.regs.update(rax=0x1122334480000000, rdx=0x1122334455667788)
+        cpu.flags.update(original_flags)
+        cpu.step()
+        self.assertEqual(cpu.regs["rdx"], 0xffffffff)
+        self.assertEqual(cpu.flags, original_flags)
+
+        cpu = cpu_for(bytes.fromhex("48 99"))
+        cpu.regs.update(rax=0x8000000000000000, rdx=0x1234)
+        cpu.flags.update(original_flags)
+        cpu.step()
+        self.assertEqual(cpu.regs["rdx"], 0xffffffffffffffff)
+        self.assertEqual(cpu.flags, original_flags)
+
+        # This is the common signed-C division setup: mov; cdq; mov; idiv; hlt.
+        cpu = cpu_for(bytes.fromhex("b8 9c ff ff ff 99 b9 07 00 00 00 f7 f9 f4"))
+        cpu.flags.update(original_flags)
+        self.assertEqual(cpu.run(), 5)
+        self.assertEqual(cpu.regs["rax"], 0xfffffff2)
+        self.assertEqual(cpu.regs["rdx"], 0xfffffffe)
+        self.assertEqual(cpu.flags, original_flags)
+
     def test_div_idiv_results_flags_and_faults(self):
         # DIV reads an unsigned double-width RDX:RAX dividend.
         cpu = cpu_for(bytes.fromhex("f7 f1"))

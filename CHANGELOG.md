@@ -16,6 +16,8 @@ All notable changes to Serio-X are documented here.
   coverage.
 - Bounded 32- and 64-bit `DIV`/`IDIV`, including zero/overflow faults and
   deterministic preservation of architecturally undefined status flags.
+- `CWDE`/`CDQE` and `CDQ`/`CQO` sign-extension setup for controlled signed
+  division fixtures.
 - An isolated source/wheel distribution build and installed-wheel smoke test in
   CI, plus contribution conduct and pull-request guidance.
 

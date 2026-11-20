@@ -1,7 +1,7 @@
 """A deliberately small x86-64 interpreter, not an Xbox One emulator.
 
 Supports NOP (including 0F 1F /0), HLT, MOV, LEA, ADD, ADC, SUB, SBB, INC, DEC, AND, OR, XOR, CMP, TEST, SHL, SHR, SAR,
-CMOVcc, IMUL, DIV, IDIV, NOT, NEG, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
+CMOVcc, IMUL, DIV, IDIV, CWDE/CDQE, CDQ/CQO, NOT, NEG, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
 short/near JMP and conditional branches, PUSH/POP registers and immediate constants,
 near CALL, and RET.
 Register/memory MOV and TEST support byte operands; other basic arithmetic
@@ -332,6 +332,22 @@ class CPU:
                 return
             raise UnsupportedInstruction(f"unsupported prefixed opcode 0f {second:02x} at {start:#x}")
         width = 64 if rex & 8 else 32
+        if opcode == 0x98:
+            # CWDE (default) and CDQE (REX.W) sign-extend into the accumulator.
+            if rex & 8:
+                value = self._sign_extend(self._read_reg(0, 32), 32, 64)
+                self._write_reg(0, value, 64)
+            else:
+                value = self._sign_extend(self._read_reg(0, 16), 16, 32)
+                self._write_reg(0, value, 32)
+            return
+        if opcode == 0x99:
+            # CDQ (default) and CQO (REX.W) form the high dividend half.
+            sign = 1 << (width - 1)
+            value = ((1 << width) - 1
+                     if self._read_reg(0, width) & sign else 0)
+            self._write_reg(2, value, width)
+            return
         if opcode == 0x90 and rex & 1:
             # REX.B turns 90 into XCHG EAX/RAX, R8D/R8.
             a, b = self._read_reg(0, width), self._read_reg(8, width)
