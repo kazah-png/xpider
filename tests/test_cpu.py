@@ -765,6 +765,44 @@ class CPUTests(unittest.TestCase):
 
 
 
+    def test_push_immediates_sign_extend_preserve_flags_and_fault_safely(self):
+        # All immediate PUSH forms use eight-byte stack slots in long mode.
+        cpu = cpu_for(bytes.fromhex("68 78 56 34 12 6a 80 68 ff ff ff ff f4"))
+        original_flags = {"cf": True, "pf": False, "zf": True, "sf": False, "of": True}
+        cpu.flags.update(original_flags)
+        self.assertEqual(cpu.run(), 4)
+        self.assertEqual(cpu.regs["rsp"], 0x20e8)
+        self.assertEqual(
+            int.from_bytes(cpu.memory.read(0x20f8, 8), "little"),
+            0x0000000012345678,
+        )
+        self.assertEqual(
+            int.from_bytes(cpu.memory.read(0x20f0, 8), "little"),
+            0xffffffffffffff80,
+        )
+        self.assertEqual(
+            int.from_bytes(cpu.memory.read(0x20e8, 8), "little"),
+            0xffffffffffffffff,
+        )
+        self.assertEqual(cpu.flags, original_flags)
+
+        # A REX prefix is accepted but does not alter the long-mode stack width.
+        cpu = cpu_for(bytes.fromhex("48 6a 7f"))
+        cpu.step()
+        self.assertEqual(cpu.regs["rsp"], 0x20f8)
+        self.assertEqual(int.from_bytes(cpu.memory.read(0x20f8, 8), "little"), 0x7f)
+
+        # _push writes before changing RSP, so a stack fault leaves it intact.
+        cpu = cpu_for(bytes.fromhex("6a 01"))
+        cpu.regs["rsp"] = 0x2004
+        original_flags = {"cf": True, "pf": True, "zf": False, "sf": True, "of": False}
+        cpu.flags.update(original_flags)
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.regs["rsp"], 0x2004)
+        self.assertEqual(cpu.flags, original_flags)
+        self.assertTrue(cpu.faulted)
+
     def test_adc_sbb_register_immediate_and_fault_semantics(self):
         # ADC uses the incoming CF and updates all modeled arithmetic flags.
         cases = (

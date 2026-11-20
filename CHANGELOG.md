@@ -12,6 +12,8 @@ All notable changes to Serio-X are documented here.
   explicit overflow and sign-extension coverage.
 - 32- and 64-bit `ADC` and `SBB` register/memory and immediate forms, with
   carry/borrow boundaries and permission-fault coverage.
+- Long-mode `PUSH imm8` and `PUSH imm32` with sign-extension and stack-fault
+  coverage.
 - An isolated source/wheel distribution build and installed-wheel smoke test in
   CI, plus contribution conduct and pull-request guidance.
 

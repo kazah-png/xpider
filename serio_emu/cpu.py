@@ -2,7 +2,7 @@
 
 Supports NOP (including 0F 1F /0), HLT, MOV, LEA, ADD, ADC, SUB, SBB, INC, DEC, AND, OR, XOR, CMP, TEST, SHL, SHR, SAR,
 CMOVcc, IMUL, NOT, NEG, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
-short/near JMP and conditional branches, PUSH/POP registers,
+short/near JMP and conditional branches, PUSH/POP registers and immediate constants,
 near CALL, and RET.
 Register/memory MOV and TEST support byte operands; other basic arithmetic
 uses 32/64-bit operands with 64-bit ModRM addressing.
@@ -350,6 +350,12 @@ class CPU:
         if 0x58 <= opcode <= 0x5F:
             reg = (opcode - 0x58) | (8 if rex & 1 else 0)
             self._write_reg(reg, self._pop(), 64)
+            return
+        if opcode in (0x68, 0x6A):
+            # In 64-bit mode, PUSH imm8 and PUSH imm32 sign-extend to the
+            # eight-byte stack operand size. REX.W does not change that size.
+            immediate = self._fetch(1 if opcode == 0x6A else 4, signed=True)
+            self._push(immediate & MASK64)
             return
         if opcode == 0x8D:
             _, reg, rm = self._modrm(rex)
