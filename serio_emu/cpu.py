@@ -1,7 +1,7 @@
 """A deliberately small x86-64 interpreter, not an Xbox One emulator.
 
 Supports NOP (including 0F 1F /0), HLT, MOV, LEA, ADD, SUB, INC, DEC, AND, OR, XOR, CMP, TEST, SHL, SHR, SAR,
-IMUL, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
+CMOVcc, IMUL, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
 short/near JMP and conditional branches, PUSH/POP registers,
 near CALL, and RET.
 Register/memory MOV and TEST support byte operands; other basic arithmetic
@@ -460,6 +460,14 @@ class CPU:
             second = self._fetch(1)
             if second == 0x1f:
                 self._multi_byte_nop(rex, start)
+                return
+            if 0x40 <= second <= 0x4f:
+                # CMOVcc always reads r/m first: a false condition does not
+                # suppress a faulting source-memory access.
+                _, reg, rm = self._modrm(rex)
+                source = self._read_operand(rm, width)
+                if self._condition(second & 0xf, start):
+                    self._write_reg(reg, source, width)
                 return
             if 0x90 <= second <= 0x9f:
                 # SETcc writes a byte result and deliberately preserves flags.

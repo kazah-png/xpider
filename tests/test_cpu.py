@@ -764,6 +764,52 @@ class CPUTests(unittest.TestCase):
 
 
 
+
+    def test_cmov_truth_tables_memory_and_faults(self):
+        # CMOVcc uses all Jcc condition codes and preserves flags.
+        for bits in range(32):
+            cf, zf, sf, of, pf = (bool(bits & (1 << bit)) for bit in range(5))
+            expected = {
+                0x0: of, 0x1: not of, 0x2: cf, 0x3: not cf,
+                0x4: zf, 0x5: not zf, 0x6: cf or zf,
+                0x7: not (cf or zf), 0x8: sf, 0x9: not sf,
+                0xa: pf, 0xb: not pf,
+                0xc: sf != of, 0xd: sf == of,
+                0xe: zf or sf != of, 0xf: not zf and sf == of,
+            }
+            for condition, take_source in expected.items():
+                with self.subTest(flags=bits, condition=condition):
+                    cpu = cpu_for(bytes((0x0f, 0x40 | condition, 0xc1)))
+                    cpu.regs.update(rax=0x11223344aabbccdd, rcx=0xdeadbeef12345678)
+                    cpu.flags.update(cf=cf, zf=zf, sf=sf, of=of, pf=pf)
+                    original_flags = cpu.flags.copy()
+                    cpu.step()
+                    self.assertEqual(
+                        cpu.regs["rax"],
+                        0x12345678 if take_source else 0x11223344aabbccdd,
+                    )
+                    self.assertEqual(cpu.flags, original_flags)
+
+        # cmovg r10,qword [r11] exercises REX.W/R/B and a memory source.
+        cpu = cpu_for(bytes.fromhex("4d 0f 4f 13"))
+        cpu.regs.update(r10=0xfeedface, r11=0x2020)
+        cpu.memory.write(0x2020, (0x1122334455667788).to_bytes(8, "little"))
+        cpu.flags.update(cf=True, pf=True, zf=False, sf=True, of=True)
+        original_flags = cpu.flags.copy()
+        cpu.step()
+        self.assertEqual(cpu.regs["r10"], 0x1122334455667788)
+        self.assertEqual(cpu.flags, original_flags)
+
+        # CMOV reads source memory even when ZF makes CMOVZ false.
+        cpu = cpu_for(bytes.fromhex("0f 44 03"))
+        cpu.regs.update(rax=0x12345678, rbx=0x3000)
+        cpu.flags.update(cf=True, pf=True, zf=False, sf=True, of=True)
+        original_flags = cpu.flags.copy()
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x12345678)
+        self.assertEqual(cpu.flags, original_flags)
+
     def test_two_operand_imul_results_overflow_and_faults(self):
         # imul eax,ecx: a 32-bit destination is zero-extended into RAX.
         cpu = cpu_for(bytes.fromhex("0f af c1"))

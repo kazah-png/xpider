@@ -88,5 +88,13 @@ class MSVCDifferentialTests(unittest.TestCase):
                   "volatile int right = 7; return (unsigned int)(left * right + 100); }")
         self.check_native_result(source, 58)
 
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_minimum_matches_native_execution(self):
+        # Optimized min-like expressions commonly use CMOVcc.
+        source = ("unsigned int entry(void) { volatile unsigned int left = 12; "
+                  "volatile unsigned int right = 7; return left < right ? left : right; }")
+        self.check_native_result(source, 7)
+
 if __name__ == "__main__":
     unittest.main()
