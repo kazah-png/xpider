@@ -3,6 +3,8 @@
 Serio-X is an experimental x86-64 and PE research runtime for controlled,
 self-authored test binaries. It is not a functional Xbox One game emulator.
 
+All participants must follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## Scope
 
 Useful contributions improve the interpreter, PE validation, deterministic

@@ -10,6 +10,8 @@ All notable changes to Serio-X are documented here.
   deterministic flag, memory-permission, and terminal-fault tests.
 - Signed immediate forms of two-operand `IMUL` (`6B` and `69`), with
   explicit overflow and sign-extension coverage.
+- An isolated source/wheel distribution build and installed-wheel smoke test in
+  CI, plus contribution conduct and pull-request guidance.
 
 
 ## [0.1.0a1] - 2026-11-20

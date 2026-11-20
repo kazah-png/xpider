@@ -80,7 +80,8 @@ Each memory access must fit completely within a single region, even when two reg
 
 ## Contributing and security
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development and test expectations.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development and test expectations
+and the [Code of Conduct](CODE_OF_CONDUCT.md) for project participation.
 Use [SECURITY.md](SECURITY.md) for vulnerability-reporting guidance. Please do
 not submit games, firmware, keys, protected content, or other proprietary
 binaries.
