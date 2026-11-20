@@ -1,7 +1,7 @@
 """A deliberately small x86-64 interpreter, not an Xbox One emulator.
 
 Supports NOP (including 0F 1F /0), HLT, MOV, LEA, ADD, ADC, SUB, SBB, INC, DEC, AND, OR, XOR, CMP, TEST, SHL, SHR, SAR,
-CMOVcc, IMUL, NOT, NEG, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
+CMOVcc, IMUL, DIV, IDIV, NOT, NEG, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
 short/near JMP and conditional branches, PUSH/POP registers and immediate constants,
 near CALL, and RET.
 Register/memory MOV and TEST support byte operands; other basic arithmetic
@@ -23,6 +23,10 @@ class CPUFaulted(CPUError):
 
 class UnsupportedInstruction(CPUError):
     pass
+
+
+class DivideError(CPUError):
+    """The divisor was zero or the quotient did not fit its destination."""
 
 
 class StepLimitExceeded(CPUError):
@@ -469,10 +473,42 @@ class CPU:
             self._write_operand(rm, result, width)
             return
         if opcode == 0xF7:
-            # This small interpreter intentionally implements only the unary
-            # r/m32 and r/m64 group members needed by controlled test code.
             # The ModRM extension is not REX.R-extended for group opcodes.
             extension, _, rm = self._modrm(rex)
+            if extension in (6, 7):
+                # DIV/IDIV consume r/m32 or r/m64 and the implicit RDX:RAX
+                # dividend. Read the divisor before touching either result.
+                divisor = self._read_operand(rm, width)
+                if extension == 6:
+                    if divisor == 0:
+                        raise DivideError("division by zero")
+                    dividend = (self._read_reg(2, width) << width) | self._read_reg(0, width)
+                    quotient, remainder = divmod(dividend, divisor)
+                    if quotient > (1 << width) - 1:
+                        raise DivideError("unsigned quotient does not fit")
+                else:
+                    signed_divisor = self._as_signed(divisor, width)
+                    if signed_divisor == 0:
+                        raise DivideError("division by zero")
+                    double_width = width * 2
+                    dividend = (self._read_reg(2, width) << width) | self._read_reg(0, width)
+                    if dividend & (1 << (double_width - 1)):
+                        dividend -= 1 << double_width
+                    quotient_magnitude = abs(dividend) // abs(signed_divisor)
+                    quotient = (-quotient_magnitude if
+                                (dividend < 0) != (signed_divisor < 0) else quotient_magnitude)
+                    minimum = -(1 << (width - 1))
+                    maximum = (1 << (width - 1)) - 1
+                    if not minimum <= quotient <= maximum:
+                        raise DivideError("signed quotient does not fit")
+                    remainder = dividend - quotient * signed_divisor
+                # Status flags are undefined architecturally. Preserve this
+                # runtime's modeled flags deterministically.
+                self._write_reg(0, quotient, width)
+                self._write_reg(2, remainder, width)
+                return
+            # This small interpreter intentionally implements only selected
+            # unary r/m32 and r/m64 group members for controlled test code.
             if extension not in (2, 3):
                 raise UnsupportedInstruction(f"unsupported f7 /{extension} at {start:#x}")
             value = self._read_operand(rm, width)

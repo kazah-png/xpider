@@ -14,6 +14,8 @@ All notable changes to Serio-X are documented here.
   carry/borrow boundaries and permission-fault coverage.
 - Long-mode `PUSH imm8` and `PUSH imm32` with sign-extension and stack-fault
   coverage.
+- Bounded 32- and 64-bit `DIV`/`IDIV`, including zero/overflow faults and
+  deterministic preservation of architecturally undefined status flags.
 - An isolated source/wheel distribution build and installed-wheel smoke test in
   CI, plus contribution conduct and pull-request guidance.
 

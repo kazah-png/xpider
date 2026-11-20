@@ -1,6 +1,6 @@
 import unittest
 
-from serio_emu.cpu import CPU, CPUError, CPUFaulted, StepLimitExceeded, UnsupportedInstruction
+from serio_emu.cpu import CPU, CPUError, CPUFaulted, DivideError, StepLimitExceeded, UnsupportedInstruction
 from serio_emu.memory import Memory, MemoryFault, MemoryLimitError
 
 
@@ -764,6 +764,77 @@ class CPUTests(unittest.TestCase):
 
 
 
+
+    def test_div_idiv_results_flags_and_faults(self):
+        # DIV reads an unsigned double-width RDX:RAX dividend.
+        cpu = cpu_for(bytes.fromhex("f7 f1"))
+        cpu.regs.update(rax=100, rdx=0, rcx=7)
+        original_flags = {"cf": True, "pf": False, "zf": True, "sf": False, "of": True}
+        cpu.flags.update(original_flags)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 14)
+        self.assertEqual(cpu.regs["rdx"], 2)
+        self.assertEqual(cpu.flags, original_flags)
+
+        # REX.W promotes DIV to RDX:RAX / r/m64 and retains a high dividend half.
+        cpu = cpu_for(bytes.fromhex("48 f7 f1"))
+        cpu.regs.update(rax=0, rdx=1, rcx=2)
+        original_flags = {"cf": False, "pf": True, "zf": False, "sf": True, "of": False}
+        cpu.flags.update(original_flags)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 1 << 63)
+        self.assertEqual(cpu.regs["rdx"], 0)
+        self.assertEqual(cpu.flags, original_flags)
+
+        # IDIV truncates toward zero and gives a remainder with dividend sign.
+        cpu = cpu_for(bytes.fromhex("f7 f9"))
+        cpu.regs.update(rax=0xffffff9c, rdx=0xffffffff, rcx=7)
+        original_flags = {"cf": True, "pf": True, "zf": False, "sf": True, "of": False}
+        cpu.flags.update(original_flags)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0xfffffff2)
+        self.assertEqual(cpu.regs["rdx"], 0xfffffffe)
+        self.assertEqual(cpu.flags, original_flags)
+
+        cpu = cpu_for(bytes.fromhex("48 f7 f9"))
+        cpu.regs.update(rax=(1 << 64) - 100, rdx=(1 << 64) - 1, rcx=7)
+        original_flags = {"cf": False, "pf": False, "zf": True, "sf": False, "of": True}
+        cpu.flags.update(original_flags)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], (1 << 64) - 14)
+        self.assertEqual(cpu.regs["rdx"], (1 << 64) - 2)
+        self.assertEqual(cpu.flags, original_flags)
+
+        # Zero divisors and quotient overflow have no partial architectural write.
+        error_cases = (
+            ("f7 f1", {"rax": 100, "rdx": 0, "rcx": 0}),
+            ("f7 f1", {"rax": 0, "rdx": 1, "rcx": 1}),
+            ("f7 f9", {"rax": 0x80000000, "rdx": 0xffffffff, "rcx": 0xffffffff}),
+        )
+        for code, registers in error_cases:
+            with self.subTest(code=code, registers=registers):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.regs.update(registers)
+                original_registers = cpu.regs.copy()
+                original_flags = {"cf": True, "pf": False, "zf": True, "sf": True, "of": False}
+                cpu.flags.update(original_flags)
+                with self.assertRaises(DivideError):
+                    cpu.step()
+                self.assertEqual(cpu.regs, original_registers)
+                self.assertEqual(cpu.flags, original_flags)
+                self.assertTrue(cpu.faulted)
+
+        # A memory source is read-only: its fault preserves both implicit results.
+        cpu = cpu_for(bytes.fromhex("f7 33"))
+        cpu.regs.update(rax=100, rdx=0, rbx=0x3000)
+        original_flags = {"cf": True, "pf": True, "zf": False, "sf": True, "of": False}
+        cpu.flags.update(original_flags)
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.regs["rax"], 100)
+        self.assertEqual(cpu.regs["rdx"], 0)
+        self.assertEqual(cpu.flags, original_flags)
+        self.assertTrue(cpu.faulted)
 
     def test_push_immediates_sign_extend_preserve_flags_and_fault_safely(self):
         # All immediate PUSH forms use eight-byte stack slots in long mode.
