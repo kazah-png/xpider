@@ -1,0 +1,35 @@
+# This is intentionally a prerelease research package, not a game emulator.
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "serio-x"
+version = "0.1.0a1"
+description = "Experimental x86-64 and PE research runtime for self-authored test binaries"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Serio-X contributors" }]
+keywords = ["emulation", "x86-64", "pe", "research"]
+classifiers = [
+  "Development Status :: 2 - Pre-Alpha",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+]
+
+[project.scripts]
+serio-x = "serio_emu.__main__:main"
+
+[tool.setuptools]
+py-modules = ["pe_loader"]
+
+[tool.setuptools.packages.find]
+include = ["serio_emu*", "examples*"]

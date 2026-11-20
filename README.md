@@ -6,22 +6,27 @@
 
 This project is an early research foundation for a future emulator. **It is not yet a functional Xbox One emulator and cannot run Xbox One games.** It runs synthetic programs and a minimal compiler-built test and can inspect certain 64-bit PE32+ files. Successfully inspecting a file does not mean it can be executed.
 
+Only run PE files that you wrote or are authorized to test in a controlled environment. This interpreter is **not** a security sandbox for untrusted binaries. Serio-X is an independent research project and is not affiliated with or endorsed by Microsoft or Xbox.
+
 ## Requirements and usage
 
-Python 3.10 or later is required; no additional packages are needed. From the project directory:
+Python 3.10 or later is required; no additional packages are needed. From a checkout, install the project and use the installed command:
 
 ```powershell
-python -m serio_emu demo
+python -m pip install .
+serio-x demo
+serio-x inspect-pe path\file.exe
+serio-x inspect-pe path\file.exe --imports
+serio-x check-pe path\file.exe
+serio-x run-pe path\test.exe --max-steps 100000
+serio-x run-pe path\test.exe --trace
+serio-x run-pe path\relocatable.exe --load-base 0x150000000
+serio-x run-pe path\test.exe --return-from-entry
 python -m examples.import_service_demo
 python -m unittest discover -s tests -v
-python -m serio_emu inspect-pe path\file.exe
-python -m serio_emu inspect-pe path\file.exe --imports
-python -m serio_emu check-pe path\file.exe
-python -m serio_emu run-pe path\test.exe --max-steps 100000
-python -m serio_emu run-pe path\test.exe --trace
-python -m serio_emu run-pe path\relocatable.exe --load-base 0x150000000
-python -m serio_emu run-pe path\test.exe --return-from-entry
 ```
+
+From a checkout, `python -m serio_emu` remains equivalent to `serio-x`.
 
 The demo runs x86-64 instructions that compute `40 + 2`; it should display `RAX: 42` and three instructions. The `inspect-pe` command examines the headers and sections of AMD64 PE32+ files up to 64 MiB. Add `--imports` to list imported modules, symbols and IAT addresses. Inspection does not execute the file or resolve its dependencies.
 

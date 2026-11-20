@@ -72,5 +72,13 @@ class MSVCDifferentialTests(unittest.TestCase):
         self.check_native_result(source, 32)
 
 
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_comparison_matches_native_execution(self):
+        # Volatile locals prevent constant folding and make MSVC emit a
+        # comparison-to-boolean sequence (typically CMP, SETL and MOVZX).
+        source = ("unsigned int entry(void) { volatile int left = -3; "
+                  "volatile int right = 7; return (unsigned int)(left < right); }")
+        self.check_native_result(source, 1)
+
 if __name__ == "__main__":
     unittest.main()

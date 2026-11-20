@@ -683,5 +683,78 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.flags, {"cf": False, "pf": False, "zf": False, "sf": True, "of": False})
 
 
+    def test_setcc_truth_tables_preserve_flags(self):
+        # SETcc has the same 16 condition encodings as Jcc and must leave the
+        # complete modeled flag state unchanged.
+        for bits in range(32):
+            cf, zf, sf, of, pf = (bool(bits & (1 << bit)) for bit in range(5))
+            expected = {
+                0x0: of, 0x1: not of, 0x2: cf, 0x3: not cf,
+                0x4: zf, 0x5: not zf, 0x6: cf or zf,
+                0x7: not (cf or zf), 0x8: sf, 0x9: not sf,
+                0xa: pf, 0xb: not pf,
+                0xc: sf != of, 0xd: sf == of,
+                0xe: zf or sf != of, 0xf: not zf and sf == of,
+            }
+            for condition, value in expected.items():
+                with self.subTest(flags=bits, condition=condition):
+                    cpu = cpu_for(bytes((0x0f, 0x90 | condition, 0xc0)))
+                    cpu.regs["rax"] = 0x1122334455667700
+                    cpu.flags.update(cf=cf, zf=zf, sf=sf, of=of, pf=pf)
+                    original_flags = cpu.flags.copy()
+                    cpu.step()
+                    self.assertEqual(
+                        cpu.regs["rax"], 0x1122334455667700 | int(value)
+                    )
+                    self.assertEqual(cpu.flags, original_flags)
+
+    def test_setcc_byte_registers_memory_and_permissions(self):
+        # setz ah (no REX); ModRM r/m=4 retains the high-byte register form.
+        cpu = cpu_for(bytes.fromhex("0f 94 c4"))
+        cpu.regs["rax"] = 0x1122334455667788
+        cpu.flags.update(cf=True, pf=False, zf=True, sf=True, of=False)
+        original_flags = cpu.flags.copy()
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x1122334455660188)
+        self.assertEqual(cpu.flags, original_flags)
+
+        # With any REX prefix, the same r/m encoding selects SPL instead.
+        cpu = cpu_for(bytes.fromhex("40 0f 95 c4"))
+        cpu.regs["rsp"] = 0x1122334455667788
+        cpu.flags.update(cf=True, pf=True, zf=False, sf=False, of=True)
+        original_flags = cpu.flags.copy()
+        cpu.step()
+        self.assertEqual(cpu.regs["rsp"], 0x1122334455667701)
+        self.assertEqual(cpu.flags, original_flags)
+
+        # REX.B makes r/m=0 select R8B.
+        cpu = cpu_for(bytes.fromhex("41 0f 94 c0"))
+        cpu.regs["r8"] = 0x11223344556677aa
+        cpu.flags.update(zf=True)
+        original_flags = cpu.flags.copy()
+        cpu.step()
+        self.assertEqual(cpu.regs["r8"], 0x1122334455667701)
+        self.assertEqual(cpu.flags, original_flags)
+
+        # setz byte [rbx] writes one byte and does not update flags.
+        cpu = cpu_for(bytes.fromhex("0f 94 03"))
+        cpu.regs["rbx"] = 0x2020
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        original_flags = cpu.flags.copy()
+        cpu.step()
+        self.assertEqual(cpu.memory.read(0x2020, 1), b"\x01")
+        self.assertEqual(cpu.flags, original_flags)
+
+        # A non-writable target leaves both guest memory and flags unchanged.
+        cpu = cpu_for(bytes.fromhex("0f 94 03"))
+        cpu.regs["rbx"] = 0x1000
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        original_flags = cpu.flags.copy()
+        before = cpu.memory.read(0x1000, 3)
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.memory.read(0x1000, 3), before)
+        self.assertEqual(cpu.flags, original_flags)
+
 if __name__ == "__main__":
     unittest.main()
