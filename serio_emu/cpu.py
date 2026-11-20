@@ -4,7 +4,8 @@ Supports NOP (including 0F 1F /0), HLT, MOV, LEA, ADD, SUB, INC, DEC, AND, OR, X
 MOVZX, MOVSX, MOVSXD (32-to-64 bit),
 short/near JMP and conditional branches, PUSH/POP registers,
 near CALL, and RET.
-MOV and arithmetic support 64-bit ModRM addressing with 32/64-bit operands.
+Register and memory MOV also supports byte operands; other basic arithmetic
+uses 32/64-bit operands with 64-bit ModRM addressing.
 SSE2 support is limited to MOVDQA, MOVDQU and PXOR on XMM registers.
 No interrupts, OS services, or privilege modes.
 """
@@ -149,9 +150,33 @@ class CPU:
     def _read_extend_source(self, operand: tuple[str, int], width: int, rex: int) -> int:
         # Without a REX prefix, byte register encodings 4..7 select AH..BH.
         # With any REX prefix they select SPL..DIL (or R8B..R15B with REX.B).
-        if width == 8 and operand[0] == "reg" and not rex and 4 <= operand[1] <= 7:
-            return (self.regs[REGISTERS[operand[1] - 4]] >> 8) & 0xff
+        if width == 8 and operand[0] == "reg":
+            return self._read_byte_reg(operand[1], rex)
         return self._read_operand(operand, width)
+
+    def _read_byte_reg(self, index: int, rex: int) -> int:
+        if not rex and 4 <= index <= 7:
+            return (self.regs[REGISTERS[index - 4]] >> 8) & 0xff
+        return self.regs[REGISTERS[index]] & 0xff
+
+    def _write_byte_reg(self, index: int, value: int, rex: int) -> None:
+        if not rex and 4 <= index <= 7:
+            name = REGISTERS[index - 4]
+            self.regs[name] = (self.regs[name] & ~0xff00) | ((value & 0xff) << 8)
+        else:
+            name = REGISTERS[index]
+            self.regs[name] = (self.regs[name] & ~0xff) | (value & 0xff)
+
+    def _read_byte_operand(self, operand: tuple[str, int], rex: int) -> int:
+        if operand[0] == "reg":
+            return self._read_byte_reg(operand[1], rex)
+        return int.from_bytes(self.memory.read(self._operand_address(operand), 1), "little")
+
+    def _write_byte_operand(self, operand: tuple[str, int], value: int, rex: int) -> None:
+        if operand[0] == "reg":
+            self._write_byte_reg(operand[1], value, rex)
+        else:
+            self.memory.write(self._operand_address(operand), bytes((value & 0xff,)))
 
     @staticmethod
     def _sign_extend(value: int, source_width: int, target_width: int) -> int:
@@ -291,6 +316,20 @@ class CPU:
             _, reg, rm = self._modrm(rex)
             value = self._read_operand(rm, 32)
             self._write_reg(reg, self._sign_extend(value, 32, 64), 64)
+            return
+        if opcode in (0x88, 0x8a):
+            _, reg, rm = self._modrm(rex)
+            if opcode == 0x88:
+                self._write_byte_operand(rm, self._read_byte_reg(reg, rex), rex)
+            else:
+                self._write_byte_reg(reg, self._read_byte_operand(rm, rex), rex)
+            return
+        if opcode == 0xc6:
+            extension, _, rm = self._modrm(rex)
+            if extension != 0:
+                raise UnsupportedInstruction(f"unsupported c6 /{extension} at {start:#x}")
+            value = self._fetch(1)
+            self._write_byte_operand(rm, value, rex)
             return
         if opcode == 0xC7:
             extension, _, rm = self._modrm(rex)

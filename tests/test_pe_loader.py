@@ -48,6 +48,16 @@ class PEReaderTests(unittest.TestCase):
         with self.assertRaises(PEFormatError):
             parse_pe(data)
 
+    def test_rejects_pe_header_overlapping_dos_header(self):
+        data = make_pe()
+        header = data[0x80:0x1b0]
+        # Keep MZ and all currently inspected PE fields valid while moving
+        # the PE signature into the DOS header itself.
+        data[4:4 + len(header)] = header
+        struct.pack_into("<I", data, 0x3c, 4)
+        with self.assertRaisesRegex(PEFormatError, "overlaps the DOS header"):
+            parse_pe(data)
+
     def test_rejects_oversized_image_and_section_outside_image(self):
         data = make_pe()
         struct.pack_into("<I", data, 0x98 + 56, MAX_IMAGE_SIZE + 1)

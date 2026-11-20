@@ -1,6 +1,6 @@
 """Small, bounded virtual address space for the experimental CPU."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 class MemoryFault(Exception):
@@ -12,6 +12,7 @@ class _Region:
     start: int
     data: bytearray
     permissions: str
+    token: object = field(default_factory=object, repr=False, compare=False)
 
     @property
     def end(self) -> int:
@@ -22,7 +23,7 @@ class Memory:
     def __init__(self) -> None:
         self._regions: list[_Region] = []
 
-    def map(self, address: int, size: int, permissions: str = "rw", data: bytes = b"") -> None:
+    def map(self, address: int, size: int, permissions: str = "rw", data: bytes = b"") -> object:
         if address < 0 or size <= 0 or address + size > 1 << 64:
             raise ValueError("invalid mapping range")
         if not permissions or any(p not in "rwx" for p in permissions):
@@ -31,7 +32,32 @@ class Memory:
             raise ValueError("initial data exceeds region size")
         if any(address < region.end and region.start < address + size for region in self._regions):
             raise ValueError("overlapping memory mapping")
-        self._regions.append(_Region(address, bytearray(data) + bytearray(size - len(data)), permissions))
+        region = _Region(address, bytearray(data) + bytearray(size - len(data)), permissions)
+        self._regions.append(region)
+        return region.token
+
+    def mapped_ranges(self) -> tuple[tuple[int, int], ...]:
+        """Return sorted, half-open mapped ranges without exposing their data."""
+        return tuple(sorted((region.start, region.end) for region in self._regions))
+
+    def unmap(self, address: int, size: int, *, token: object | None = None) -> None:
+        """Unmap exactly one complete region, optionally checking its identity.
+
+        A token returned by map lets a trusted owner avoid unmapping a region
+        that was removed and replaced at the same address. Invalid requests do
+        not change any mappings. Partial or spanning unmaps are unsupported.
+        """
+        if (not isinstance(address, int) or isinstance(address, bool)
+                or not isinstance(size, int) or isinstance(size, bool)
+                or address < 0 or size <= 0 or address + size > 1 << 64):
+            raise ValueError("invalid unmapping range")
+        for index, region in enumerate(self._regions):
+            if region.start == address and len(region.data) == size:
+                if token is not None and token is not region.token:
+                    raise ValueError("mapping ownership mismatch")
+                del self._regions[index]
+                return
+        raise ValueError("no exact matching mapping")
 
     def _locate(self, address: int, size: int, permission: str) -> tuple[_Region, int]:
         if address < 0 or size < 0 or address + size > 1 << 64:

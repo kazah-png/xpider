@@ -9,8 +9,13 @@ https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-get
 SlimEra also forwards GetLastError and SetLastError to Kernel32:
 https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-getlasterror
 https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-setlasterror
+SlimEra forwards GetCurrentProcessId and GetCurrentThreadId to Kernel32:
+https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getcurrentprocessid
+https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getcurrentthreadid
 Copyright (c) 2025 XWine1. See third_party/SlimEra.LICENSE for the MIT license.
 """
+
+from dataclasses import dataclass
 
 from .host_services import GuestMemoryService
 from .memory import Memory, MemoryFault
@@ -100,8 +105,33 @@ class LastError:
         return 0
 
 
+@dataclass(frozen=True)
+class GuestIdentity:
+    """Explicit process and thread IDs for a single simulated execution.
+
+    IDs are not drawn from the host. Callers are responsible for choosing
+    unique IDs if modeling multiple live processes or threads; no scheduler,
+    process manager, or guest thread lifecycle is implemented here.
+    """
+
+    process_id: int
+    thread_id: int
+
+    def __post_init__(self) -> None:
+        for value in (self.process_id, self.thread_id):
+            if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 0xFFFFFFFF:
+                raise ValueError("guest identifiers must be unsigned 32-bit integers")
+
+    def get_process_id(self, _rcx: int, _rdx: int, _r8: int, _r9: int) -> int:
+        return self.process_id
+
+    def get_thread_id(self, _rcx: int, _rdx: int, _r8: int, _r9: int) -> int:
+        return self.thread_id
+
+
 def kernelx_services(*, command_line: CommandLineW | None = None,
-                     last_error: LastError | None = None) -> dict[tuple[str, str], object]:
+                     last_error: LastError | None = None,
+                     identity: GuestIdentity | None = None) -> dict[tuple[str, str], object]:
     """Create an opt-in service registry for supported experimental ERA imports.
 
     This is not automatically registered by the PE runner or command line. It
@@ -117,4 +147,9 @@ def kernelx_services(*, command_line: CommandLineW | None = None,
             raise TypeError("last_error must be a LastError context")
         services[("kernelx.dll", "GetLastError")] = last_error.get
         services[("kernelx.dll", "SetLastError")] = last_error.set
+    if identity is not None:
+        if not isinstance(identity, GuestIdentity):
+            raise TypeError("identity must be a GuestIdentity context")
+        services[("kernelx.dll", "GetCurrentProcessId")] = identity.get_process_id
+        services[("kernelx.dll", "GetCurrentThreadId")] = identity.get_thread_id
     return services

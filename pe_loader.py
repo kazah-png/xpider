@@ -305,6 +305,8 @@ def parse_pe(data):
     if data[:2] != b"MZ":
         raise PEFormatError("missing DOS signature")
     pe_offset, = unpack("<I", 0x3c, "PE offset")
+    if pe_offset < 64:
+        raise PEFormatError("PE header overlaps the DOS header")
     need(pe_offset, 24, "PE header")
     if data[pe_offset:pe_offset + 4] != b"PE\0\0":
         raise PEFormatError("missing PE signature")

@@ -4,7 +4,7 @@ import struct
 import unittest
 
 from pe_loader import parse_pe
-from serio_emu.experimental_kernelx import CommandLineW, CONSOLE_TYPE_XBOX_ONE, LastError, kernelx_services
+from serio_emu.experimental_kernelx import CommandLineW, CONSOLE_TYPE_XBOX_ONE, GuestIdentity, LastError, kernelx_services
 from serio_emu.host_services import HostServiceError
 from serio_emu.memory import Memory, MemoryFault
 from serio_emu.pe_runner import PEExecutionError, create_pe_cpu
@@ -47,6 +47,24 @@ def make_last_error_pe():
     # Reserve the x64 home area, set the error, then retrieve it via the IAT.
     code = bytes.fromhex("48 83 ec 20 b9 ef be ad de ff 15 99 00 00 00 "
                          "ff 15 8b 00 00 00 48 83 c4 20 f4")
+    data[0x200:0x200 + len(code)] = code
+    return data
+
+
+def make_identity_pe():
+    data = make_import_pe()
+    struct.pack_into("<QQQ", data, 0x280, 0x10d0, 0x10f0, 0)
+    struct.pack_into("<QQQ", data, 0x2a0, 0x10d0, 0x10f0, 0)
+    data[0x2c0:0x2cc] = b"kernelx.dll\0"
+    struct.pack_into("<H", data, 0x2d0, 0)
+    process_name = b"GetCurrentProcessId\0"
+    data[0x2d2:0x2d2 + len(process_name)] = process_name
+    struct.pack_into("<H", data, 0x2f0, 0)
+    thread_name = b"GetCurrentThreadId\0"
+    data[0x2f2:0x2f2 + len(thread_name)] = thread_name
+    # Call both IAT slots, add their results, restore the caller's home space.
+    code = bytes.fromhex("48 83 ec 20 ff 15 96 00 00 00 89 c3 "
+                         "ff 15 96 00 00 00 01 d8 48 83 c4 20 f4")
     data[0x200:0x200 + len(code)] = code
     return data
 
@@ -146,6 +164,30 @@ class ExperimentalKernelXTests(unittest.TestCase):
         self.assertEqual(get_second(0, 0, 0, 0), 0)
         with self.assertRaises(TypeError):
             kernelx_services(last_error=object())
+
+    def test_identity_imports_require_explicit_context(self):
+        image = parse_pe(make_identity_pe())
+        with self.assertRaisesRegex(PEExecutionError, "unresolved import"):
+            create_pe_cpu(image, kernelx_services())
+        cpu = create_pe_cpu(image, kernelx_services(identity=GuestIdentity(11, 31)))
+        cpu.run(max_steps=30)
+        self.assertEqual(cpu.regs["rax"], 42)
+
+    def test_identity_contexts_are_independent_and_validate_ids(self):
+        first = kernelx_services(identity=GuestIdentity(11, 31))
+        second = kernelx_services(identity=GuestIdentity(123, 456))
+        for name, expected_first, expected_second in (("GetCurrentProcessId", 11, 123),
+                                                       ("GetCurrentThreadId", 31, 456)):
+            key = ("kernelx.dll", name)
+            self.assertEqual(first[key](0, 0, 0, 0), expected_first)
+            self.assertEqual(second[key](0, 0, 0, 0), expected_second)
+        for invalid in (-1, 1 << 32, True, "1"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                GuestIdentity(invalid, 1)
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                GuestIdentity(1, invalid)
+        with self.assertRaises(TypeError):
+            kernelx_services(identity=object())
 
 
 if __name__ == "__main__":

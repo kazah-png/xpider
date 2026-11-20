@@ -50,6 +50,27 @@ class MSVCDifferentialTests(unittest.TestCase):
                   "return sum; }")
         self.check_native_result(source, 15)
 
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_unsigned_byte_variables_match_native_execution(self):
+        source = ("unsigned int entry(void) { volatile unsigned char a = 0x7d; "
+                  "volatile unsigned char b = 0xa3; "
+                  "return ((unsigned int)a + (unsigned int)b) & 0xff; }")
+        self.check_native_result(source, 32)
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_signed_byte_variable_matches_native_execution(self):
+        source = ("unsigned int entry(void) { volatile signed char n = -6; "
+                  "if (n < 0) return (unsigned int)((int)n + 20); return 99; }")
+        self.check_native_result(source, 14)
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_word_read_matches_native_execution(self):
+        # C union access forces a 16-bit load after a 32-bit initialization.
+        source = ("unsigned int entry(void) { volatile union { unsigned int whole; "
+                  "unsigned short word; } value; value.whole = 0x100; "
+                  "return (unsigned int)value.word >> 3; }")
+        self.check_native_result(source, 32)
+
 
 if __name__ == "__main__":
     unittest.main()

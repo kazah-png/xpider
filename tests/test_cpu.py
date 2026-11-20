@@ -450,6 +450,74 @@ class CPUTests(unittest.TestCase):
                 self.assertEqual(cpu.regs[dest], expected)
                 self.assertEqual(cpu.flags, flags)
 
+    def test_mov_byte_registers_preserve_unwritten_bits(self):
+        cases = (
+            # AH -> AL and AL -> AH preserve every other bit of RAX.
+            ("88 e0", {"rax": 0x1122334455667788}, "rax", 0x1122334455667777),
+            ("8a e0", {"rax": 0x1122334455667788}, "rax", 0x1122334455668888),
+            # Any REX prefix selects SPL, not AH.
+            ("40 88 e0", {"rax": 0x1122334455667788, "rsp": 0xaabb},
+             "rax", 0x11223344556677bb),
+            ("40 8a e0", {"rax": 0x1122334455667788, "rsp": 0xaabb}, "rsp", 0xaa88),
+            # REX.R and REX.B select R9B and R8B.
+            ("45 88 c8", {"r8": 0x123456789abcdef0, "r9": 0x55},
+             "r8", 0x123456789abcde55),
+            ("45 8a c8", {"r8": 0x77, "r9": 0x123456789abcdef0},
+             "r9", 0x123456789abcde77),
+        )
+        for code, initial, dest, expected in cases:
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.regs.update(initial)
+                cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+                flags = cpu.flags.copy()
+                cpu.step()
+                self.assertEqual(cpu.regs[dest], expected)
+                self.assertEqual(cpu.flags, flags)
+
+    def test_mov_byte_immediate_register_encodings(self):
+        for code, initial, dest, expected in (
+            ("c6 c4 ab", {"rax": 0x1234567890abcdef}, "rax", 0x1234567890ababef),
+            ("40 c6 c4 34", {"rsp": 0x1234567890abcdef}, "rsp", 0x1234567890abcd34),
+            ("41 c6 c0 12", {"r8": 0xabcdef00}, "r8", 0xabcdef12),
+            # REX.R must not change the /0 opcode extension.
+            ("44 c6 c0 56", {"rax": 0x1234}, "rax", 0x1256),
+        ):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.regs.update(initial)
+                cpu.step()
+                self.assertEqual(cpu.regs[dest], expected)
+
+    def test_mov_byte_memory_addressing_and_permissions(self):
+        # mov byte [rip+0x1009],0x7a; mov ah,[rbx]; mov [rbx+1],ah
+        code = "c6 05 09 10 00 00 7a 8a 23 88 63 01 f4"
+        cpu = cpu_for(bytes.fromhex(code))
+        cpu.regs.update(rax=0x1234567890abcdef, rbx=0x2020)
+        cpu.memory.write(0x2020, b"\xc1")
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2010, 1), b"\x7a")
+        self.assertEqual(cpu.regs["rax"], 0x1234567890abc1ef)
+        self.assertEqual(cpu.memory.read(0x2021, 1), b"\xc1")
+        # Extended source and base registers with a SIB byte.
+        cpu = cpu_for(bytes.fromhex("4d 88 0c 24 4d 8a 04 24 f4"))
+        cpu.regs.update(r12=0x2020, r9=0x77, r8=0x1122334455667788)
+        cpu.run()
+        self.assertEqual(cpu.regs["r8"], 0x1122334455667777)
+        # Memory faults leave register values and flags unchanged.
+        for code, address in (("88 03", 0x1000), ("8a 03", 0x3000), ("c6 03 12", 0x1000)):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.regs.update(rbx=address, rax=0xabcdef)
+                registers, flags = cpu.regs.copy(), cpu.flags.copy()
+                with self.assertRaises(MemoryFault):
+                    cpu.step()
+                self.assertEqual(cpu.regs, registers)
+                self.assertEqual(cpu.flags, flags)
+        cpu = cpu_for(bytes.fromhex("c6 c8 12"))
+        with self.assertRaises(UnsupportedInstruction):
+            cpu.step()
+
     def test_movsx_and_movzx_source_widths_and_sign_extension(self):
         cases = (
             # movsx ecx,ah: sign-extend to 32 bits, then zero-extend RCX.

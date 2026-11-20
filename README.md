@@ -41,6 +41,8 @@ To supply a synthetic command line to `GetCommandLineW`, create a `CommandLineW`
 
 For tests of `GetLastError` and `SetLastError`, pass an explicit `LastError` context as `kernelx_services(last_error=context)`. Each context represents one simulated thread and starts at a synthetic zero. There is no thread or TEB implementation, and other services do not update this value.
 
+To test `GetCurrentProcessId` and `GetCurrentThreadId`, pass a `GuestIdentity(process_id, thread_id)` context as `kernelx_services(identity=context)`. Both IDs are explicitly supplied by the caller, not copied from the host. This does not implement process or thread lifecycles, scheduling, or automatic ID uniqueness.
+
 For controlled Python tests, `create_pe_cpu(image, services)` accepts a dictionary whose keys are `(dll_name, name_or_ordinal)` and whose values are trusted Python functions. They receive the four integer arguments in RCX, RDX, R8 and R9, and return a 64-bit integer in RAX. Stack arguments and floating-point arguments are not supported. The guest program must reserve the call space and align the stack according to the Windows x64 calling convention.
 
 To let a trusted service read or write guest memory, wrap its callback in `GuestMemoryService` from `serio_emu.host_services`. The callback receives a guest-memory view before the four integer arguments. Accesses respect guest memory permissions and are limited to 1 MiB each. Callbacks run as trusted Python code, so this interface is not a security sandbox; their writes are not rolled back if they fail.
@@ -51,6 +53,7 @@ A trusted callback can raise `GuestExit(code)` from the same module to halt a te
 
 - `serio_emu/cpu.py`: educational interpreter for a limited subset of x86-64, including basic operations, jumps and stack operations. Execution stops on HLT or an unsupported instruction.
 - `serio_emu/memory.py`: address space with bounded regions and read, write and execute permissions.
+- `serio_emu/allocator.py`: bounded, explicitly configured guest arena for tests. It is not an Xbox or Windows allocation API.
 - `serio_emu/pe_runner.py`: mapping and CPU setup for supported test PE files.
 - `serio_emu/host_services.py`: explicit calls to synthetic test services.
 - `serio_emu/preflight.py`: non-executing reports of known loader restrictions and unresolved imports.
