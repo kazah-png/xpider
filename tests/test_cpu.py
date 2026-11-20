@@ -153,6 +153,42 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.regs["rax"], 0x12345678)
         self.assertEqual(cpu.regs["rcx"], 0x12345678)
 
+    def test_lea_computes_addresses_without_accessing_memory(self):
+        # lea r8,[r12+r9*4-8]; lea edx,[rip+0x10]. Neither target is mapped.
+        cpu = cpu_for(bytes.fromhex("4f 8d 44 8c f8 8d 15 10 00 00 00 f4"))
+        cpu.regs.update(r12=0x100000000, r9=3, rdx=0xffffffffffffffff)
+        original_flags = cpu.flags.copy()
+        cpu.run()
+        self.assertEqual(cpu.regs["r8"], 0x100000004)
+        self.assertEqual(cpu.regs["rdx"], 0x101b)
+        self.assertEqual(cpu.flags, original_flags)
+
+    def test_lea_rejects_register_source(self):
+        cpu = cpu_for(bytes.fromhex("48 8d c0"))
+        cpu.regs["rax"] = 123
+        with self.assertRaises(UnsupportedInstruction):
+            cpu.step()
+        self.assertEqual(cpu.regs["rax"], 123)
+
+    def test_mov_immediate_sign_extends_and_uses_instruction_end(self):
+        # mov qword [rip+0x1005],-1; mov r8,-2147483648; mov eax,0xffffffff
+        cpu = cpu_for(bytes.fromhex(
+            "48 c7 05 05 10 00 00 ff ff ff ff "
+            "49 c7 c0 00 00 00 80 c7 c0 ff ff ff ff f4"))
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2010, 8), bytes.fromhex("ff ff ff ff ff ff ff ff"))
+        self.assertEqual(cpu.regs["r8"], 0xffffffff80000000)
+        self.assertEqual(cpu.regs["rax"], 0xffffffff)
+
+    def test_mov_immediate_checks_destination_and_extension(self):
+        cpu = cpu_for(bytes.fromhex("48 c7 03 01 00 00 00"))
+        cpu.regs["rbx"] = 0x1000
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        cpu = cpu_for(bytes.fromhex("c7 c8 01 00 00 00"))
+        with self.assertRaises(UnsupportedInstruction):
+            cpu.step()
+
     def test_memory_operand_enforces_permissions_and_bounds(self):
         cpu = cpu_for(bytes.fromhex("48 89 03 f4"))
         cpu.regs["rbx"] = 0x1000

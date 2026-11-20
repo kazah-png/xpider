@@ -32,8 +32,10 @@ def read_pe(path: Path):
     return parse_pe(data)
 
 
-def inspect_pe(path: Path) -> int:
+def inspect_pe(path: Path, show_imports: bool = False) -> int:
     image = read_pe(path)
+    # Parse before producing output so malformed import tables fail cleanly.
+    imports = image.imports() if show_imports else ()
     print("PE32+ AMD64 valid for the supported inspection subset")
     print(f"Image base: 0x{image.image_base:x}")
     print(f"Entry point: 0x{image.entry_point:x} (RVA 0x{image.entry_point_rva:x})")
@@ -43,6 +45,13 @@ def inspect_pe(path: Path) -> int:
         print(f"  {section.name}: RVA 0x{section.virtual_address:x}, "
               f"virtual {section.virtual_size} bytes, file {section.raw_size} bytes, "
               f"executable {'yes' if section.executable else 'no'}")
+    if show_imports:
+        print(f"Import modules: {len(imports)}")
+        for module in imports:
+            print(f"  {module.name}:")
+            for symbol in module.symbols:
+                name = symbol.name if symbol.name is not None else f"ordinal {symbol.ordinal}"
+                print(f"    {name} (IAT RVA 0x{symbol.iat_rva:x})")
     print("Inspection does not imply that the executable can run.")
     return 0
 
@@ -64,6 +73,7 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("demo", help="run the included synthetic program")
     inspect = commands.add_parser("inspect-pe", help="inspect an AMD64 PE32+ file")
     inspect.add_argument("path", type=Path, help="path to the PE file")
+    inspect.add_argument("--imports", action="store_true", help="list imported symbols")
     run = commands.add_parser("run-pe", help="run a self-contained test PE")
     run.add_argument("path", type=Path, help="path to the PE file")
     run.add_argument("--max-steps", type=int, default=100_000, help="instruction limit")
@@ -73,7 +83,7 @@ def main(argv: list[str] | None = None) -> int:
             return run_demo()
         if args.command == "run-pe":
             return run_pe(args.path, args.max_steps)
-        return inspect_pe(args.path)
+        return inspect_pe(args.path, args.imports)
     except (OSError, ValueError, PEFormatError, CPUError, MemoryFault) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

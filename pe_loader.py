@@ -110,12 +110,25 @@ class PEImage:
         """Parse bounded PE32+ import descriptors and their lookup tables.
 
         Each IAT slot is reported as an RVA. Imports are not resolved or
-        written to memory. Only file-backed structures are accepted.
+        written to memory. Only file-backed structures are accepted. When an
+        IAT directory is present, every entry and terminator must be within it.
         """
+        iat_range = None
+        if len(self.data_directories) > 12:
+            iat_start, iat_size = self.data_directories[12]
+            if iat_start or iat_size:
+                if not iat_start or not iat_size or iat_start + iat_size > self.size_of_image:
+                    raise PEFormatError("invalid IAT directory range")
+                self._read_rva(iat_start, iat_size)
+                iat_range = (iat_start, iat_start + iat_size)
         if len(self.data_directories) <= 1:
+            if iat_range:
+                raise PEFormatError("IAT directory without import directory")
             return ()
         rva, size = self.data_directories[1]
         if not rva and not size:
+            if iat_range:
+                raise PEFormatError("IAT directory without import directory")
             return ()
         if not rva or size < 20 or rva + size > self.size_of_image:
             raise PEFormatError("invalid import directory range")
@@ -141,7 +154,10 @@ class PEImage:
                 # Require both lookup and IAT entries, including the null
                 # terminator, to be present in the file-backed image.
                 thunk, = struct.unpack("<Q", self._read_rva(lookup_rva + index * 8, 8))
-                self._read_rva(iat_rva + index * 8, 8)
+                slot_rva = iat_rva + index * 8
+                if iat_range and not (iat_range[0] <= slot_rva and slot_rva + 8 <= iat_range[1]):
+                    raise PEFormatError("import IAT entry lies outside IAT directory")
+                self._read_rva(slot_rva, 8)
                 if not thunk:
                     break
                 total_symbols += 1

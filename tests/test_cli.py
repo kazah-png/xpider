@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 from tests.test_pe_loader import make_pe
+from tests.test_pe_imports import make_import_pe
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,6 +50,16 @@ class CLITests(unittest.TestCase):
             result = run_cli("inspect-pe", str(Path(directory) / "missing.exe"))
         self.assertEqual(result.returncode, 1)
         self.assertIn("Error:", result.stderr)
+
+    def test_inspect_imports(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "imports.exe"
+            path.write_bytes(make_import_pe())
+            result = run_cli("inspect-pe", str(path), "--imports")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("test.dll", result.stdout)
+        self.assertIn("Ping (IAT RVA 0x10a0)", result.stdout)
+        self.assertIn("ordinal 17", result.stdout)
 
 
 if __name__ == "__main__":

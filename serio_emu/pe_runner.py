@@ -25,7 +25,7 @@ def create_pe_cpu(image: PEImage, services=None) -> HostServiceCPU:
     """
     if not image.entry_point_rva:
         raise PEExecutionError("PE has no entry point")
-    if any((rva or size) and i != 1
+    if any((rva or size) and i not in (1, 12)
            for i, (rva, size) in enumerate(image.data_directories)):
         raise PEExecutionError("PE directories are not supported for execution")
     if not any(s.executable and s.virtual_address <= image.entry_point_rva

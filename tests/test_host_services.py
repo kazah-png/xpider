@@ -1,7 +1,8 @@
 import unittest
 
 from serio_emu.cpu import StepLimitExceeded
-from serio_emu.host_services import HostServiceCPU, HostServiceError
+from serio_emu.host_services import (GuestMemoryService, HostServiceCPU,
+                                     HostServiceError, MAX_GUEST_MEMORY_ACCESS)
 from serio_emu.memory import Memory, MemoryFault
 
 
@@ -88,6 +89,39 @@ class HostServiceTests(unittest.TestCase):
             cpu.run(max_steps=2)
         self.assertEqual(cpu.rip, 0x3000)
         self.assertEqual(cpu.run(max_steps=2), 2)
+
+    def test_opt_in_guest_memory_copy(self):
+        cpu = make_cpu(bytes.fromhex("48 83 ec 20 ff d0 48 83 c4 20 f4"))
+        cpu.regs.update(rax=0x3000, rcx=0x2020, rdx=0x2040, r8=4)
+        cpu.memory.write(0x2020, b"test")
+
+        def copy(memory, source, destination, length, unused):
+            memory.write(destination, memory.read(source, length))
+            return length
+
+        cpu.register_service(0x3000, GuestMemoryService(copy))
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2040, 4), b"test")
+        self.assertEqual(cpu.regs["rax"], 4)
+        self.assertEqual(cpu.regs["rsp"], 0x2100)
+
+    def test_guest_memory_service_respects_permissions_and_limits(self):
+        for callback in (
+            lambda m, *_: m.write(0x1000, b"x"),
+            lambda m, *_: m.read(0x3000, 1),
+            lambda m, *_: m.read(0x2000, MAX_GUEST_MEMORY_ACCESS + 1),
+            lambda m, *_: m.write(0x2000, bytes(MAX_GUEST_MEMORY_ACCESS + 1)),
+        ):
+            cpu = make_cpu(bytes.fromhex("48 83 ec 20 ff d0 f4"))
+            cpu.regs["rax"] = 0x3000
+            cpu.register_service(0x3000, GuestMemoryService(callback))
+            with self.subTest(callback=callback), self.assertRaises(HostServiceError):
+                cpu.run()
+            self.assertEqual(cpu.rip, 0x3000)
+            self.assertEqual(cpu.memory.read(0x1000, 1), b"\x48")
+
+        with self.assertRaises(TypeError):
+            GuestMemoryService(None)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 """A deliberately small x86-64 interpreter, not an Xbox One emulator.
 
-Supports NOP, HLT, MOV immediate/register, ADD, SUB, XOR, CMP,
+Supports NOP, HLT, MOV, LEA, ADD, SUB, XOR, CMP,
 short/near JMP, JZ/JNZ, PUSH/POP registers, near CALL, and RET.
 MOV and arithmetic support 64-bit ModRM addressing with 32/64-bit operands.
 No SIMD, interrupts, OS services, or privilege modes.
@@ -160,6 +160,21 @@ class CPU:
         if 0x58 <= opcode <= 0x5F:
             reg = (opcode - 0x58) | (8 if rex & 1 else 0)
             self._write_reg(reg, self._pop(), 64)
+            return
+        if opcode == 0x8D:
+            _, reg, rm = self._modrm(rex)
+            if rm[0] == "reg":
+                raise UnsupportedInstruction(f"LEA requires a memory operand at {start:#x}")
+            # LEA computes the address only; it does not access guest memory.
+            self._write_reg(reg, self._operand_address(rm), width)
+            return
+        if opcode == 0xC7:
+            extension, _, rm = self._modrm(rex)
+            if extension != 0:
+                raise UnsupportedInstruction(f"unsupported c7 /{extension} at {start:#x}")
+            # REX.W encodes a sign-extended imm32, not an eight-byte immediate.
+            value = self._fetch(4, signed=width == 64) & ((1 << width) - 1)
+            self._write_operand(rm, value, width)
             return
         if opcode in (0x89, 0x8B, 0x01, 0x29, 0x31, 0x39):
             _, reg, rm = self._modrm(rex)

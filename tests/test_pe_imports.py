@@ -36,6 +36,34 @@ class PEImportsTests(unittest.TestCase):
     def test_empty_directory(self):
         self.assertEqual(parse_pe(make_pe()).imports(), ())
 
+    def test_iat_directory_encloses_entries_and_terminator(self):
+        data = make_import_pe()
+        struct.pack_into("<II", data, 0x98 + 112 + 12 * 8, 0x10a0, 24)
+        imports = parse_pe(data).imports()
+        self.assertEqual([symbol.iat_rva for symbol in imports[0].symbols], [0x10a0, 0x10a8])
+
+        # A range covering both symbols but not their null terminator is invalid.
+        struct.pack_into("<II", data, 0x98 + 112 + 12 * 8, 0x10a0, 16)
+        with self.assertRaisesRegex(PEFormatError, "outside IAT directory"):
+            parse_pe(data).imports()
+
+    def test_rejects_invalid_or_unbacked_iat_directory(self):
+        for start, size in ((0, 24), (0x10a0, 0), (0x1ff0, 32)):
+            data = make_import_pe()
+            struct.pack_into("<II", data, 0x98 + 112 + 12 * 8, start, size)
+            with self.subTest(start=start, size=size), self.assertRaisesRegex(PEFormatError, "IAT directory range"):
+                parse_pe(data).imports()
+        data = make_import_pe()
+        struct.pack_into("<II", data, 0x98 + 112 + 12 * 8, 0x1200, 8)
+        with self.assertRaisesRegex(PEFormatError, "not file-backed"):
+            parse_pe(data).imports()
+
+    def test_rejects_iat_directory_without_imports(self):
+        data = make_pe()
+        struct.pack_into("<II", data, 0x98 + 112 + 12 * 8, 0x10a0, 24)
+        with self.assertRaisesRegex(PEFormatError, "without import directory"):
+            parse_pe(data).imports()
+
     def test_rejects_bad_directory_and_unterminated_descriptor(self):
         data = make_import_pe()
         struct.pack_into("<II", data, 0x98 + 112 + 8, 0x1040, 20)

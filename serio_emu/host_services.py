@@ -6,11 +6,60 @@ unless the caller explicitly registers a trusted Python callback.
 """
 
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from .cpu import CPU, CPUError, MASK64
+from .memory import Memory
 
 
 HostCallback = Callable[[int, int, int, int], int]
+MAX_GUEST_MEMORY_ACCESS = 1024 * 1024
+
+
+class GuestMemory:
+    """Limited guest-memory access for an explicitly registered service.
+
+    Every operation is limited to one MiB and obeys guest mapping and access
+    permissions. This interface is for trusted Python callbacks, not a Python
+    sandbox. Writes performed by a callback are not rolled back if it fails.
+    """
+
+    def __init__(self, memory: Memory) -> None:
+        self.__memory = memory
+
+    @staticmethod
+    def _check_size(size: int) -> None:
+        if not isinstance(size, int) or isinstance(size, bool) or not 0 <= size <= MAX_GUEST_MEMORY_ACCESS:
+            raise ValueError("guest memory access exceeds limit or has invalid size")
+
+    def read(self, address: int, size: int) -> bytes:
+        self._check_size(size)
+        return self.__memory.read(address, size)
+
+    def write(self, address: int, data: bytes) -> None:
+        if not isinstance(data, (bytes, bytearray, memoryview)):
+            raise TypeError("guest memory data must be bytes-like")
+        view = memoryview(data)
+        self._check_size(view.nbytes)
+        self.__memory.write(address, view.tobytes())
+
+
+@dataclass(frozen=True)
+class GuestMemoryService:
+    """Mark a trusted callback as accepting guest memory before its arguments.
+
+    Instances are callable so they can also be supplied in the import-service
+    registry. The CPU passes a GuestMemory followed by RCX, RDX, R8 and R9.
+    """
+
+    callback: Callable[[GuestMemory, int, int, int, int], int]
+
+    def __post_init__(self) -> None:
+        if not callable(self.callback):
+            raise TypeError("guest memory service must be callable")
+
+    def __call__(self, memory: GuestMemory, a: int, b: int, c: int, d: int) -> int:
+        return self.callback(memory, a, b, c, d)
 
 
 class HostServiceError(CPUError):
@@ -23,15 +72,15 @@ class HostServiceCPU(CPU):
     A service dispatch counts as one CPU step. Register values RCX, RDX, R8
     and R9 are passed as unsigned 64-bit integers, and the returned integer
     goes to RAX. The callee returns using the address at the top of the guest
-    stack. Floating-point, stack arguments and guest-memory access through
-    callbacks are deliberately outside this small interface.
+    stack. Wrap a callback in GuestMemoryService to opt into guest-memory
+    access. Floating-point and stack arguments remain unsupported.
     """
 
     def __init__(self, memory, rip: int = 0) -> None:
         super().__init__(memory, rip)
-        self._services: dict[int, HostCallback] = {}
+        self._services: dict[int, HostCallback | GuestMemoryService] = {}
 
-    def register_service(self, address: int, callback: HostCallback) -> None:
+    def register_service(self, address: int, callback: HostCallback | GuestMemoryService) -> None:
         if not isinstance(address, int) or isinstance(address, bool) or not 0 <= address <= MASK64:
             raise ValueError("invalid host service address")
         if not callable(callback):
@@ -57,7 +106,10 @@ class HostServiceCPU(CPU):
         self.memory.check_write(rsp + 8, 32)
         args = tuple(self.regs[name] for name in ("rcx", "rdx", "r8", "r9"))
         try:
-            result = callback(*args)
+            if isinstance(callback, GuestMemoryService):
+                result = callback(GuestMemory(self.memory), *args)
+            else:
+                result = callback(*args)
         except Exception as exc:
             raise HostServiceError(f"host service at {self.rip:#x} failed: {exc}") from exc
         if not isinstance(result, int) or isinstance(result, bool) or not 0 <= result <= MASK64:

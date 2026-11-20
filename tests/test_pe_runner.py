@@ -5,6 +5,7 @@ from pathlib import Path
 
 from pe_loader import parse_pe
 from serio_emu.cpu import StepLimitExceeded
+from serio_emu.host_services import GuestMemoryService
 from serio_emu.memory import MemoryFault
 from serio_emu.pe_runner import create_pe_cpu, PEExecutionError
 from tests.test_cli import run_cli
@@ -51,6 +52,7 @@ class PERunnerTests(unittest.TestCase):
 
     def test_imported_service_runs_through_read_only_iat(self):
         data = make_import_pe()
+        struct.pack_into("<II", data, 0x98 + 112 + 12 * 8, 0x10a0, 24)
         # Reserve the Windows x64 home area, pass 40 and 2, call IAT slot,
         # then restore the stack. The section (including the IAT) is RX.
         code = bytes.fromhex("48 83 ec 20 b9 28 00 00 00 ba 02 00 00 00 ff 15 8c 00 00 00 48 83 c4 20 f4")
@@ -68,6 +70,26 @@ class PERunnerTests(unittest.TestCase):
     def test_unknown_import_is_rejected_before_execution(self):
         with self.assertRaisesRegex(PEExecutionError, "unresolved import"):
             create_pe_cpu(parse_pe(make_import_pe()))
+
+    def test_imported_guest_memory_service_writes_to_guest_stack(self):
+        data = make_import_pe()
+        struct.pack_into("<II", data, 0x98 + 112 + 12 * 8, 0x10a0, 24)
+        # Reserve call space and pass its address as the first argument.
+        code = bytes.fromhex("48 83 ec 20 48 89 e1 ff 15 93 00 00 00 48 83 c4 20 f4")
+        data[0x200:0x200 + len(code)] = code
+
+        def write_test_value(guest, address, _b, _c, _d):
+            guest.write(address, b"hello")
+            return 42
+
+        services = {("test.dll", "Ping"): GuestMemoryService(write_test_value),
+                    ("test.dll", 17): lambda a, b, c, d: 0}
+        cpu = create_pe_cpu(parse_pe(data), services)
+        original_rsp = cpu.regs["rsp"]
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 42)
+        self.assertEqual(cpu.regs["rsp"], original_rsp)
+        self.assertEqual(cpu.memory.read(original_rsp - 0x20, 5), b"hello")
 
     def test_cli_runs_synthetic_pe(self):
         with tempfile.TemporaryDirectory() as directory:
