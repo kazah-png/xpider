@@ -820,6 +820,14 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.regs["rax"], 0xaa998877)
         self.assertEqual(cpu.flags, original_flags)
 
+        # REX.R must not alter the raw F7 group selector (/2 still means NOT).
+        cpu = cpu_for(bytes.fromhex("44 f7 d0"))
+        cpu.regs["rax"] = 0x1122334455667788
+        cpu.flags.update(original_flags)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0xaa998877)
+        self.assertEqual(cpu.flags, original_flags)
+
         # REX.B extends the r/m register; a r32 result clears R8's high half.
         cpu = cpu_for(bytes.fromhex("41 f7 d0"))
         cpu.regs["r8"] = 0x1122334455667788
@@ -860,6 +868,17 @@ class CPUTests(unittest.TestCase):
         cpu.step()
         self.assertEqual(cpu.regs["rax"], 0x8000000000000000)
         self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": False, "sf": True, "of": True})
+
+        # A source memory fault also preserves flags and register state.
+        cpu = cpu_for(bytes.fromhex("f7 13"))
+        cpu.regs.update(rax=0x1122334455667788, rbx=0x3000)
+        original_flags = {"cf": False, "pf": True, "zf": False, "sf": True, "of": False}
+        cpu.flags.update(original_flags)
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x1122334455667788)
+        self.assertEqual(cpu.flags, original_flags)
+        self.assertTrue(cpu.faulted)
 
         # A failed write must not change memory or flags before terminal faulting.
         # Pad the RX code mapping so the 32-bit read succeeds and only the
