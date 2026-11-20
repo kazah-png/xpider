@@ -1,6 +1,6 @@
 """A deliberately small x86-64 interpreter, not an Xbox One emulator.
 
-Supports NOP (including 0F 1F /0), HLT, MOV, LEA, ADD, SUB, INC, DEC, AND, OR, XOR, CMP, TEST, SHL, SHR, SAR,
+Supports NOP (including 0F 1F /0), HLT, MOV, LEA, ADD, ADC, SUB, SBB, INC, DEC, AND, OR, XOR, CMP, TEST, SHL, SHR, SAR,
 CMOVcc, IMUL, NOT, NEG, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
 short/near JMP and conditional branches, PUSH/POP registers,
 near CALL, and RET.
@@ -75,15 +75,30 @@ class CPU:
     def _arithmetic(self, kind: str, a: int, b: int, width: int) -> int:
         mask = (1 << width) - 1
         sign = 1 << (width - 1)
+        minimum, maximum = -sign, sign - 1
         if kind == "add":
             full = a + b
             result = full & mask
             self.flags["cf"] = full > mask
             self.flags["of"] = bool((~(a ^ b) & (a ^ result)) & sign)
+        elif kind == "adc":
+            carry = int(self.flags["cf"])
+            full = a + b + carry
+            result = full & mask
+            signed_total = self._as_signed(a, width) + self._as_signed(b, width) + carry
+            self.flags["cf"] = full > mask
+            self.flags["of"] = not minimum <= signed_total <= maximum
         elif kind in ("sub", "cmp"):
             result = (a - b) & mask
             self.flags["cf"] = a < b
             self.flags["of"] = bool(((a ^ b) & (a ^ result)) & sign)
+        elif kind == "sbb":
+            borrow = int(self.flags["cf"])
+            right = b + borrow
+            result = (a - right) & mask
+            signed_total = self._as_signed(a, width) - self._as_signed(b, width) - borrow
+            self.flags["cf"] = a < right
+            self.flags["of"] = not minimum <= signed_total <= maximum
         elif kind in ("and", "test", "or", "xor"):
             result = {"and": a & b, "test": a & b, "or": a | b, "xor": a ^ b}[kind]
             self.flags["cf"] = self.flags["of"] = False
@@ -377,8 +392,9 @@ class CPU:
             value = self._fetch(4, signed=width == 64) & ((1 << width) - 1)
             self._write_operand(rm, value, width)
             return
-        if opcode in (0x89, 0x8B, 0x01, 0x03, 0x09, 0x0B, 0x21, 0x23,
-                      0x29, 0x2B, 0x31, 0x33, 0x39, 0x3B, 0x85):
+        if opcode in (0x89, 0x8B, 0x01, 0x03, 0x09, 0x0B, 0x11, 0x13,
+                      0x19, 0x1B, 0x21, 0x23, 0x29, 0x2B, 0x31, 0x33,
+                      0x39, 0x3B, 0x85):
             _, reg, rm = self._modrm(rex)
             if opcode == 0x89:
                 self._write_operand(rm, self._read_reg(reg, width), width)
@@ -386,10 +402,11 @@ class CPU:
                 self._write_reg(reg, self._read_operand(rm, width), width)
             else:
                 kind = {0x01: "add", 0x03: "add", 0x09: "or", 0x0B: "or",
+                        0x11: "adc", 0x13: "adc", 0x19: "sbb", 0x1B: "sbb",
                         0x21: "and", 0x23: "and", 0x29: "sub", 0x2B: "sub",
                         0x31: "xor", 0x33: "xor", 0x39: "cmp", 0x3B: "cmp",
                         0x85: "test"}[opcode]
-                reverse = opcode in (0x03, 0x0B, 0x23, 0x2B, 0x33, 0x3B)
+                reverse = opcode in (0x03, 0x0B, 0x13, 0x1B, 0x23, 0x2B, 0x33, 0x3B)
                 rm_value = self._read_operand(rm, width)
                 reg_value = self._read_reg(reg, width)
                 left, right = (reg_value, rm_value) if reverse else (rm_value, reg_value)
@@ -419,9 +436,10 @@ class CPU:
             return
         if opcode in (0x81, 0x83):
             extension, _, rm = self._modrm(rex)
-            if extension not in (0, 1, 4, 5, 6, 7):
+            if extension not in (0, 1, 2, 3, 4, 5, 6, 7):
                 raise UnsupportedInstruction(f"unsupported {opcode:02x} /{extension} at {start:#x}")
-            kind = {0: "add", 1: "or", 4: "and", 5: "sub", 6: "xor", 7: "cmp"}[extension]
+            kind = {0: "add", 1: "or", 2: "adc", 3: "sbb", 4: "and",
+                    5: "sub", 6: "xor", 7: "cmp"}[extension]
             immediate = self._fetch(1 if opcode == 0x83 else 4, signed=True) & ((1 << width) - 1)
             left = self._read_operand(rm, width)
             if kind != "cmp":

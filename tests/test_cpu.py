@@ -765,6 +765,87 @@ class CPUTests(unittest.TestCase):
 
 
 
+    def test_adc_sbb_register_immediate_and_fault_semantics(self):
+        # ADC uses the incoming CF and updates all modeled arithmetic flags.
+        cases = (
+            ("13 c1", {"rax": 0xffffffff, "rcx": 0}, True, 0,
+             {"cf": True, "pf": True, "zf": True, "sf": False, "of": False}),
+            ("13 c1", {"rax": 0x7fffffff, "rcx": 0}, True, 0x80000000,
+             {"cf": False, "pf": True, "zf": False, "sf": True, "of": True}),
+            ("1b c1", {"rax": 0, "rcx": 0}, True, 0xffffffff,
+             {"cf": True, "pf": True, "zf": False, "sf": True, "of": False}),
+            ("1b c1", {"rax": 0x80000000, "rcx": 0}, True, 0x7fffffff,
+             {"cf": False, "pf": True, "zf": False, "sf": False, "of": True}),
+        )
+        for code, registers, carry, expected, flags in cases:
+            with self.subTest(code=code, registers=registers, carry=carry):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.regs.update(registers)
+                cpu.flags.update(cf=carry, pf=False, zf=False, sf=False, of=False)
+                cpu.step()
+                self.assertEqual(cpu.regs["rax"], expected)
+                self.assertEqual(cpu.flags, flags)
+
+        # REX.W promotes both operations to 64 bits.
+        cpu = cpu_for(bytes.fromhex("48 13 c1"))
+        cpu.regs.update(rax=(1 << 64) - 1, rcx=0)
+        cpu.flags.update(cf=True)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0)
+        self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": True, "sf": False, "of": False})
+
+        cpu = cpu_for(bytes.fromhex("48 1b c1"))
+        cpu.regs.update(rax=0, rcx=0)
+        cpu.flags.update(cf=True)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], (1 << 64) - 1)
+        self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": False, "sf": True, "of": False})
+
+        # REX.R/B independently choose R9D as the destination and R8D as source.
+        cpu = cpu_for(bytes.fromhex("45 13 c8"))
+        cpu.regs.update(r8=0xffffffff, r9=0x1122334400000001)
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        cpu.step()
+        self.assertEqual(cpu.regs["r9"], 1)
+        self.assertEqual(cpu.flags, {"cf": True, "pf": False, "zf": False, "sf": False, "of": False})
+
+        # Group immediates keep their sign-extension rule for ADC and SBB.
+        for code, value, expected, flags in (
+            ("83 d0 ff", 0, 0, {"cf": True, "pf": True, "zf": True, "sf": False, "of": False}),
+            ("83 d8 01", 0, 0xfffffffe, {"cf": True, "pf": False, "zf": False, "sf": True, "of": False}),
+            ("48 81 d0 ff ff ff ff", 0, 0, {"cf": True, "pf": True, "zf": True, "sf": False, "of": False}),
+        ):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.regs["rax"] = value
+                cpu.flags.update(cf=True, pf=False, zf=False, sf=False, of=False)
+                cpu.step()
+                self.assertEqual(cpu.regs["rax"], expected)
+                self.assertEqual(cpu.flags, flags)
+
+        # A source-read fault leaves the register result and flags untouched.
+        cpu = cpu_for(bytes.fromhex("13 03"))
+        cpu.regs.update(rax=0x1122334455667788, rbx=0x3000)
+        original_flags = {"cf": True, "pf": True, "zf": False, "sf": True, "of": False}
+        cpu.flags.update(original_flags)
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x1122334455667788)
+        self.assertEqual(cpu.flags, original_flags)
+        self.assertTrue(cpu.faulted)
+
+        # A write-permission fault occurs after the source read but before flags.
+        cpu = cpu_for(bytes.fromhex("11 0b 90 90"))
+        cpu.regs.update(rbx=0x1000, rcx=1)
+        original_flags = {"cf": True, "pf": False, "zf": True, "sf": False, "of": True}
+        cpu.flags.update(original_flags)
+        before = cpu.memory.read(0x1000, 4)
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.memory.read(0x1000, 4), before)
+        self.assertEqual(cpu.flags, original_flags)
+        self.assertTrue(cpu.faulted)
+
     def test_cmov_truth_tables_memory_and_faults(self):
         # CMOVcc uses all Jcc condition codes and preserves flags.
         for bits in range(32):
