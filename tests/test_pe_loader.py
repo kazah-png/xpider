@@ -99,6 +99,58 @@ class PEReaderTests(unittest.TestCase):
         with self.assertRaisesRegex(PEFormatError, "overlapping section raw data"):
             parse_pe(data)
 
+
+    def test_rejects_invalid_alignment_fields(self):
+        for section_alignment, file_alignment, pattern in (
+            (0, 0x200, "section alignment"),
+            (0x1800, 0x200, "section alignment"),
+            (0x1000, 0x100, "file alignment"),
+            (0x1000, 0x300, "file alignment"),
+            (0x200, 0x1000, "smaller"),
+            (0x800, 0x200, "sub-page"),
+        ):
+            with self.subTest(section_alignment=section_alignment,
+                              file_alignment=file_alignment), self.assertRaisesRegex(
+                    PEFormatError, pattern):
+                data = make_pe()
+                struct.pack_into("<II", data, 0x98 + 32,
+                                 section_alignment, file_alignment)
+                parse_pe(data)
+
+    def test_accepts_matching_subpage_alignments(self):
+        data = make_pe()
+        struct.pack_into("<II", data, 0x98 + 32, 0x200, 0x200)
+        image = parse_pe(data)
+        self.assertEqual(image.entry_point, 0x140001000)
+
+    def test_rejects_misaligned_image_headers_and_sections(self):
+        data = make_pe()
+        struct.pack_into("<I", data, 0x98 + 56, 0x2100)
+        with self.assertRaisesRegex(PEFormatError, "image size"):
+            parse_pe(data)
+
+        data = make_pe()
+        struct.pack_into("<I", data, 0x98 + 60, 0x300)
+        with self.assertRaisesRegex(PEFormatError, "header size"):
+            parse_pe(data)
+
+        data = make_pe()
+        struct.pack_into("<I", data, 0x188 + 12, 0x1100)
+        with self.assertRaisesRegex(PEFormatError, "virtual address"):
+            parse_pe(data)
+
+    def test_rejects_misaligned_section_raw_data(self):
+        data = make_pe()
+        struct.pack_into("<I", data, 0x188 + 16, 0x180)
+        with self.assertRaisesRegex(PEFormatError, "raw data"):
+            parse_pe(data)
+
+        data = make_pe()
+        data.extend(b"\0" * 16)
+        struct.pack_into("<I", data, 0x188 + 20, 0x210)
+        with self.assertRaisesRegex(PEFormatError, "raw data"):
+            parse_pe(data)
+
     def test_rejects_nonzero_iat_terminator_but_allows_bound_entries(self):
         from tests.test_pe_imports import make_import_pe
 

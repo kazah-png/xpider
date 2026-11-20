@@ -326,11 +326,28 @@ def parse_pe(data):
         raise PEFormatError("only PE32+ images are supported")
     entry_rva, = unpack("<I", opt + 16, "entry point")
     image_base, = unpack("<Q", opt + 24, "image base")
+    section_alignment, file_alignment = unpack("<II", opt + 32, "alignments")
     size_image, size_headers = unpack("<II", opt + 56, "image and header sizes")
+
+    def is_power_of_two(value):
+        return value > 0 and not value & (value - 1)
+
+    if not is_power_of_two(section_alignment):
+        raise PEFormatError("invalid section alignment")
+    if not is_power_of_two(file_alignment) or not 0x200 <= file_alignment <= 0x10000:
+        raise PEFormatError("invalid file alignment")
+    if section_alignment < file_alignment:
+        raise PEFormatError("section alignment is smaller than file alignment")
+    if section_alignment < 0x1000 and section_alignment != file_alignment:
+        raise PEFormatError("sub-page section alignment must match file alignment")
     if not 0 < size_image <= MAX_IMAGE_SIZE:
         raise PEFormatError("image size exceeds limit or is zero")
     if not 0 < size_headers <= min(size_image, len(data)):
         raise PEFormatError("invalid header size")
+    if size_image % section_alignment:
+        raise PEFormatError("image size is not section-aligned")
+    if size_headers % file_alignment:
+        raise PEFormatError("header size is not file-aligned")
     if image_base + size_image > (1 << 64):
         raise PEFormatError("image address exceeds 64-bit space")
     if entry_rva >= size_image and entry_rva != 0:
@@ -354,12 +371,16 @@ def parse_pe(data):
         characteristics, = unpack("<I", offset + 36, "section characteristics")
         section = Section(name, rva, virtual_size, raw_offset, raw_size, characteristics)
         if section.mapped_size:
+            if rva % section_alignment:
+                raise PEFormatError("section virtual address is not section-aligned")
             if rva < size_headers or rva >= size_image or section.mapped_size > size_image - rva:
                 raise PEFormatError("section lies outside image or overlaps headers")
             for previous in sections:
                 if previous.mapped_size and rva < previous.virtual_address + previous.mapped_size and previous.virtual_address < rva + section.mapped_size:
                     raise PEFormatError("overlapping sections")
         if raw_size:
+            if raw_offset % file_alignment or raw_size % file_alignment:
+                raise PEFormatError("section raw data is not file-aligned")
             need(raw_offset, raw_size, "section raw data")
             if raw_offset < size_headers:
                 raise PEFormatError("section raw data overlaps headers")
