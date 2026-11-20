@@ -135,8 +135,9 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--ignore-exception-directory", action="store_true", help="ignore exception metadata for controlled tests")
     run = commands.add_parser("run-pe", help="run a self-contained test PE")
     run.add_argument("path", type=Path, help="path to the PE file")
-    run.add_argument("--max-steps", type=int, default=DEFAULT_MAX_STEPS,
-                     help=f"instruction limit (1..{MAX_CLI_STEPS}; trace: 1..{MAX_TRACE_STEPS})")
+    run.add_argument("--max-steps", type=int,
+                     help=f"instruction limit (default {DEFAULT_MAX_STEPS}; "
+                          f"with --trace, default {MAX_TRACE_STEPS}; maximum {MAX_CLI_STEPS})")
     run.add_argument("--load-base", type=lambda value: int(value, 0),
                      help="experimental PE load address (decimal or 0x-prefixed hex)")
     run.add_argument("--trace", action="store_true", help="print pre-step register state to stderr")
@@ -148,7 +149,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "demo":
             return run_demo()
         if args.command == "run-pe":
-            return run_pe(args.path, args.max_steps, args.load_base, args.trace,
+            max_steps = args.max_steps
+            if max_steps is None:
+                max_steps = MAX_TRACE_STEPS if args.trace else DEFAULT_MAX_STEPS
+            return run_pe(args.path, max_steps, args.load_base, args.trace,
                           return_from_entry=args.return_from_entry,
                           experimental_kernelx=args.experimental_kernelx,
                           ignore_exception_directory=args.ignore_exception_directory)
