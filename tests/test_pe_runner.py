@@ -5,7 +5,7 @@ from pathlib import Path
 
 from pe_loader import parse_pe
 from serio_emu.cpu import StepLimitExceeded
-from serio_emu.host_services import GuestMemoryService
+from serio_emu.host_services import GuestExit, GuestMemoryService
 from serio_emu.memory import MemoryFault
 from serio_emu.pe_runner import create_pe_cpu, PEExecutionError
 from tests.test_cli import run_cli
@@ -84,6 +84,22 @@ class PERunnerTests(unittest.TestCase):
     def test_unknown_import_is_rejected_before_execution(self):
         with self.assertRaisesRegex(PEExecutionError, "unresolved import"):
             create_pe_cpu(parse_pe(make_import_pe()))
+
+    def test_imported_service_can_end_guest_execution(self):
+        data = make_import_pe()
+        # Reserve the home area, pass 42, then invoke the first IAT entry.
+        code = bytes.fromhex("48 83 ec 20 b9 2a 00 00 00 ff 15 91 00 00 00 0f 0b")
+        data[0x200:0x200 + len(code)] = code
+
+        def terminate(code, unused1, unused2, unused3):
+            raise GuestExit(code)
+
+        services = {("test.dll", "Ping"): terminate,
+                    ("test.dll", 17): lambda a, b, c, d: 0}
+        cpu = create_pe_cpu(parse_pe(data), services)
+        cpu.run()
+        self.assertTrue(cpu.halted)
+        self.assertEqual(cpu.exit_code, 42)
 
     def test_imported_guest_memory_service_writes_to_guest_stack(self):
         data = make_import_pe()

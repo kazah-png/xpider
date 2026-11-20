@@ -47,12 +47,13 @@ class CPUTests(unittest.TestCase):
         # Test every tracked flag combination in both x64 Jcc encodings.
         # These expressions are the x86 condition definitions, independent
         # of whether any particular flags can occur together in arithmetic.
-        for bits in range(16):
-            cf, zf, sf, of = (bool(bits & (1 << bit)) for bit in range(4))
+        for bits in range(32):
+            cf, zf, sf, of, pf = (bool(bits & (1 << bit)) for bit in range(5))
             expected = {
                 0x0: of, 0x1: not of, 0x2: cf, 0x3: not cf,
                 0x4: zf, 0x5: not zf, 0x6: cf or zf,
                 0x7: not (cf or zf), 0x8: sf, 0x9: not sf,
+                0xa: pf, 0xb: not pf,
                 0xc: sf != of, 0xd: sf == of,
                 0xe: zf or sf != of, 0xf: not zf and sf == of,
             }
@@ -62,7 +63,7 @@ class CPUTests(unittest.TestCase):
                         code = (bytes([0x0f, 0x80 | condition, 2, 0, 0, 0])
                                 if near else bytes([0x70 | condition, 2]))
                         cpu = cpu_for(code)
-                        cpu.flags.update(cf=cf, zf=zf, sf=sf, of=of)
+                        cpu.flags.update(cf=cf, zf=zf, sf=sf, of=of, pf=pf)
                         original_flags = cpu.flags.copy()
                         cpu.step()
                         self.assertEqual(cpu.rip, 0x1000 + len(code) + (2 if taken else 0))
@@ -75,12 +76,28 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.run(), 7)
         self.assertEqual(cpu.regs["rcx"], 0)
 
-    def test_parity_branches_are_explicitly_unsupported(self):
-        for code in ("7a 00", "7b 00", "0f 8a 00 00 00 00", "0f 8b 00 00 00 00"):
-            with self.subTest(code=code):
-                cpu = cpu_for(bytes.fromhex(code))
-                with self.assertRaisesRegex(UnsupportedInstruction, "parity"):
+    def test_parity_flag_all_low_bytes_and_upper_bits(self):
+        # TEST eax,eax updates PF from the low byte only, regardless of
+        # the bits in the rest of the result.
+        for low in range(256):
+            for upper in (0, 0x80000100):
+                with self.subTest(low=low, upper=upper):
+                    cpu = cpu_for(bytes.fromhex("85 c0"))
+                    cpu.regs["rax"] = upper | low
                     cpu.step()
+                    self.assertEqual(cpu.flags["pf"], bin(low).count("1") % 2 == 0)
+
+    def test_parity_flag_follows_arithmetic_and_branches(self):
+        # mov eax, 3; sub eax, 2; jnp over mov eax,42; hlt
+        cpu = cpu_for(bytes.fromhex("b8 03 00 00 00 83 e8 02 7b 05 b8 2a 00 00 00 f4"))
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 1)
+        self.assertFalse(cpu.flags["pf"])
+        # mov eax,1; add eax,2; jp over mov eax,42; hlt
+        cpu = cpu_for(bytes.fromhex("b8 01 00 00 00 83 c0 02 7a 05 b8 2a 00 00 00 f4"))
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 3)
+        self.assertTrue(cpu.flags["pf"])
 
     def test_64bit_registers_and_32bit_zero_extension(self):
         # mov r8, -1; mov eax, 0xffffffff; mov rax, r8; mov eax, 1
@@ -139,7 +156,7 @@ class CPUTests(unittest.TestCase):
         cpu.run()
         self.assertEqual(cpu.regs["rax"], 0x100)
         self.assertEqual(cpu.memory.read(0x3000, 8), (0x80).to_bytes(8, "little"))
-        self.assertEqual(cpu.flags, {"cf": False, "of": False, "zf": True, "sf": False})
+        self.assertEqual(cpu.flags, {"cf": False, "of": False, "zf": True, "sf": False, "pf": True})
 
     def test_immediate_logical_ops_sign_extend(self):
         for code, original, expected in (

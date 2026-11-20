@@ -98,6 +98,18 @@ def preflight(image: PEImage, services=None, *, load_base=None) -> PreflightRepo
             if occupied & slot:
                 add("iat_overlap", "overlapping IAT entries")
             occupied.update(slot)
+            # The runner patches file-backed IAT slots before applying section
+            # permissions. A slot in an execute-only, write-only or unmapped
+            # section cannot later be read by an indirect guest call.
+            in_header = symbol.iat_rva + 8 <= image.size_of_headers
+            readable_section = any(
+                section.virtual_address <= symbol.iat_rva
+                and symbol.iat_rva + 8 <= section.virtual_address + section.mapped_size
+                and section.characteristics & 0x40000000
+                for section in image.sections
+            )
+            if not in_header and not readable_section:
+                add("iat_unreadable", f"IAT entry is not guest-readable: {module.name}!{identifier}")
     if import_count * 16 > SERVICE_SIZE:
         add("import_limit", "too many imports")
     if (import_count and valid_base and load_base < SERVICE_BASE + SERVICE_SIZE

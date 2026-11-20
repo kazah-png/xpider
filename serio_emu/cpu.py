@@ -1,7 +1,7 @@
 """A deliberately small x86-64 interpreter, not an Xbox One emulator.
 
 Supports NOP, HLT, MOV, LEA, ADD, SUB, AND, OR, XOR, CMP, TEST,
-short/near JMP and conditional branches except parity, PUSH/POP registers,
+short/near JMP and conditional branches, PUSH/POP registers,
 near CALL, and RET.
 MOV and arithmetic support 64-bit ModRM addressing with 32/64-bit operands.
 No SIMD, interrupts, OS services, or privilege modes.
@@ -32,7 +32,7 @@ class CPU:
         self.memory = memory
         self.regs = {name: 0 for name in REGISTERS}
         self.rip = rip
-        self.flags = {"cf": False, "zf": False, "sf": False, "of": False}
+        self.flags = {"cf": False, "pf": False, "zf": False, "sf": False, "of": False}
         self.halted = False
 
     def _fetch(self, size: int, signed: bool = False) -> int:
@@ -65,6 +65,8 @@ class CPU:
             raise ValueError(f"unknown operation: {kind}")
         self.flags["zf"] = result == 0
         self.flags["sf"] = bool(result & sign)
+        # PF reflects even parity of the low result byte for these operations.
+        self.flags["pf"] = (result & 0xff).bit_count() % 2 == 0
         return result
 
     def _modrm(self, rex: int) -> tuple[int, int, tuple[str, int]]:
@@ -133,15 +135,14 @@ class CPU:
 
     def _condition(self, code: int, start: int) -> bool:
         """Evaluate a Jcc condition using the flags modeled by this CPU."""
-        cf, zf, sf, of = (self.flags[name] for name in ("cf", "zf", "sf", "of"))
-        if code in (0xa, 0xb):
-            raise UnsupportedInstruction(f"parity conditional branch is not supported at {start:#x}")
+        cf, pf, zf, sf, of = (self.flags[name] for name in ("cf", "pf", "zf", "sf", "of"))
         return {
             0x0: of, 0x1: not of,
             0x2: cf, 0x3: not cf,
             0x4: zf, 0x5: not zf,
             0x6: cf or zf, 0x7: not cf and not zf,
             0x8: sf, 0x9: not sf,
+            0xa: pf, 0xb: not pf,
             0xc: sf != of, 0xd: sf == of,
             0xe: zf or sf != of, 0xf: not zf and sf == of,
         }[code]

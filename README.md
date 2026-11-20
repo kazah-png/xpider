@@ -30,6 +30,8 @@ For controlled Python tests, `create_pe_cpu(image, services)` accepts a dictiona
 
 To let a trusted service read or write guest memory, wrap its callback in `GuestMemoryService` from `serio_emu.host_services`. The callback receives a guest-memory view before the four integer arguments. Accesses respect guest memory permissions and are limited to 1 MiB each. Callbacks run as trusted Python code, so this interface is not a security sandbox; their writes are not rolled back if they fail.
 
+A trusted callback can raise `GuestExit(code)` from the same module to halt a test program and record its unsigned 32-bit status in `cpu.exit_code`. This is a synthetic termination signal, not an implementation of a Windows or Xbox process API. A program that halts using `HLT` leaves `exit_code` as `None`.
+
 ## Components
 
 - `serio_emu/cpu.py`: educational interpreter for a limited subset of x86-64, including basic operations, jumps and stack operations. Execution stops on HLT or an unsupported instruction.

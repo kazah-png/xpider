@@ -1,7 +1,7 @@
 import unittest
 
 from serio_emu.cpu import StepLimitExceeded
-from serio_emu.host_services import (GuestMemoryService, HostServiceCPU,
+from serio_emu.host_services import (GuestExit, GuestMemoryService, HostServiceCPU,
                                      HostServiceError, MAX_GUEST_MEMORY_ACCESS)
 from serio_emu.memory import Memory, MemoryFault
 
@@ -138,6 +138,57 @@ class HostServiceTests(unittest.TestCase):
         self.assertEqual(cpu.rip, 0x1234)
         self.assertEqual(cpu.regs["rsp"], 0x20e0)
         self.assertEqual(cpu.regs["rax"], 42)
+
+    def test_guest_exit_halts_without_return_and_counts_as_a_step(self):
+        # The guest would execute HLT after the service only if it returned.
+        cpu = make_cpu(bytes.fromhex("48 83 ec 20 ff d0 f4"))
+        cpu.regs.update(rax=0x3000, rcx=0xFFFFFFFF)
+
+        def terminate(code, *_):
+            raise GuestExit(code)
+
+        cpu.register_service(0x3000, terminate)
+        with self.assertRaises(StepLimitExceeded):
+            cpu.run(max_steps=2)
+        self.assertFalse(cpu.halted)
+        self.assertIsNone(cpu.exit_code)
+        saved_rsp = cpu.regs["rsp"]
+        self.assertEqual(cpu.run(max_steps=1), 1)
+        self.assertTrue(cpu.halted)
+        self.assertEqual(cpu.exit_code, 0xFFFFFFFF)
+        self.assertEqual(cpu.rip, 0x3000)
+        self.assertEqual(cpu.regs["rsp"], saved_rsp)
+        self.assertEqual(cpu.regs["rax"], 0x3000)
+
+    def test_guest_exit_from_memory_service_and_invalid_codes(self):
+        for code in (-1, 1 << 32, True, "0"):
+            with self.subTest(code=code), self.assertRaises(ValueError):
+                GuestExit(code)
+
+        bad_cpu = make_cpu(bytes.fromhex("48 83 ec 20 ff d0 f4"))
+        bad_cpu.regs["rax"] = 0x3000
+
+        def bad_exit(*_):
+            raise GuestExit(-1)
+
+        bad_cpu.register_service(0x3000, bad_exit)
+        with self.assertRaisesRegex(HostServiceError, "unsigned 32-bit"):
+            bad_cpu.run()
+        self.assertFalse(bad_cpu.halted)
+        self.assertIsNone(bad_cpu.exit_code)
+
+        cpu = make_cpu(bytes.fromhex("48 83 ec 20 ff d0 f4"))
+        cpu.regs["rax"] = 0x3000
+
+        def terminate(memory, *_):
+            memory.write(0x2000, b"x")
+            raise GuestExit(0)
+
+        cpu.register_service(0x3000, GuestMemoryService(terminate))
+        self.assertEqual(cpu.run(), 3)
+        self.assertTrue(cpu.halted)
+        self.assertEqual(cpu.exit_code, 0)
+        self.assertEqual(cpu.memory.read(0x2000, 1), b"x")
 
 
 if __name__ == "__main__":

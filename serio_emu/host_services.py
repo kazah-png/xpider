@@ -66,6 +66,21 @@ class HostServiceError(CPUError):
     """A synthetic host call has an invalid ABI state or result."""
 
 
+class GuestExit(Exception):
+    """Request that an explicitly registered service terminate the guest.
+
+    This is a synthetic process-lifecycle signal, not a Windows or Xbox API.
+    The exit code must be an unsigned 32-bit integer.
+    """
+
+    def __init__(self, exit_code: int) -> None:
+        if (not isinstance(exit_code, int) or isinstance(exit_code, bool)
+                or not 0 <= exit_code <= 0xFFFFFFFF):
+            raise ValueError("guest exit code must be an unsigned 32-bit integer")
+        self.exit_code = exit_code
+        super().__init__(exit_code)
+
+
 class HostServiceCPU(CPU):
     """CPU with explicitly registered integer-only host call targets.
 
@@ -73,12 +88,15 @@ class HostServiceCPU(CPU):
     and R9 are passed as unsigned 64-bit integers, and the returned integer
     goes to RAX. The callee returns using the address at the top of the guest
     stack. Wrap a callback in GuestMemoryService to opt into guest-memory
-    access. Floating-point and stack arguments remain unsupported.
+    access. A trusted callback can raise GuestExit to halt the guest and record
+    its exit code without returning to the guest caller. Floating-point and
+    stack arguments remain unsupported.
     """
 
     def __init__(self, memory, rip: int = 0) -> None:
         super().__init__(memory, rip)
         self._services: dict[int, HostCallback | GuestMemoryService] = {}
+        self.exit_code: int | None = None
 
     def register_service(self, address: int, callback: HostCallback | GuestMemoryService) -> None:
         if not isinstance(address, int) or isinstance(address, bool) or not 0 <= address <= MASK64:
@@ -110,6 +128,10 @@ class HostServiceCPU(CPU):
                 result = callback(GuestMemory(self.memory), *args)
             else:
                 result = callback(*args)
+        except GuestExit as exc:
+            self.exit_code = exc.exit_code
+            self.halted = True
+            return
         except Exception as exc:
             raise HostServiceError(f"host service at {self.rip:#x} failed: {exc}") from exc
         if not isinstance(result, int) or isinstance(result, bool) or not 0 <= result <= MASK64:

@@ -4,7 +4,8 @@ import struct
 import unittest
 
 from pe_loader import parse_pe
-from serio_emu.pe_runner import SERVICE_BASE, STACK_BASE
+from serio_emu.memory import MemoryFault
+from serio_emu.pe_runner import SERVICE_BASE, STACK_BASE, create_pe_cpu
 from serio_emu.preflight import preflight
 from tests.test_pe_imports import make_import_pe
 from tests.test_pe_loader import make_pe
@@ -66,6 +67,21 @@ class PreflightTests(unittest.TestCase):
     def test_relocation_directory_allows_alternate_base(self):
         report = preflight(parse_pe(make_reloc_pe()), load_base=0x150000000)
         self.assertEqual(report.issues, ())
+
+    def test_execute_only_iat_is_reported_even_when_imports_resolve(self):
+        data = make_import_pe()
+        # Reserve shadow space and call the first IAT entry indirectly.
+        code = bytes.fromhex("48 83 ec 20 ff 15 96 00 00 00 f4")
+        data[0x200:0x200 + len(code)] = code
+        struct.pack_into("<I", data, 0x188 + 36, 0x20000020)
+        image = parse_pe(data)
+        services = {("test.dll", "Ping"): lambda a, b, c, d: 0,
+                    ("test.dll", 17): lambda a, b, c, d: 0}
+        report = preflight(image, services)
+        self.assertEqual([issue.code for issue in report.issues], ["iat_unreadable"] * 2)
+        cpu = create_pe_cpu(image, services)
+        with self.assertRaisesRegex(MemoryFault, "permission denied"):
+            cpu.run()
 
 
 if __name__ == "__main__":
