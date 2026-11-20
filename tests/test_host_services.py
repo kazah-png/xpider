@@ -1,6 +1,6 @@
 import unittest
 
-from serio_emu.cpu import StepLimitExceeded
+from serio_emu.cpu import CPUFaulted, StepLimitExceeded
 from serio_emu.host_services import (GuestExit, GuestMemoryService, HostServiceCPU,
                                      HostServiceError, MAX_GUEST_MEMORY_ACCESS)
 from serio_emu.memory import Memory, MemoryFault
@@ -34,15 +34,20 @@ class HostServiceTests(unittest.TestCase):
         self.assertEqual(cpu.regs["rbx"], 123)
 
     def test_invalid_stack_prevents_callback(self):
+        called = []
         cpu = make_cpu(b"\xf4")
         cpu.rip = 0x3000
-        called = []
         cpu.register_service(0x3000, lambda *args: called.append(True) or 0)
         with self.assertRaises(HostServiceError):
             cpu.step()
         self.assertEqual(called, [])
-        # Aligned return slot, but missing 32-byte shadow area.
+
+        # Use a fresh CPU: an instruction failure is terminal. This separate
+        # case has an aligned return slot but no 32-byte shadow area.
+        cpu = make_cpu(b"\xf4")
+        cpu.rip = 0x3000
         cpu.regs["rsp"] = 0x20f8
+        cpu.register_service(0x3000, lambda *args: called.append(True) or 0)
         with self.assertRaises(MemoryFault):
             cpu.step()
         self.assertEqual(called, [])
@@ -70,6 +75,24 @@ class HostServiceTests(unittest.TestCase):
         cpu.register_service(0x3000, fail)
         with self.assertRaisesRegex(HostServiceError, "service failed"):
             cpu.step()
+
+
+    def test_host_service_fault_is_terminal(self):
+        cpu = make_cpu(b"\xf4")
+        cpu.rip = 0x3000
+        cpu.regs["rsp"] = 0x20d8
+        cpu.memory.write(0x20d8, (0x1000).to_bytes(8, "little"))
+        cpu.register_service(0x3000, lambda *_: -1)
+        with self.assertRaises(HostServiceError) as raised:
+            cpu.step()
+        original = raised.exception
+        self.assertTrue(cpu.faulted)
+        self.assertIs(cpu.fault, original)
+        snapshot = (cpu.rip, cpu.regs.copy(), cpu.flags.copy())
+        with self.assertRaises(CPUFaulted) as blocked:
+            cpu.run()
+        self.assertIs(blocked.exception.__cause__, original)
+        self.assertEqual((cpu.rip, cpu.regs, cpu.flags), snapshot)
 
     def test_registration_is_explicit_and_unique(self):
         cpu = make_cpu(b"\xf4")

@@ -20,6 +20,10 @@ def run_with_trace(cpu: CPU, max_steps: int, output: TextIO) -> int:
         raise ValueError("max_steps must be positive")
     if max_steps > MAX_TRACE_STEPS:
         raise ValueError(f"max_steps exceeds trace limit of {MAX_TRACE_STEPS}")
+    # Let CPU.step raise its standardized chained CPUFaulted error before
+    # emitting another line for a state that cannot execute.
+    if cpu.faulted:
+        cpu.step()
     steps = 0
     while not cpu.halted and steps < max_steps:
         print(f"trace step={steps + 1} rip={cpu.rip:#x} "

@@ -1,6 +1,6 @@
 import unittest
 
-from serio_emu.cpu import CPU, StepLimitExceeded, UnsupportedInstruction
+from serio_emu.cpu import CPU, CPUError, CPUFaulted, StepLimitExceeded, UnsupportedInstruction
 from serio_emu.memory import Memory, MemoryFault, MemoryLimitError
 
 
@@ -404,6 +404,43 @@ class CPUTests(unittest.TestCase):
         cpu = cpu_for(bytes.fromhex("0f 0b"))
         with self.assertRaises(UnsupportedInstruction):
             cpu.run()
+
+
+    def test_instruction_faults_are_terminal_without_rollback(self):
+        cpu = cpu_for(bytes.fromhex("0f 0b"))
+        with self.assertRaises(UnsupportedInstruction) as raised:
+            cpu.step()
+        original = raised.exception
+        self.assertTrue(cpu.faulted)
+        self.assertIs(cpu.fault, original)
+        snapshot = (cpu.rip, cpu.regs.copy(), cpu.flags.copy())
+        with self.assertRaises(CPUFaulted) as blocked:
+            cpu.step()
+        self.assertIs(blocked.exception.__cause__, original)
+        self.assertEqual((cpu.rip, cpu.regs, cpu.flags), snapshot)
+        with self.assertRaises(CPUFaulted):
+            cpu.run()
+        self.assertEqual((cpu.rip, cpu.regs, cpu.flags), snapshot)
+
+        memory_fault = cpu_for(bytes.fromhex("48 8b 03"))
+        memory_fault.regs.update(rax=0x12345678, rbx=0x1000)
+        with self.assertRaises(MemoryFault) as raised:
+            memory_fault.step()
+        original = raised.exception
+        snapshot = (memory_fault.rip, memory_fault.regs.copy(),
+                    memory_fault.flags.copy(), memory_fault.memory.read(0x1000, 3))
+        with self.assertRaises(CPUFaulted) as blocked:
+            memory_fault.step()
+        self.assertIs(blocked.exception.__cause__, original)
+        self.assertEqual((memory_fault.rip, memory_fault.regs, memory_fault.flags,
+                          memory_fault.memory.read(0x1000, 3)), snapshot)
+
+        halted = cpu_for(b"\xf4")
+        halted.step()
+        self.assertFalse(halted.faulted)
+        self.assertIsNone(halted.fault)
+        with self.assertRaises(CPUError):
+            halted.step()
 
     def test_multibyte_nop_decodes_address_without_accessing_it(self):
         for code in (

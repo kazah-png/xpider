@@ -3,7 +3,9 @@ import unittest
 
 from examples.import_service_demo import make_example_pe
 from pe_loader import parse_pe
+from serio_emu.cpu import CPU, CPUFaulted, UnsupportedInstruction
 from serio_emu.host_services import GuestMemoryService
+from serio_emu.memory import Memory
 from serio_emu.pe_runner import SERVICE_BASE, create_pe_cpu
 from serio_emu.tracing import MAX_TRACE_STEPS, run_with_trace
 
@@ -31,6 +33,18 @@ class TraceTests(unittest.TestCase):
         output = io.StringIO()
         with self.assertRaisesRegex(ValueError, "trace limit"):
             run_with_trace(cpu, MAX_TRACE_STEPS + 1, output)
+        self.assertEqual(output.getvalue(), "")
+
+
+    def test_preexisting_fault_emits_no_extra_trace(self):
+        memory = Memory()
+        memory.map(0x1000, 2, "rx", bytes.fromhex("0f 0b"))
+        cpu = CPU(memory, rip=0x1000)
+        with self.assertRaises(UnsupportedInstruction):
+            cpu.step()
+        output = io.StringIO()
+        with self.assertRaises(CPUFaulted):
+            run_with_trace(cpu, 1, output)
         self.assertEqual(output.getvalue(), "")
 
     def test_invalid_step_limit_produces_no_trace(self):

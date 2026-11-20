@@ -8,7 +8,7 @@ unless the caller explicitly registers a trusted Python callback.
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from .cpu import CPU, CPUError, MASK64
+from .cpu import CPU, MASK64
 from .memory import Memory
 
 
@@ -107,12 +107,10 @@ class HostServiceCPU(CPU):
             raise ValueError("host service address already registered")
         self._services[address] = callback
 
-    def step(self) -> None:
-        if self.halted:
-            raise CPUError("CPU is halted")
+    def _step_impl(self) -> None:
         callback = self._services.get(self.rip)
         if callback is None:
-            super().step()
+            super()._step_impl()
             return
 
         rsp = self.regs["rsp"]

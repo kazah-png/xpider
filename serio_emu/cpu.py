@@ -17,6 +17,10 @@ class CPUError(Exception):
     pass
 
 
+class CPUFaulted(CPUError):
+    """An instruction error left this CPU instance non-resumable."""
+
+
 class UnsupportedInstruction(CPUError):
     pass
 
@@ -39,6 +43,23 @@ class CPU:
         self.rip = rip
         self.flags = {"cf": False, "pf": False, "zf": False, "sf": False, "of": False}
         self.halted = False
+        self._fault: Exception | None = None
+
+    @property
+    def fault(self) -> Exception | None:
+        """Return the instruction error that made this CPU non-resumable."""
+        return self._fault
+
+    @property
+    def faulted(self) -> bool:
+        """Whether an instruction error has latched this CPU."""
+        return self._fault is not None
+
+    def _raise_if_terminal(self) -> None:
+        if self._fault is not None:
+            raise CPUFaulted("CPU cannot resume after an instruction fault") from self._fault
+        if self.halted:
+            raise CPUError("CPU is halted")
 
     def _fetch(self, size: int, signed: bool = False) -> int:
         value = int.from_bytes(self.memory.read(self.rip, size, execute=True), "little", signed=signed)
@@ -251,8 +272,15 @@ class CPU:
             raise UnsupportedInstruction(f"unsupported 0f 1f /{extension} at {start:#x}")
 
     def step(self) -> None:
-        if self.halted:
-            raise CPUError("CPU is halted")
+        """Execute one instruction or latch its error as terminal state."""
+        self._raise_if_terminal()
+        try:
+            self._step_impl()
+        except Exception as exc:
+            self._fault = exc
+            raise
+
+    def _step_impl(self) -> None:
         start = self.rip
         opcode = self._fetch(1)
         mandatory_prefix = 0
