@@ -165,8 +165,12 @@ class PEImage:
                 slot_rva = iat_rva + index * 8
                 if iat_range and not (iat_range[0] <= slot_rva and slot_rva + 8 <= iat_range[1]):
                     raise PEFormatError("import IAT entry lies outside IAT directory")
-                self._read_rva(slot_rva, 8)
+                iat_entry = self._read_rva(slot_rva, 8)
                 if not thunk:
+                    # The IAT has the same shape as the lookup table; binding
+                    # can replace symbol entries but not the null terminator.
+                    if any(iat_entry):
+                        raise PEFormatError("nonzero import IAT terminator")
                     break
                 total_symbols += 1
                 if total_symbols > MAX_IMPORT_SYMBOLS:

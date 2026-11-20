@@ -89,6 +89,18 @@ class PEReaderTests(unittest.TestCase):
         with self.assertRaisesRegex(PEFormatError, "overlapping section raw data"):
             parse_pe(data)
 
+    def test_rejects_nonzero_iat_terminator_but_allows_bound_entries(self):
+        from tests.test_pe_imports import make_import_pe
+
+        # Bound symbol entries may differ from the lookup table, but the
+        # corresponding terminator must remain zero.
+        data = make_import_pe()
+        struct.pack_into("<QQ", data, 0x2a0, 0x7fff12345678, 0x7fff87654321)
+        self.assertEqual(len(parse_pe(data).imports()[0].symbols), 2)
+        struct.pack_into("<Q", data, 0x2b0, 0x7fff11111111)
+        with self.assertRaisesRegex(PEFormatError, "nonzero import IAT terminator"):
+            parse_pe(data).imports()
+
     def test_relocations_stripped_flag_restricts_load_base(self):
         data = make_pe()
         # Even a contradictory relocation directory must not override the

@@ -1,0 +1,45 @@
+"""Compare a controlled compiler-built PE on Windows and in Serio-X.
+
+The executable is built solely from the test fixture source and has no CRT,
+imports, input or host side effects. Never use this test to run an arbitrary PE.
+"""
+
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from examples.msvc_compiler_demo import SOURCE, compiler_available
+from pe_loader import parse_pe
+from serio_emu.pe_runner import create_pe_cpu
+
+
+class MSVCDifferentialTests(unittest.TestCase):
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_native_exit_status_matches_emulated_entry_result(self):
+        with tempfile.TemporaryDirectory(prefix="serio-differential-") as directory:
+            work = Path(directory)
+            source = work / "fixture.c"
+            obj = work / "fixture.obj"
+            exe = work / "fixture.exe"
+            # Preserve a pointer fixup so Windows can relocate the fixture
+            # when its preferred address is unavailable.
+            source.write_text(SOURCE + "void * volatile relocation_anchor = (void *)&entry;\n", encoding="ascii")
+            subprocess.run(
+                ["cl.exe", "/nologo", "/c", "/O2", "/GS-", "/Zl", f"/Fo{obj}", str(source)],
+                cwd=work, check=True, capture_output=True, timeout=30,
+            )
+            subprocess.run(
+                ["link.exe", "/nologo", "/ENTRY:entry", "/SUBSYSTEM:CONSOLE",
+                 "/NODEFAULTLIB", "/FIXED:NO", "/DYNAMICBASE", "/OPT:NOREF", "/MACHINE:X64", f"/OUT:{exe}", str(obj)],
+                cwd=work, check=True, capture_output=True, timeout=30,
+            )
+            cpu = create_pe_cpu(parse_pe(exe.read_bytes()), return_from_entry=True)
+            cpu.run(max_steps=100)
+            native = subprocess.run([str(exe)], cwd=work, capture_output=True, timeout=10)
+        self.assertEqual(native.returncode, 42)
+        self.assertEqual(cpu.regs["rax"], native.returncode)
+
+
+if __name__ == "__main__":
+    unittest.main()

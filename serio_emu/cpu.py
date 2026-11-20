@@ -1,6 +1,6 @@
 """A deliberately small x86-64 interpreter, not an Xbox One emulator.
 
-Supports NOP, HLT, MOV, LEA, ADD, SUB, AND, OR, XOR, CMP, TEST,
+Supports NOP, HLT, MOV, LEA, ADD, SUB, AND, OR, XOR, CMP, TEST, SHL, SHR, SAR,
 short/near JMP and conditional branches, PUSH/POP registers,
 near CALL, and RET.
 MOV and arithmetic support 64-bit ModRM addressing with 32/64-bit operands.
@@ -69,6 +69,36 @@ class CPU:
         self.flags["zf"] = result == 0
         self.flags["sf"] = bool(result & sign)
         # PF reflects even parity of the low result byte for these operations.
+        self.flags["pf"] = (result & 0xff).bit_count() % 2 == 0
+        return result
+
+    def _shift(self, kind: int, value: int, count: int, width: int) -> int:
+        """Apply a nonzero masked shift and update its defined status flags.
+
+        OF is architecturally undefined for counts above one; we preserve its
+        prior value rather than claiming a particular processor's behavior.
+        """
+        mask = (1 << width) - 1
+        sign = 1 << (width - 1)
+        if kind == 4:  # SHL / SAL
+            carry = bool((value >> (width - count)) & 1)
+            result = (value << count) & mask
+            if count == 1:
+                self.flags["of"] = bool(result & sign) ^ carry
+        elif kind == 5:  # SHR
+            carry = bool((value >> (count - 1)) & 1)
+            result = value >> count
+            if count == 1:
+                self.flags["of"] = bool(value & sign)
+        else:  # SAR
+            carry = bool((value >> (count - 1)) & 1)
+            signed = value - (1 << width) if value & sign else value
+            result = (signed >> count) & mask
+            if count == 1:
+                self.flags["of"] = False
+        self.flags["cf"] = carry
+        self.flags["zf"] = result == 0
+        self.flags["sf"] = bool(result & sign)
         self.flags["pf"] = (result & 0xff).bit_count() % 2 == 0
         return result
 
@@ -276,6 +306,20 @@ class CPU:
             result = self._arithmetic(kind, left, immediate, width)
             if kind != "cmp":
                 self._write_operand(rm, result, width)
+            return
+        if opcode in (0xC1, 0xD1, 0xD3):
+            extension, _, rm = self._modrm(rex)
+            if extension not in (4, 5, 7):
+                raise UnsupportedInstruction(f"unsupported {opcode:02x} /{extension} at {start:#x}")
+            raw_count = (self._fetch(1) if opcode == 0xC1 else
+                         1 if opcode == 0xD1 else self.regs["rcx"] & 0xff)
+            count = raw_count & (0x3f if width == 64 else 0x1f)
+            # Memory shifts still access the destination even if count is zero.
+            # A zero-count r32 operation also zero-extends its destination.
+            value = self._read_operand(rm, width)
+            self._check_operand_write(rm, width)
+            result = self._shift(extension, value, count, width) if count else value
+            self._write_operand(rm, result, width)
             return
         if opcode == 0xFF:
             extension, _, rm = self._modrm(rex)

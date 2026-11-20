@@ -158,6 +158,71 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.memory.read(0x3000, 8), (0x80).to_bytes(8, "little"))
         self.assertEqual(cpu.flags, {"cf": False, "of": False, "zf": True, "sf": False, "pf": True})
 
+    def test_shift_one_bit_results_and_defined_flags(self):
+        cases = (
+            # opcode, initial RAX, result, carry, overflow, zero, sign, parity
+            ("d1 e0", 0x80000000, 0, True, True, True, False, True),
+            ("d1 e8", 0x80000001, 0x40000000, True, True, False, False, True),
+            ("48 d1 f8", 0x8000000000000001, 0xc000000000000000,
+             True, False, False, True, True),
+        )
+        for code, initial, result, carry, overflow, zero, sign, parity in cases:
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.regs["rax"] = initial
+                cpu.flags.update(cf=False, of=True, zf=False, sf=False, pf=False)
+                cpu.step()
+                self.assertEqual(cpu.regs["rax"], result)
+                self.assertEqual(cpu.flags, {"cf": carry, "of": overflow,
+                                             "zf": zero, "sf": sign, "pf": parity})
+
+    def test_shift_count_masks_and_zero_count_preserves_flags(self):
+        # Masked zero still zero-extends a 32-bit register in long mode.
+        for code, count_reg in (("c1 e0 20", 0), ("d3 e0", 32)):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.regs.update(rax=0x123400000012, rcx=count_reg)
+                cpu.flags.update(cf=True, pf=False, zf=True, sf=True, of=True)
+                flags = cpu.flags.copy()
+                cpu.step()
+                self.assertEqual(cpu.regs["rax"], 0x12)
+                self.assertEqual(cpu.flags, flags)
+        # Count is read from the original CL even when ECX is the destination.
+        cpu = cpu_for(bytes.fromhex("d3 e1"))
+        cpu.regs["rcx"] = 0x21
+        cpu.step()
+        self.assertEqual(cpu.regs["rcx"], 0x42)
+        # REX.W permits a 63-bit shift and masks bit 6 of the count.
+        cpu = cpu_for(bytes.fromhex("48 c1 e8 7f"))
+        cpu.regs["rax"] = 0xffffffffffffffff
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 1)
+        self.assertTrue(cpu.flags["cf"])
+
+    def test_shift_memory_address_permissions_and_undefined_overflow(self):
+        # shl dword [rip+0x1009],4; count follows the displacement.
+        cpu = cpu_for(bytes.fromhex("c1 25 09 10 00 00 04 f4"))
+        cpu.memory.write(0x2010, (0x10000001).to_bytes(4, "little"))
+        cpu.flags["of"] = True
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2010, 4), (0x10).to_bytes(4, "little"))
+        self.assertTrue(cpu.flags["cf"])
+        # OF is undefined for count > 1; the emulator preserves its old value.
+        self.assertTrue(cpu.flags["of"])
+        # A memory destination needs write permission even for a zero count.
+        for code in ("c1 23 00", "d1 23"):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.regs["rbx"] = 0x1000
+                cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+                flags = cpu.flags.copy()
+                with self.assertRaises(MemoryFault):
+                    cpu.step()
+                self.assertEqual(cpu.flags, flags)
+        cpu = cpu_for(bytes.fromhex("d1 f0"))  # /6 is not implemented.
+        with self.assertRaises(UnsupportedInstruction):
+            cpu.step()
+
     def test_immediate_logical_ops_sign_extend(self):
         for code, original, expected in (
             ("48 83 c8 80", 1, 0xffffffffffffff81),

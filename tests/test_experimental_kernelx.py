@@ -4,8 +4,11 @@ import struct
 import unittest
 
 from pe_loader import parse_pe
-from serio_emu.experimental_kernelx import CONSOLE_TYPE_XBOX_ONE, kernelx_services
+from serio_emu.experimental_kernelx import CommandLineW, CONSOLE_TYPE_XBOX_ONE, kernelx_services
+from serio_emu.host_services import HostServiceError
+from serio_emu.memory import Memory, MemoryFault
 from serio_emu.pe_runner import PEExecutionError, create_pe_cpu
+from serio_emu.startup_data import StartupData, map_startup_data
 from tests.test_pe_imports import make_import_pe
 
 
@@ -18,6 +21,16 @@ def make_console_type_pe():
     data[0x2d2:0x2e1] = b"GetConsoleType\0"
     # Allocate the x64 home area; call via IAT; restore the stack and halt.
     code = bytes.fromhex("48 83 ec 20 ff 15 96 00 00 00 48 83 c4 20 f4")
+    data[0x200:0x200 + len(code)] = code
+    return data
+
+
+def make_command_line_pe():
+    data = make_console_type_pe()
+    data[0x2d2:0x2e2] = b"GetCommandLineW\0"
+    # Call twice through IAT and compare the returned pointers for stability.
+    code = bytes.fromhex("48 83 ec 20 ff 15 96 00 00 00 48 89 c3 "
+                         "ff 15 8d 00 00 00 48 39 d8 48 83 c4 20 f4")
     data[0x200:0x200 + len(code)] = code
     return data
 
@@ -41,6 +54,58 @@ class ExperimentalKernelXTests(unittest.TestCase):
         first = kernelx_services()
         first.clear()
         self.assertIn(("kernelx.dll", "GetConsoleType"), kernelx_services())
+
+    def test_command_line_requires_explicit_binding_and_is_stable(self):
+        image = parse_pe(make_command_line_pe())
+        with self.assertRaisesRegex(PEExecutionError, "unresolved import"):
+            create_pe_cpu(image, kernelx_services())
+        binding = CommandLineW()
+        cpu = create_pe_cpu(image, kernelx_services(command_line=binding))
+        startup = map_startup_data(cpu.memory, 0x600000, 'test.exe "a b"')
+        binding.bind(startup, cpu.memory)
+        cpu.run(max_steps=30)
+        self.assertEqual(cpu.regs["rax"], startup.command_line_address)
+        self.assertEqual(cpu.regs["rbx"], cpu.regs["rax"])
+        self.assertEqual(cpu.memory.read(cpu.regs["rax"], startup.command_line_size),
+                         'test.exe "a b"\0'.encode("utf-16-le"))
+        with self.assertRaises(MemoryFault):
+            cpu.memory.write(cpu.regs["rax"], b"x")
+        with self.assertRaisesRegex(ValueError, "already bound"):
+            binding.bind(startup, cpu.memory)
+
+    def test_unbound_or_wrong_process_guest_memory_is_rejected(self):
+        image = parse_pe(make_command_line_pe())
+        binding = CommandLineW()
+        cpu = create_pe_cpu(image, kernelx_services(command_line=binding))
+        with self.assertRaisesRegex(HostServiceError, "has not been bound"):
+            cpu.run(max_steps=30)
+
+        foreign = Memory()
+        startup = map_startup_data(foreign, 0x600000, "other-process.exe")
+        binding = CommandLineW()
+        binding.bind(startup, foreign)
+        cpu = create_pe_cpu(image, kernelx_services(command_line=binding))
+        map_startup_data(cpu.memory, 0x600000, "different-proc.exe")
+        with self.assertRaisesRegex(HostServiceError, "absent or changed"):
+            cpu.run(max_steps=30)
+
+    def test_binding_rejects_invalid_descriptors_and_writable_memory(self):
+        memory = Memory()
+        startup = map_startup_data(memory, 0x600000, "demo")
+        binding = CommandLineW()
+        with self.assertRaises(TypeError):
+            binding.bind(None, memory)
+        with self.assertRaisesRegex(ValueError, "descriptor"):
+            binding.bind(StartupData(startup.command_line_address, 1,
+                                     startup.environment_address, startup.environment_size), memory)
+        writable = Memory()
+        contents = memory.read(startup.command_line_address,
+                               startup.command_line_size + startup.environment_size)
+        writable.map(startup.command_line_address, len(contents), "rw", contents)
+        with self.assertRaisesRegex(ValueError, "read-only"):
+            binding.bind(startup, writable)
+        with self.assertRaises(TypeError):
+            kernelx_services(command_line=startup)
 
 
 if __name__ == "__main__":

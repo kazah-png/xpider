@@ -21,6 +21,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Locate MSVC x64 tools
+        if: runner.os == 'Windows'
+        id: msvc
+        shell: pwsh
+        run: ./scripts/configure_msvc.ps1
+      - name: Verify compiler availability
+        if: runner.os == 'Windows' && steps.msvc.outputs.available == 'true'
+        run: python -c "from examples.msvc_compiler_demo import compiler_available; assert compiler_available(), 'MSVC discovery failed'"
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
       - name: Run synthetic import example
