@@ -1,7 +1,7 @@
 """A deliberately small x86-64 interpreter, not an Xbox One emulator.
 
 Supports NOP (including 0F 1F /0), HLT, MOV, LEA, ADD, SUB, INC, DEC, AND, OR, XOR, CMP, TEST, SHL, SHR, SAR,
-SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
+IMUL, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
 short/near JMP and conditional branches, PUSH/POP registers,
 near CALL, and RET.
 Register/memory MOV and TEST support byte operands; other basic arithmetic
@@ -183,6 +183,11 @@ class CPU:
         if value & (1 << (source_width - 1)):
             value -= 1 << source_width
         return value & ((1 << target_width) - 1)
+
+    @staticmethod
+    def _as_signed(value: int, width: int) -> int:
+        sign = 1 << (width - 1)
+        return value - (sign << 1) if value & sign else value
 
     def _write_operand(self, operand: tuple[str, int], value: int, width: int) -> None:
         if operand[0] == "reg":
@@ -435,6 +440,18 @@ class CPU:
                 self._write_byte_operand(
                     rm, int(self._condition(second & 0xf, start)), rex
                 )
+                return
+            if second == 0xaf:
+                # IMUL r, r/m: fetch before changing either result or flags.
+                _, reg, rm = self._modrm(rex)
+                left = self._as_signed(self._read_reg(reg, width), width)
+                right = self._as_signed(self._read_operand(rm, width), width)
+                product = left * right
+                minimum = -(1 << (width - 1))
+                maximum = (1 << (width - 1)) - 1
+                overflow = not minimum <= product <= maximum
+                self._write_reg(reg, product, width)
+                self.flags["cf"] = self.flags["of"] = overflow
                 return
             if second in (0xb6, 0xb7, 0xbe, 0xbf):
                 _, reg, rm = self._modrm(rex)

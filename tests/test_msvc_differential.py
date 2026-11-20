@@ -80,5 +80,13 @@ class MSVCDifferentialTests(unittest.TestCase):
                   "volatile int right = 7; return (unsigned int)(left < right); }")
         self.check_native_result(source, 1)
 
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_multiply_matches_native_execution(self):
+        # Volatile inputs keep the multiplication as a runtime instruction.
+        source = ("unsigned int entry(void) { volatile int left = -6; "
+                  "volatile int right = 7; return (unsigned int)(left * right + 100); }")
+        self.check_native_result(source, 58)
+
 if __name__ == "__main__":
     unittest.main()

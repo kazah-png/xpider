@@ -726,6 +726,46 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.flags, {"cf": False, "pf": False, "zf": False, "sf": True, "of": False})
 
 
+
+    def test_two_operand_imul_results_overflow_and_faults(self):
+        # imul eax,ecx: a 32-bit destination is zero-extended into RAX.
+        cpu = cpu_for(bytes.fromhex("0f af c1"))
+        cpu.regs.update(rax=0xabcdef00fffffffa, rcx=7)
+        cpu.flags.update(cf=True, pf=False, zf=True, sf=False, of=True)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0xffffffd6)
+        self.assertEqual(cpu.flags, {"cf": False, "pf": False, "zf": True,
+                                     "sf": False, "of": False})
+
+        # imul r10,qword [rbx], with REX.W/R and a negative signed product.
+        cpu = cpu_for(bytes.fromhex("4c 0f af 13"))
+        cpu.regs.update(r10=(1 << 64) - 3, rbx=0x2020)
+        cpu.memory.write(0x2020, (14).to_bytes(8, "little"))
+        cpu.flags.update(cf=True, pf=True, zf=False, sf=True, of=True)
+        cpu.step()
+        self.assertEqual(cpu.regs["r10"], (1 << 64) - 42)
+        self.assertEqual(cpu.flags, {"cf": False, "pf": True, "zf": False,
+                                     "sf": True, "of": False})
+
+        # A product outside signed 32-bit range is truncated and sets CF/OF.
+        cpu = cpu_for(bytes.fromhex("0f af c1"))
+        cpu.regs.update(rax=0x40000000, rcx=4)
+        cpu.flags.update(cf=False, pf=True, zf=False, sf=True, of=False)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0)
+        self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": False,
+                                     "sf": True, "of": True})
+
+        # A source read fault leaves destination and flags unchanged.
+        cpu = cpu_for(bytes.fromhex("0f af 03"))
+        cpu.regs.update(rax=0x12345678, rbx=0x1000)
+        original_flags = {"cf": True, "pf": True, "zf": True, "sf": True, "of": True}
+        cpu.flags.update(original_flags)
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x12345678)
+        self.assertEqual(cpu.flags, original_flags)
+
     def test_setcc_truth_tables_preserve_flags(self):
         # SETcc has the same 16 condition encodings as Jcc and must leave the
         # complete modeled flag state unchanged.
