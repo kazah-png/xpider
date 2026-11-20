@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">Serio-X mark</title>
+  <desc id="desc">An original S and X circuit mark for a research emulator.</desc>
+  <defs>
+    <linearGradient id="g" x1="88" y1="76" x2="420" y2="432" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#38e8ff"/>
+      <stop offset="1" stop-color="#8b5cf6"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="#071326"/>
+  <path d="M151 111h210l67 67v156l-67 67H151l-67-67V178z" fill="#0e2341" stroke="url(#g)" stroke-width="16"/>
+  <path d="M138 202h-35m35 54H88m50 54h-35m271-108h35m-35 54h50m-50 54h35M202 138v-35m54 35V88m54 50v-35M202 374v35m54-35v50m54-50v35" stroke="#38e8ff" stroke-width="16" stroke-linecap="round"/>
+  <path d="M319 174c-19-15-43-23-68-23-42 0-76 21-76 53 0 62 129 34 129 93 0 29-27 49-65 49-28 0-53-11-72-30" fill="none" stroke="#eaf8ff" stroke-width="27" stroke-linecap="round"/>
+  <path d="m315 186 46 54-47 58m-55-112 47 54-47 58" fill="none" stroke="url(#g)" stroke-width="19" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+
+

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/serio-x-mark.svg" width="144" alt="Serio-X mark">
+</p>
+
 # Serio-X: experimental x86-64 foundation
 
 This project is an early research foundation for a future emulator. **It is not yet a functional Xbox One emulator and cannot run Xbox One games.** It runs synthetic programs and a minimal compiler-built test and can inspect certain 64-bit PE32+ files. Successfully inspecting a file does not mean it can be executed.
@@ -67,3 +71,8 @@ A trusted callback can raise `GuestExit(code)` from the same module to halt a te
 The interpreter does not implement the complete instruction set, every addressing mode, most SIMD instructions, interrupts or privileged modes. Missing components include most Xbox services and libraries, startup, GPU support, and input and audio integration. Game compatibility will also require research into each title's formats and execution environment. Protected or encrypted files are not supported. This foundation contains no firmware, keys or games.
 
 Each memory access must fit completely within a single region, even when two regions are adjacent. An instruction that fails may have advanced the program counter; do not resume execution after such a failure without restoring the state.
+
+
+## License
+
+Serio-X's original source is available under the [MIT License](LICENSE). Third-party attribution and licensing are retained in [third_party/SlimEra.LICENSE](third_party/SlimEra.LICENSE).

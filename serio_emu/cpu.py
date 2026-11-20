@@ -4,7 +4,7 @@ Supports NOP (including 0F 1F /0), HLT, MOV, LEA, ADD, SUB, INC, DEC, AND, OR, X
 MOVZX, MOVSX, MOVSXD (32-to-64 bit),
 short/near JMP and conditional branches, PUSH/POP registers,
 near CALL, and RET.
-Register and memory MOV also supports byte operands; other basic arithmetic
+Register/memory MOV and TEST support byte operands; other basic arithmetic
 uses 32/64-bit operands with 64-bit ModRM addressing.
 SSE2 support is limited to MOVDQA, MOVDQU and PXOR on XMM registers.
 No interrupts, OS services, or privilege modes.
@@ -330,6 +330,11 @@ class CPU:
                 raise UnsupportedInstruction(f"unsupported c6 /{extension} at {start:#x}")
             value = self._fetch(1)
             self._write_byte_operand(rm, value, rex)
+            return
+        if opcode == 0x84:
+            # TEST r/m8, r8. This is commonly emitted for signed-byte branches.
+            _, reg, rm = self._modrm(rex)
+            self._arithmetic("test", self._read_byte_operand(rm, rex), self._read_byte_reg(reg, rex), 8)
             return
         if opcode == 0xC7:
             extension, _, rm = self._modrm(rex)

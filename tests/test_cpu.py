@@ -665,5 +665,23 @@ class CPUTests(unittest.TestCase):
                 self.assertEqual(cpu.xmm["xmm0"], 42)
 
 
+    def test_byte_test_sets_flags_without_mutating_operands(self):
+        cpu = cpu_for(bytes.fromhex("84 c0"))
+        cpu.regs["rax"] = 0x1122334455667700
+        cpu.flags.update(cf=True, pf=False, zf=False, sf=True, of=True)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x1122334455667700)
+        self.assertEqual(cpu.flags, {"cf": False, "pf": True, "zf": True, "sf": False, "of": False})
+
+        # Without a REX prefix, ModRM register encoding 4 selects AH.
+        cpu = cpu_for(bytes.fromhex("84 23"))
+        cpu.regs.update(rax=0x8000, rbx=0x2020)
+        cpu.memory.write(0x2020, b"\x80")
+        cpu.step()
+        self.assertEqual(cpu.memory.read(0x2020, 1), b"\x80")
+        self.assertEqual(cpu.regs["rax"], 0x8000)
+        self.assertEqual(cpu.flags, {"cf": False, "pf": False, "zf": False, "sf": True, "of": False})
+
+
 if __name__ == "__main__":
     unittest.main()
