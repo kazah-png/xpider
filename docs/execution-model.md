@@ -83,6 +83,21 @@ any specific processor's undefined behavior.
   memory, CMPXCHG, CMPXCHG8B/16B, XADD, BTS/BTR/BTC—check write permission even
   on a path that would not store a new value.
 
+## Synthetic identification and time
+
+- CPUID leaf 0 reports the `Xpider` vendor and a maximum basic leaf of 1.
+- Leaf 1 reports family 6/model 15 with a deliberately conservative feature
+  set: TSC, CMPXCHG8B, CMOV, SSE, SSE2, CX16 and POPCNT. AVX, FMA and the
+  SSE3/SSSE3/SSE4 feature bits are not advertised.
+- Extended leaf `0x80000001` reports long mode, LAHF/SAHF in 64-bit mode and
+  LZCNT/TZCNT; leaves `0x80000002`–`0x80000004` return the
+  `Xpider Virtual CPU` brand string.
+- RDTSC returns a counter that advances once per attempted instruction step.
+  It is deterministic and unrelated to wall-clock time or physical cycles.
+
+These values identify this research runtime. They are not a claim about Xbox
+hardware and must not be used to infer compatibility with commercial titles.
+
 ## Termination and faults
 
 - HLT stops execution successfully.

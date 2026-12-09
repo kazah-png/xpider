@@ -30,7 +30,9 @@ immediate and variable blends, PCLMULQDQ, MOVBE and CRC32. Non-temporal
 MOVNTPS/MOVNTPD/MOVNTDQ stores are accepted with alignment checks. Rounding
 is fixed to round-to-nearest-even and MXCSR exceptions are not modeled. x87
 is absent.
-No interrupts, OS services, or privilege modes.
+CPUID returns a documented synthetic identity with a conservative feature
+set, and RDTSC reads a deterministic per-instruction counter. Neither value
+represents real hardware. No interrupts, OS services, or privilege modes.
 """
 
 import math
@@ -100,6 +102,8 @@ class CPU:
         # DF is kept outside the modeled arithmetic flags because no
         # arithmetic instruction reads it, but PUSHFQ/POPFQ expose it.
         self.df = False
+        # Deterministic per-step timestamp counter exposed by RDTSC.
+        self.tsc = 0
         self.halted = False
         self._fault: Exception | None = None
 
@@ -248,6 +252,44 @@ class CPU:
             if count == 1:
                 self.flags["of"] = bool(result & sign) ^ bool(result & (sign >> 1))
         return result
+
+    CPUID_VENDOR = b"Xpider      "
+    CPUID_BRAND = b"Xpider Virtual CPU".ljust(48, b"\0")[:48]
+
+    def _cpuid(self) -> None:
+        """Return the documented synthetic identity, not real hardware data."""
+        leaf = self._read_reg(0, 32)
+        if leaf == 0:
+            values = (1,
+                      int.from_bytes(self.CPUID_VENDOR[0:4], "little"),
+                      int.from_bytes(self.CPUID_VENDOR[8:12], "little"),
+                      int.from_bytes(self.CPUID_VENDOR[4:8], "little"))
+        elif leaf == 1:
+            # TSC, CMPXCHG8B, CMOV, SSE and SSE2; CX16 and POPCNT in ECX.
+            edx = (1 << 4) | (1 << 8) | (1 << 15) | (1 << 25) | (1 << 26)
+            ecx = (1 << 13) | (1 << 23)
+            values = (0x000006F0, 0x00010800, ecx, edx)
+        elif leaf == 0x80000000:
+            values = (0x80000004, 0, 0, 0)
+        elif leaf == 0x80000001:
+            # Long mode, LAHF/SAHF in 64-bit mode and LZCNT/TZCNT (ABM).
+            values = (0, 0, (1 << 0) | (1 << 5), 1 << 29)
+        elif 0x80000002 <= leaf <= 0x80000004:
+            offset = (leaf - 0x80000002) * 16
+            chunk = self.CPUID_BRAND[offset:offset + 16]
+            values = tuple(int.from_bytes(chunk[index:index + 4], "little")
+                           for index in (0, 4, 8, 12))
+        else:
+            values = (0, 0, 0, 0)
+        self._write_reg(0, values[0], 32)
+        self._write_reg(3, values[1], 32)
+        self._write_reg(1, values[2], 32)
+        self._write_reg(2, values[3], 32)
+
+    def _rdtsc(self) -> None:
+        """Read the deterministic per-instruction timestamp counter."""
+        self._write_reg(0, self.tsc, 32)
+        self._write_reg(2, self.tsc >> 32, 32)
 
     def _bit_test(self, operation: str, operand: tuple[str, int],
                   offset: int, width: int) -> None:
@@ -1410,6 +1452,7 @@ class CPU:
     def step(self) -> None:
         """Execute one instruction or latch its error as terminal state."""
         self._raise_if_terminal()
+        self.tsc = (self.tsc + 1) & MASK64
         try:
             self._step_impl()
         except Exception as exc:
@@ -2414,6 +2457,12 @@ class CPU:
                 # CVTPS2PD widens the two low singles to two doubles.
                 _, reg, rm = self._modrm(rex)
                 self._convert_packed_fp_precision(rm, reg, to_double=True)
+                return
+            if second == 0xA2:
+                self._cpuid()
+                return
+            if second == 0x31:
+                self._rdtsc()
                 return
             if second in (0x14, 0x15):
                 # UNPCKLPS/UNPCKHPS interleave dword lanes.

@@ -4,8 +4,13 @@ All notable changes to Xpider are documented here.
 
 ## [Unreleased]
 
+## [0.1.0a3] - 2026-12-09
+
 ### Added
 
+- Synthetic CPUID identity (`Xpider`) with a conservative feature set and a
+  deterministic per-instruction RDTSC counter, documented as runtime data
+  rather than hardware measurements.
 - `CLD`/`STD` and the `MOVS`, `STOS`, `LODS`, `SCAS` and `CMPS` string
   instructions in byte, dword and qword forms, with REP/REPE/REPNE
   repetition executed one element per step so step limits bound the work.
@@ -61,6 +66,14 @@ All notable changes to Xpider are documented here.
 - The project is now named **Xpider**. The distribution, command-line entry
   point and import package are `xpider`, `xpider` and `xpider_emu`
   respectively; the previous `serio-x`/`serio_emu` names are gone.
+
+### Limits
+
+- This release remains a constrained research interpreter for self-authored
+  binaries; it does not run Xbox One games or provide Xbox services, GPU,
+  audio or input.
+- AVX/VEX, x87, exception delivery, paging and a process/thread model remain
+  unimplemented.
 
 ## [0.1.0a2] - 2026-12-09
 

@@ -4315,6 +4315,68 @@ class CPUTests(unittest.TestCase):
                 with self.assertRaisesRegex(MemoryFault, "unaligned"):
                     cpu.step()
 
+    def test_cpuid_synthetic_identity_and_rdtsc(self):
+        # Leaf 0 exposes the Xpider vendor string and no higher basic leaf.
+        cpu = cpu_for(bytes.fromhex("0f a2 f4"))
+        cpu.regs.update(rax=0, rcx=0)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 1)
+        vendor = (cpu.regs["rbx"].to_bytes(4, "little")
+                  + cpu.regs["rdx"].to_bytes(4, "little")
+                  + cpu.regs["rcx"].to_bytes(4, "little"))
+        self.assertEqual(vendor, b"Xpider      ")
+
+        # Leaf 1 advertises the conservative synthetic feature set.
+        cpu = cpu_for(bytes.fromhex("0f a2 f4"))
+        cpu.regs["rax"] = 1
+        cpu.run()
+        self.assertTrue(cpu.regs["rdx"] & (1 << 4))   # TSC
+        self.assertTrue(cpu.regs["rdx"] & (1 << 8))   # CMPXCHG8B
+        self.assertTrue(cpu.regs["rdx"] & (1 << 15))  # CMOV
+        self.assertTrue(cpu.regs["rdx"] & (1 << 25))  # SSE
+        self.assertTrue(cpu.regs["rdx"] & (1 << 26))  # SSE2
+        self.assertTrue(cpu.regs["rcx"] & (1 << 13))  # CX16
+        self.assertTrue(cpu.regs["rcx"] & (1 << 23))  # POPCNT
+        self.assertFalse(cpu.regs["rcx"] & (1 << 28))  # AVX
+
+        # Extended leaves expose long mode and the Xpider brand string.
+        cpu = cpu_for(bytes.fromhex("0f a2 f4"))
+        cpu.regs["rax"] = 0x80000000
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x80000004)
+
+        brand = b""
+        for leaf in (0x80000002, 0x80000003, 0x80000004):
+            cpu = cpu_for(bytes.fromhex("0f a2 f4"))
+            cpu.regs["rax"] = leaf
+            cpu.run()
+            brand += b"".join(cpu.regs[name].to_bytes(4, "little")
+                              for name in ("rax", "rbx", "rcx", "rdx"))
+        self.assertEqual(brand.rstrip(b"\0"), b"Xpider Virtual CPU")
+
+        # Unknown leaves return zero without touching the flags.
+        cpu = cpu_for(bytes.fromhex("0f a2 f4"))
+        cpu.regs["rax"] = 0x12345678
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        original_flags = cpu.flags.copy()
+        cpu.run()
+        self.assertEqual((cpu.regs["rax"], cpu.regs["rbx"],
+                          cpu.regs["rcx"], cpu.regs["rdx"]), (0, 0, 0, 0))
+        self.assertEqual(cpu.flags, original_flags)
+
+        # RDTSC reads the deterministic per-step counter; EDX is zero for
+        # small values and repeated runs are identical.
+        for _ in range(2):
+            cpu = cpu_for(bytes.fromhex("0f 31 f4"))
+            cpu.run()
+            self.assertEqual(cpu.regs["rax"], 1)
+            self.assertEqual(cpu.regs["rdx"], 0)
+
+        cpu = cpu_for(bytes.fromhex("0f 31 0f 31 f4"))
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 2)
+        self.assertEqual(cpu.regs["rdx"], 0)
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000

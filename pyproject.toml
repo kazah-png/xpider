@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "xpider"
-version = "0.1.0a2"
+version = "0.1.0a3"
 description = "Experimental x86-64 and PE research runtime for self-authored test binaries"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -24,6 +24,11 @@ classifiers = [
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
 ]
+
+[project.urls]
+Homepage = "https://github.com/kazah-png/xpider"
+Repository = "https://github.com/kazah-png/xpider"
+Issues = "https://github.com/kazah-png/xpider/issues"
 
 [project.scripts]
 xpider = "xpider_emu.__main__:main"
