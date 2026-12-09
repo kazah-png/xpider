@@ -26,11 +26,12 @@ All notable changes to Serio-X are documented here.
   and unchanged status flags.
 - Level-0 `ENTER`, `WAIT`, and memory-form `LFENCE`/`MFENCE`/`CLFLUSH` hints
   that decode their operand without accessing memory.
-- Scalar SSE/SSE2 floating point: ADD/SUB/MUL/DIV/SQRT/MIN/MAX in single and
-  double precision, COMISS/UCOMISS/COMISD/UCOMISD, integer and precision
-  conversions, and packed dword/float conversions. NaN, indefinite and
-  rounding behavior is documented and was verified bit-for-bit against native
-  executions, with compiler float and double differential fixtures.
+- SSE/SSE2 floating point: scalar and packed ADD/SUB/MUL/DIV/SQRT/MIN/MAX in
+  single and double precision, COMISS/UCOMISS/COMISD/UCOMISD, integer and
+  precision conversions, and packed dword/float conversions. NaN, indefinite
+  and rounding behavior is documented and was verified bit-for-bit against
+  native executions, with compiler scalar-float, double and vectorized-loop
+  differential fixtures.
 - SSE2 sign masks (PMOVMSKB, MOVMSKPS/MOVMSKPD), word shuffles
   (PSHUFLW/PSHUFHW), lane min/max, rounded averages and PSADBW.
 - `CMPXCHG8B` (m64) and `CMPXCHG16B` (m128, REX.W) with RDX:RAX comparison,

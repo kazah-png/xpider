@@ -122,6 +122,19 @@ class MSVCDifferentialTests(unittest.TestCase):
         self.check_native_result(source, 15, ignore_exception_directory=True)
 
     @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_float_loop_matches_native_execution(self):
+        # The loop is vectorized into packed single operations on recent MSVC
+        # versions; the result is c[0] + c[7] = 2 + 9 = 11.
+        source = (
+            "int _fltused = 1; "
+            "unsigned int entry(void) { volatile float a[8] = {1,2,3,4,5,6,7,8}; "
+            "volatile float b[8] = {1,1,1,1,1,1,1,1}; float c[8]; "
+            "for (int i = 0; i < 8; i++) c[i] = a[i] * b[i] + 1.0f; "
+            "return (unsigned int)(c[0] + c[7]); }"
+        )
+        self.check_native_result(source, 11, ignore_exception_directory=True)
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
     def test_compiled_vectorized_copy_matches_native_execution(self):
         # This loop is auto-vectorized by recent MSVC versions, exercising
         # MOVDQA, PSHUFD, PADDD, ANDPS, PACKUSWB and accumulator compares.

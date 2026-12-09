@@ -55,8 +55,8 @@ any specific processor's undefined behavior.
 
 ## Floating point
 
-- Scalar `ADD`, `SUB`, `MUL`, `DIV`, `SQRT`, `MIN` and `MAX` are available for
-  single and double precision.
+- Scalar and packed `ADD`, `SUB`, `MUL`, `DIV`, `SQRT`, `MIN` and `MAX` are
+  available for single and double precision.
 - `COMISS`/`UCOMISS` and `COMISD`/`UCOMISD` set ZF, PF and CF; an unordered
   comparison sets all three.
 - Conversions cover `CVTSI2SS/SD`, `CVTSS2SI`/`CVTSD2SI` (round to nearest

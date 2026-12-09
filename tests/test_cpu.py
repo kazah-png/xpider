@@ -3628,6 +3628,78 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.xmm["xmm0"],
                          lanes(1, 0xFFFFFFFF, 0x80000000, 0x80000000))
 
+    def test_sse_packed_floating_point_arithmetic(self):
+        def f32(value):
+            return int.from_bytes(struct.pack("<f", value), "little")
+
+        def f64(value):
+            return int.from_bytes(struct.pack("<d", value), "little")
+
+        def pack32(*values):
+            result = 0
+            for index, value in enumerate(values):
+                bits = value if isinstance(value, int) else f32(value)
+                result |= bits << (32 * index)
+            return result
+
+        def pack64(*values):
+            result = 0
+            for index, value in enumerate(values):
+                bits = value if isinstance(value, int) else f64(value)
+                result |= bits << (64 * index)
+            return result
+
+        # ADDPS operates independently on four single lanes.
+        cpu = cpu_for(bytes.fromhex("0f 58 c1 f4"))
+        cpu.xmm.update({"xmm0": pack32(1.5, 2.5, -1.0, 0.0),
+                        "xmm1": pack32(2.25, 0.5, 1.0, 0.0)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], pack32(3.75, 3.0, 0.0, 0.0))
+
+        # ADDPD uses the 66 prefix and two double lanes.
+        cpu = cpu_for(bytes.fromhex("66 0f 58 c1 f4"))
+        cpu.xmm.update({"xmm0": pack64(1.5, -2.0),
+                        "xmm1": pack64(2.25, 0.5)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], pack64(3.75, -1.5))
+
+        # DIVPS reports infinities and the indefinite NaN per lane.
+        cpu = cpu_for(bytes.fromhex("0f 5e c1 f4"))
+        cpu.xmm.update({"xmm0": pack32(1.0, 0.0, -1.0, 5.0),
+                        "xmm1": pack32(0.0, 0.0, 0.0, 2.0)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         pack32(float("inf"), 0.0, float("-inf"), 2.5)
+                         ^ (0xFFC00000 << 32))
+
+        # SQRTPD handles a negative lane with the indefinite NaN.
+        cpu = cpu_for(bytes.fromhex("66 0f 51 c1 f4"))
+        cpu.xmm["xmm1"] = pack64(-1.0, 9.0)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         (0xFFF8000000000000) | (f64(3.0) << 64))
+
+        # MINPS selects the source lane when either input is NaN.
+        cpu = cpu_for(bytes.fromhex("0f 5d c1 f4"))
+        cpu.xmm.update({"xmm0": pack32(0x7FC00001, 5.0, 1.0, 2.0),
+                        "xmm1": pack32(1.0, 3.0, 0x7F800001, 4.0)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         pack32(1.0, 3.0, 0x7F800001, 2.0))
+
+        # Packed memory operands require 16-byte alignment.
+        cpu = cpu_for(bytes.fromhex("0f 58 03 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.xmm["xmm0"] = pack32(1.0, 2.0, 3.0, 4.0)
+        cpu.memory.write(0x2000, pack32(1.0, 1.0, 1.0, 1.0).to_bytes(16, "little"))
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], pack32(2.0, 3.0, 4.0, 5.0))
+
+        cpu = cpu_for(bytes.fromhex("0f 58 43 04"))
+        cpu.regs["rbx"] = 0x2000
+        with self.assertRaisesRegex(MemoryFault, "unaligned"):
+            cpu.step()
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000

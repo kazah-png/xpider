@@ -22,8 +22,8 @@ neither stored nor restored, and AF is always reported as clear.
 SSE/SSE2 support covers 128-bit aligned/unaligned moves (including packed
 double forms), bitwise MOVSS/MOVSD and half-register moves, MOVD/MOVQ,
 packed pack/unpack and word multiplies, per-lane shifts, logical operations,
-and packed integer add/subtract/compares, scalar single/double arithmetic and
-comparisons, and integer/float conversions. Rounding is fixed to
+and packed integer add/subtract/compares, scalar and packed single/double
+arithmetic and comparisons, and integer/float conversions. Rounding is fixed to
 round-to-nearest-even and MXCSR exceptions are not modeled. x87 is absent.
 No interrupts, OS services, or privilege modes.
 """
@@ -598,6 +598,54 @@ class CPU:
         address = self._operand_address(operand)
         return int.from_bytes(self.memory.read(address, width // 8), "little")
 
+    @staticmethod
+    def _fp_operation(operation: int, destination: int, source: int,
+                      width: int) -> int:
+        """Compute one scalar floating-point lane, returning result bits."""
+        if operation == 0x51:
+            # SQRT reads only its source; the destination is pure output.
+            if CPU._fp_is_nan(source, width):
+                return CPU._fp_quiet(source, width)
+            value = CPU._fp_from_bits(source, width)
+            if value < 0.0:
+                return CPU._fp_indefinite(width)
+            return CPU._fp_to_bits(math.sqrt(value), width)
+        if operation in (0x5D, 0x5F):
+            # MIN/MAX return the source operand unchanged when either input is
+            # NaN, and also for signed-zero or equal-value ties.
+            if CPU._fp_is_nan(destination, width) or CPU._fp_is_nan(source, width):
+                return source
+            left = CPU._fp_from_bits(destination, width)
+            right = CPU._fp_from_bits(source, width)
+            magnitude_mask = (1 << (width - 1)) - 1
+            if not destination & magnitude_mask and not source & magnitude_mask:
+                return source
+            if operation == 0x5D:
+                return destination if left < right else source
+            return destination if left > right else source
+        if CPU._fp_is_nan(destination, width) or CPU._fp_is_nan(source, width):
+            chosen = destination if CPU._fp_is_nan(destination, width) else source
+            return CPU._fp_quiet(chosen, width)
+        left = CPU._fp_from_bits(destination, width)
+        right = CPU._fp_from_bits(source, width)
+        if operation == 0x58:
+            value = left + right
+        elif operation == 0x59:
+            value = left * right
+        elif operation == 0x5C:
+            value = left - right
+        elif right == 0.0:
+            if left == 0.0:
+                return CPU._fp_indefinite(width)
+            value = math.copysign(math.inf, left)
+            if math.copysign(1.0, right) < 0:
+                value = -value
+        else:
+            value = left / right
+        if math.isnan(value):
+            return CPU._fp_indefinite(width)
+        return CPU._fp_to_bits(value, width)
+
     def _scalar_fp_arithmetic(self, operation: int, operand: tuple[str, int],
                               reg: int, width: int) -> None:
         """Apply a legacy scalar SSE floating-point operation.
@@ -610,60 +658,23 @@ class CPU:
         """
         source = self._fp_source(operand, width)
         destination = self.xmm[f"xmm{reg}"] & ((1 << width) - 1)
-        if operation == 0x51:
-            # SQRT reads only its source; the destination is pure output.
-            if self._fp_is_nan(source, width):
-                result = self._fp_quiet(source, width)
-            else:
-                value = self._fp_from_bits(source, width)
-                if value < 0.0:
-                    result = self._fp_indefinite(width)
-                else:
-                    result = self._fp_to_bits(math.sqrt(value), width)
-        elif operation in (0x5D, 0x5F):
-            # MIN/MAX return the source operand unchanged when either input is
-            # NaN, and also for signed-zero or equal-value ties.
-            if self._fp_is_nan(destination, width) or self._fp_is_nan(source, width):
-                result = source
-            else:
-                left = self._fp_from_bits(destination, width)
-                right = self._fp_from_bits(source, width)
-                magnitude_mask = (1 << (width - 1)) - 1
-                if not destination & magnitude_mask and not source & magnitude_mask:
-                    result = source
-                elif operation == 0x5D:
-                    result = destination if left < right else source
-                else:
-                    result = destination if left > right else source
-        elif self._fp_is_nan(destination, width) or self._fp_is_nan(source, width):
-            chosen = destination if self._fp_is_nan(destination, width) else source
-            result = self._fp_quiet(chosen, width)
-        else:
-            left = self._fp_from_bits(destination, width)
-            right = self._fp_from_bits(source, width)
-            invalid = False
-            if operation == 0x58:
-                value = left + right
-            elif operation == 0x59:
-                value = left * right
-            elif operation == 0x5C:
-                value = left - right
-            elif right == 0.0:
-                if left == 0.0:
-                    invalid = True
-                    value = 0.0
-                else:
-                    value = math.copysign(math.inf, left)
-                    if math.copysign(1.0, right) < 0:
-                        value = -value
-            else:
-                value = left / right
-            if invalid or math.isnan(value):
-                result = self._fp_indefinite(width)
-            else:
-                result = self._fp_to_bits(value, width)
+        result = self._fp_operation(operation, destination, source, width)
         self.xmm[f"xmm{reg}"] = self._merge_lane(self.xmm[f"xmm{reg}"],
                                                   result, width)
+
+    def _packed_fp_arithmetic(self, operation: int, operand: tuple[str, int],
+                              reg: int, width: int) -> None:
+        """Apply a legacy packed SSE operation to every lane independently."""
+        source = self._read_xmm_operand(operand, aligned=True)
+        destination = self.xmm[f"xmm{reg}"]
+        lane_mask = (1 << width) - 1
+        result = 0
+        for shift in range(0, 128, width):
+            lane = self._fp_operation(operation,
+                                      (destination >> shift) & lane_mask,
+                                      (source >> shift) & lane_mask, width)
+            result |= lane << shift
+        self.xmm[f"xmm{reg}"] = result
 
     def _fp_compare(self, operand: tuple[str, int], reg: int, width: int) -> None:
         """Apply COMISS/UCOMISS or COMISD/UCOMISD flag semantics."""
@@ -1063,6 +1074,11 @@ class CPU:
                     # CVTPS2DQ rounds each packed single to a signed dword.
                     _, reg, rm = self._modrm(rex)
                     self._convert_packed_float_to_int(rm, reg, 32, 32, False)
+                    return
+                if second in (0x51, 0x58, 0x59, 0x5C, 0x5D, 0x5E, 0x5F):
+                    # Packed double-precision arithmetic.
+                    _, reg, rm = self._modrm(rex)
+                    self._packed_fp_arithmetic(second, rm, reg, 64)
                     return
                 if second in (0x10, 0x11, 0x28, 0x29):
                     # MOVUPD (unaligned) and MOVAPD (aligned) move the full
@@ -1774,6 +1790,11 @@ class CPU:
                 shift = 64 if second == 0x17 else 0
                 value = (self.xmm[f"xmm{reg}"] >> shift) & ((1 << 64) - 1)
                 self.memory.write(self._operand_address(rm), value.to_bytes(8, "little"))
+                return
+            if second in (0x51, 0x58, 0x59, 0x5C, 0x5D, 0x5E, 0x5F):
+                # Packed single-precision arithmetic.
+                _, reg, rm = self._modrm(rex)
+                self._packed_fp_arithmetic(second, rm, reg, 32)
                 return
             if second == 0x5B:
                 # CVTDQ2PS converts four packed signed dwords to singles.
