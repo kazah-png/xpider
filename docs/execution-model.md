@@ -123,7 +123,32 @@ any specific processor's undefined behavior.
 - AVX2 masked moves (VPMASKMOVD/Q, VMASKMOVPS/PD) and VSIB gathers
   (VPGATHERDD/DQ/QD/QQ, VGATHERDPS/DPD/QPS/QPD) access only active lanes and
   clear their gather masks as elements are loaded.
-- CPUID does not advertise AVX or AVX2.
+- CPUID does not advertise AVX, AVX2, BMI1 or BMI2.
+
+## BMI1 and BMI2 scalar forms
+
+- BMI1 adds ANDN, BEXTR, BLSI/BLSMSK/BLSR and BZHI; BMI2 adds SHLX/SARX/SHRX,
+  PEXT/PDEP, MULX and RORX. Each one is decoded only from its VEX.L=0 scalar
+  encoding, and the VEX.L=1 form is reported as unsupported because the
+  manuals specify `#UD` there.
+- Operand roles follow the hardware encoding, cross-checked against compiled
+  code and native execution: ANDN takes its inverted first source from vvvv
+  and the second from r/m; BEXTR takes the control word (start in bits 7:0,
+  length in bits 15:8) from vvvv; the BLS forms write their result to vvvv and
+  select the operation with ModRM.reg; BZHI reads the bit index from vvvv;
+  PEXT/PDEP take the value from vvvv and the mask from r/m; MULX writes the
+  high half to ModRM.reg and the low half to vvvv; RORX rotates by an imm8.
+- ANDN clears CF and OF and sets ZF/SF from the result. BEXTR clears CF and OF
+  and sets ZF from the result. BLSI sets CF when the source is non-zero,
+  whereas BLSR and BLSMSK set CF when the source is zero; all three clear OF
+  and set ZF/SF from the result, except BLSMSK which always clears ZF. BZHI
+  clears OF, sets ZF/SF from the result and sets CF when the index is at or
+  above the operand width.
+- Flags the manuals leave undefined (PF and AF for the BMI1 group, and SF for
+  BEXTR) are preserved instead of being invented. SHLX, SARX, SHRX, PEXT,
+  PDEP, MULX and RORX leave every modeled flag unchanged.
+- Shift counts come from the low five or six bits of vvvv, or from the low
+  five or six bits of the RORX imm8, matching the operand size.
 
 ## Synthetic identification and time
 

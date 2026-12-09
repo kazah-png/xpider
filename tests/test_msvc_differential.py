@@ -202,6 +202,50 @@ class MSVCDifferentialTests(unittest.TestCase):
                                  extra_flags=("/arch:AVX2", "/fp:fast"))
 
     @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_bmi_operations_match_native_execution(self):
+        # The intrinsic prototypes are declared inline so the fixture needs no
+        # SDK headers and can be compiled by the plain cl.exe on PATH. Volatile
+        # inputs keep ANDN, BEXTR, BLSI, BLSMSK, BLSR, BZHI, SHLX, SARX, PEXT,
+        # PDEP, MULX and RORX in the binary. MULX stores into a temporary so
+        # the high half is read after the instruction, and both halves fold in
+        # asymmetrically; the low byte of the accumulator is 0xBD.
+        source = (
+            "typedef unsigned __int64 u64; "
+            "u64 _andn_u64(u64, u64); u64 _bextr_u64(u64, unsigned int, unsigned int); "
+            "u64 _blsi_u64(u64); u64 _blsmsk_u64(u64); u64 _blsr_u64(u64); "
+            "u64 _bzhi_u64(u64, unsigned int); u64 _pext_u64(u64, u64); "
+            "u64 _pdep_u64(u64, u64); u64 _mulx_u64(u64, u64, u64*); "
+            "u64 _rorx_u64(u64, unsigned int);\n"
+            "#pragma intrinsic(_andn_u64, _bextr_u64, _blsi_u64, _blsmsk_u64)\n"
+            "#pragma intrinsic(_blsr_u64, _bzhi_u64, _pext_u64, _pdep_u64)\n"
+            "#pragma intrinsic(_mulx_u64, _rorx_u64)\n"
+            "unsigned int entry(void) { "
+            "volatile u64 a = 0x00FF00FF00FF00FFULL; "
+            "volatile u64 b = 0xFFFF0000FFFF0000ULL; "
+            "volatile u64 small = 0x48ULL; "
+            "volatile u64 many = 0xF0F0ULL; "
+            "volatile u64 mask = 0x00FFULL; "
+            "volatile u64 low = 0xFFFFFFFFULL; "
+            "volatile unsigned int count = 33; "
+            "volatile int signed_value = -16; "
+            "volatile u64 deposit_mask = 0x0F0FULL; "
+            "volatile u64 factor = 0xFFFFFFFFFFFFFFFFULL; "
+            "u64 high = 0; "
+            "u64 acc = _andn_u64(a, b) ^ _bextr_u64(b, 16, 8); "
+            "acc ^= _blsi_u64(small) + _blsmsk_u64(small) + _blsr_u64(small); "
+            "acc ^= _bzhi_u64(low, 12); "
+            "acc ^= (a << (count & 63)) + "
+            "((u64)((long long)signed_value >> (count & 63))); "
+            "u64 product_low = _mulx_u64(low, factor, &high); "
+            "acc ^= _pext_u64(many, mask) + _pdep_u64(0xF0ULL, deposit_mask) "
+            "+ product_low + 2 * high; "
+            "acc ^= _rorx_u64(a, 13); "
+            "return (unsigned int)(acc & 0xFF); }"
+        )
+        self.check_native_result(source, 0xBD, ignore_exception_directory=True,
+                                 extra_flags=("/arch:AVX2",))
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
     def test_compiled_switch_table_matches_native_execution(self):
         source = (
             "unsigned int entry(void) { volatile int x = 6; switch (x) { "

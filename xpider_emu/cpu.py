@@ -3,7 +3,9 @@
 Supports NOP (including 0F 1F /0), HLT, MOV, LEA, ADD, ADC, SUB, SBB, INC, DEC, AND, OR, XOR, CMP, TEST, SHL, SHR, SAR,
 CMOVcc, MUL, IMUL, DIV, IDIV, CMPXCHG, CMPXCHG8B/16B, XADD, MOVNTI,
 BSF, BSR, BSWAP, POPCNT,
-TZCNT, LZCNT, BT, BTS, BTR, BTC,
+TZCNT, LZCNT, BT, BTS, BTR, BTC, and the VEX-encoded BMI1/BMI2 scalar forms
+(ANDN, BEXTR, BLSI, BLSMSK, BLSR, BZHI, SHLX, SARX, SHRX, PEXT, PDEP, MULX,
+RORX),
 ROL, ROR, RCL, RCR, SHLD, SHRD,
 CWDE/CDQE, CDQ/CQO, XCHG, LAHF, SAHF, ENTER, LEAVE,
 NOT, NEG, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
@@ -41,9 +43,13 @@ VPBLENDD, VPERM2I128 and the I128 insert/extract forms. FMA3 scalar and
 packed MADD/MSUB/NMADD/NMSUB and the packed ADDSUB/SUBADD lane variants use
 exact single-rounding arithmetic. AVX2 adds VSIB gathers (VPGATHER*,
 VGATHER*) and the VPMASKMOVD/Q and VMASKMOVPS/PD masked moves.
-CPUID returns a documented synthetic identity with a conservative feature
-set, and RDTSC reads a deterministic per-instruction counter. Neither value
-represents real hardware. No interrupts, OS services, or privilege modes.
+The scalar BMI1 subset (ANDN, BEXTR, BLSI/BLSMSK/BLSR, BZHI) and BMI2 subset
+(SHLX/SARX/SHRX, PEXT/PDEP, MULX, RORX) are decoded from their VEX 0F 38/3A
+encodings; only the VEX.L=0 form is accepted and the flag-only variants leave
+RFLAGS untouched. CPUID returns a documented synthetic identity with a
+conservative feature set, and RDTSC reads a deterministic per-instruction
+counter. Neither value represents real hardware. No interrupts, OS services,
+or privilege modes.
 """
 
 import math
@@ -1954,6 +1960,158 @@ class CPU:
                           & ~((1 << target_bits) - 1)) | converted
                 self._write_vector(reg, merged, 128)
                 return
+        if map_id == 2 and prefix == 0:
+            # BMI1: ANDN, BEXTR, BLSI/BLSMSK/BLSR and BZHI. These only exist
+            # in the VEX.L=0 scalar encoding with the implicit 66/F2/F3
+            # prefix field cleared.
+            if opcode in (0xF2, 0xF3, 0xF5, 0xF7):
+                if bits != 128:
+                    raise UnsupportedInstruction(
+                        f"BMI instruction requires VEX.L=0 at {start:#x}")
+                width = 64 if rex & 8 else 32
+                mask = (1 << width) - 1
+                sign = 1 << (width - 1)
+                if opcode == 0xF2:
+                    # ANDN: dest = ~vvvv & r/m.
+                    _, reg, rm = self._modrm(rex)
+                    source = self._read_operand(rm, width)
+                    result = (~self._read_reg(vvvv, width)) & source & mask
+                    self._write_reg(reg, result, width)
+                    self.flags["cf"] = self.flags["of"] = False
+                    self.flags["zf"] = result == 0
+                    self.flags["sf"] = bool(result & sign)
+                    return
+                if opcode == 0xF7:
+                    # BEXTR: start in control[7:0], length in control[15:8].
+                    _, reg, rm = self._modrm(rex)
+                    control = self._read_reg(vvvv, width)
+                    source = self._read_operand(rm, width)
+                    begin = control & 0xFF
+                    length = (control >> 8) & 0xFF
+                    result = 0
+                    if begin < width and length:
+                        result = (source >> begin) & ((1 << length) - 1) & mask
+                    self._write_reg(reg, result, width)
+                    self.flags["cf"] = self.flags["of"] = False
+                    self.flags["zf"] = result == 0
+                    return
+                if opcode == 0xF3:
+                    # BLS* write their NDD result to vvvv and use ModRM.reg as
+                    # the opcode extension (1 = BLSR, 2 = BLSMSK, 3 = BLSI).
+                    extension, _, rm = self._modrm(rex)
+                    if extension not in (1, 2, 3):
+                        raise UnsupportedInstruction(
+                            f"unsupported BLS extension /{extension} at {start:#x}")
+                    source = self._read_operand(rm, width)
+                    if extension == 1:
+                        result = (source - 1) & source
+                        zero = result == 0
+                    elif extension == 2:
+                        result = source ^ ((source - 1) & mask)
+                        # BLSMSK defines ZF as cleared, which matches the
+                        # non-zero result it always produces.
+                        zero = False
+                    else:
+                        result = source & (-source & mask)
+                        zero = result == 0
+                    self._write_reg(vvvv, result, width)
+                    # BLSI reports a non-zero source in CF; BLSR and BLSMSK
+                    # report a zero source instead.
+                    self.flags["cf"] = source != 0 if extension == 3 else source == 0
+                    self.flags["of"] = False
+                    self.flags["zf"] = zero
+                    self.flags["sf"] = bool(result & sign)
+                    return
+                # BZHI: bit index in vvvv, source in r/m.
+                _, reg, rm = self._modrm(rex)
+                index = self._read_reg(vvvv, width) & 0xFF
+                source = self._read_operand(rm, width)
+                if index >= width:
+                    result = source
+                    self.flags["cf"] = True
+                else:
+                    result = source & ((1 << index) - 1)
+                    self.flags["cf"] = False
+                self._write_reg(reg, result, width)
+                self.flags["of"] = False
+                self.flags["zf"] = result == 0
+                self.flags["sf"] = bool(result & sign)
+                return
+        if map_id == 2 and opcode in (0xF5, 0xF6, 0xF7) and prefix in (1, 2, 3):
+            # BMI2 scalar forms: SHLX/SARX/SHRX (F7), PEXT/PDEP (F5) and MULX
+            # (F6). They only exist in the VEX.L=0 encoding.
+            if bits != 128:
+                raise UnsupportedInstruction(
+                    f"BMI2 instruction requires VEX.L=0 at {start:#x}")
+            width = 64 if rex & 8 else 32
+            mask = (1 << width) - 1
+            if opcode == 0xF7:
+                _, reg, rm = self._modrm(rex)
+                source = self._read_operand(rm, width)
+                count = self._read_reg(vvvv, width) & (width - 1)
+                if prefix == 1:
+                    result = (source << count) & mask
+                elif prefix == 2:
+                    result = (self._as_signed(source, width) >> count) & mask
+                else:
+                    result = source >> count
+                self._write_reg(reg, result, width)
+                return
+            if opcode == 0xF5:
+                # PEXT/PDEP take the value in vvvv and the mask from r/m;
+                # verified against MSVC output and native execution.
+                _, reg, rm = self._modrm(rex)
+                source = self._read_reg(vvvv, width)
+                select = self._read_operand(rm, width)
+                result = 0
+                if prefix == 2:
+                    # PEXT packs the selected source bits towards bit 0.
+                    destination_bit = 0
+                    for index in range(width):
+                        if select >> index & 1:
+                            if source >> index & 1:
+                                result |= 1 << destination_bit
+                            destination_bit += 1
+                elif prefix == 3:
+                    # PDEP scatters the low source bits into the mask.
+                    source_bit = 0
+                    for index in range(width):
+                        if select >> index & 1:
+                            if source >> source_bit & 1:
+                                result |= 1 << index
+                            source_bit += 1
+                else:
+                    raise UnsupportedInstruction(
+                        f"unsupported VEX.66 0F 38 F5 at {start:#x}")
+                self._write_reg(reg, result, width)
+                return
+            if prefix != 3:
+                raise UnsupportedInstruction(
+                    f"unsupported VEX.{prefix} 0F 38 F6 at {start:#x}")
+            # MULX: unsigned RDX * r/m; ModRM.reg receives the high half and
+            # vvvv the low half, matching the Intel operand order.
+            _, reg, rm = self._modrm(rex)
+            source = self._read_operand(rm, width)
+            product = self._read_reg(2, width) * source
+            self._write_reg(reg, (product >> width) & mask, width)
+            self._write_reg(vvvv, product & mask, width)
+            return
+        if map_id == 3 and prefix == 3 and opcode == 0xF0:
+            # RORX rotates r/m by an immediate without touching the flags.
+            if bits != 128:
+                raise UnsupportedInstruction(
+                    f"RORX requires VEX.L=0 at {start:#x}")
+            width = 64 if rex & 8 else 32
+            _, reg, rm = self._modrm(rex)
+            immediate = self._fetch(1)
+            source = self._read_operand(rm, width)
+            count = immediate & (width - 1)
+            result = source
+            if count:
+                result = ((source >> count) |
+                          (source << (width - count))) & ((1 << width) - 1)
+            self._write_reg(reg, result, width)
+            return
         if map_id == 2 and prefix == 1:
             if opcode == 0x00:
                 # VPSHUFB shuffles bytes within each 128-bit lane.

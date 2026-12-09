@@ -4,6 +4,20 @@ All notable changes to Xpider are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- BMI1 (ANDN, BEXTR, BLSI/BLSMSK/BLSR, BZHI) and BMI2 (SHLX/SARX/SHRX,
+  PEXT/PDEP, MULX, RORX) scalar forms in their VEX.L=0 encodings, with the
+  documented flag behavior (including the BLSI/BLSR CF difference and the
+  MULX high/low destination order) verified against native execution, plus an
+  `/arch:AVX2` compiler differential fixture.
+- FMA3 scalar and packed MADD/MSUB/NMADD/NMSUB in the 132, 213 and 231
+  operand orders, plus the packed ADDSUB/SUBADD lane variants, with exact
+  single-rounding arithmetic, native comparison probes and an `/fp:fast`
+  compiler differential fixture.
+- AVX2 VSIB gathers and masked moves, with per-lane fault behavior and mask
+  clearing for successfully gathered elements.
+
 ## [0.1.0a4] - 2026-12-09
 
 ### Added
@@ -17,12 +31,6 @@ All notable changes to Xpider are documented here.
 - AVX2 subset: VPBROADCASTB/W/D/Q, VPERMD/VPERMPS, VPSLLVD/VPSRLVD/VPSRAVD,
   VPBLENDD, VPERM2I128, VINSERTI128/VEXTRACTI128, plus an `/arch:AVX2`
   compiler differential fixture.
-- FMA3 scalar and packed MADD/MSUB/NMADD/NMSUB in the 132, 213 and 231
-  operand orders, plus the packed ADDSUB/SUBADD lane variants, with exact
-  single-rounding arithmetic, native comparison probes and an `/fp:fast`
-  compiler differential fixture.
-- AVX2 VSIB gathers and masked moves, with per-lane fault behavior and mask
-  clearing for successfully gathered elements.
 - Broader compiler differential coverage for switch tables, stack arguments,
   bitfields, recursion and byte-copy loops.
 

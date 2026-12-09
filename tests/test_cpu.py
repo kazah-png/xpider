@@ -5067,6 +5067,177 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.xmm["xmm0"], dwords(1, 20, 3, 40))
         self.assertEqual(cpu.ymm_high[0], dwords(5, 60, 7, 80))
 
+    def test_bmi1_scalar_bit_operations(self):
+        # ANDN eax, ecx, edx: dest = ~ecx & edx. CF/OF are cleared, ZF/SF
+        # follow the result and PF is left untouched.
+        cpu = cpu_for(bytes.fromhex("c4 e2 70 f2 c2 f4"))
+        cpu.regs.update(rax=0xFFFF, rcx=0x0F0F0F0F, rdx=0xFF00FF00)
+        cpu.flags.update(cf=True, of=True, zf=False, sf=False, pf=True)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0xF000F000)
+        self.assertFalse(cpu.flags["cf"])
+        self.assertFalse(cpu.flags["of"])
+        self.assertFalse(cpu.flags["zf"])
+        self.assertTrue(cpu.flags["sf"])
+        self.assertTrue(cpu.flags["pf"])
+
+        # The 64-bit ANDN uses the W bit and honors a memory source operand.
+        cpu = cpu_for(bytes.fromhex("c4 e2 f0 f2 03 f4"))
+        cpu.regs.update(rax=0, rcx=0x00FF00FF00FF00FF, rbx=0x2000)
+        cpu.memory.write(0x2000, (0xFFFF0000FFFF0000).to_bytes(8, "little"))
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0xFF000000FF000000)
+
+        # BEXTR eax, edx, ecx reads start/length from the control register.
+        cpu = cpu_for(bytes.fromhex("c4 e2 70 f7 c2 f4"))
+        cpu.regs.update(rax=0, rcx=(8 << 8) | 8, rdx=0xDEADBEEF)
+        cpu.flags.update(cf=True, of=True, zf=True, sf=True)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0xBE)
+        self.assertFalse(cpu.flags["cf"])
+        self.assertFalse(cpu.flags["of"])
+        self.assertFalse(cpu.flags["zf"])
+        self.assertTrue(cpu.flags["sf"])
+
+        # A field that runs past the operand keeps only the low bits.
+        cpu = cpu_for(bytes.fromhex("c4 e2 70 f7 c2 f4"))
+        cpu.regs.update(rax=0, rcx=(4 << 8) | 30, rdx=0xFFFFFFFF)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x3)
+
+        # A start beyond the operand width yields zero and sets ZF.
+        cpu = cpu_for(bytes.fromhex("c4 e2 70 f7 c2 f4"))
+        cpu.regs.update(rax=0x1234, rcx=32, rdx=0xFFFFFFFF)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0)
+        self.assertTrue(cpu.flags["zf"])
+
+        # BLSI isolates the lowest set bit and writes it to vvvv. Unlike the
+        # other two BLS forms it reports a non-zero source in CF.
+        cpu = cpu_for(bytes.fromhex("c4 e2 70 f3 da f4"))
+        cpu.regs.update(rcx=0, rdx=0x48)
+        cpu.flags.update(cf=False, of=True, zf=True, sf=True)
+        cpu.run()
+        self.assertEqual(cpu.regs["rcx"], 0x8)
+        self.assertTrue(cpu.flags["cf"])
+        self.assertFalse(cpu.flags["of"])
+        self.assertFalse(cpu.flags["zf"])
+        self.assertFalse(cpu.flags["sf"])
+
+        # BLSMSK fills every bit below the lowest set bit.
+        cpu = cpu_for(bytes.fromhex("c4 e2 70 f3 d2 f4"))
+        cpu.regs.update(rcx=0, rdx=0x48)
+        cpu.run()
+        self.assertEqual(cpu.regs["rcx"], 0x0F)
+
+        # BLSR clears the lowest set bit.
+        cpu = cpu_for(bytes.fromhex("c4 e2 70 f3 ca f4"))
+        cpu.regs.update(rcx=0, rdx=0x48)
+        cpu.run()
+        self.assertEqual(cpu.regs["rcx"], 0x40)
+
+        # A zero source clears CF for BLSI but sets it for BLSR/BLSMSK.
+        for encoding, expected_cf in (("c4 e2 70 f3 da f4", False),
+                                      ("c4 e2 70 f3 d2 f4", True),
+                                      ("c4 e2 70 f3 ca f4", True)):
+            cpu = cpu_for(bytes.fromhex(encoding))
+            cpu.regs.update(rcx=0xFFFF, rdx=0)
+            cpu.flags.update(cf=not expected_cf)
+            cpu.run()
+            self.assertEqual(cpu.flags["cf"], expected_cf)
+        self.assertEqual(cpu.regs["rcx"], 0)
+        self.assertTrue(cpu.flags["zf"])
+
+        # BZHI eax, edx, ecx keeps the low ecx bits of the source.
+        cpu = cpu_for(bytes.fromhex("c4 e2 70 f5 c2 f4"))
+        cpu.regs.update(rax=0, rcx=12, rdx=0xFFFFFFFF)
+        cpu.flags.update(cf=True, of=True)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0xFFF)
+        self.assertFalse(cpu.flags["cf"])
+        self.assertFalse(cpu.flags["of"])
+
+        # An index at or above the width keeps the source and sets CF.
+        cpu = cpu_for(bytes.fromhex("c4 e2 70 f5 c2 f4"))
+        cpu.regs.update(rax=0, rcx=32, rdx=0x12345678)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x12345678)
+        self.assertTrue(cpu.flags["cf"])
+
+        # A zero index clears the whole register and sets ZF.
+        cpu = cpu_for(bytes.fromhex("c4 e2 70 f5 c2 f4"))
+        cpu.regs.update(rax=0xFFFF, rcx=0, rdx=0xFFFFFFFF)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0)
+        self.assertTrue(cpu.flags["zf"])
+
+        # The registry only admits the VEX.L=0 encoding.
+        with self.assertRaises(UnsupportedInstruction):
+            cpu_for(bytes.fromhex("c4 e2 74 f2 c2 f4")).run()
+
+    def test_bmi2_shifts_deposit_and_mulx(self):
+        # SHLX eax, edx, ecx shifts by ecx & 31.
+        cpu = cpu_for(bytes.fromhex("c4 e2 71 f7 c2 f4"))
+        cpu.regs.update(rax=0, rcx=33, rdx=1)
+        cpu.flags.update(cf=True, of=True, zf=True, sf=True, pf=True)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 2)
+        self.assertTrue(cpu.flags["cf"] and cpu.flags["of"] and cpu.flags["zf"]
+                        and cpu.flags["sf"] and cpu.flags["pf"])
+
+        # SARX eax, edx, ecx sign-fills the vacated bits.
+        cpu = cpu_for(bytes.fromhex("c4 e2 72 f7 c2 f4"))
+        cpu.regs.update(rcx=2, rdx=0xFFFFFFF0)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0xFFFFFFFC)
+
+        # SHRX eax, edx, ecx is a logical shift.
+        cpu = cpu_for(bytes.fromhex("c4 e2 73 f7 c2 f4"))
+        cpu.regs.update(rcx=4, rdx=0xFFFFFFF0)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x0FFFFFFF)
+
+        # PEXT eax, edx, ecx: value in vvvv, mask in the r/m operand.
+        cpu = cpu_for(bytes.fromhex("c4 e2 72 f5 c2 f4"))
+        cpu.regs.update(rax=0, rcx=0x0F0F, rdx=0x00FF)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x0F)
+
+        # PDEP eax, edx, ecx scatters the low source bits into the mask.
+        cpu = cpu_for(bytes.fromhex("c4 e2 73 f5 c2 f4"))
+        cpu.regs.update(rax=0, rcx=0xF0, rdx=0x0F0F)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0xF00)
+
+        # MULX eax, ecx, ebx: EDX * EBX with the high half in EAX (the first
+        # operand) and the low half in ECX; the flags are preserved.
+        cpu = cpu_for(bytes.fromhex("c4 e2 73 f6 c3 f4"))
+        cpu.regs.update(rax=0, rcx=0, rdx=0xFFFFFFFF, rbx=0xFFFFFFFF)
+        cpu.flags.update(cf=True, of=True, zf=True, sf=True, pf=True)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0xFFFFFFFE)
+        self.assertEqual(cpu.regs["rcx"], 0x1)
+        self.assertTrue(cpu.flags["cf"] and cpu.flags["of"] and cpu.flags["zf"]
+                        and cpu.flags["sf"] and cpu.flags["pf"])
+
+        # RORX eax, edx, 4 rotates right without touching the flags.
+        cpu = cpu_for(bytes.fromhex("c4 e3 73 f0 c2 04 f4"))
+        cpu.regs.update(rax=0, rdx=0x12345678)
+        cpu.flags.update(cf=False, of=False, zf=False, sf=False, pf=False)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x81234567)
+        self.assertFalse(any(cpu.flags.values()))
+
+        # The 64-bit form masks the count to six bits.
+        cpu = cpu_for(bytes.fromhex("c4 e3 fb f0 c1 0d f4"))
+        cpu.regs.update(rax=0, rcx=0x0123456789ABCDEF)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x6F78091A2B3C4D5E)
+
+        # VEX.L=1 is not a valid encoding for these scalar forms.
+        with self.assertRaises(UnsupportedInstruction):
+            cpu_for(bytes.fromhex("c4 e2 75 f7 c2 f4")).run()
+
     def test_repeated_and_segment_prefixes(self):
         # A multi-byte NOP with repeated operand-size and segment prefixes, as
         # emitted for padding by some compilers.
