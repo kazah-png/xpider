@@ -1,0 +1,94 @@
+# Execution model
+
+This page describes how the experimental interpreter models guest state and
+where it deliberately differs from a physical x86-64 processor. It is a design
+note for controlled, self-authored binaries; the code in `serio_emu/cpu.py`
+remains the authoritative list of decoded opcodes.
+
+## Guest state
+
+- Sixteen 64-bit general-purpose registers and RIP.
+- XMM0–XMM15 stored as unsigned 128-bit integers. No floating-point arithmetic
+  is implemented; the SSE/SSE2 subset is integer and bitwise, plus bitwise
+  scalar and half-register moves.
+- Five status flags: CF, PF, ZF, SF and OF. AF is not modeled and is always
+  reported as clear.
+- DF is modeled separately because it only affects string instructions. It is
+  not part of the `flags` mapping but is included in PUSHFQ/POPFQ.
+
+### RFLAGS layout
+
+| Flag | Bit | Notes |
+| --- | --- | --- |
+| CF | 0 | Modeled |
+| PF | 2 | Low byte of the result |
+| ZF | 6 | Modeled |
+| SF | 7 | Modeled |
+| DF | 10 | Modeled for string direction |
+| OF | 11 | Modeled |
+| Reserved | 1 | Always reads as one |
+
+PUSHFQ emits the reserved bit and the modeled flags; every other bit, including
+IF, reads as zero. POPFQ ignores bits outside the modeled set, so a later
+PUSHFQ does not round-trip them. LAHF/SAHF cover the CF, PF, ZF and SF subset
+that the instruction defines.
+
+## Defined versus undefined behavior
+
+Real processors leave some results and flags architecturally undefined. This
+runtime always makes a deterministic choice and documents it:
+
+- Status flags that an instruction leaves undefined keep their previous value.
+  This applies to rotates with counts above one, DIV/IDIV, MUL/IMUL's PF/ZF/SF,
+  BSF/BSR's destination on a zero source, BT/BTS/BTR/BTC except CF, and
+  CMPXCHG8B/16B except ZF.
+- A shift whose count reaches the operand size produces zero for SHL/SHR and a
+  full sign fill for SAR, and preserves CF. The ISA leaves these results
+  undefined.
+- BSF/BSR with a zero source set ZF and leave the destination unchanged rather
+  than claiming a particular hardware value.
+- PMOVMSKB/MOVMSKPS/MOVMSKPD accept register sources only, matching the ISA.
+
+These choices make tests reproducible across hosts. They are not a claim about
+any specific processor's undefined behavior.
+
+## Memory access
+
+- Each read or write must fit entirely inside one mapped region, even when two
+  regions are adjacent. No access spans a region boundary.
+- Section permissions from the PE image are enforced: headers are read-only,
+  code sections are executable, and writable sections require explicit flags.
+- Guest memory has per-region and total quotas; mapping is all-or-nothing.
+- Legacy SSE integer operations require 16-byte alignment for memory operands;
+  MOVUPS/MOVDQU and the scalar moves do not.
+- Instructions that are a locked read-modify-write in hardware—XCHG with
+  memory, CMPXCHG, CMPXCHG8B/16B, XADD, BTS/BTR/BTC—check write permission even
+  on a path that would not store a new value.
+
+## Termination and faults
+
+- HLT stops execution successfully.
+- UD2, INT3 and INT n raise typed terminal traps. There is no IDT, so vectors
+  are recorded but never delivered.
+- An unsupported encoding, a memory fault, a divide error or a trap latches the
+  CPU as terminally faulted. Partial architectural state remains observable, but
+  `step`, `run` and tracing cannot resume that instance. There is no rollback;
+  create a new CPU or restore an explicit snapshot.
+- A synthetic host service can raise `GuestExit` to stop a test program with a
+  recorded status.
+
+## Bounded execution
+
+- `run(max_steps)` and the CLI step limits bound instruction execution.
+- REP, REPE and REPNE string instructions execute exactly one element per step
+  and rewind RIP while repetitions remain. A large count is therefore bounded
+  by the step limit instead of blocking inside one step.
+- Tracing is capped and writes one line per attempted step.
+
+## Explicit non-goals
+
+The interpreter is not a security sandbox and does not implement interrupts,
+privileged modes, a thread or process model, paging, floating-point arithmetic,
+general Xbox services, GPU, audio or input. Images with exception-directory
+metadata are rejected unless a caller explicitly opts into ignoring that
+metadata, and ignoring it does not add unwinding.

@@ -75,6 +75,8 @@ A trusted callback can raise `GuestExit(code)` from the same module to halt a te
 
 The interpreter does not implement the complete instruction set, every addressing mode, most SIMD instructions, interrupts or privileged modes. Missing components include most Xbox services and libraries, startup, GPU support, and input and audio integration. Game compatibility will also require research into each title's formats and execution environment. Protected or encrypted files are not supported. This foundation contains no firmware, keys or games.
 
+The register, flag, memory and termination model—including the deterministic handling of architecturally undefined results—is described in [docs/execution-model.md](docs/execution-model.md).
+
 Each memory access must fit completely within a single region, even when two regions are adjacent. An instruction error makes that CPU instance terminal: the partial state remains observable, but `step`, `run` and tracing cannot resume it. There is no rollback; create a new CPU or restore an explicit snapshot after a failure.
 
 
