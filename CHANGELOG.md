@@ -45,6 +45,8 @@ All notable changes to Serio-X are documented here.
   insert and extract.
 - SSSE3 horizontal PHADD/PHSUB (word, dword and saturating word), PMADDUBSW,
   PSIGNB/W/D, PMULHRSW and the two-byte PMADDWD.
+- SSE4.2 `CRC32` (CRC-32C) in byte, dword and qword source sizes, and the
+  non-temporal MOVNTPS/MOVNTPD/MOVNTDQ aligned stores.
 - Three-byte `0F 38`/`0F 3A` maps: PSHUFB, PTEST, PABSB/W/D, PMOVSX/PMOVZX,
   SSE4.1 min/max, PMULDQ, PMULLD, PCMPEQQ/PCMPGTQ, PACKUSDW, PEXTRB/W/D/Q,
   PINSRB/D/Q, PALIGNR, ROUNDPS/PD/SS/SD, BLENDPS/BLENDPD/PBLENDW,

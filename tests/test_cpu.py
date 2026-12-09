@@ -4274,6 +4274,47 @@ class CPUTests(unittest.TestCase):
         cpu.run()
         self.assertEqual(cpu.xmm["xmm0"], dwords(17, 53, 0, 0))
 
+    def test_crc32_and_nontemporal_stores(self):
+        # CRC-32C over "123456789" split into 4 + 4 + 1 byte updates.
+        cpu = cpu_for(bytes.fromhex(
+            "f2 0f 38 f1 03 "
+            "f2 0f 38 f1 43 04 "
+            "f2 0f 38 f0 43 08 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, b"123456789")
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0xE3069283)
+
+        # The 64-bit source form processes eight bytes per instruction.
+        cpu = cpu_for(bytes.fromhex("f2 48 0f 38 f1 03 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, b"12345678")
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x6087809A)
+
+        # Other F2 0F 38 entries are still rejected.
+        cpu = cpu_for(bytes.fromhex("f2 0f 38 00 c1"))
+        with self.assertRaises(UnsupportedInstruction):
+            cpu.step()
+
+        # MOVNTPS/MOVNTPD/MOVNTDQ store a full register and require alignment.
+        payload = int.from_bytes(bytes(range(16)), "little")
+        for code in ("0f 2b 03", "66 0f 2b 03", "66 0f e7 03"):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code + " f4"))
+                cpu.regs["rbx"] = 0x2020
+                cpu.xmm["xmm0"] = payload
+                cpu.run()
+                self.assertEqual(cpu.memory.read(0x2020, 16),
+                                 bytes(range(16)))
+
+        for code in ("0f 2b 43 04", "66 0f 2b 43 04", "66 0f e7 43 04"):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.regs["rbx"] = 0x2000
+                with self.assertRaisesRegex(MemoryFault, "unaligned"):
+                    cpu.step()
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000

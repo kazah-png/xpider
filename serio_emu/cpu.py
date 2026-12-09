@@ -26,8 +26,10 @@ and packed integer add/subtract/compares, scalar and packed single/double
 arithmetic and comparisons, and integer/float conversions. The 0F 38 and
 0F 3A maps add PSHUFB, PTEST, PABS, PMOVSX/PMOVZX, SSE4.1 min/max, PMULDQ,
 PMULLD, PCMPEQQ/PCMPGTQ, PACKUSDW, PEXTR/PINSR, PALIGNR, ROUND*, the
-immediate and variable blends, PCLMULQDQ and MOVBE. Rounding is fixed to
-round-to-nearest-even and MXCSR exceptions are not modeled. x87 is absent.
+immediate and variable blends, PCLMULQDQ, MOVBE and CRC32. Non-temporal
+MOVNTPS/MOVNTPD/MOVNTDQ stores are accepted with alignment checks. Rounding
+is fixed to round-to-nearest-even and MXCSR exceptions are not modeled. x87
+is absent.
 No interrupts, OS services, or privilege modes.
 """
 
@@ -773,6 +775,25 @@ class CPU:
             result |= lane << shift
         self.xmm[f"xmm{reg}"] = result
 
+    @staticmethod
+    def _crc32c(crc: int, data: bytes) -> int:
+        """CRC-32C (Castagnoli) as used by the CRC32 instruction."""
+        crc ^= 0xFFFFFFFF
+        for byte in data:
+            crc ^= byte
+            for _ in range(8):
+                crc = (crc >> 1) ^ (0x82F63B78 if crc & 1 else 0)
+        return crc ^ 0xFFFFFFFF
+
+    def _crc32(self, opcode: int, rex: int) -> None:
+        _, reg, rm = self._modrm(rex)
+        size = 1 if opcode == 0xF0 else (8 if rex & 8 else 4)
+        value = self._read_operand(rm, size * 8)
+        result = self._crc32c(self._read_reg(reg, 32),
+                              value.to_bytes(size, "little"))
+        # CRC32 always produces a 32-bit value, zero-extended into r64.
+        self._write_reg(reg, result, 32)
+
     def _sse_three_byte(self, map_byte: int, opcode: int, rex: int,
                         start: int, prefix: int) -> None:
         """Decode the 0F 38 and 0F 3A SSE/SSE4 subsets."""
@@ -1425,6 +1446,13 @@ class CPU:
                 raise UnsupportedInstruction(f"unsupported prefixed opcode {opcode:#x} at {start:#x}")
             second = self._fetch(1)
             if second in (0x38, 0x3A):
+                if mandatory_prefix == 0xF2 and second == 0x38:
+                    third = self._fetch(1)
+                    if third in (0xF0, 0xF1):
+                        self._crc32(third, rex)
+                        return
+                    raise UnsupportedInstruction(
+                        f"unsupported opcode f2 0f 38 {third:02x} at {start:#x}")
                 if mandatory_prefix != 0x66:
                     raise UnsupportedInstruction(
                         f"unsupported opcode 0f {second:02x} at {start:#x}")
@@ -1556,6 +1584,12 @@ class CPU:
                     self._write_xmm_operand(rm, self.xmm[f"xmm{reg}"], aligned=aligned)
                 return
             if mandatory_prefix == 0x66:
+                if second in (0x2B, 0xE7):
+                    # MOVNTPD/MOVNTDQ store a full aligned register.
+                    _, reg, rm = self._modrm(rex)
+                    self._write_xmm_operand(rm, self.xmm[f"xmm{reg}"],
+                                            aligned=True)
+                    return
                 if second in (0x2E, 0x2F):
                     # COMISD/UCOMISD set unordered/ordered comparison flags.
                     _, reg, rm = self._modrm(rex)
@@ -2400,6 +2434,12 @@ class CPU:
                 # Unprefixed 0F 38 is valid for MOVBE; other entries require 66.
                 third = self._fetch(1)
                 self._sse_three_byte(second, third, rex, start, 0)
+                return
+            if second == 0x2B:
+                # MOVNTPS stores a full aligned register with a non-temporal
+                # hint; cache effects are not modeled.
+                _, reg, rm = self._modrm(rex)
+                self._write_xmm_operand(rm, self.xmm[f"xmm{reg}"], aligned=True)
                 return
             if second == 0x5B:
                 # CVTDQ2PS converts four packed signed dwords to singles.
