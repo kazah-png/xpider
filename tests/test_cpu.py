@@ -3914,6 +3914,221 @@ class CPUTests(unittest.TestCase):
         with self.assertRaises(UnsupportedInstruction):
             cpu.step()
 
+    def test_sse_three_byte_map_integer_operations(self):
+        def dwords(*values):
+            return sum((value & 0xFFFFFFFF) << (32 * index)
+                       for index, value in enumerate(values))
+
+        def qwords(*values):
+            return sum((value & ((1 << 64) - 1)) << (64 * index)
+                       for index, value in enumerate(values))
+
+        def bytes16(*values):
+            return int.from_bytes(bytes(value & 0xFF for value in values), "little")
+
+        def words8(*values):
+            return sum((value & 0xFFFF) << (16 * index)
+                       for index, value in enumerate(values))
+
+        # PSHUFB selects bytes; mask bits 7 clear the lane.
+        cpu = cpu_for(bytes.fromhex("66 0f 38 00 c1 f4"))
+        cpu.xmm.update({"xmm0": bytes16(*range(16)),
+                        "xmm1": bytes16(0x00, 0x80, 0x01, 0x80,
+                                        0x02, 0x80, 0x03, 0x80,
+                                        0x04, 0x80, 0x05, 0x80,
+                                        0x06, 0x80, 0x07, 0x80)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         bytes16(0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0))
+
+        # PTEST sets ZF and CF for zero intersections and subsets.
+        cpu = cpu_for(bytes.fromhex("66 0f 38 17 c1 f4"))
+        cpu.xmm.update({"xmm0": 0, "xmm1": 0})
+        cpu.run()
+        self.assertTrue(cpu.flags["zf"])
+        self.assertTrue(cpu.flags["cf"])
+
+        cpu = cpu_for(bytes.fromhex("66 0f 38 17 c1 f4"))
+        cpu.xmm.update({"xmm0": 0, "xmm1": 1})
+        cpu.run()
+        self.assertTrue(cpu.flags["zf"])
+        self.assertFalse(cpu.flags["cf"])
+
+        cpu = cpu_for(bytes.fromhex("66 0f 38 17 c1 f4"))
+        cpu.xmm.update({"xmm0": 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF, "xmm1": 1})
+        cpu.run()
+        self.assertFalse(cpu.flags["zf"])
+        self.assertTrue(cpu.flags["cf"])
+
+        # PABSB takes byte magnitudes, keeping the signed minimum unchanged.
+        cpu = cpu_for(bytes.fromhex("66 0f 38 1c c1 f4"))
+        cpu.xmm["xmm1"] = bytes16(0xFF, 0x01, 0x80, 0x00)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], bytes16(1, 1, 0x80, 0))
+
+        # PMOVSXBW sign-extends eight bytes into eight words.
+        cpu = cpu_for(bytes.fromhex("66 0f 38 20 c1 f4"))
+        cpu.xmm["xmm1"] = bytes16(0xFF, 0x02, 0x80, 0x7F)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         words8(0xFFFF, 2, 0xFF80, 0x7F,
+                                0, 0, 0, 0))
+
+        # PMOVZXBW zero-extends instead.
+        cpu = cpu_for(bytes.fromhex("66 0f 38 30 c1 f4"))
+        cpu.xmm["xmm1"] = bytes16(0xFF, 0x02)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], words8(0xFF, 2, 0, 0, 0, 0, 0, 0))
+
+        # PMINSD selects signed dword minima.
+        cpu = cpu_for(bytes.fromhex("66 0f 38 39 c1 f4"))
+        cpu.xmm.update({"xmm0": dwords(5, -3, 0, 9),
+                        "xmm1": dwords(2, -7, 1, 8)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(2, -7, 0, 8))
+
+        # PMULLD multiplies dword lanes and keeps the low 32 bits.
+        cpu = cpu_for(bytes.fromhex("66 0f 38 40 c1 f4"))
+        cpu.xmm.update({"xmm0": dwords(2, 3, 4, 5),
+                        "xmm1": dwords(4, 5, 6, 7)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(8, 15, 24, 35))
+
+        # PMULDQ multiplies signed dwords 0 and 2 into qword lanes.
+        cpu = cpu_for(bytes.fromhex("66 0f 38 28 c1 f4"))
+        cpu.xmm.update({"xmm0": dwords(-2, 99, 3, 99),
+                        "xmm1": dwords(5, 99, -4, 99)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], qwords(-10, -12))
+
+        # PCMPEQQ produces qword masks.
+        cpu = cpu_for(bytes.fromhex("66 0f 38 29 c1 f4"))
+        cpu.xmm.update({"xmm0": qwords(1, 2), "xmm1": qwords(1, 3)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], qwords(0xFFFFFFFFFFFFFFFF, 0))
+
+        # PACKUSDW saturates signed dwords into unsigned words.
+        cpu = cpu_for(bytes.fromhex("66 0f 38 2b c1 f4"))
+        cpu.xmm.update({"xmm0": dwords(-1, 70000, 5, 6),
+                        "xmm1": dwords(0, 1, 2, 3)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         words8(0, 0xFFFF, 5, 6, 0, 1, 2, 3))
+
+    def test_sse_three_byte_map_3a_operations(self):
+        def f32(value):
+            return int.from_bytes(struct.pack("<f", value), "little")
+
+        def f64(value):
+            return int.from_bytes(struct.pack("<d", value), "little")
+
+        def dwords(*values):
+            return sum((value & 0xFFFFFFFF) << (32 * index)
+                       for index, value in enumerate(values))
+
+        def qwords(*values):
+            return sum((value & ((1 << 64) - 1)) << (64 * index)
+                       for index, value in enumerate(values))
+
+        def bytes16(*values):
+            return int.from_bytes(bytes(value & 0xFF for value in values), "little")
+
+        def words8(*values):
+            return sum((value & 0xFFFF) << (16 * index)
+                       for index, value in enumerate(values))
+
+        lanes = bytes16(*range(16))
+
+        # PEXTRB/PEXTRW/PEXTRD/PEXTRQ extract one lane into a GPR.
+        for code, initial, expected in (
+            ("66 0f 3a 14 c0 03", 0, 3),
+            ("66 0f 3a 15 c0 02", 0x123456789ABCDEF0, 0x5678),
+            ("66 0f 3a 16 c0 01", 0x1122334455667788, 0x11223344),
+            ("66 48 0f 3a 16 c0 00", 0x1122334455667788,
+             0x1122334455667788),
+        ):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code + " f4"))
+                cpu.regs["rax"] = 0xFFFFFFFFFFFFFFFF
+                cpu.xmm["xmm0"] = initial if initial else lanes
+                cpu.run()
+                self.assertEqual(cpu.regs["rax"], expected)
+
+        # PEXTRB to memory writes exactly one byte.
+        cpu = cpu_for(bytes.fromhex("66 0f 3a 14 03 04 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.xmm["xmm0"] = lanes
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2000, 1), b"\x04")
+
+        # PINSRB/PINSRD insert into the selected lane.
+        cpu = cpu_for(bytes.fromhex("66 0f 3a 20 c1 05 f4"))
+        cpu.regs["rcx"] = 0x1234AB
+        cpu.xmm["xmm0"] = 0
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0xAB << 40)
+
+        cpu = cpu_for(bytes.fromhex("66 0f 3a 22 c1 02 f4"))
+        cpu.regs["rcx"] = 0x1122334455667788
+        cpu.xmm["xmm0"] = 0
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0x55667788 << 64)
+
+        # PALIGNR shifts across the destination:source concatenation.
+        cpu = cpu_for(bytes.fromhex("66 0f 3a 0f c1 04 f4"))
+        cpu.xmm.update({"xmm0": lanes,
+                        "xmm1": bytes16(*range(0xA0, 0xB0))})
+        cpu.run()
+        expected = bytes16(*range(0xA4, 0xB0), 0, 1, 2, 3)
+        self.assertEqual(cpu.xmm["xmm0"], expected)
+
+        # ROUNDPS with floor, truncate and nearest modes.
+        values = sum(f32(value) << (32 * index) for index, value in
+                     enumerate((1.5, 2.4, -1.5, 2.5)))
+        for immediate, expected_lanes in ((1, (1.0, 2.0, -2.0, 2.0)),
+                                          (3, (1.0, 2.0, -1.0, 2.0)),
+                                          (0, (2.0, 2.0, -2.0, 2.0))):
+            with self.subTest(mode=immediate):
+                cpu = cpu_for(bytes.fromhex(
+                    f"66 0f 3a 08 c1 {immediate:02x} f4"))
+                cpu.xmm["xmm1"] = values
+                cpu.run()
+                self.assertEqual(
+                    cpu.xmm["xmm0"],
+                    sum(f32(value) << (32 * index)
+                        for index, value in enumerate(expected_lanes)))
+
+        # ROUNDSD is scalar: only the low lane changes and bits 64..127 of the
+        # destination are preserved.
+        upper = 0xFFFFFFFFFFFFFFFF0000000000000000
+        cpu = cpu_for(bytes.fromhex("66 0f 3a 0b c1 01 f4"))
+        cpu.xmm.update({"xmm0": upper, "xmm1": f64(-1.5)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], upper | f64(-2.0))
+
+        # BLENDPS/BLENDPD/PBLENDW select lanes with the immediate mask.
+        cpu = cpu_for(bytes.fromhex("66 0f 3a 0c c1 05 f4"))
+        cpu.xmm.update({"xmm0": dwords(1, 2, 3, 4),
+                        "xmm1": dwords(10, 20, 30, 40)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(10, 2, 30, 4))
+
+        cpu = cpu_for(bytes.fromhex("66 0f 3a 0d c1 02 f4"))
+        cpu.xmm.update({"xmm0": qwords(1, 2), "xmm1": qwords(10, 20)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], qwords(1, 20))
+
+        cpu = cpu_for(bytes.fromhex("66 0f 3a 0e c1 0f f4"))
+        cpu.xmm.update({"xmm0": words8(*range(8)),
+                        "xmm1": words8(*range(10, 18))})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], words8(10, 11, 12, 13, 4, 5, 6, 7))
+
+        # Unknown entries in the map are rejected.
+        cpu = cpu_for(bytes.fromhex("66 0f 3a ff c1 00"))
+        with self.assertRaises(UnsupportedInstruction):
+            cpu.step()
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000

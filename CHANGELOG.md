@@ -43,6 +43,9 @@ All notable changes to Serio-X are documented here.
   16-byte alignment.
 - UNPCKL/HPS/PD dword and qword aliases plus PINSRW/PEXTRW word-lane
   insert and extract.
+- Three-byte `0F 38`/`0F 3A` maps: PSHUFB, PTEST, PABSB/W/D, PMOVSX/PMOVZX,
+  SSE4.1 min/max, PMULDQ, PMULLD, PCMPEQQ/PCMPGTQ, PACKUSDW, PEXTRB/W/D/Q,
+  PINSRB/D/Q, PALIGNR, ROUNDPS/PD/SS/SD and BLENDPS/BLENDPD/PBLENDW.
 - `CMPXCHG8B` (m64) and `CMPXCHG16B` (m128, REX.W) with RDX:RAX comparison,
   RCX:RBX replacement, ZF-only defined flags and locked write checks.
 - `MOVNTI` non-temporal integer stores and `INT n` software-interrupt traps

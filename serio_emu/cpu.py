@@ -23,8 +23,11 @@ SSE/SSE2 support covers 128-bit aligned/unaligned moves (including packed
 double forms), bitwise MOVSS/MOVSD and half-register moves, MOVD/MOVQ,
 packed pack/unpack and word multiplies, per-lane shifts, logical operations,
 and packed integer add/subtract/compares, scalar and packed single/double
-arithmetic and comparisons, and integer/float conversions. Rounding is fixed to
-round-to-nearest-even and MXCSR exceptions are not modeled. x87 is absent.
+arithmetic and comparisons, and integer/float conversions. The 0F 38 and
+0F 3A maps add PSHUFB, PTEST, PABS, PMOVSX/PMOVZX, SSE4.1 min/max, PMULDQ,
+PMULLD, PCMPEQQ/PCMPGTQ, PACKUSDW, PEXTR/PINSR, PALIGNR, ROUND* and BLEND*.
+Rounding is fixed to round-to-nearest-even and MXCSR exceptions are not
+modeled. x87 is absent.
 No interrupts, OS services, or privilege modes.
 """
 
@@ -456,6 +459,8 @@ class CPU:
                 value = (~left) & right & mask
             elif operation == "or":
                 value = left | right
+            elif operation == "mul":
+                value = (left * right) & mask
             else:
                 value = left ^ right
             result |= value << shift
@@ -768,6 +773,228 @@ class CPU:
             result |= lane << shift
         self.xmm[f"xmm{reg}"] = result
 
+    def _sse_three_byte(self, map_byte: int, opcode: int, rex: int,
+                        start: int) -> None:
+        """Decode the 66-prefixed 0F 38 and 0F 3A SSE map subsets."""
+        if map_byte == 0x3A:
+            self._sse_three_byte_3a(opcode, rex, start)
+            return
+        if map_byte != 0x38:
+            raise UnsupportedInstruction(
+                f"unsupported opcode 66 0f {map_byte:02x} {opcode:02x} at {start:#x}")
+        if opcode == 0x00:
+            # PSHUFB: each mask byte selects a source byte or zeroes it.
+            _, reg, rm = self._modrm(rex)
+            mask = self._read_xmm_operand(rm, aligned=True)
+            source = self.xmm[f"xmm{reg}"]
+            result = 0
+            for lane in range(16):
+                index = (mask >> (8 * lane)) & 0xFF
+                if index & 0x80:
+                    continue
+                byte = (source >> (8 * (index & 0x0F))) & 0xFF
+                result |= byte << (8 * lane)
+            self.xmm[f"xmm{reg}"] = result
+            return
+        if opcode == 0x17:
+            # PTEST sets ZF when the AND is zero and CF when the source is a
+            # subset of the destination.
+            _, reg, rm = self._modrm(rex)
+            source = self._read_xmm_operand(rm, aligned=True)
+            destination = self.xmm[f"xmm{reg}"]
+            self.flags["zf"] = (destination & source) == 0
+            self.flags["cf"] = (source & ~destination) == 0
+            self.flags["pf"] = self.flags["sf"] = self.flags["of"] = False
+            return
+        if opcode in (0x1C, 0x1D, 0x1E):
+            # PABSB/PABSW/PABSD take signed lane magnitudes.
+            bits = {0x1C: 8, 0x1D: 16, 0x1E: 32}[opcode]
+            _, reg, rm = self._modrm(rex)
+            source = self._read_xmm_operand(rm, aligned=True)
+            mask = (1 << bits) - 1
+            sign = 1 << (bits - 1)
+            result = 0
+            for shift in range(0, 128, bits):
+                value = (source >> shift) & mask
+                if value & sign:
+                    value = (-value) & mask
+                result |= value << shift
+            self.xmm[f"xmm{reg}"] = result
+            return
+        if 0x20 <= opcode <= 0x25 or 0x30 <= opcode <= 0x35:
+            # PMOVSX/PMOVZX widen the low source lanes.
+            sizes = {0x20: (8, 16), 0x21: (8, 32), 0x22: (8, 64),
+                     0x23: (16, 32), 0x24: (16, 64), 0x25: (32, 64),
+                     0x30: (8, 16), 0x31: (8, 32), 0x32: (8, 64),
+                     0x33: (16, 32), 0x34: (16, 64), 0x35: (32, 64)}
+            source_bits, target_bits = sizes[opcode]
+            lanes = 128 // target_bits
+            _, reg, rm = self._modrm(rex)
+            source = self._read_sized_xmm_source(
+                rm, lanes * source_bits // 8, aligned=False)
+            signed = opcode <= 0x25
+            source_mask = (1 << source_bits) - 1
+            target_mask = (1 << target_bits) - 1
+            result = 0
+            for lane in range(lanes):
+                value = (source >> (lane * source_bits)) & source_mask
+                if signed:
+                    value = self._as_signed(value, source_bits)
+                result |= (value & target_mask) << (lane * target_bits)
+            self.xmm[f"xmm{reg}"] = result
+            return
+        if opcode in (0x28, 0x29, 0x2B, 0x37, 0x40):
+            _, reg, rm = self._modrm(rex)
+            source = self._read_xmm_operand(rm, aligned=True)
+            destination = self.xmm[f"xmm{reg}"]
+            mask64 = (1 << 64) - 1
+            if opcode == 0x28:  # PMULDQ: signed dwords 0 and 2
+                result = 0
+                for lane, source_lane in enumerate((0, 2)):
+                    left = self._as_signed((destination >> (32 * source_lane)) & 0xFFFFFFFF, 32)
+                    right = self._as_signed((source >> (32 * source_lane)) & 0xFFFFFFFF, 32)
+                    result |= ((left * right) & mask64) << (64 * lane)
+            elif opcode == 0x29:  # PCMPEQQ
+                result = 0
+                for lane in range(2):
+                    equal = ((destination >> (64 * lane)) & mask64) == (
+                        (source >> (64 * lane)) & mask64)
+                    result |= (mask64 if equal else 0) << (64 * lane)
+            elif opcode == 0x2B:  # PACKUSDW
+                result = self._xmm_pack(destination, source, 32, False)
+            elif opcode == 0x37:  # PCMPGTQ
+                result = 0
+                for lane in range(2):
+                    left = self._as_signed((destination >> (64 * lane)) & mask64, 64)
+                    right = self._as_signed((source >> (64 * lane)) & mask64, 64)
+                    result |= (mask64 if left > right else 0) << (64 * lane)
+            else:  # PMULLD
+                result = self._xmm_lane_combine(destination, source, 32, "mul")
+            self.xmm[f"xmm{reg}"] = result
+            return
+        if 0x38 <= opcode <= 0x3F:
+            bits, signed = {0x38: (8, True), 0x39: (32, True),
+                            0x3A: (16, False), 0x3B: (32, False),
+                            0x3C: (8, True), 0x3D: (32, True),
+                            0x3E: (16, False), 0x3F: (32, False)}[opcode]
+            _, reg, rm = self._modrm(rex)
+            source = self._read_xmm_operand(rm, aligned=True)
+            self.xmm[f"xmm{reg}"] = self._xmm_lane_minmax(
+                self.xmm[f"xmm{reg}"], source, bits, signed,
+                maximum=opcode >= 0x3C)
+            return
+        raise UnsupportedInstruction(
+            f"unsupported opcode 66 0f 38 {opcode:02x} at {start:#x}")
+
+    def _sse_three_byte_3a(self, opcode: int, rex: int, start: int) -> None:
+        """Decode the 66-prefixed 0F 3A SSE map subset."""
+        if opcode in (0x14, 0x15, 0x16, 0x17):
+            # PEXTRB/PEXTRW/PEXTRD-Q/EXTRACTPS extract one lane.
+            _, reg, rm = self._modrm(rex)
+            lane = self._fetch(1)
+            if opcode == 0x14:
+                bits, lanes = 8, 16
+            elif opcode == 0x15:
+                bits, lanes = 16, 8
+            elif opcode == 0x16:
+                bits, lanes = (64, 2) if rex & 8 else (32, 4)
+            else:
+                bits, lanes = 32, 4
+            value = (self.xmm[f"xmm{reg}"] >> (bits * (lane & (lanes - 1)))) & (
+                (1 << bits) - 1)
+            if rm[0] == "reg":
+                self._write_reg(rm[1], value, 64 if bits == 64 else 32)
+            else:
+                self.memory.write(self._operand_address(rm), value.to_bytes(bits // 8, "little"))
+            return
+        if opcode in (0x20, 0x22):
+            # PINSRB/PINSRD-Q insert the low byte, dword or qword of the source.
+            _, reg, rm = self._modrm(rex)
+            lane = self._fetch(1)
+            if opcode == 0x20:
+                bits, lanes = 8, 16
+            else:
+                bits, lanes = (64, 2) if rex & 8 else (32, 4)
+            value = self._read_operand(rm, bits)
+            shift = bits * (lane & (lanes - 1))
+            mask = ((1 << bits) - 1) << shift
+            self.xmm[f"xmm{reg}"] = (self.xmm[f"xmm{reg}"] & ~mask) | (value << shift)
+            return
+        if opcode == 0x0F:
+            # PALIGNR concatenates destination:source and shifts right by bytes.
+            _, reg, rm = self._modrm(rex)
+            immediate = self._fetch(1)
+            source = self._read_xmm_operand(rm, aligned=True)
+            shift = (immediate & 0xFF) * 8
+            if shift >= 256:
+                result = 0
+            else:
+                combined = ((self.xmm[f"xmm{reg}"] << 128) | source)
+                result = (combined >> shift) & ((1 << 128) - 1)
+            self.xmm[f"xmm{reg}"] = result
+            return
+        if opcode in (0x08, 0x09, 0x0A, 0x0B):
+            # ROUNDPS/PD/SS/SD round each lane to an integer value.
+            _, reg, rm = self._modrm(rex)
+            immediate = self._fetch(1)
+            width = 32 if opcode in (0x08, 0x0A) else 64
+            scalar = opcode in (0x0A, 0x0B)
+            mode = immediate & 3
+            if immediate & 8:
+                mode = 0
+            if scalar:
+                source = self._read_sized_xmm_source(rm, width // 8,
+                                                     aligned=False)
+            else:
+                source = self._read_xmm_operand(rm, aligned=True)
+            result = 0
+            lane_count = 1 if scalar else 128 // width
+            for lane in range(lane_count):
+                shift = lane * width
+                bits = (source >> shift) & ((1 << width) - 1)
+                rounded = self._round_fp_bits(bits, width, mode)
+                result |= rounded << shift
+            if scalar:
+                self.xmm[f"xmm{reg}"] = self._merge_lane(
+                    self.xmm[f"xmm{reg}"], result, width)
+            else:
+                self.xmm[f"xmm{reg}"] = result
+            return
+        if opcode in (0x0C, 0x0D, 0x0E):
+            # BLENDPS/BLENDPD/PBLENDW select lanes with an immediate mask.
+            _, reg, rm = self._modrm(rex)
+            immediate = self._fetch(1)
+            bits = {0x0C: 32, 0x0D: 64, 0x0E: 16}[opcode]
+            source = self._read_xmm_operand(rm, aligned=True)
+            destination = self.xmm[f"xmm{reg}"]
+            result = destination
+            for lane in range(128 // bits):
+                if immediate & (1 << lane):
+                    lane_mask = ((1 << bits) - 1) << (bits * lane)
+                    result = (result & ~lane_mask) | (source & lane_mask)
+            self.xmm[f"xmm{reg}"] = result
+            return
+        raise UnsupportedInstruction(
+            f"unsupported opcode 66 0f 3a {opcode:02x} at {start:#x}")
+
+    @staticmethod
+    def _round_fp_bits(bits: int, width: int, mode: int) -> int:
+        if CPU._fp_is_nan(bits, width) or math.isinf(CPU._fp_from_bits(bits, width)):
+            return bits
+        value = CPU._fp_from_bits(bits, width)
+        if mode == 1:
+            rounded = math.floor(value)
+        elif mode == 2:
+            rounded = math.ceil(value)
+        elif mode == 3:
+            rounded = math.trunc(value)
+        else:
+            rounded = round(value)
+        result = float(rounded)
+        if result == 0.0:
+            result = math.copysign(0.0, value)
+        return CPU._fp_to_bits(result, width)
+
     def _fp_compare(self, operand: tuple[str, int], reg: int, width: int) -> None:
         """Apply COMISS/UCOMISS or COMISD/UCOMISD flag semantics."""
         source = self._fp_source(operand, width)
@@ -1052,6 +1279,13 @@ class CPU:
             if opcode != 0x0f:
                 raise UnsupportedInstruction(f"unsupported prefixed opcode {opcode:#x} at {start:#x}")
             second = self._fetch(1)
+            if second in (0x38, 0x3A):
+                if mandatory_prefix != 0x66:
+                    raise UnsupportedInstruction(
+                        f"unsupported opcode 0f {second:02x} at {start:#x}")
+                third = self._fetch(1)
+                self._sse_three_byte(second, third, rex, start)
+                return
             if mandatory_prefix == 0xf2:
                 if second in (0x10, 0x11):
                     # MOVSD transfers 64 bits without floating-point semantics.
