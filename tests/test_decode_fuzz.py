@@ -65,6 +65,33 @@ class DecoderRobustnessTests(unittest.TestCase):
                     if cpu.halted:
                         break
 
+    def test_three_byte_maps_with_random_operands(self):
+        rng = random.Random(11)
+        for map_byte in (0x38, 0x3A):
+            for prefix in (b"\x66", b"\xf2", b""):
+                for opcode in range(256):
+                    for _ in range(2):
+                        code = (prefix + bytes((0x0F, map_byte, opcode))
+                                + bytes(rng.getrandbits(8) for _ in range(10)))
+                        memory = Memory()
+                        memory.map(0x1000, len(code), "rx", code)
+                        memory.map(0x2000, 0x2000, "rw")
+                        cpu = CPU(memory, 0x1000)
+                        cpu.regs.update(
+                            rax=rng.getrandbits(64), rbx=0x2000,
+                            rcx=rng.getrandbits(8), rdx=rng.getrandbits(64),
+                            rsi=0x2400, rdi=0x2800, rbp=0x3000, rsp=0x3F00,
+                        )
+                        cpu.xmm["xmm0"] = rng.getrandbits(128)
+                        cpu.xmm["xmm1"] = rng.getrandbits(128)
+                        for _ in range(6):
+                            try:
+                                cpu.step()
+                            except (CPUError, MemoryFault):
+                                break
+                            if cpu.halted:
+                                break
+
 
 if __name__ == "__main__":
     unittest.main()
