@@ -37,8 +37,9 @@ and pack, per-lane shifts, broadcasts, 128-bit lane insert/extract, the VEX
 0F 38/3A integer widening/min/max/multiply/compare subset, roundings,
 permutes and variable blends; VZEROUPPER and VZEROALL manage the upper YMM
 halves. An AVX2 subset adds broadcasts, VPERMD/VPERMPS, variable shifts,
-VPBLENDD, VPERM2I128 and the I128 insert/extract forms; AVX2 gather and
-mask-move forms, FMA and general gather are absent.
+VPBLENDD, VPERM2I128 and the I128 insert/extract forms. FMA3 scalar and
+packed MADD/MSUB/NMADD/NMSUB use exact single-rounding arithmetic. AVX2
+gather and mask-move forms and the FMA ADDSUB/SUBADD variants are absent.
 CPUID returns a documented synthetic identity with a conservative feature
 set, and RDTSC reads a deterministic per-instruction counter. Neither value
 represents real hardware. No interrupts, OS services, or privilege modes.
@@ -46,6 +47,7 @@ represents real hardware. No interrupts, OS services, or privilege modes.
 
 import math
 import struct
+from fractions import Fraction
 
 from .memory import Memory, MemoryFault
 
@@ -546,6 +548,47 @@ class CPU:
                              bits.to_bytes(width // 8, "little"))[0]
 
     @staticmethod
+    def _fraction_to_fp32_bits(value: Fraction) -> int:
+        """Round an exact rational to float32 with nearest-even."""
+        sign = 0x80000000 if value < 0 else 0
+        if value == 0:
+            return sign
+        value = abs(value)
+        numerator, denominator = value.numerator, value.denominator
+        exponent = numerator.bit_length() - denominator.bit_length()
+        if exponent >= 0:
+            if numerator < (denominator << exponent):
+                exponent -= 1
+        elif (numerator << -exponent) < denominator:
+            exponent -= 1
+        if exponent > 127:
+            return sign | 0x7F800000
+        if exponent >= -126:
+            scale = 23 - exponent
+            if scale >= 0:
+                scaled, divisor = numerator << scale, denominator
+            else:
+                scaled, divisor = numerator, denominator << -scale
+            significand, remainder = divmod(scaled, divisor)
+            twice = remainder << 1
+            if twice > divisor or (twice == divisor and significand & 1):
+                significand += 1
+            if significand == 1 << 24:
+                significand >>= 1
+                exponent += 1
+                if exponent > 127:
+                    return sign | 0x7F800000
+            return (sign | ((exponent + 127) << 23)
+                    | (significand & 0x7FFFFF))
+        significand, remainder = divmod(numerator << 149, denominator)
+        twice = remainder << 1
+        if twice > denominator or (twice == denominator and significand & 1):
+            significand += 1
+        if significand >= 1 << 23:
+            return sign | (1 << 23)
+        return sign | significand
+
+    @staticmethod
     def _fp_to_bits(value: float, width: int) -> int:
         if width == 32:
             try:
@@ -834,6 +877,56 @@ class CPU:
         if math.isnan(value):
             return CPU._fp_indefinite(width)
         return CPU._fp_to_bits(value, width)
+
+    def _fma_bits(self, kind: int, a_bits: int, b_bits: int, c_bits: int,
+                  width: int) -> int:
+        """Compute a fused multiply-add lane with one final rounding.
+
+        ``kind`` is 0 for a*b+c, 1 for a*b-c, 2 for -(a*b)+c and 3 for
+        -(a*b)-c. All finite inputs use exact rational arithmetic so the
+        result is rounded only once. NaN quieting and the indefinite QNaN are
+        deterministic choices, not hardware NaN payload guarantees.
+        """
+        for bits in (a_bits, b_bits, c_bits):
+            if self._fp_is_nan(bits, width):
+                return self._fp_quiet(bits, width)
+        a = self._fp_from_bits(a_bits, width)
+        b = self._fp_from_bits(b_bits, width)
+        c = self._fp_from_bits(c_bits, width)
+        if math.isinf(a) or math.isinf(b):
+            if a == 0.0 or b == 0.0:
+                return self._fp_indefinite(width)
+            product_sign = math.copysign(1.0, a) * math.copysign(1.0, b)
+            if kind in (2, 3):
+                product_sign = -product_sign
+            if math.isinf(c):
+                c_sign = -math.copysign(1.0, c) if kind in (1, 3) else math.copysign(1.0, c)
+                if c_sign != product_sign:
+                    return self._fp_indefinite(width)
+            return self._fp_to_bits(math.copysign(math.inf, product_sign), width)
+        if math.isinf(c):
+            return self._fp_to_bits(-c if kind in (1, 3) else c, width)
+        exact = Fraction.from_float(a) * Fraction.from_float(b)
+        if kind in (2, 3):
+            exact = -exact
+        exact += Fraction.from_float(-c if kind in (1, 3) else c)
+        if exact == 0:
+            effective_c = -c if kind in (1, 3) else c
+            product = a * b
+            if kind in (2, 3):
+                product = -product
+            sign = 0
+            if product == 0.0 and effective_c == 0.0:
+                if math.copysign(1.0, product) == math.copysign(1.0, effective_c):
+                    sign = 1 if math.copysign(1.0, product) < 0 else 0
+            return sign << (width - 1)
+        if width == 32:
+            return self._fraction_to_fp32_bits(exact)
+        try:
+            return int.from_bytes(struct.pack("<d", float(exact)), "little")
+        except OverflowError:
+            return ((0x8000000000000000 if exact < 0 else 0)
+                    | 0x7FF0000000000000)
 
     def _scalar_fp_arithmetic(self, operation: int, operand: tuple[str, int],
                               reg: int, width: int) -> None:
@@ -2033,6 +2126,50 @@ class CPU:
                         value = (value << count) & lane_mask if count < lane_bits else 0
                     result |= value << (lane * lane_bits)
                 self._write_vector(reg, result, bits)
+                return
+            if prefix == 1 and (0x98 <= opcode <= 0x9F or 0xA8 <= opcode <= 0xAF
+                                or 0xB8 <= opcode <= 0xBF):
+                # FMA3 groups 132, 213 and 231; odd opcodes are scalar.
+                base = 0x98 if opcode <= 0x9F else (0xA8 if opcode <= 0xAF else 0xB8)
+                offset = opcode - base
+                kind = offset >> 1
+                scalar = offset & 1
+                order = (opcode - 0x98) // 0x10
+                lane_bits = 64 if rex & 8 else 32
+                if scalar and bits != 128:
+                    raise UnsupportedInstruction(
+                        f"unsupported 256-bit scalar FMA at {start:#x}")
+                _, reg, rm = self._modrm(rex)
+                if scalar:
+                    destination = self.xmm[f"xmm{reg}"] & ((1 << lane_bits) - 1)
+                    source = self._read_vex_scalar(rm, lane_bits)
+                    third = self.xmm[f"xmm{vvvv}"] & ((1 << lane_bits) - 1)
+                    if order == 0:
+                        a, b, c = destination, source, third
+                    elif order == 1:
+                        a, b, c = third, destination, source
+                    else:
+                        a, b, c = third, source, destination
+                    self._write_vector(reg, self._fma_bits(kind, a, b, c, lane_bits), 128)
+                else:
+                    destination = self._read_vector(reg, bits)
+                    source = self._read_vex_operand(rm, bits, aligned=True)
+                    third = self._read_vector(vvvv, bits)
+                    lane_mask = (1 << lane_bits) - 1
+                    result = 0
+                    for lane in range(bits // lane_bits):
+                        shift = lane * lane_bits
+                        d = (destination >> shift) & lane_mask
+                        s = (source >> shift) & lane_mask
+                        t = (third >> shift) & lane_mask
+                        if order == 0:
+                            a, b, c = d, s, t
+                        elif order == 1:
+                            a, b, c = t, d, s
+                        else:
+                            a, b, c = t, s, d
+                        result |= self._fma_bits(kind, a, b, c, lane_bits) << shift
+                    self._write_vector(reg, result, bits)
                 return
             if opcode in (0x0C, 0x0D):
                 # VPERMILPS/VPERMILPD use a per-lane index vector.

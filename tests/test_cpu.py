@@ -5110,6 +5110,71 @@ class CPUTests(unittest.TestCase):
         with self.assertRaises(UnsupportedInstruction):
             cpu.step()
 
+    def test_fma_fused_rounding_and_operand_orders(self):
+        def f32(value):
+            return int.from_bytes(struct.pack("<f", value), "little")
+
+        def f64(value):
+            return int.from_bytes(struct.pack("<d", value), "little")
+
+        def pack32(*values):
+            return sum(f32(value) << (32 * index)
+                       for index, value in enumerate(values))
+
+        a64 = 1.0 + 2.0 ** -52
+        b64 = 1.0 - 2.0 ** -52
+        a32 = 1.0 + 2.0 ** -23
+        b32 = 1.0 - 2.0 ** -23
+        fused64 = f64(-(2.0 ** -104))
+
+        # VFMADD231SD: dest = vvvv * rm + dest.
+        cpu = cpu_for(bytes.fromhex("c4 e2 f1 b9 c2 f4"))
+        cpu.xmm.update({"xmm0": f64(-1.0), "xmm1": f64(a64), "xmm2": f64(b64)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], fused64)
+
+        # VFMADD132SD: dest = dest * rm + vvvv.
+        cpu = cpu_for(bytes.fromhex("c4 e2 f1 99 c2 f4"))
+        cpu.xmm.update({"xmm0": f64(a64), "xmm1": f64(-1.0), "xmm2": f64(b64)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], fused64)
+
+        # VFMADD213SD: dest = vvvv * dest + rm.
+        cpu = cpu_for(bytes.fromhex("c4 e2 f1 a9 c2 f4"))
+        cpu.xmm.update({"xmm0": f64(a64), "xmm1": f64(b64), "xmm2": f64(-1.0)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], fused64)
+
+        # VFMSUB231SD computes vvvv * rm - dest.
+        cpu = cpu_for(bytes.fromhex("c4 e2 f1 bb c2 f4"))
+        cpu.xmm.update({"xmm0": f64(1.0), "xmm1": f64(a64), "xmm2": f64(b64)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], fused64)
+
+        # VFNMADD231SD computes -(vvvv * rm) + dest.
+        cpu = cpu_for(bytes.fromhex("c4 e2 f1 bd c2 f4"))
+        cpu.xmm.update({"xmm0": f64(1.0), "xmm1": f64(a64), "xmm2": f64(b64)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], f64(2.0 ** -104))
+
+        # Scalar single precision uses a single final rounding as well.
+        cpu = cpu_for(bytes.fromhex("c4 e2 71 b9 c2 f4"))
+        cpu.xmm.update({"xmm0": f32(-1.0), "xmm1": f32(a32), "xmm2": f32(b32)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], f32(-(2.0 ** -46)))
+
+        # VFMADD231PS applies the same rule to eight packed lanes.
+        cpu = cpu_for(bytes.fromhex("c4 e2 75 b8 c2 f4"))
+        cpu.xmm["xmm1"] = pack32(1.5, 2.5, 3.5, 4.5)
+        cpu.ymm_high[1] = pack32(5.5, 6.5, 7.5, 8.5)
+        cpu.xmm["xmm2"] = pack32(2.0, 2.0, 2.0, 2.0)
+        cpu.ymm_high[2] = pack32(2.0, 2.0, 2.0, 2.0)
+        cpu.xmm["xmm0"] = pack32(1.0, 1.0, 1.0, 1.0)
+        cpu.ymm_high[0] = pack32(1.0, 1.0, 1.0, 1.0)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], pack32(4.0, 6.0, 8.0, 10.0))
+        self.assertEqual(cpu.ymm_high[0], pack32(12.0, 14.0, 16.0, 18.0))
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000

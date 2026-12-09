@@ -190,6 +190,18 @@ class MSVCDifferentialTests(unittest.TestCase):
                                  extra_flags=("/arch:AVX2",))
 
     @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_fma_matches_native_execution(self):
+        # /fp:fast contracts a*b+c into VFMADD231SS; the result is 16.
+        source = (
+            "int _fltused = 1; unsigned int entry(void) { "
+            "volatile float a = 1.5f; volatile float b = 2.5f; "
+            "volatile float c = 0.25f; float r = a * b + c; "
+            "return (unsigned int)(r * 4.0f); }"
+        )
+        self.check_native_result(source, 16, ignore_exception_directory=True,
+                                 extra_flags=("/arch:AVX2", "/fp:fast"))
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
     def test_compiled_switch_table_matches_native_execution(self):
         source = (
             "unsigned int entry(void) { volatile int x = 6; switch (x) { "
