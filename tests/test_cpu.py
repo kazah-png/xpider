@@ -1246,12 +1246,10 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.flags, original_flags)
         self.assertTrue(cpu.faulted)
 
-        # Other F7 group members remain explicitly unsupported.
-        for code in ("f7 c8", "f7 e0", "f7 e8"):
-            with self.subTest(code=code):
-                cpu = cpu_for(bytes.fromhex(code))
-                with self.assertRaises(UnsupportedInstruction):
-                    cpu.step()
+        # The unused F7 /1 selector remains explicitly unsupported.
+        cpu = cpu_for(bytes.fromhex("f7 c8"))
+        with self.assertRaises(UnsupportedInstruction):
+            cpu.step()
 
     def test_imul_immediate_forms_overflow_and_faults(self):
         # imul eax,ecx,7 zero-extends its 32-bit destination.
@@ -1527,6 +1525,125 @@ class CPUTests(unittest.TestCase):
         cpu.run()
         self.assertEqual(cpu.flags, {"cf": False, "pf": False, "zf": False,
                                      "sf": False, "of": False})
+
+    def test_one_operand_mul_and_imul_halves_and_flags(self):
+        # mul cl: AX = AL * CL and the upper 48 bits of RAX are preserved.
+        cpu = cpu_for(bytes.fromhex("f6 e1"))
+        cpu.regs.update(rax=0x11223344556600ff, rcx=2)
+        cpu.flags.update(cf=False, pf=True, zf=True, sf=True, of=False)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x11223344556601FE)
+        self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": True,
+                                     "sf": True, "of": True})
+
+        # A product that fits in AL clears CF and OF.
+        cpu = cpu_for(bytes.fromhex("f6 e1"))
+        cpu.regs.update(rax=0x1122334455660010, rcx=8)
+        cpu.flags.update(cf=True, pf=False, zf=False, sf=False, of=True)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x1122334455660080)
+        self.assertEqual(cpu.flags, {"cf": False, "pf": False, "zf": False,
+                                     "sf": False, "of": False})
+
+        # Without REX, ModRM r/m encoding 4 selects AH as the multiplier.
+        cpu = cpu_for(bytes.fromhex("f6 e4"))
+        cpu.regs["rax"] = 0x1122334455660203
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x1122334455660006)
+
+        # imul cl treats both operands as signed; -16 * 10 overflows AL.
+        cpu = cpu_for(bytes.fromhex("f6 e9"))
+        cpu.regs.update(rax=0x11223344556600f0, rcx=10)
+        cpu.flags.update(cf=False, pf=True, zf=True, sf=False, of=False)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x112233445566FF60)
+        self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": True,
+                                     "sf": False, "of": True})
+
+        # -16 * 2 still fits in the signed byte range.
+        cpu = cpu_for(bytes.fromhex("f6 e9"))
+        cpu.regs.update(rax=0x11223344556600f0, rcx=2)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x112233445566FFE0)
+        self.assertFalse(cpu.flags["cf"])
+        self.assertFalse(cpu.flags["of"])
+
+        # mul ecx produces EDX:EAX, zero-extending both halves into RDX:RAX.
+        cpu = cpu_for(bytes.fromhex("f7 e1"))
+        cpu.regs.update(rax=0x80000000, rcx=2, rdx=0xffffffffffffffff)
+        cpu.flags.update(cf=False, pf=False, zf=True, sf=True, of=False)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0)
+        self.assertEqual(cpu.regs["rdx"], 1)
+        self.assertEqual(cpu.flags, {"cf": True, "pf": False, "zf": True,
+                                     "sf": True, "of": True})
+
+        # mul rcx keeps the full 128-bit product.
+        cpu = cpu_for(bytes.fromhex("48 f7 e1"))
+        cpu.regs.update(rax=0x100000000, rcx=0x10)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x1000000000)
+        self.assertEqual(cpu.regs["rdx"], 0)
+        self.assertFalse(cpu.flags["cf"])
+        self.assertFalse(cpu.flags["of"])
+
+        # imul ecx sign-extends EDX for a negative 64-bit product.
+        cpu = cpu_for(bytes.fromhex("f7 e9"))
+        cpu.regs.update(rax=0xffffffff, rcx=2, rdx=0)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0xFFFFFFFE)
+        self.assertEqual(cpu.regs["rdx"], 0xFFFFFFFF)
+        self.assertFalse(cpu.flags["cf"])
+        self.assertFalse(cpu.flags["of"])
+
+        # imul rcx of the most negative 64-bit value overflows the width.
+        cpu = cpu_for(bytes.fromhex("48 f7 e9"))
+        cpu.regs.update(rax=0x8000000000000000, rcx=2)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0)
+        self.assertEqual(cpu.regs["rdx"], 0xFFFFFFFFFFFFFFFF)
+        self.assertTrue(cpu.flags["cf"])
+        self.assertTrue(cpu.flags["of"])
+
+        # A faulting memory source leaves both halves and the flags unchanged.
+        cpu = cpu_for(bytes.fromhex("f7 23"))
+        cpu.regs.update(rax=0x1122334455667788, rdx=0x99, rbx=0x3000)
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        original_flags = cpu.flags.copy()
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x1122334455667788)
+        self.assertEqual(cpu.regs["rdx"], 0x99)
+        self.assertEqual(cpu.flags, original_flags)
+        self.assertTrue(cpu.faulted)
+
+    def test_bswap_register_widths_and_flags(self):
+        # bswap eax reverses four bytes and clears RAX's upper half.
+        cpu = cpu_for(bytes.fromhex("0f c8 f4"))
+        cpu.regs["rax"] = 0x1122334455667788
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        original_flags = cpu.flags.copy()
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x55667788)
+        self.assertEqual(cpu.flags, original_flags)
+
+        # REX.W reverses all eight bytes.
+        cpu = cpu_for(bytes.fromhex("48 0f c8 f4"))
+        cpu.regs["rax"] = 0x1122334455667788
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x8877665544332211)
+
+        # REX.B selects r9d, and a 32-bit result is zero-extended.
+        cpu = cpu_for(bytes.fromhex("41 0f c9 f4"))
+        cpu.regs["r9"] = 0x1122334455667788
+        cpu.run()
+        self.assertEqual(cpu.regs["r9"], 0x88776655)
+
+        # REX.W/B together select a 64-bit extended register.
+        cpu = cpu_for(bytes.fromhex("49 0f ce f4"))
+        cpu.regs["r14"] = 0x0123456789ABCDEF
+        cpu.run()
+        self.assertEqual(cpu.regs["r14"], 0xEFCDAB8967452301)
 
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))

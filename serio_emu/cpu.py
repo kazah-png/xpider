@@ -1,7 +1,8 @@
 """A deliberately small x86-64 interpreter, not an Xbox One emulator.
 
 Supports NOP (including 0F 1F /0), HLT, MOV, LEA, ADD, ADC, SUB, SBB, INC, DEC, AND, OR, XOR, CMP, TEST, SHL, SHR, SAR,
-CMOVcc, IMUL, DIV, IDIV, CWDE/CDQE, CDQ/CQO, XCHG, LAHF, SAHF, LEAVE,
+CMOVcc, MUL, IMUL, DIV, IDIV, CWDE/CDQE, CDQ/CQO, BSWAP,
+XCHG, LAHF, SAHF, LEAVE,
 NOT, NEG, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
 short/near JMP and conditional branches, PUSH/POP registers and immediate constants,
 PUSHFQ/POPFQ, near CALL, and RET.
@@ -575,9 +576,26 @@ class CPU:
             self._write_operand(rm, result, width)
             return
         if opcode == 0xF6:
-            # Only TEST r/m8, imm8 is needed for controlled byte predicates.
-            # The immediate comes before resolving a RIP-relative source.
             extension, _, rm = self._modrm(rex)
+            if extension in (4, 5):
+                # One-operand MUL/IMUL: AX = AL * r/m8. Read the multiplier
+                # before replacing AX so a source fault has no effect.
+                source = self._read_byte_operand(rm, rex)
+                accumulator = self._read_byte_reg(0, rex)
+                if extension == 4:
+                    product = accumulator * source
+                    overflow = product > 0xff
+                else:
+                    product = self._as_signed(accumulator, 8) * self._as_signed(source, 8)
+                    overflow = not -0x80 <= product <= 0x7f
+                # Writing AX preserves the upper 48 bits of RAX.
+                self.regs["rax"] = (self.regs["rax"] & ~0xffff) | (product & 0xffff)
+                # PF, ZF and SF are architecturally undefined here; this
+                # interpreter preserves them deterministically.
+                self.flags["cf"] = self.flags["of"] = overflow
+                return
+            # TEST r/m8, imm8 is needed for controlled byte predicates. The
+            # immediate comes before resolving a RIP-relative source.
             if extension != 0:
                 raise UnsupportedInstruction(f"unsupported f6 /{extension} at {start:#x}")
             immediate = self._fetch(1)
@@ -593,6 +611,23 @@ class CPU:
                 immediate = self._fetch(4, signed=True) & ((1 << width) - 1)
                 value = self._read_operand(rm, width)
                 self._arithmetic("test", value, immediate, width)
+                return
+            if extension in (4, 5):
+                # One-operand MUL/IMUL: RDX:RAX = RAX * r/m. The source is
+                # read before either result register changes.
+                source = self._read_operand(rm, width)
+                accumulator = self._read_reg(0, width)
+                if extension == 4:
+                    product = accumulator * source
+                    overflow = product > (1 << width) - 1
+                else:
+                    product = self._as_signed(accumulator, width) * self._as_signed(source, width)
+                    minimum = -(1 << (width - 1))
+                    overflow = not minimum <= product <= (1 << (width - 1)) - 1
+                self._write_reg(0, product, width)
+                self._write_reg(2, product >> width, width)
+                # As with byte MUL, undefined PF/ZF/SF values are preserved.
+                self.flags["cf"] = self.flags["of"] = overflow
                 return
             if extension in (6, 7):
                 # DIV/IDIV consume r/m32 or r/m64 and the implicit RDX:RAX
@@ -705,6 +740,13 @@ class CPU:
                 overflow = not minimum <= product <= maximum
                 self._write_reg(reg, product, width)
                 self.flags["cf"] = self.flags["of"] = overflow
+                return
+            if 0xc8 <= second <= 0xcf:
+                # BSWAP reverses the bytes of a 32- or 64-bit register. A
+                # 32-bit result zero-extends, and no flags are affected.
+                reg = (second - 0xc8) | (8 if rex & 1 else 0)
+                raw = self._read_reg(reg, width).to_bytes(width // 8, "little")
+                self._write_reg(reg, int.from_bytes(raw[::-1], "little"), width)
                 return
             if second in (0xb6, 0xb7, 0xbe, 0xbf):
                 _, reg, rm = self._modrm(rex)

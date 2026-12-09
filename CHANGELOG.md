@@ -6,6 +6,11 @@ All notable changes to Serio-X are documented here.
 
 ### Added
 
+- One-operand `MUL`/`IMUL` (`F6`/`F7` `/4` and `/5`) for byte, 32- and
+  64-bit widths, covering implicit accumulator halves, signed overflow and
+  deterministic preservation of architecturally undefined flags.
+- `BSWAP` for 32- and 64-bit registers, including REX.B selection and
+  zero-extension of a 32-bit result.
 - `XCHG` register/memory byte, 32-bit and 64-bit forms plus the short
   accumulator encodings, with AH/SPL selection and write-permission tests.
 - `PUSHFQ`/`POPFQ` and `LAHF`/`SAHF` over the explicitly modeled status
