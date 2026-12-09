@@ -98,6 +98,19 @@ class MSVCDifferentialTests(unittest.TestCase):
         self.check_native_result(source, 7)
 
     @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_vectorized_copy_matches_native_execution(self):
+        # This loop is auto-vectorized by recent MSVC versions, exercising
+        # MOVDQA, PSHUFD, PADDD, ANDPS, PACKUSWB and accumulator compares.
+        source = (
+            "unsigned int entry(void) { unsigned char source[512]; "
+            "for (unsigned i = 0; i < 512; ++i) source[i] = (unsigned char)i; "
+            "unsigned char target[512]; "
+            "for (unsigned i = 0; i < 512; ++i) target[i] = source[i]; "
+            "return (unsigned int)target[0] + (unsigned int)target[511]; }"
+        )
+        self.check_native_result(source, 255, ignore_exception_directory=True)
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
     def test_compiled_struct_copy_matches_native_execution(self):
         # A volatile source forces a real 64-byte struct copy, which recent
         # MSVC versions implement with MOVAPS and PSRLDQ rather than a loop.

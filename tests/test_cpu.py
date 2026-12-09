@@ -2731,6 +2731,176 @@ class CPUTests(unittest.TestCase):
         with self.assertRaisesRegex(MemoryFault, "unaligned"):
             cpu.step()
 
+    def test_sse2_packing_unpacking_and_lane_shifts(self):
+        def words(*values):
+            return sum((value & 0xFFFF) << (16 * index)
+                       for index, value in enumerate(values))
+
+        def bytes16(*values):
+            return int.from_bytes(bytes(value & 0xFF for value in values), "little")
+
+        # PACKUSWB clamps signed 16-bit lanes to unsigned bytes.
+        cpu = cpu_for(bytes.fromhex("66 0f 67 c1"))
+        cpu.xmm["xmm0"] = words(1, -1, 300, 2, 3, 4, 5, 6)
+        cpu.xmm["xmm1"] = words(7, 8, 9, 10, 11, 12, 13, 14)
+        cpu.step()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         bytes16(1, 0, 255, 2, 3, 4, 5, 6,
+                                 7, 8, 9, 10, 11, 12, 13, 14))
+
+        # PACKSSWB clamps to the signed byte range instead.
+        cpu = cpu_for(bytes.fromhex("66 0f 63 c1"))
+        cpu.xmm["xmm0"] = words(-200, -1, 0, 200, 0, 0, 0, 0)
+        cpu.xmm["xmm1"] = 0
+        cpu.step()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         bytes16(0x80, 0xFF, 0, 0x7F, 0, 0, 0, 0,
+                                 0, 0, 0, 0, 0, 0, 0, 0))
+
+        # PACKSSDW packs 32-bit lanes into saturated 16-bit lanes.
+        cpu = cpu_for(bytes.fromhex("66 0f 6b c1"))
+        cpu.xmm["xmm0"] = sum((value & 0xFFFFFFFF) << (32 * index)
+                              for index, value in enumerate((-100000, 100000, 5, -5)))
+        cpu.xmm["xmm1"] = 0
+        cpu.step()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         words(0x8000, 0x7FFF, 5, 0xFFFB, 0, 0, 0, 0))
+
+        # PUNPCKLBW interleaves the low eight bytes of both operands.
+        source = bytes(range(0xA0, 0xB0))
+        cpu = cpu_for(bytes.fromhex("66 0f 60 c1"))
+        cpu.xmm["xmm0"] = int.from_bytes(bytes(range(16)), "little")
+        cpu.xmm["xmm1"] = int.from_bytes(source, "little")
+        cpu.step()
+        expected = bytes(value for pair in zip(range(8), range(0xA0, 0xA8))
+                         for value in pair)
+        self.assertEqual(cpu.xmm["xmm0"], int.from_bytes(expected, "little"))
+
+        # PUNPCKHBW uses the high halves instead.
+        cpu = cpu_for(bytes.fromhex("66 0f 68 c1"))
+        cpu.xmm["xmm0"] = int.from_bytes(bytes(range(16)), "little")
+        cpu.xmm["xmm1"] = int.from_bytes(source, "little")
+        cpu.step()
+        expected = bytes(value for pair in zip(range(8, 16), range(0xA8, 0xB0))
+                         for value in pair)
+        self.assertEqual(cpu.xmm["xmm0"], int.from_bytes(expected, "little"))
+
+        # PMULLW keeps the low half of each signed product.
+        cpu = cpu_for(bytes.fromhex("66 0f d5 c1"))
+        cpu.xmm["xmm0"] = words(-2, 3, 0, 0, 0, 0, 0, 0)
+        cpu.xmm["xmm1"] = words(5, 4, 0, 0, 0, 0, 0, 0)
+        cpu.step()
+        self.assertEqual(cpu.xmm["xmm0"], words(-10, 12, 0, 0, 0, 0, 0, 0))
+
+        # PMULHW and PMULHUW keep the signed and unsigned high halves.
+        cpu = cpu_for(bytes.fromhex("66 0f e5 c1"))
+        cpu.xmm["xmm0"] = words(0x4000, 0x4000, 0, 0, 0, 0, 0, 0)
+        cpu.xmm["xmm1"] = words(4, 4, 0, 0, 0, 0, 0, 0)
+        cpu.step()
+        self.assertEqual(cpu.xmm["xmm0"], words(1, 1, 0, 0, 0, 0, 0, 0))
+
+        cpu = cpu_for(bytes.fromhex("66 0f e4 c1"))
+        cpu.xmm["xmm0"] = words(0xFFFF, 0, 0, 0, 0, 0, 0, 0)
+        cpu.xmm["xmm1"] = words(0xFFFF, 0, 0, 0, 0, 0, 0, 0)
+        cpu.step()
+        self.assertEqual(cpu.xmm["xmm0"], words(0xFFFE, 0, 0, 0, 0, 0, 0, 0))
+
+        # PSRLW/PSRAW/PSLLD/PSRLQ shift each lane independently.
+        cpu = cpu_for(bytes.fromhex("66 0f 71 d3 04"))
+        cpu.xmm["xmm3"] = words(0x8421, 0x1234, 0xFFFF, 0)
+        cpu.step()
+        self.assertEqual(cpu.xmm["xmm3"], words(0x0842, 0x0123, 0x0FFF, 0))
+
+        cpu = cpu_for(bytes.fromhex("66 0f 71 e3 04"))
+        cpu.xmm["xmm3"] = words(0xFFF0, 0x7FFF, 0, 0)
+        cpu.step()
+        self.assertEqual(cpu.xmm["xmm3"], words(0xFFFF, 0x07FF, 0, 0))
+
+        cpu = cpu_for(bytes.fromhex("66 0f 72 f3 04"))
+        cpu.xmm["xmm3"] = sum((value & 0xFFFFFFFF) << (32 * index)
+                              for index, value in enumerate((1, 2, 3, 4)))
+        cpu.step()
+        self.assertEqual(cpu.xmm["xmm3"],
+                         sum((value << 4) << (32 * index)
+                             for index, value in enumerate((1, 2, 3, 4))))
+
+        cpu = cpu_for(bytes.fromhex("66 0f 73 d3 08"))
+        cpu.xmm["xmm3"] = sum((value & 0xFFFFFFFFFFFFFFFF) << (64 * index)
+                             for index, value in enumerate((0x1122334455667788, 0x99)))
+        cpu.step()
+        self.assertEqual(cpu.xmm["xmm3"],
+                         sum((value & 0xFFFFFFFFFFFFFFFF) << (64 * index)
+                             for index, value in enumerate((0x0011223344556677, 0))))
+
+        cpu = cpu_for(bytes.fromhex("66 0f 73 e3 04"))
+        with self.assertRaises(UnsupportedInstruction):
+            cpu.step()
+
+    def test_sse2_bitwise_operations_without_operand_size_prefix(self):
+        target = 0x0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F
+        source = 0xF0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0
+        for code, expected in (("0f 54 c1", 0),
+                               ("0f 55 c1", source),
+                               ("0f 56 c1", target | source),
+                               ("0f 57 c1", target ^ source)):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.xmm.update({"xmm0": target, "xmm1": source})
+                cpu.step()
+                self.assertEqual(cpu.xmm["xmm0"], expected)
+
+    def test_accumulator_immediate_forms(self):
+        # add eax,1 wraps at 32 bits and zero-extends RAX.
+        cpu = cpu_for(bytes.fromhex("05 01 00 00 00 f4"))
+        cpu.regs["rax"] = 0x11223344FFFFFFFF
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0)
+        self.assertTrue(cpu.flags["cf"])
+        self.assertTrue(cpu.flags["zf"])
+
+        # REX.W sign-extends the immediate before the 64-bit addition.
+        cpu = cpu_for(bytes.fromhex("48 05 00 00 00 80 f4"))
+        cpu.regs["rax"] = 0x80000000
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0)
+        self.assertTrue(cpu.flags["cf"])
+
+        # sub eax,1 borrows from zero.
+        cpu = cpu_for(bytes.fromhex("2d 01 00 00 00 f4"))
+        cpu.regs["rax"] = 0
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0xFFFFFFFF)
+        self.assertTrue(cpu.flags["cf"])
+        self.assertTrue(cpu.flags["sf"])
+
+        # cmp eax,42 only changes flags.
+        cpu = cpu_for(bytes.fromhex("3d 2a 00 00 00 f4"))
+        cpu.regs["rax"] = 42
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 42)
+        self.assertTrue(cpu.flags["zf"])
+
+        # and eax,0x0F0F0F0F clears the upper bits and both carry flags.
+        cpu = cpu_for(bytes.fromhex("25 0f 0f 0f 0f f4"))
+        cpu.regs["rax"] = 0xFFFFFFFF0F0F0F0F
+        cpu.flags.update(cf=True, of=True)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x0F0F0F0F)
+        self.assertFalse(cpu.flags["cf"])
+        self.assertFalse(cpu.flags["of"])
+
+        # Byte accumulator forms preserve RAX's upper bytes.
+        cpu = cpu_for(bytes.fromhex("04 01 f4"))
+        cpu.regs["rax"] = 0x11223344556677FF
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x1122334455667700)
+        self.assertTrue(cpu.flags["cf"])
+
+        cpu = cpu_for(bytes.fromhex("3c 05 f4"))
+        cpu.regs["rax"] = 5
+        cpu.run()
+        self.assertTrue(cpu.flags["zf"])
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000

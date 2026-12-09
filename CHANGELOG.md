@@ -13,6 +13,11 @@ All notable changes to Serio-X are documented here.
 - SSE2 integer support for MOVAPS/MOVUPS, MOVD/MOVQ, PSRLDQ/PSLLDQ,
   PAND/PANDN/POR, packed add/subtract, PCMPEQ compares and PSHUFD, together
   with a compiler-built struct-copy differential fixture.
+- Saturating pack/unpack operations (PACKSSWB, PACKUSWB, PACKSSDW, PUNPCKL/H),
+  word multiplies (PMULLW, PMULHUW, PMULHW), per-lane shifts (PSRL/PSRA/PSLL)
+  and ANDPS/ANDNPS/ORPS/XORPS, plus an auto-vectorized compiler fixture.
+- Accumulator-immediate ALU forms (`04`/`05` through `3C`/`3D`) with REX.W
+  sign extension, used by recent MSVC vectorized loops.
 
 ## [0.1.0a2] - 2026-12-09
 

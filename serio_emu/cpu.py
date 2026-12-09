@@ -446,6 +446,76 @@ class CPU:
         return result
 
     @staticmethod
+    def _xmm_lane_shift(value: int, bits: int, count: int, kind: str) -> int:
+        """Shift each lane independently, saturating the count at the width."""
+        mask = (1 << bits) - 1
+        count = min(count, bits)
+        result = 0
+        for shift in range(0, 128, bits):
+            lane = (value >> shift) & mask
+            if kind == "right":
+                lane >>= count
+            elif kind == "arith":
+                signed = lane - (1 << bits) if lane & (1 << (bits - 1)) else lane
+                lane = (signed >> count) & mask
+            else:
+                lane = (lane << count) & mask
+            result |= lane << shift
+        return result
+
+    @staticmethod
+    def _xmm_pack(target: int, source: int, source_bits: int, signed: bool) -> int:
+        """Pack word/dword lanes into bytes/words with saturation."""
+        target_bits = source_bits // 2
+        lanes = 128 // source_bits
+        source_mask = (1 << source_bits) - 1
+        sign = 1 << (source_bits - 1)
+        if signed:
+            low, high = -(1 << (target_bits - 1)), (1 << (target_bits - 1)) - 1
+        else:
+            low, high = 0, (1 << target_bits) - 1
+        result = 0
+        for group, base in ((target, 0), (source, 64)):
+            for lane in range(lanes):
+                value = (group >> (lane * source_bits)) & source_mask
+                if value & sign:
+                    value -= 1 << source_bits
+                value = max(low, min(high, value))
+                shift = base + lane * target_bits
+                result |= (value & ((1 << target_bits) - 1)) << shift
+        return result
+
+    @staticmethod
+    def _xmm_unpack(target: int, source: int, bits: int, high: bool) -> int:
+        """Interleave the low or high halves of two 128-bit values."""
+        lanes = 128 // bits
+        half = lanes // 2
+        mask = (1 << bits) - 1
+        result = 0
+        for lane in range(lanes):
+            index = (half + lane // 2) if high else (lane // 2)
+            group = target if lane % 2 == 0 else source
+            element = (group >> (index * bits)) & mask
+            result |= element << (lane * bits)
+        return result
+
+    @staticmethod
+    def _xmm_multiply_words(target: int, source: int, high: bool, signed: bool) -> int:
+        """Multiply 16-bit lanes, keeping the low or high half of each product."""
+        mask = 0xffff
+        result = 0
+        for lane in range(8):
+            left = (target >> (16 * lane)) & mask
+            right = (source >> (16 * lane)) & mask
+            if signed:
+                left = left - 0x10000 if left & 0x8000 else left
+                right = right - 0x10000 if right & 0x8000 else right
+            product = left * right
+            value = ((product >> 16) if high else product) & mask
+            result |= value << (16 * lane)
+        return result
+
+    @staticmethod
     def _xmm_shuffle_dwords(value: int, immediate: int) -> int:
         result = 0
         for lane in range(4):
@@ -630,18 +700,53 @@ class CPU:
                         value = self.xmm[f"xmm{reg}"] & ((1 << width) - 1)
                         self._write_operand(rm, value, width)
                     return
-                if second == 0x73:
-                    # PSRLDQ (/3) and PSLLDQ (/7) shift whole 128-bit values.
+                if second in (0x63, 0x67, 0x6b):
+                    # PACKSSWB/PACKUSWB/PACKSSDW saturate and pack lane pairs.
+                    _, reg, rm = self._modrm(rex)
+                    source = self._read_xmm_operand(rm, aligned=True)
+                    self.xmm[f"xmm{reg}"] = self._xmm_pack(
+                        self.xmm[f"xmm{reg}"], source,
+                        32 if second == 0x6b else 16, second != 0x67)
+                    return
+                if second in (0x60, 0x61, 0x62, 0x68, 0x69, 0x6a):
+                    # PUNPCKL/H interleave the low or high halves of lanes.
+                    _, reg, rm = self._modrm(rex)
+                    source = self._read_xmm_operand(rm, aligned=True)
+                    bits = {0x60: 8, 0x61: 16, 0x62: 32,
+                            0x68: 8, 0x69: 16, 0x6a: 32}[second]
+                    self.xmm[f"xmm{reg}"] = self._xmm_unpack(
+                        self.xmm[f"xmm{reg}"], source, bits, second >= 0x68)
+                    return
+                if second in (0xd5, 0xe4, 0xe5):
+                    # PMULLW, PMULHUW and PMULHW operate on 16-bit lanes.
+                    _, reg, rm = self._modrm(rex)
+                    source = self._read_xmm_operand(rm, aligned=True)
+                    self.xmm[f"xmm{reg}"] = self._xmm_multiply_words(
+                        self.xmm[f"xmm{reg}"], source,
+                        high=second != 0xd5, signed=second != 0xe4)
+                    return
+                if second in (0x71, 0x72, 0x73):
+                    # Lane shifts (PSRL/PSRA/PSLL for word, dword and qword)
+                    # and the whole-register PSRLDQ/PSLLDQ byte shifts.
                     extension, _, rm = self._modrm(rex)
-                    if extension not in (3, 7):
+                    if second == 0x73 and extension in (3, 7):
+                        count = (self._fetch(1) & 0xff) * 8
+                        value = self._read_xmm_operand(rm, aligned=True)
+                        if extension == 3:
+                            result = value >> count
+                        else:
+                            result = (value << count) & ((1 << 128) - 1)
+                        self._write_xmm_operand(rm, result, aligned=True)
+                        return
+                    kinds = {2: "right", 4: "arith", 6: "left"}
+                    if extension not in kinds or (second == 0x73 and extension == 4):
                         raise UnsupportedInstruction(
-                            f"unsupported 66 0f 73 /{extension} at {start:#x}")
-                    count = (self._fetch(1) & 0xff) * 8
+                            f"unsupported 66 0f {second:02x} /{extension} at {start:#x}")
+                    bits = {0x71: 16, 0x72: 32, 0x73: 64}[second]
+                    count = self._fetch(1) & 0xff
                     value = self._read_xmm_operand(rm, aligned=True)
-                    if extension == 3:
-                        result = value >> count
-                    else:
-                        result = (value << count) & ((1 << 128) - 1)
+                    result = self._xmm_lane_shift(value, bits, count,
+                                                  kinds[extension])
                     self._write_xmm_operand(rm, result, aligned=True)
                     return
             raise UnsupportedInstruction(f"unsupported prefixed opcode 0f {second:02x} at {start:#x}")
@@ -660,6 +765,26 @@ class CPU:
             value = ((1 << width) - 1
                      if self._read_reg(0, width) & sign else 0)
             self._write_reg(2, value, width)
+            return
+        if opcode in (0x04, 0x0C, 0x14, 0x1C, 0x24, 0x2C, 0x34, 0x3C):
+            # Accumulator byte-immediate forms. AL is always the destination.
+            kind = {0x04: "add", 0x0C: "or", 0x14: "adc", 0x1C: "sbb",
+                    0x24: "and", 0x2C: "sub", 0x34: "xor",
+                    0x3C: "cmp"}[opcode]
+            result = self._arithmetic(kind, self._read_byte_reg(0, rex),
+                                     self._fetch(1), 8)
+            if kind != "cmp":
+                self._write_byte_reg(0, result, rex)
+            return
+        if opcode in (0x05, 0x0D, 0x15, 0x1D, 0x25, 0x2D, 0x35, 0x3D):
+            # Accumulator-sized immediate forms; REX.W sign-extends imm32.
+            kind = {0x05: "add", 0x0D: "or", 0x15: "adc", 0x1D: "sbb",
+                    0x25: "and", 0x2D: "sub", 0x35: "xor",
+                    0x3D: "cmp"}[opcode]
+            immediate = self._fetch(4, signed=True) & ((1 << width) - 1)
+            result = self._arithmetic(kind, self._read_reg(0, width), immediate, width)
+            if kind != "cmp":
+                self._write_reg(0, result, width)
             return
         if opcode == 0xA8:
             # TEST AL, imm8 always has byte width; a REX prefix does not
@@ -1108,6 +1233,16 @@ class CPU:
                     self.xmm[f"xmm{reg}"] = self._read_xmm_operand(rm, aligned=aligned)
                 else:
                     self._write_xmm_operand(rm, self.xmm[f"xmm{reg}"], aligned=aligned)
+                return
+            if second in (0x54, 0x55, 0x56, 0x57):
+                # ANDPS/ANDNPS/ORPS/XORPS are bitwise XMM operations that do
+                # not depend on the floating-point interpretation of the data.
+                _, reg, rm = self._modrm(rex)
+                source = self._read_xmm_operand(rm, aligned=True)
+                operation = {0x54: "and", 0x55: "andn", 0x56: "or",
+                             0x57: "xor"}[second]
+                self.xmm[f"xmm{reg}"] = self._xmm_lane_combine(
+                    self.xmm[f"xmm{reg}"], source, 128, operation)
                 return
             if second == 0x0b:
                 # UD2 is a deliberate invalid-opcode trap, not an encoding
