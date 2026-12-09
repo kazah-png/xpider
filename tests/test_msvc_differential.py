@@ -16,7 +16,8 @@ from xpider_emu.pe_runner import create_pe_cpu
 
 class MSVCDifferentialTests(unittest.TestCase):
     def check_native_result(self, program, expected, *,
-                            ignore_exception_directory=False, extra_flags=()):
+                            ignore_exception_directory=False, extra_flags=(),
+                            max_steps=2000):
         with tempfile.TemporaryDirectory(prefix="xpider-differential-") as directory:
             work = Path(directory)
             source = work / "fixture.c"
@@ -37,7 +38,7 @@ class MSVCDifferentialTests(unittest.TestCase):
             )
             cpu = create_pe_cpu(parse_pe(exe.read_bytes()), return_from_entry=True,
                                 ignore_exception_directory=ignore_exception_directory)
-            cpu.run(max_steps=2000)
+            cpu.run(max_steps=max_steps)
             native = subprocess.run([str(exe)], cwd=work, capture_output=True, timeout=10)
         self.assertEqual(native.returncode, expected)
         self.assertEqual(cpu.regs["rax"], native.returncode)
@@ -187,6 +188,55 @@ class MSVCDifferentialTests(unittest.TestCase):
         )
         self.check_native_result(source, 16, ignore_exception_directory=True,
                                  extra_flags=("/arch:AVX2",))
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_switch_table_matches_native_execution(self):
+        source = (
+            "unsigned int entry(void) { volatile int x = 6; switch (x) { "
+            "case 0: return 1; case 1: return 2; case 2: return 3; "
+            "case 3: return 4; case 4: return 5; case 5: return 6; "
+            "case 6: return 7; default: return 0; } }"
+        )
+        self.check_native_result(source, 7, ignore_exception_directory=True)
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_stack_arguments_match_native_execution(self):
+        source = (
+            "int add5(int a, int b, int c, int d, int e) { return a + b + c + d + e; } "
+            "unsigned int entry(void) { volatile int a = 1, b = 2, c = 3, d = 4, e = 5; "
+            "return (unsigned int)add5(a, b, c, d, e); }"
+        )
+        self.check_native_result(source, 15, ignore_exception_directory=True)
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_bitfields_match_native_execution(self):
+        source = (
+            "struct flags { unsigned a : 3; unsigned b : 5; unsigned c : 8; }; "
+            "unsigned int entry(void) { volatile struct flags f; "
+            "f.a = 5; f.b = 17; f.c = 200; "
+            "return (unsigned int)(f.a + f.b + f.c); }"
+        )
+        self.check_native_result(source, 222, ignore_exception_directory=True)
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_recursion_matches_native_execution(self):
+        source = (
+            "unsigned int fact(unsigned int n) { return n < 2 ? 1 : n * fact(n - 1); } "
+            "unsigned int entry(void) { return fact(5); }"
+        )
+        self.check_native_result(source, 120, ignore_exception_directory=True)
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_byte_copy_matches_native_execution(self):
+        source = (
+            "unsigned int entry(void) { volatile unsigned char src[256]; "
+            "unsigned char dst[256]; "
+            "for (int i = 0; i < 256; i++) src[i] = (unsigned char)(i * 3); "
+            "for (int i = 0; i < 256; i++) dst[i] = src[i]; "
+            "return (unsigned int)dst[0] + (unsigned int)dst[255]; }"
+        )
+        self.check_native_result(source, 253, ignore_exception_directory=True,
+                                 max_steps=20000)
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "xpider"
-version = "0.1.0a3"
+version = "0.1.0a4"
 description = "Experimental x86-64 and PE research runtime for self-authored test binaries"
 readme = "README.md"
 requires-python = ">=3.10"
