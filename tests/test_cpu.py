@@ -4129,6 +4129,80 @@ class CPUTests(unittest.TestCase):
         with self.assertRaises(UnsupportedInstruction):
             cpu.step()
 
+    def test_movbe_variable_blends_and_pclmulqdq(self):
+        def dwords(*values):
+            return sum((value & 0xFFFFFFFF) << (32 * index)
+                       for index, value in enumerate(values))
+
+        def qwords(*values):
+            return sum((value & ((1 << 64) - 1)) << (64 * index)
+                       for index, value in enumerate(values))
+
+        def bytes16(*values):
+            return int.from_bytes(bytes(value & 0xFF for value in values), "little")
+
+        # MOVBE loads and stores byte-swapped integers.
+        cpu = cpu_for(bytes.fromhex("0f 38 f0 03 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, bytes.fromhex("44 33 22 11"))
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x44332211)
+
+        cpu = cpu_for(bytes.fromhex("48 0f 38 f0 03 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, bytes.fromhex("11 22 33 44 55 66 77 88"))
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x1122334455667788)
+
+        cpu = cpu_for(bytes.fromhex("0f 38 f1 03 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.regs["rax"] = 0x11223344
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2000, 4), bytes.fromhex("11 22 33 44"))
+
+        # MOVBE requires memory, and PSHUFB-style entries need the 66 prefix.
+        cpu = cpu_for(bytes.fromhex("0f 38 f0 c1"))
+        with self.assertRaises(UnsupportedInstruction):
+            cpu.step()
+        cpu = cpu_for(bytes.fromhex("0f 38 00 c1"))
+        with self.assertRaises(UnsupportedInstruction):
+            cpu.step()
+
+        # PBLENDVB uses the high bit of each XMM0 byte as the mask.
+        cpu = cpu_for(bytes.fromhex("66 0f 38 10 d1 f4"))
+        cpu.xmm.update({"xmm0": bytes16(*([0x80, 0x00] * 8)),
+                        "xmm1": bytes16(*[0xA0 + index for index in range(16)]),
+                        "xmm2": bytes16(*range(16))})
+        cpu.run()
+        expected = bytes16(*[0xA0 + index if index % 2 == 0 else index
+                             for index in range(16)])
+        self.assertEqual(cpu.xmm["xmm2"], expected)
+
+        # BLENDVPS/BLENDVPD use the lane sign bits of XMM0.
+        cpu = cpu_for(bytes.fromhex("66 0f 38 14 d1 f4"))
+        cpu.xmm.update({"xmm0": dwords(0, 0x80000000, 0, 0x80000000),
+                        "xmm1": dwords(10, 20, 30, 40),
+                        "xmm2": dwords(1, 2, 3, 4)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm2"], dwords(1, 20, 3, 40))
+
+        cpu = cpu_for(bytes.fromhex("66 0f 38 15 d1 f4"))
+        cpu.xmm.update({"xmm0": qwords(0x8000000000000000, 0),
+                        "xmm1": qwords(10, 20), "xmm2": qwords(1, 2)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm2"], qwords(10, 2))
+
+        # PCLMULQDQ multiplies qwords without carries: 3 * 3 = 5.
+        cpu = cpu_for(bytes.fromhex("66 0f 3a 44 d1 00 f4"))
+        cpu.xmm.update({"xmm1": 3, "xmm2": 3})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm2"], 5)
+
+        cpu = cpu_for(bytes.fromhex("66 0f 3a 44 d1 10 f4"))
+        cpu.xmm.update({"xmm1": qwords(0, 3), "xmm2": 3})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm2"], 5)
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000

@@ -25,9 +25,9 @@ packed pack/unpack and word multiplies, per-lane shifts, logical operations,
 and packed integer add/subtract/compares, scalar and packed single/double
 arithmetic and comparisons, and integer/float conversions. The 0F 38 and
 0F 3A maps add PSHUFB, PTEST, PABS, PMOVSX/PMOVZX, SSE4.1 min/max, PMULDQ,
-PMULLD, PCMPEQQ/PCMPGTQ, PACKUSDW, PEXTR/PINSR, PALIGNR, ROUND* and BLEND*.
-Rounding is fixed to round-to-nearest-even and MXCSR exceptions are not
-modeled. x87 is absent.
+PMULLD, PCMPEQQ/PCMPGTQ, PACKUSDW, PEXTR/PINSR, PALIGNR, ROUND*, the
+immediate and variable blends, PCLMULQDQ and MOVBE. Rounding is fixed to
+round-to-nearest-even and MXCSR exceptions are not modeled. x87 is absent.
 No interrupts, OS services, or privilege modes.
 """
 
@@ -774,14 +774,51 @@ class CPU:
         self.xmm[f"xmm{reg}"] = result
 
     def _sse_three_byte(self, map_byte: int, opcode: int, rex: int,
-                        start: int) -> None:
-        """Decode the 66-prefixed 0F 38 and 0F 3A SSE map subsets."""
+                        start: int, prefix: int) -> None:
+        """Decode the 0F 38 and 0F 3A SSE/SSE4 subsets."""
         if map_byte == 0x3A:
+            if prefix != 0x66:
+                raise UnsupportedInstruction(
+                    f"unsupported opcode 0f 3a {opcode:02x} at {start:#x}")
             self._sse_three_byte_3a(opcode, rex, start)
             return
         if map_byte != 0x38:
             raise UnsupportedInstruction(
-                f"unsupported opcode 66 0f {map_byte:02x} {opcode:02x} at {start:#x}")
+                f"unsupported opcode 0f {map_byte:02x} {opcode:02x} at {start:#x}")
+        if opcode in (0xF0, 0xF1):
+            # MOVBE loads or stores a byte-swapped integer; no alignment rule.
+            _, reg, rm = self._modrm(rex)
+            if rm[0] == "reg":
+                raise UnsupportedInstruction(
+                    f"MOVBE requires memory at {start:#x}")
+            address = self._operand_address(rm)
+            size = 8 if rex & 8 else 4
+            if opcode == 0xF0:
+                raw = self.memory.read(address, size)
+                self._write_reg(reg, int.from_bytes(raw[::-1], "little"), size * 8)
+            else:
+                raw = self._read_reg(reg, size * 8).to_bytes(size, "little")
+                self.memory.write(address, raw[::-1])
+            return
+        if prefix != 0x66:
+            raise UnsupportedInstruction(
+                f"unsupported opcode 0f 38 {opcode:02x} at {start:#x}")
+        if opcode in (0x10, 0x14, 0x15):
+            # PBLENDVB/BLENDVPS/BLENDVPD use XMM0 as the lane mask.
+            _, reg, rm = self._modrm(rex)
+            source = self._read_xmm_operand(rm, aligned=True)
+            destination = self.xmm[f"xmm{reg}"]
+            mask = self.xmm["xmm0"]
+            bits = {0x10: 8, 0x14: 32, 0x15: 64}[opcode]
+            lane_mask = (1 << bits) - 1
+            result = destination
+            for lane in range(128 // bits):
+                if mask & (1 << (bits - 1 + bits * lane)):
+                    shift = bits * lane
+                    result = (result & ~(lane_mask << shift)) | (
+                        ((source >> shift) & lane_mask) << shift)
+            self.xmm[f"xmm{reg}"] = result
+            return
         if opcode == 0x00:
             # PSHUFB: each mask byte selects a source byte or zeroes it.
             _, reg, rm = self._modrm(rex)
@@ -888,6 +925,20 @@ class CPU:
 
     def _sse_three_byte_3a(self, opcode: int, rex: int, start: int) -> None:
         """Decode the 66-prefixed 0F 3A SSE map subset."""
+        if opcode == 0x44:
+            # PCLMULQDQ multiplies two selected qwords without carries.
+            _, reg, rm = self._modrm(rex)
+            immediate = self._fetch(1)
+            source = self._read_xmm_operand(rm, aligned=True)
+            mask64 = (1 << 64) - 1
+            left = (self.xmm[f"xmm{reg}"] >> (64 * (immediate & 1))) & mask64
+            right = (source >> (64 * ((immediate >> 4) & 1))) & mask64
+            product = 0
+            for bit in range(64):
+                if (right >> bit) & 1:
+                    product ^= left << bit
+            self.xmm[f"xmm{reg}"] = product & ((1 << 128) - 1)
+            return
         if opcode in (0x14, 0x15, 0x16, 0x17):
             # PEXTRB/PEXTRW/PEXTRD-Q/EXTRACTPS extract one lane.
             _, reg, rm = self._modrm(rex)
@@ -1284,7 +1335,7 @@ class CPU:
                     raise UnsupportedInstruction(
                         f"unsupported opcode 0f {second:02x} at {start:#x}")
                 third = self._fetch(1)
-                self._sse_three_byte(second, third, rex, start)
+                self._sse_three_byte(second, third, rex, start, mandatory_prefix)
                 return
             if mandatory_prefix == 0xf2:
                 if second in (0x10, 0x11):
@@ -2230,6 +2281,11 @@ class CPU:
                 source = self._read_xmm_operand(rm, aligned=True)
                 self.xmm[f"xmm{reg}"] = self._shuffle_ps(
                     self.xmm[f"xmm{reg}"], source, immediate)
+                return
+            if second in (0x38, 0x3A):
+                # Unprefixed 0F 38 is valid for MOVBE; other entries require 66.
+                third = self._fetch(1)
+                self._sse_three_byte(second, third, rex, start, 0)
                 return
             if second == 0x5B:
                 # CVTDQ2PS converts four packed signed dwords to singles.
