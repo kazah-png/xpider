@@ -3856,6 +3856,64 @@ class CPUTests(unittest.TestCase):
         cpu.run()
         self.assertEqual(cpu.xmm["xmm0"], pack("f", 1.5, -2.5, 0.0, 0.0))
 
+    def test_sse_unpack_aliases_and_word_insert_extract(self):
+        def dwords(*values):
+            return sum((value & 0xFFFFFFFF) << (32 * index)
+                       for index, value in enumerate(values))
+
+        def qwords(*values):
+            return sum((value & ((1 << 64) - 1)) << (64 * index)
+                       for index, value in enumerate(values))
+
+        # UNPCKLPS/UNPCKHPS interleave the low or high dword pairs.
+        cpu = cpu_for(bytes.fromhex("0f 14 c1 f4"))
+        cpu.xmm.update({"xmm0": dwords(1, 2, 3, 4),
+                        "xmm1": dwords(10, 20, 30, 40)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(1, 10, 2, 20))
+
+        cpu = cpu_for(bytes.fromhex("0f 15 c1 f4"))
+        cpu.xmm.update({"xmm0": dwords(1, 2, 3, 4),
+                        "xmm1": dwords(10, 20, 30, 40)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(3, 30, 4, 40))
+
+        # The 66-prefixed forms operate on qword halves.
+        cpu = cpu_for(bytes.fromhex("66 0f 14 c1 f4"))
+        cpu.xmm.update({"xmm0": qwords(1, 2), "xmm1": qwords(10, 20)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], qwords(1, 10))
+
+        cpu = cpu_for(bytes.fromhex("66 0f 15 c1 f4"))
+        cpu.xmm.update({"xmm0": qwords(1, 2), "xmm1": qwords(10, 20)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], qwords(2, 20))
+
+        # PINSRW inserts the low word of a GPR or m16 into one lane.
+        cpu = cpu_for(bytes.fromhex("66 0f c4 c1 03 f4"))
+        cpu.regs["rcx"] = 0x1234BEEF
+        cpu.xmm["xmm0"] = 0
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0xBEEF << 48)
+
+        cpu = cpu_for(bytes.fromhex("66 0f c4 03 01 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, (0xABCD).to_bytes(2, "little"))
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0xABCD << 16)
+
+        # PEXTRW zero-extends one word lane into r32.
+        cpu = cpu_for(bytes.fromhex("66 0f c5 c1 02 f4"))
+        cpu.regs["rax"] = 0xFFFFFFFFFFFFFFFF
+        cpu.xmm["xmm1"] = 0x123456789ABCDEF0
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x5678)
+
+        cpu = cpu_for(bytes.fromhex("66 0f c5 03 00"))
+        cpu.regs["rbx"] = 0x2000
+        with self.assertRaises(UnsupportedInstruction):
+            cpu.step()
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000

@@ -1338,6 +1338,31 @@ class CPU:
                         self.xmm[f"xmm{reg}"], source, bits,
                         second in (0x68, 0x69, 0x6a, 0x6d))
                     return
+                if second in (0x14, 0x15):
+                    # UNPCKLPD/UNPCKHPD interleave qword halves.
+                    _, reg, rm = self._modrm(rex)
+                    source = self._read_xmm_operand(rm, aligned=True)
+                    self.xmm[f"xmm{reg}"] = self._xmm_unpack(
+                        self.xmm[f"xmm{reg}"], source, 64, second == 0x15)
+                    return
+                if second == 0xc4:
+                    # PINSRW inserts the low word of r32/m16 into one lane.
+                    _, reg, rm = self._modrm(rex)
+                    lane = self._fetch(1) & 7
+                    value = self._read_operand(rm, 16) << (16 * lane)
+                    mask = 0xFFFF << (16 * lane)
+                    self.xmm[f"xmm{reg}"] = (self.xmm[f"xmm{reg}"] & ~mask) | value
+                    return
+                if second == 0xc5:
+                    # PEXTRW extracts one word lane into a 32-bit register.
+                    _, reg, rm = self._modrm(rex)
+                    if rm[0] != "reg":
+                        raise UnsupportedInstruction(
+                            f"PEXTRW requires an XMM source at {start:#x}")
+                    lane = self._fetch(1) & 7
+                    value = (self.xmm[f"xmm{rm[1]}"] >> (16 * lane)) & 0xFFFF
+                    self._write_reg(reg, value, 32)
+                    return
                 if second == 0xd6:
                     # MOVQ xmm/m64, xmm stores the low qword and clears the
                     # upper half of a register destination.
@@ -1956,6 +1981,13 @@ class CPU:
                 # CVTPS2PD widens the two low singles to two doubles.
                 _, reg, rm = self._modrm(rex)
                 self._convert_packed_fp_precision(rm, reg, to_double=True)
+                return
+            if second in (0x14, 0x15):
+                # UNPCKLPS/UNPCKHPS interleave dword lanes.
+                _, reg, rm = self._modrm(rex)
+                source = self._read_xmm_operand(rm, aligned=True)
+                self.xmm[f"xmm{reg}"] = self._xmm_unpack(
+                    self.xmm[f"xmm{reg}"], source, 32, second == 0x15)
                 return
             if second == 0xC6:
                 # SHUFPS selects two lanes from each source.
