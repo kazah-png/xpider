@@ -72,7 +72,7 @@ A trusted callback can raise `GuestExit(code)` from the same module to halt a te
 - `xpider_emu/host_services.py`: explicit calls to synthetic test services.
 - `xpider_emu/preflight.py`: non-executing reports of known loader restrictions and unresolved imports.
 - `xpider_emu/unwind.py`: bounded parsing and validation of `.pdata` RUNTIME_FUNCTION and UNWIND_INFO records. It describes metadata only; exceptions are never delivered.
-- `xpider_emu/tls.py`: bounded parsing and validation of the TLS directory. The runner installs the template as a synthetic per-thread block; callbacks are not invoked.
+- `xpider_emu/tls.py`: bounded parsing and validation of the TLS directory. The runner installs the template as a synthetic per-thread block and runs the callbacks before the entry point through a generated loader stub.
 - `xpider_emu/startup_data.py`: explicitly supplied synthetic command-line and environment buffers, not a Windows or Xbox process structure.
 - `xpider_emu/experimental_kernelx.py`: one opt-in, reference-derived Xbox ERA service experiment.
 - `pe_loader.py`: basic parsing and mapping of AMD64 PE32+ headers and sections, limited import parsing, and `DIR64` base relocation support.

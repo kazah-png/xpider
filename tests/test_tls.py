@@ -22,12 +22,22 @@ SECTIONS = (
 )
 
 
-def build_image(*, directory=(RDATA_RVA, 40), callbacks=(TEXT_RVA,),
-                callbacks_address=None, code=None, **fields):
+def build_image(*, directory=(RDATA_RVA, 40), callbacks=None,
+                callbacks_address=None, code=None, callback_code=None, **fields):
     """Build a PE32+ fixture with a TLS directory, .rdata and .data sections."""
     rdata = bytearray(0x600)
     data_section = bytearray(0x200)
-    text = bytes.fromhex("c3") if code is None else code
+    text = bytearray(bytes.fromhex("c3") if code is None else code)
+    if callback_code:
+        for index, blob in enumerate(callback_code):
+            offset = 0x40 + index * 0x40
+            text.extend(bytes(offset - len(text)))
+            text[offset:offset + len(blob)] = blob
+        if callbacks is None:
+            callbacks = tuple(TEXT_RVA + 0x40 + index * 0x40
+                              for index in range(len(callback_code)))
+    if callbacks is None:
+        callbacks = (TEXT_RVA,)
 
     array = b"".join(struct.pack("<Q", IMAGE_BASE + value) for value in callbacks)
     array += struct.pack("<Q", 0)
@@ -160,6 +170,36 @@ class TLSParserTests(unittest.TestCase):
         cpu.run(max_steps=20)
         self.assertEqual(cpu.regs["rax"], 42)
         self.assertEqual(cpu.memory.read(TLS_BLOCK_BASE, 4), (42).to_bytes(4, "little"))
+
+    def test_loader_stub_runs_callbacks_before_entry(self):
+        # Callback: store RCX and RDX, then return. Entry returns the reason.
+        callback = bytes.fromhex("48 89 0d b9 20 00 00"    # mov [0x3100], rcx
+                                 "48 89 15 ba 20 00 00"    # mov [0x3108], rdx
+                                 "48 89 25 bb 20 00 00"    # mov [0x3110], rsp
+                                 "c3")
+        entry = bytes.fromhex("8b 05 02 21 00 00"          # mov eax, [0x3108]
+                              "c3")
+        cpu = create_pe_cpu(parse_pe(build_image(code=entry,
+                                                 callback_code=[callback])),
+                            return_from_entry=True)
+        cpu.run(max_steps=50)
+        self.assertEqual(cpu.regs["rax"], 1)
+        self.assertEqual(cpu.memory.read(IMAGE_BASE + DATA_RVA + 0x100, 8),
+                         IMAGE_BASE.to_bytes(8, "little"))
+        # The callee sees the Windows x64 alignment: RSP is 8 mod 16.
+        stack = int.from_bytes(
+            cpu.memory.read(IMAGE_BASE + DATA_RVA + 0x110, 8), "little")
+        self.assertEqual(stack & 0xF, 8)
+
+    def test_callbacks_run_in_order_before_entry(self):
+        first = bytes.fromhex("ff 05 ba 20 00 00" "c3")   # inc dword [0x3100]
+        second = bytes.fromhex("ff 05 7a 20 00 00" "c3")  # inc dword [0x3100]
+        entry = bytes.fromhex("8b 05 fa 20 00 00" "c3")   # mov eax, [0x3100]
+        cpu = create_pe_cpu(parse_pe(build_image(code=entry,
+                                                 callback_code=[first, second])),
+                            return_from_entry=True)
+        cpu.run(max_steps=50)
+        self.assertEqual(cpu.regs["rax"], 2)
 
     def test_invalid_metadata_blocks_execution(self):
         image = parse_pe(build_image(index=IMAGE_BASE + TEXT_RVA))

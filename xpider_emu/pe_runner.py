@@ -19,6 +19,8 @@ PEB_SIZE = 0x1000
 TLS_SLOTS_BASE = PEB_BASE + PEB_SIZE
 TLS_SLOTS_SIZE = 0x1000
 TLS_BLOCK_BASE = TLS_SLOTS_BASE + TLS_SLOTS_SIZE
+LOADER_STUB_BASE = 0x7FFC00000000
+DLL_PROCESS_ATTACH = 1
 
 
 def _install_thread_environment(memory: Memory, image_base: int) -> None:
@@ -49,8 +51,7 @@ def _install_tls(memory: Memory, image: PEImage, load_base: int,
     """Publish a synthetic per-thread copy of the module TLS template.
 
     The runtime owns a single synthetic thread, so the module TLS index is
-    written as 0 and the thread's slot array holds one entry. TLS callbacks
-    are validated earlier but not invoked.
+    written as 0 and the thread's slot array holds one entry.
     """
     template = b""
     if directory.template_size:
@@ -66,6 +67,27 @@ def _install_tls(memory: Memory, image: PEImage, load_base: int,
     memory.write(TEB_BASE + 0x58, TLS_SLOTS_BASE.to_bytes(8, "little"))
     memory.write(load_base + directory.index_address - image.image_base,
                  (0).to_bytes(4, "little"))
+
+
+def _build_callback_stub(image_base: int, entry: int,
+                         callbacks: tuple[int, ...]) -> bytes:
+    """Return a loader stub that calls each TLS callback, then jumps to entry.
+
+    The stub reserves Windows x64 home space and keeps RSP 16-byte aligned for
+    the callback calls, so the entry point still sees the synthetic frame it
+    expects. Every callback receives (image base, DLL_PROCESS_ATTACH, 0).
+    """
+    code = bytearray(b"\x48\x83\xec\x28")            # sub rsp, 0x28
+    for callback in callbacks:
+        code += b"\x48\xb9" + image_base.to_bytes(8, "little")   # mov rcx, base
+        code += b"\xba" + DLL_PROCESS_ATTACH.to_bytes(4, "little")  # mov edx, 1
+        code += b"\x45\x33\xc0"                                    # xor r8d, r8d
+        code += b"\x48\xb8" + callback.to_bytes(8, "little")       # mov rax, cb
+        code += b"\xff\xd0"                                        # call rax
+    code += b"\x48\x83\xc4\x28"                                   # add rsp, 0x28
+    code += b"\x48\xb8" + entry.to_bytes(8, "little")             # mov rax, entry
+    code += b"\xff\xe0"                                            # jmp rax
+    return bytes(code)
 
 
 class PEExecutionError(ValueError):
@@ -190,12 +212,23 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         raise PEExecutionError(
             "experimental stack or thread block overlaps the image") from exc
     _install_thread_environment(memory, load_base)
+    start = load_base + image.entry_point_rva
     if tls is not None:
         try:
             _install_tls(memory, image, load_base, tls)
         except ValueError as exc:
             raise PEExecutionError(
                 "synthetic TLS block overlaps another region") from exc
+        if tls.callbacks:
+            # A generated loader stub calls the TLS callbacks with
+            # DLL_PROCESS_ATTACH before control reaches the entry point.
+            stub = _build_callback_stub(load_base, start, tls.callbacks)
+            try:
+                memory.map(LOADER_STUB_BASE, len(stub), "rx", stub)
+            except ValueError as exc:
+                raise PEExecutionError(
+                    "loader stub overlaps another region") from exc
+            start = LOADER_STUB_BASE
     if return_from_entry:
         # Synthetic caller: at function entry RSP is 8 mod 16. The return
         # address is followed by 32 bytes of caller-provided home space.
@@ -204,7 +237,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         memory.write(stack_pointer, ENTRY_RETURN_ADDRESS.to_bytes(8, "little"))
     else:
         stack_pointer = STACK_BASE + STACK_SIZE
-    cpu = HostServiceCPU(memory, rip=load_base + image.entry_point_rva)
+    cpu = HostServiceCPU(memory, rip=start)
     cpu.regs["rsp"] = stack_pointer
     # Windows x64 keeps the thread environment block at the GS base.
     cpu.gs_base = TEB_BASE
