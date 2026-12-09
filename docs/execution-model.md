@@ -120,8 +120,10 @@ any specific processor's undefined behavior.
 - FMA3 scalar and packed MADD/MSUB/NMADD/NMSUB plus the packed ADDSUB/SUBADD
   lane variants use exact rational arithmetic so the result is rounded only
   once.
-- AVX2 gather/mask-move forms are not implemented, and CPUID does not
-  advertise AVX or AVX2.
+- AVX2 masked moves (VPMASKMOVD/Q, VMASKMOVPS/PD) and VSIB gathers
+  (VPGATHERDD/DQ/QD/QQ, VGATHERDPS/DPD/QPS/QPD) access only active lanes and
+  clear their gather masks as elements are loaded.
+- CPUID does not advertise AVX or AVX2.
 
 ## Synthetic identification and time
 

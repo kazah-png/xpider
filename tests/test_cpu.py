@@ -5213,6 +5213,101 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.xmm["xmm0"], expected_pd)
         self.assertEqual(cpu.ymm_high[0], expected_pd)
 
+    def test_avx2_gather_and_masked_moves(self):
+        def dwords(*values):
+            return sum((value & 0xFFFFFFFF) << (32 * index)
+                       for index, value in enumerate(values))
+
+        def qwords(*values):
+            return sum((value & ((1 << 64) - 1)) << (64 * index)
+                       for index, value in enumerate(values))
+
+        # VPGATHERDD xmm0,[rbx+xmm1*4],xmm2 with a full mask.
+        cpu = cpu_for(bytes.fromhex("c4 e2 69 90 04 8b f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, dwords(10, 20, 30, 40).to_bytes(16, "little"))
+        cpu.xmm["xmm1"] = dwords(0, 1, 2, 3)
+        cpu.xmm["xmm2"] = dwords(*([0xFFFFFFFF] * 4))
+        cpu.xmm["xmm0"] = dwords(*([0xAAAAAAAA] * 4))
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(10, 20, 30, 40))
+        self.assertEqual(cpu.xmm["xmm2"], 0)
+
+        # Inactive lanes keep their destination value and mask entry.
+        cpu = cpu_for(bytes.fromhex("c4 e2 69 90 04 8b f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, dwords(10, 20, 30, 40).to_bytes(16, "little"))
+        cpu.xmm["xmm1"] = dwords(0, 1, 2, 3)
+        cpu.xmm["xmm2"] = dwords(0x80000000, 1, 0x80000000, 2)
+        cpu.xmm["xmm0"] = dwords(*([0xAAAAAAAA] * 4))
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         dwords(10, 0xAAAAAAAA, 30, 0xAAAAAAAA))
+        self.assertEqual(cpu.xmm["xmm2"], dwords(0, 1, 0, 2))
+
+        # A 256-bit gather reads eight dwords through a YMM index vector.
+        cpu = cpu_for(bytes.fromhex("c4 e2 6d 90 04 8b f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, dwords(1, 2, 3, 4, 5, 6, 7, 8).to_bytes(32, "little"))
+        cpu.xmm["xmm1"] = dwords(0, 1, 2, 3)
+        cpu.ymm_high[1] = dwords(4, 5, 6, 7)
+        cpu.xmm["xmm2"] = dwords(*([0xFFFFFFFF] * 4))
+        cpu.ymm_high[2] = dwords(*([0xFFFFFFFF] * 4))
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(1, 2, 3, 4))
+        self.assertEqual(cpu.ymm_high[0], dwords(5, 6, 7, 8))
+        self.assertEqual(cpu.xmm["xmm2"] | (cpu.ymm_high[2] << 128), 0)
+
+        # A fault on a later lane preserves the progress of earlier lanes.
+        cpu = cpu_for(bytes.fromhex("c4 e2 69 90 04 8b"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, (42).to_bytes(4, "little"))
+        cpu.xmm["xmm1"] = dwords(0, 0x100000, 0, 0)
+        cpu.xmm["xmm2"] = dwords(*([0xFFFFFFFF] * 4))
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertTrue(cpu.faulted)
+        self.assertEqual(cpu.xmm["xmm0"] & 0xFFFFFFFF, 42)
+        self.assertEqual(cpu.xmm["xmm2"] & 0xFFFFFFFF, 0)
+        self.assertTrue(cpu.xmm["xmm2"] & 0x80000000_00000000)
+
+        # VPMASKMOVD load zeroes masked-off lanes; the store leaves masked
+        # memory lanes unchanged.
+        cpu = cpu_for(bytes.fromhex("c4 e2 69 8c 03 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, dwords(1, 2, 3, 4).to_bytes(16, "little"))
+        cpu.xmm["xmm2"] = dwords(0x80000000, 0, 0x80000000, 0)
+        cpu.xmm["xmm0"] = dwords(*([0xAAAAAAAA] * 4))
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(1, 0, 3, 0))
+
+        cpu = cpu_for(bytes.fromhex("c4 e2 69 8e 03 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, dwords(9, 9, 9, 9).to_bytes(16, "little"))
+        cpu.xmm["xmm0"] = dwords(10, 20, 30, 40)
+        cpu.xmm["xmm2"] = dwords(0x80000000, 0, 0x80000000, 0)
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2000, 16),
+                         dwords(10, 9, 30, 9).to_bytes(16, "little"))
+
+        # VMASKMOVPS uses the same mask rule for packed singles.
+        cpu = cpu_for(bytes.fromhex("c4 e2 69 2c 03 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, dwords(5, 6, 7, 8).to_bytes(16, "little"))
+        cpu.xmm["xmm2"] = dwords(0, 0x80000000, 0, 0x80000000)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(0, 6, 0, 8))
+
+        # VMASKMOVPD stores only active qword lanes.
+        cpu = cpu_for(bytes.fromhex("c4 e2 e9 2f 03 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, qwords(9, 9).to_bytes(16, "little"))
+        cpu.xmm["xmm0"] = qwords(111, 222)
+        cpu.xmm["xmm2"] = qwords(0x8000000000000000, 0)
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2000, 16),
+                         qwords(111, 9).to_bytes(16, "little"))
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000

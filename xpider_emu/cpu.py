@@ -39,7 +39,8 @@ permutes and variable blends; VZEROUPPER and VZEROALL manage the upper YMM
 halves. An AVX2 subset adds broadcasts, VPERMD/VPERMPS, variable shifts,
 VPBLENDD, VPERM2I128 and the I128 insert/extract forms. FMA3 scalar and
 packed MADD/MSUB/NMADD/NMSUB and the packed ADDSUB/SUBADD lane variants use
-exact single-rounding arithmetic. AVX2 gather and mask-move forms are absent.
+exact single-rounding arithmetic. AVX2 adds VSIB gathers (VPGATHER*,
+VGATHER*) and the VPMASKMOVD/Q and VMASKMOVPS/PD masked moves.
 CPUID returns a documented synthetic identity with a conservative feature
 set, and RDTSC reads a deterministic per-instruction counter. Neither value
 represents real hardware. No interrupts, OS services, or privilege modes.
@@ -1631,6 +1632,42 @@ class CPU:
         return int.from_bytes(
             self.memory.read(self._operand_address(operand), bits // 8), "little")
 
+    def _vsib_addresses(self, rex: int, lanes: int,
+                        index_bits: int) -> tuple[int, list[int]]:
+        """Decode a VSIB operand into one address per gather lane."""
+        modrm = self._fetch(1)
+        mod = modrm >> 6
+        reg = ((modrm >> 3) & 7) | (8 if rex & 4 else 0)
+        if mod == 3 or (modrm & 7) != 4:
+            raise UnsupportedInstruction(
+                f"gather requires a SIB memory operand at {self.rip - 1:#x}")
+        sib = self._fetch(1)
+        scale = 1 << (sib >> 6)
+        index_reg = ((sib >> 3) & 7) | (8 if rex & 2 else 0)
+        base_bits = sib & 7
+        base = 0
+        if not (mod == 0 and base_bits == 5):
+            base = self._read_reg(base_bits | (8 if rex & 1 else 0), 64)
+        if mod == 0:
+            displacement = (self._fetch(4, signed=True)
+                            if base_bits == 5 else 0)
+        elif mod == 1:
+            displacement = self._fetch(1, signed=True)
+        else:
+            displacement = self._fetch(4, signed=True)
+        index_value = self.xmm[f"xmm{index_reg}"]
+        if lanes * index_bits > 128:
+            index_value |= self.ymm_high[index_reg] << 128
+        mask_bits = (1 << index_bits) - 1
+        sign = 1 << (index_bits - 1)
+        addresses = []
+        for lane in range(lanes):
+            element = (index_value >> (lane * index_bits)) & mask_bits
+            if element & sign:
+                element -= 1 << index_bits
+            addresses.append((base + element * scale + displacement) & MASK64)
+        return reg, addresses
+
     @staticmethod
     def _lane128_binary(function, left: int, right: int, bits: int) -> int:
         """Apply a 128-bit lane function across a 128- or 256-bit value."""
@@ -2179,6 +2216,63 @@ class CPU:
                         if alternate:
                             lane_kind = 1 if (lane & 1) == offset else 0
                         result |= self._fma_bits(lane_kind, a, b, c, lane_bits) << shift
+                    self._write_vector(reg, result, bits)
+                return
+            if opcode in (0x90, 0x91, 0x92, 0x93):
+                # AVX2 gather: index vector in a VSIB operand, mask in vvvv.
+                data_bits = 64 if rex & 8 else 32
+                index_bits = 64 if opcode in (0x91, 0x93) else 32
+                lanes = bits // data_bits
+                reg, addresses = self._vsib_addresses(rex, lanes, index_bits)
+                mask = self._read_vector(vvvv, bits)
+                destination = self._read_vector(reg, bits)
+                lane_mask = (1 << data_bits) - 1
+                high_bit = 1 << (data_bits - 1)
+                for lane, address in enumerate(addresses):
+                    shift = lane * data_bits
+                    if not mask & (high_bit << shift):
+                        continue
+                    value = int.from_bytes(
+                        self.memory.read(address, data_bits // 8), "little")
+                    destination = (destination & ~(lane_mask << shift)) | (value << shift)
+                    mask &= ~(lane_mask << shift)
+                    self._write_vector(reg, destination, bits)
+                    self._write_vector(vvvv, mask, bits)
+                return
+            if opcode in (0x8C, 0x8E, 0x2C, 0x2D, 0x2E, 0x2F):
+                # Masked moves: only lanes whose mask high bit is set access
+                # memory. Loads zero masked-off lanes.
+                if opcode in (0x8C, 0x8E):
+                    data_bits = 64 if rex & 8 else 32
+                    store = opcode == 0x8E
+                else:
+                    data_bits = 64 if opcode in (0x2D, 0x2F) else 32
+                    store = opcode in (0x2E, 0x2F)
+                _, reg, rm = self._modrm(rex)
+                if rm[0] == "reg":
+                    raise UnsupportedInstruction(
+                        f"masked move requires memory at {start:#x}")
+                address = self._operand_address(rm)
+                mask = self._read_vector(vvvv, bits)
+                source = self._read_vector(reg, bits)
+                lane_mask = (1 << data_bits) - 1
+                high_bit = 1 << (data_bits - 1)
+                result = source if store else 0
+                for lane in range(bits // data_bits):
+                    shift = lane * data_bits
+                    if not mask & (high_bit << shift):
+                        continue
+                    lane_address = address + lane * (data_bits // 8)
+                    if store:
+                        value = (source >> shift) & lane_mask
+                        self.memory.write(lane_address,
+                                          value.to_bytes(data_bits // 8, "little"))
+                    else:
+                        value = int.from_bytes(
+                            self.memory.read(lane_address, data_bits // 8), "little")
+                        result = (result & ~(lane_mask << shift)) | (value << shift)
+                        self._write_vector(reg, result, bits)
+                if not store:
                     self._write_vector(reg, result, bits)
                 return
             if opcode in (0x0C, 0x0D):

@@ -21,6 +21,8 @@ All notable changes to Xpider are documented here.
   operand orders, plus the packed ADDSUB/SUBADD lane variants, with exact
   single-rounding arithmetic, native comparison probes and an `/fp:fast`
   compiler differential fixture.
+- AVX2 VSIB gathers and masked moves, with per-lane fault behavior and mask
+  clearing for successfully gathered elements.
 - Broader compiler differential coverage for switch tables, stack arguments,
   bitfields, recursion and byte-copy loops.
 
