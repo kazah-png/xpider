@@ -1,7 +1,8 @@
 """A deliberately small x86-64 interpreter, not an Xbox One emulator.
 
 Supports NOP (including 0F 1F /0), HLT, MOV, LEA, ADD, ADC, SUB, SBB, INC, DEC, AND, OR, XOR, CMP, TEST, SHL, SHR, SAR,
-CMOVcc, MUL, IMUL, DIV, IDIV, BSF, BSR, BSWAP, POPCNT, TZCNT, LZCNT,
+CMOVcc, MUL, IMUL, DIV, IDIV, CMPXCHG, XADD, BSF, BSR, BSWAP, POPCNT,
+TZCNT, LZCNT,
 ROL, ROR, RCL, RCR, SHLD, SHRD,
 CWDE/CDQE, CDQ/CQO, XCHG, LAHF, SAHF, LEAVE,
 NOT, NEG, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
@@ -968,6 +969,53 @@ class CPU:
                     # OF reports whether the destination's sign bit changed.
                     self.flags["of"] = bool(result & sign) ^ bool(value & sign)
                 self._write_operand(rm, result, width)
+                return
+            if second in (0xb0, 0xb1):
+                # CMPXCHG compares the accumulator with the destination and
+                # writes the source on equality, or the destination into the
+                # accumulator otherwise. A memory destination is a locked
+                # read-modify-write, so its write permission is always checked.
+                _, reg, rm = self._modrm(rex)
+                if second == 0xb0:
+                    destination = self._read_byte_operand(rm, rex)
+                    source = self._read_byte_reg(reg, rex)
+                    accumulator = self._read_byte_reg(0, rex)
+                    self._check_operand_write(rm, 8)
+                    self._arithmetic("cmp", accumulator, destination, 8)
+                    if accumulator == destination:
+                        self._write_byte_operand(rm, source, rex)
+                    else:
+                        self._write_byte_reg(0, destination, rex)
+                    return
+                destination = self._read_operand(rm, width)
+                source = self._read_reg(reg, width)
+                accumulator = self._read_reg(0, width)
+                self._check_operand_write(rm, width)
+                self._arithmetic("cmp", accumulator, destination, width)
+                if accumulator == destination:
+                    self._write_operand(rm, source, width)
+                else:
+                    self._write_reg(0, destination, width)
+                return
+            if second in (0xc0, 0xc1):
+                # XADD exchanges first, then stores the sum in the destination
+                # and the original destination value in the source register.
+                _, reg, rm = self._modrm(rex)
+                byte = second == 0xc0
+                if byte:
+                    destination = self._read_byte_operand(rm, rex)
+                    source = self._read_byte_reg(reg, rex)
+                    self._check_operand_write(rm, 8)
+                    result = self._arithmetic("add", destination, source, 8)
+                    self._write_byte_operand(rm, result, rex)
+                    self._write_byte_reg(reg, destination, rex)
+                else:
+                    destination = self._read_operand(rm, width)
+                    source = self._read_reg(reg, width)
+                    self._check_operand_write(rm, width)
+                    result = self._arithmetic("add", destination, source, width)
+                    self._write_operand(rm, result, width)
+                    self._write_reg(reg, destination, width)
                 return
             if second in (0xbc, 0xbd):
                 # BSF/BSR write the bit index. A zero source sets ZF and leaves

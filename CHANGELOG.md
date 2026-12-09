@@ -6,6 +6,9 @@ All notable changes to Serio-X are documented here.
 
 ### Added
 
+- `CMPXCHG` and `XADD` in byte, 32- and 64-bit register/memory forms,
+  including accumulator exchange semantics, comparison flags and locked-style
+  write checks on memory destinations.
 - `PAUSE` (`F3 90`), operand-size `NOP` (`66 90`) and register-form
   `LFENCE`/`MFENCE`/`SFENCE` hints, which have no architectural effect here.
 - Byte-width ALU forms (`ADD`, `OR`, `ADC`, `SBB`, `AND`, `SUB`, `XOR`,
