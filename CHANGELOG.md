@@ -34,6 +34,8 @@ All notable changes to Serio-X are documented here.
   differential fixtures.
 - SSE2 sign masks (PMOVMSKB, MOVMSKPS/MOVMSKPD), word shuffles
   (PSHUFLW/PSHUFHW), lane min/max, rounded averages and PSADBW.
+- XMM-to-XMM/memory `MOVQ` (F3 0F 7E and 66 0F D6) and the qword interleaves
+  `PUNPCKLQDQ`/`PUNPCKHQDQ`.
 - `CMPXCHG8B` (m64) and `CMPXCHG16B` (m128, REX.W) with RDX:RAX comparison,
   RCX:RBX replacement, ZF-only defined flags and locked write checks.
 - `MOVNTI` non-temporal integer stores and `INT n` software-interrupt traps

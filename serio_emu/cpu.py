@@ -1008,6 +1008,16 @@ class CPU:
                 self.xmm[f"xmm{reg}"] = self._xmm_shuffle_words(
                     source, immediate, high=True)
                 return
+            if mandatory_prefix == 0xf3 and second == 0x7E:
+                # MOVQ xmm, xmm/m64 moves the low qword and clears the upper.
+                _, reg, rm = self._modrm(rex)
+                if rm[0] == "reg":
+                    value = self.xmm[f"xmm{rm[1]}"] & ((1 << 64) - 1)
+                else:
+                    value = int.from_bytes(
+                        self.memory.read(self._operand_address(rm), 8), "little")
+                self.xmm[f"xmm{reg}"] = value
+                return
             if mandatory_prefix == 0xf3 and second in (0x51, 0x58, 0x59, 0x5C, 0x5D, 0x5E, 0x5F):
                 # Scalar single-precision arithmetic.
                 _, reg, rm = self._modrm(rex)
@@ -1190,14 +1200,27 @@ class CPU:
                         self.xmm[f"xmm{reg}"], source,
                         32 if second == 0x6b else 16, second != 0x67)
                     return
-                if second in (0x60, 0x61, 0x62, 0x68, 0x69, 0x6a):
+                if second in (0x60, 0x61, 0x62, 0x68, 0x69, 0x6a, 0x6c, 0x6d):
                     # PUNPCKL/H interleave the low or high halves of lanes.
                     _, reg, rm = self._modrm(rex)
                     source = self._read_xmm_operand(rm, aligned=True)
                     bits = {0x60: 8, 0x61: 16, 0x62: 32,
-                            0x68: 8, 0x69: 16, 0x6a: 32}[second]
+                            0x68: 8, 0x69: 16, 0x6a: 32,
+                            0x6c: 64, 0x6d: 64}[second]
                     self.xmm[f"xmm{reg}"] = self._xmm_unpack(
-                        self.xmm[f"xmm{reg}"], source, bits, second >= 0x68)
+                        self.xmm[f"xmm{reg}"], source, bits,
+                        second in (0x68, 0x69, 0x6a, 0x6d))
+                    return
+                if second == 0xd6:
+                    # MOVQ xmm/m64, xmm stores the low qword and clears the
+                    # upper half of a register destination.
+                    _, reg, rm = self._modrm(rex)
+                    value = self.xmm[f"xmm{reg}"] & ((1 << 64) - 1)
+                    if rm[0] == "reg":
+                        self.xmm[f"xmm{rm[1]}"] = value
+                    else:
+                        self.memory.write(self._operand_address(rm),
+                                          value.to_bytes(8, "little"))
                     return
                 if second in (0xd5, 0xe4, 0xe5):
                     # PMULLW, PMULHUW and PMULHW operate on 16-bit lanes.

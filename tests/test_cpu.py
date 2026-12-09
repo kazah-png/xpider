@@ -3700,6 +3700,50 @@ class CPUTests(unittest.TestCase):
         with self.assertRaisesRegex(MemoryFault, "unaligned"):
             cpu.step()
 
+    def test_sse_movq_and_qword_unpack(self):
+        value = 0x112233445566778899AABBCCDDEEFF00
+        low = value & ((1 << 64) - 1)
+        high = value >> 64
+
+        # MOVQ xmm0, xmm1 copies the low qword and clears the upper half.
+        cpu = cpu_for(bytes.fromhex("f3 0f 7e c1 f4"))
+        cpu.xmm["xmm1"] = value
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], low)
+
+        cpu = cpu_for(bytes.fromhex("f3 0f 7e 03 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, (0x0123456789ABCDEF).to_bytes(8, "little"))
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0x0123456789ABCDEF)
+
+        # MOVQ xmm/m64, xmm stores the low qword; a register destination also
+        # clears its upper half.
+        cpu = cpu_for(bytes.fromhex("66 0f d6 c8 f4"))
+        cpu.xmm["xmm1"] = value
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], low)
+
+        cpu = cpu_for(bytes.fromhex("66 0f d6 0b f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.xmm["xmm1"] = value
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2000, 8), low.to_bytes(8, "little"))
+
+        # PUNPCKLQDQ interleaves the low qwords of both operands.
+        cpu = cpu_for(bytes.fromhex("66 0f 6c c1 f4"))
+        cpu.xmm.update({"xmm0": value,
+                        "xmm1": 0x0123456789ABCDEFFEDCBA9876543210})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], low | (0xFEDCBA9876543210 << 64))
+
+        # PUNPCKHQDQ uses the high qwords instead.
+        cpu = cpu_for(bytes.fromhex("66 0f 6d c1 f4"))
+        cpu.xmm.update({"xmm0": value,
+                        "xmm1": 0x0123456789ABCDEFFEDCBA9876543210})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], high | (0x0123456789ABCDEF << 64))
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000
