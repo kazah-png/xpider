@@ -92,6 +92,30 @@ class DecoderRobustnessTests(unittest.TestCase):
                             if cpu.halted:
                                 break
 
+    def test_vex_streams_with_random_operands(self):
+        rng = random.Random(31)
+        for _ in range(4000):
+            code = (bytes((rng.choice((0xC4, 0xC5)),))
+                    + bytes(rng.getrandbits(8) for _ in range(14)))
+            memory = Memory()
+            memory.map(0x1000, len(code), "rx", code)
+            memory.map(0x2000, 0x2000, "rw")
+            cpu = CPU(memory, 0x1000)
+            cpu.regs.update(rax=rng.getrandbits(64), rbx=0x2000,
+                            rcx=rng.getrandbits(8), rdx=rng.getrandbits(64),
+                            rsi=0x2400, rdi=0x2800, rbp=0x3000, rsp=0x3F00)
+            cpu.xmm["xmm0"] = rng.getrandbits(128)
+            cpu.xmm["xmm1"] = rng.getrandbits(128)
+            cpu.ymm_high[0] = rng.getrandbits(128)
+            cpu.ymm_high[1] = rng.getrandbits(128)
+            for _ in range(4):
+                try:
+                    cpu.step()
+                except (CPUError, MemoryFault):
+                    break
+                if cpu.halted:
+                    break
+
 
 if __name__ == "__main__":
     unittest.main()

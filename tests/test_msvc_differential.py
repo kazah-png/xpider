@@ -15,7 +15,8 @@ from xpider_emu.pe_runner import create_pe_cpu
 
 
 class MSVCDifferentialTests(unittest.TestCase):
-    def check_native_result(self, program, expected, *, ignore_exception_directory=False):
+    def check_native_result(self, program, expected, *,
+                            ignore_exception_directory=False, extra_flags=()):
         with tempfile.TemporaryDirectory(prefix="xpider-differential-") as directory:
             work = Path(directory)
             source = work / "fixture.c"
@@ -25,7 +26,8 @@ class MSVCDifferentialTests(unittest.TestCase):
             # when its preferred address is unavailable.
             source.write_text(program + "\nvoid * volatile relocation_anchor = (void *)&entry;\n", encoding="ascii")
             subprocess.run(
-                ["cl.exe", "/nologo", "/c", "/O2", "/GS-", "/Zl", f"/Fo{obj}", str(source)],
+                ["cl.exe", "/nologo", "/c", "/O2", "/GS-", "/Zl",
+                 *extra_flags, f"/Fo{obj}", str(source)],
                 cwd=work, check=True, capture_output=True, timeout=30,
             )
             subprocess.run(
@@ -159,6 +161,20 @@ class MSVCDifferentialTests(unittest.TestCase):
             "return (unsigned int)target.data[0] + (unsigned int)target.data[63]; }"
         )
         self.check_native_result(source, 63, ignore_exception_directory=True)
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_avx_float_loop_matches_native_execution(self):
+        # Building with /arch:AVX produces VEX-encoded moves and VMULPS; the
+        # result is c[0] + c[7] = 2 + 16 = 18.
+        source = (
+            "int _fltused = 1; "
+            "unsigned int entry(void) { volatile float a[8] = {1,2,3,4,5,6,7,8}; "
+            "volatile float b[8] = {2,2,2,2,2,2,2,2}; float c[8]; "
+            "for (int i = 0; i < 8; i++) c[i] = a[i] * b[i]; "
+            "return (unsigned int)(c[0] + c[7]); }"
+        )
+        self.check_native_result(source, 18, ignore_exception_directory=True,
+                                 extra_flags=("/arch:AVX",))
 
 
 if __name__ == "__main__":

@@ -83,6 +83,23 @@ any specific processor's undefined behavior.
   memory, CMPXCHG, CMPXCHG8B/16B, XADD, BTS/BTR/BTC—check write permission even
   on a path that would not store a new value.
 
+## AVX / VEX arithmetic
+
+- XMM registers hold the low 128 bits and the upper YMM halves are stored
+  separately. Legacy SSE writes preserve the upper halves, VEX.128 writes
+  clear them, and VEX.256 writes both.
+- The supported VEX subset uses the 0F map: VMOVAPS/UPS, VMOVDQA/DQU,
+  VMOVSS/SD, packed and scalar ADD/SUB/MUL/DIV/SQRT/MIN/MAX for single and
+  double precision, VCMPPS/PD, VCOMISS/SD, integer conversions,
+  CVTSS2SD/CVTSD2SS and packed integer add/sub/compare/logic/min/max/multiply
+  for 128- and 256-bit operands.
+- VEX scalar arithmetic clears the unused destination bits, while VMOVSS/SD
+  and the scalar conversions copy their upper bits from the vvvv source.
+- VZEROUPPER clears every upper half; VZEROALL clears the complete YMM
+  registers.
+- AVX2, FMA, gather and the VEX 0F 38/3A maps are not implemented, and CPUID
+  does not advertise AVX.
+
 ## Synthetic identification and time
 
 - CPUID leaf 0 reports the `Xpider` vendor and a maximum basic leaf of 1.

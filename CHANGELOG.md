@@ -4,6 +4,12 @@ All notable changes to Xpider are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- AVX/VEX support for 128- and 256-bit moves, packed and scalar floating
+  point, comparisons, conversions, packed integer lane operations and
+  VZEROUPPER/VZEROALL, with an `/arch:AVX` compiler differential fixture.
+
 ## [0.1.0a3] - 2026-12-09
 
 ### Added
@@ -72,8 +78,8 @@ All notable changes to Xpider are documented here.
 - This release remains a constrained research interpreter for self-authored
   binaries; it does not run Xbox One games or provide Xbox services, GPU,
   audio or input.
-- AVX/VEX, x87, exception delivery, paging and a process/thread model remain
-  unimplemented.
+- AVX2/FMA/gather, x87, exception delivery, paging and a process/thread
+  model remain unimplemented.
 
 ## [0.1.0a2] - 2026-12-09
 

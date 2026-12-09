@@ -30,6 +30,10 @@ immediate and variable blends, PCLMULQDQ, MOVBE and CRC32. Non-temporal
 MOVNTPS/MOVNTPD/MOVNTDQ stores are accepted with alignment checks. Rounding
 is fixed to round-to-nearest-even and MXCSR exceptions are not modeled. x87
 is absent.
+VEX-encoded AVX forms of the supported instructions are available for 128-
+and 256-bit operands, including vector moves, packed and scalar floating
+point, conversions and packed integer operations; VZEROUPPER and VZEROALL
+manage the upper YMM halves. AVX2, FMA and gather instructions are absent.
 CPUID returns a documented synthetic identity with a conservative feature
 set, and RDTSC reads a deterministic per-instruction counter. Neither value
 represents real hardware. No interrupts, OS services, or privilege modes.
@@ -97,6 +101,9 @@ class CPU:
         self.regs = {name: 0 for name in REGISTERS}
         # XMM registers are represented as unsigned 128-bit integers.
         self.xmm = {f"xmm{i}": 0 for i in range(16)}
+        # Upper 128 bits of the YMM registers. Legacy SSE leaves them
+        # untouched; VEX.128 instructions clear them.
+        self.ymm_high = {i: 0 for i in range(16)}
         self.rip = rip
         self.flags = {"cf": False, "pf": False, "zf": False, "sf": False, "of": False}
         # DF is kept outside the modeled arithmetic flags because no
@@ -484,11 +491,12 @@ class CPU:
         return address
 
     @staticmethod
-    def _xmm_lane_combine(target: int, source: int, bits: int, operation: str) -> int:
-        """Combine two 128-bit values lane by lane with wrapping arithmetic."""
+    def _xmm_lane_combine(target: int, source: int, bits: int, operation: str,
+                          total_bits: int = 128) -> int:
+        """Combine two vector values lane by lane with wrapping arithmetic."""
         mask = (1 << bits) - 1
         result = 0
-        for shift in range(0, 128, bits):
+        for shift in range(0, total_bits, bits):
             left = (target >> shift) & mask
             right = (source >> shift) & mask
             if operation == "add":
@@ -699,6 +707,30 @@ class CPU:
                 result |= self._fp_precision_bits(bits, 64, 32) << (32 * lane)
         self.xmm[f"xmm{reg}"] = result
 
+    @staticmethod
+    def _fp_predicate(predicate: int, left_bits: int, right_bits: int,
+                      width: int) -> bool:
+        """Evaluate one legacy CMPPS/CMPPD predicate for a lane."""
+        unordered = (CPU._fp_is_nan(left_bits, width)
+                     or CPU._fp_is_nan(right_bits, width))
+        left = CPU._fp_from_bits(left_bits, width)
+        right = CPU._fp_from_bits(right_bits, width)
+        if predicate == 0:
+            return not unordered and left == right
+        if predicate == 1:
+            return not unordered and left < right
+        if predicate == 2:
+            return not unordered and left <= right
+        if predicate == 3:
+            return unordered
+        if predicate == 4:
+            return unordered or left != right
+        if predicate == 5:
+            return unordered or not left < right
+        if predicate == 6:
+            return unordered or not left <= right
+        return not unordered
+
     def _packed_fp_compare(self, operand: tuple[str, int], reg: int,
                            width: int, predicate: int) -> None:
         """Apply a legacy CMPPS/CMPPD predicate to every lane."""
@@ -708,28 +740,9 @@ class CPU:
         predicate &= 7
         result = 0
         for shift in range(0, 128, width):
-            left_bits = (destination >> shift) & lane_mask
-            right_bits = (source >> shift) & lane_mask
-            unordered = (self._fp_is_nan(left_bits, width)
-                         or self._fp_is_nan(right_bits, width))
-            left = self._fp_from_bits(left_bits, width)
-            right = self._fp_from_bits(right_bits, width)
-            if predicate == 0:
-                matched = not unordered and left == right
-            elif predicate == 1:
-                matched = not unordered and left < right
-            elif predicate == 2:
-                matched = not unordered and left <= right
-            elif predicate == 3:
-                matched = unordered
-            elif predicate == 4:
-                matched = unordered or left != right
-            elif predicate == 5:
-                matched = unordered or not left < right
-            elif predicate == 6:
-                matched = unordered or not left <= right
-            else:
-                matched = not unordered
+            matched = self._fp_predicate(
+                predicate, (destination >> shift) & lane_mask,
+                (source >> shift) & lane_mask, width)
             result |= (lane_mask if matched else 0) << shift
         self.xmm[f"xmm{reg}"] = result
 
@@ -1298,11 +1311,12 @@ class CPU:
         return result
 
     @staticmethod
-    def _xmm_multiply_words(target: int, source: int, high: bool, signed: bool) -> int:
+    def _xmm_multiply_words(target: int, source: int, high: bool, signed: bool,
+                            total_bits: int = 128) -> int:
         """Multiply 16-bit lanes, keeping the low or high half of each product."""
         mask = 0xffff
         result = 0
-        for lane in range(8):
+        for lane in range(total_bits // 16):
             left = (target >> (16 * lane)) & mask
             right = (source >> (16 * lane)) & mask
             if signed:
@@ -1335,11 +1349,12 @@ class CPU:
 
     @staticmethod
     def _xmm_lane_minmax(target: int, source: int, bits: int,
-                          signed: bool, maximum: bool) -> int:
+                          signed: bool, maximum: bool,
+                          total_bits: int = 128) -> int:
         mask = (1 << bits) - 1
         sign = 1 << (bits - 1)
         result = 0
-        for shift in range(0, 128, bits):
+        for shift in range(0, total_bits, bits):
             left = (target >> shift) & mask
             right = (source >> shift) & mask
             if signed:
@@ -1459,9 +1474,252 @@ class CPU:
             self._fault = exc
             raise
 
+    def _read_vector(self, index: int, bits: int) -> int:
+        value = self.xmm[f"xmm{index}"]
+        if bits == 256:
+            value |= self.ymm_high[index] << 128
+        return value
+
+    def _write_vector(self, index: int, value: int, bits: int) -> None:
+        """Write a VEX destination, clearing the YMM upper half for VEX.128."""
+        self.xmm[f"xmm{index}"] = value & ((1 << 128) - 1)
+        if bits == 256:
+            self.ymm_high[index] = (value >> 128) & ((1 << 128) - 1)
+        else:
+            self.ymm_high[index] = 0
+
+    def _read_vex_operand(self, operand: tuple[str, int], bits: int,
+                          aligned: bool) -> int:
+        if operand[0] == "reg":
+            return self._read_vector(operand[1], bits)
+        address = self._operand_address(operand)
+        if aligned and address & (bits // 8 - 1):
+            raise MemoryFault(
+                f"unaligned {bits}-bit vector operand at {address:#x}")
+        return int.from_bytes(self.memory.read(address, bits // 8), "little")
+
+    def _write_vex_operand(self, operand: tuple[str, int], value: int,
+                           bits: int, aligned: bool) -> None:
+        if operand[0] == "reg":
+            self._write_vector(operand[1], value, bits)
+            return
+        address = self._operand_address(operand)
+        if aligned and address & (bits // 8 - 1):
+            raise MemoryFault(
+                f"unaligned {bits}-bit vector operand at {address:#x}")
+        self.memory.write(address, value.to_bytes(bits // 8, "little"))
+
+    def _read_vex_scalar(self, operand: tuple[str, int], bits: int) -> int:
+        if operand[0] == "reg":
+            return self.xmm[f"xmm{operand[1]}"] & ((1 << bits) - 1)
+        return int.from_bytes(
+            self.memory.read(self._operand_address(operand), bits // 8), "little")
+
+    def _step_vex(self, prefix_byte: int, start: int) -> None:
+        """Decode a VEX prefix and dispatch the supported AVX subset."""
+        if prefix_byte == 0xC5:
+            first = self._fetch(1)
+            rex = 0 if first & 0x80 else 4
+            map_id = 1
+            vvvv = (~(first >> 3)) & 0xF
+            bits = 256 if first & 4 else 128
+            prefix = first & 3
+        else:
+            first = self._fetch(1)
+            second = self._fetch(1)
+            rex = (0 if first & 0x80 else 4) | (0 if first & 0x40 else 2) | (
+                0 if first & 0x20 else 1)
+            map_id = first & 0x1F
+            rex |= 8 if second & 0x80 else 0
+            vvvv = (~(second >> 3)) & 0xF
+            bits = 256 if second & 4 else 128
+            prefix = second & 3
+        opcode = self._fetch(1)
+        if map_id == 1 and prefix == 0 and opcode == 0x77:
+            # VZEROUPPER clears the upper halves; VZEROALL clears everything.
+            if bits == 256:
+                for index in range(16):
+                    self.xmm[f"xmm{index}"] = 0
+                    self.ymm_high[index] = 0
+            else:
+                for index in range(16):
+                    self.ymm_high[index] = 0
+            return
+        if map_id == 1:
+            if prefix == 0 and opcode in (0x10, 0x11, 0x28, 0x29):
+                # VMOVUPS/VMOVAPS in 128- or 256-bit form.
+                aligned = opcode in (0x28, 0x29)
+                _, reg, rm = self._modrm(rex)
+                if opcode in (0x10, 0x28):
+                    self._write_vector(reg, self._read_vex_operand(rm, bits, aligned), bits)
+                else:
+                    self._write_vex_operand(rm, self._read_vector(reg, bits),
+                                            bits, aligned)
+                return
+            if prefix in (1, 2) and opcode in (0x6F, 0x7F):
+                # VMOVDQA (66) and VMOVDQU (F3).
+                aligned = prefix == 1
+                _, reg, rm = self._modrm(rex)
+                if opcode == 0x6F:
+                    self._write_vector(reg, self._read_vex_operand(rm, bits, aligned), bits)
+                else:
+                    self._write_vex_operand(rm, self._read_vector(reg, bits),
+                                            bits, aligned)
+                return
+            if prefix in (2, 3) and opcode in (0x10, 0x11):
+                # VMOVSS (F3) and VMOVSD (F2); scalar forms are 128-bit only.
+                if bits != 128:
+                    raise UnsupportedInstruction(
+                        f"unsupported 256-bit scalar VEX move at {start:#x}")
+                scalar_bits = 32 if prefix == 2 else 64
+                _, reg, rm = self._modrm(rex)
+                if opcode == 0x10:
+                    value = self._read_vex_scalar(rm, scalar_bits)
+                    merged = (self.xmm[f"xmm{vvvv}"]
+                              & ~((1 << scalar_bits) - 1)) | value
+                    self._write_vector(reg, merged, 128)
+                else:
+                    value = self.xmm[f"xmm{reg}"] & ((1 << scalar_bits) - 1)
+                    if rm[0] == "reg":
+                        merged = (self.xmm[f"xmm{rm[1]}"]
+                                  & ~((1 << scalar_bits) - 1)) | value
+                        self._write_vector(rm[1], merged, 128)
+                    else:
+                        self.memory.write(self._operand_address(rm),
+                                          value.to_bytes(scalar_bits // 8, "little"))
+                return
+            if prefix in (0, 1) and opcode in (0x51, 0x58, 0x59, 0x5C,
+                                               0x5D, 0x5E, 0x5F):
+                # Packed floating-point arithmetic in 128 or 256 bits.
+                lane_bits = 32 if prefix == 0 else 64
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=True)
+                left = self._read_vector(vvvv, bits)
+                lane_mask = (1 << lane_bits) - 1
+                result = 0
+                for shift in range(0, bits, lane_bits):
+                    lane = self._fp_operation(
+                        opcode, (left >> shift) & lane_mask,
+                        (source >> shift) & lane_mask, lane_bits)
+                    result |= lane << shift
+                self._write_vector(reg, result, bits)
+                return
+            if prefix in (2, 3) and opcode in (0x51, 0x58, 0x59, 0x5C,
+                                               0x5D, 0x5E, 0x5F):
+                # Scalar single/double arithmetic clears the upper bits.
+                if bits != 128:
+                    raise UnsupportedInstruction(
+                        f"unsupported 256-bit scalar VEX op at {start:#x}")
+                lane_bits = 32 if prefix == 2 else 64
+                _, reg, rm = self._modrm(rex)
+                left = self.xmm[f"xmm{vvvv}"] & ((1 << lane_bits) - 1)
+                source = self._read_vex_scalar(rm, lane_bits)
+                result = self._fp_operation(opcode, left, source, lane_bits)
+                self._write_vector(reg, result, 128)
+                return
+            if prefix in (0, 1) and opcode in (0x2E, 0x2F):
+                if bits != 128:
+                    raise UnsupportedInstruction(
+                        f"unsupported 256-bit scalar compare at {start:#x}")
+                _, reg, rm = self._modrm(rex)
+                self._fp_compare(rm, reg, 32 if prefix == 0 else 64)
+                return
+            if prefix in (0, 1) and opcode == 0xC2:
+                # VCMPPS/VCMPPD produce lane masks from an imm8 predicate.
+                lane_bits = 32 if prefix == 0 else 64
+                _, reg, rm = self._modrm(rex)
+                immediate = self._fetch(1)
+                source = self._read_vex_operand(rm, bits, aligned=True)
+                left = self._read_vector(vvvv, bits)
+                lane_mask = (1 << lane_bits) - 1
+                result = 0
+                for shift in range(0, bits, lane_bits):
+                    matched = self._fp_predicate(
+                        immediate & 7, (left >> shift) & lane_mask,
+                        (source >> shift) & lane_mask, lane_bits)
+                    result |= (lane_mask if matched else 0) << shift
+                self._write_vector(reg, result, bits)
+                return
+            if prefix in (2, 3) and opcode == 0x2A and bits == 128:
+                # VCVTSI2SS/SD merges the converted low lane with vvvv.
+                lane_bits = 32 if prefix == 2 else 64
+                _, reg, rm = self._modrm(rex)
+                source_width = 64 if rex & 8 else 32
+                value = self._as_signed(self._read_operand(rm, source_width),
+                                        source_width)
+                converted = self._int_to_fp_bits(value, lane_bits)
+                merged = (self.xmm[f"xmm{vvvv}"]
+                          & ~((1 << lane_bits) - 1)) | converted
+                self._write_vector(reg, merged, 128)
+                return
+            if prefix in (2, 3) and opcode in (0x2C, 0x2D) and bits == 128:
+                # VCVT[T]SS2SI/SD2SI produce a general-purpose integer.
+                lane_bits = 32 if prefix == 2 else 64
+                dest_width = 64 if rex & 8 else 32
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_scalar(rm, lane_bits)
+                result = self._fp_to_int(source, lane_bits, dest_width,
+                                         opcode == 0x2C)
+                self._write_reg(reg, result, dest_width)
+                return
+            lane_ops = {0xFC: (8, "add"), 0xFD: (16, "add"),
+                        0xFE: (32, "add"), 0xD4: (64, "add"),
+                        0xF8: (8, "sub"), 0xF9: (16, "sub"),
+                        0xFA: (32, "sub"), 0xFB: (64, "sub"),
+                        0x74: (8, "eq"), 0x75: (16, "eq"),
+                        0x76: (32, "eq"), 0xDB: (128, "and"),
+                        0xDF: (128, "andn"), 0xEB: (128, "or"),
+                        0xEF: (128, "xor")}
+            if prefix == 1 and opcode in lane_ops:
+                lane_bits, operation = lane_ops[opcode]
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=True)
+                left = self._read_vector(vvvv, bits)
+                result = self._xmm_lane_combine(left, source, lane_bits,
+                                                operation, total_bits=bits)
+                self._write_vector(reg, result, bits)
+                return
+            minmax_ops = {0xDA: (8, False, False), 0xDE: (8, False, True),
+                          0xEA: (16, True, False), 0xEE: (16, True, True)}
+            if prefix == 1 and opcode in minmax_ops:
+                lane_bits, signed, maximum = minmax_ops[opcode]
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=True)
+                left = self._read_vector(vvvv, bits)
+                result = self._xmm_lane_minmax(left, source, lane_bits, signed,
+                                               maximum, total_bits=bits)
+                self._write_vector(reg, result, bits)
+                return
+            if prefix == 1 and opcode in (0xD5, 0xE4, 0xE5):
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=True)
+                left = self._read_vector(vvvv, bits)
+                result = self._xmm_multiply_words(
+                    left, source, high=opcode != 0xD5,
+                    signed=opcode != 0xE4, total_bits=bits)
+                self._write_vector(reg, result, bits)
+                return
+            if prefix in (2, 3) and opcode == 0x5A and bits == 128:
+                # VCVTSS2SD/VCVTSD2SS merge with the vvvv upper bits.
+                source_bits = 32 if prefix == 2 else 64
+                target_bits = 64 if prefix == 2 else 32
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_scalar(rm, source_bits)
+                converted = self._fp_precision_bits(source, source_bits,
+                                                    target_bits)
+                merged = (self.xmm[f"xmm{vvvv}"]
+                          & ~((1 << target_bits) - 1)) | converted
+                self._write_vector(reg, merged, 128)
+                return
+        raise UnsupportedInstruction(
+            f"unsupported VEX map {map_id} prefix {prefix} opcode {opcode:#x} at {start:#x}")
+
     def _step_impl(self) -> None:
         start = self.rip
         opcode = self._fetch(1)
+        if opcode in (0xC4, 0xC5):
+            self._step_vex(opcode, start)
+            return
         mandatory_prefix = 0
         if opcode in (0x66, 0xF2, 0xF3):
             mandatory_prefix = opcode

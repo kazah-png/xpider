@@ -4377,6 +4377,297 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.regs["rax"], 2)
         self.assertEqual(cpu.regs["rdx"], 0)
 
+    def test_vex_vector_moves_and_zeroing(self):
+        value = int.from_bytes(bytes(range(32)), "little")
+
+        # VMOVAPS ymm0, ymm1 (C5 FC 28 C1) copies both halves.
+        cpu = cpu_for(bytes.fromhex("c5 fc 28 c1 f4"))
+        cpu.xmm["xmm1"] = value & ((1 << 128) - 1)
+        cpu.ymm_high[1] = value >> 128
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], value & ((1 << 128) - 1))
+        self.assertEqual(cpu.ymm_high[0], value >> 128)
+
+        # Register-to-register store form (C5 FC 29 C1) copies ymm0 to ymm1.
+        cpu = cpu_for(bytes.fromhex("c5 fc 29 c1 f4"))
+        cpu.xmm["xmm0"] = value & ((1 << 128) - 1)
+        cpu.ymm_high[0] = value >> 128
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm1"], value & ((1 << 128) - 1))
+        self.assertEqual(cpu.ymm_high[1], value >> 128)
+
+        # A 256-bit aligned memory load and store round-trip 32 bytes.
+        cpu = cpu_for(bytes.fromhex("c5 fc 28 03 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, value.to_bytes(32, "little"))
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], value & ((1 << 128) - 1))
+        self.assertEqual(cpu.ymm_high[0], value >> 128)
+
+        cpu = cpu_for(bytes.fromhex("c5 fc 29 03 f4"))
+        cpu.regs["rbx"] = 0x2020
+        cpu.xmm["xmm0"] = value & ((1 << 128) - 1)
+        cpu.ymm_high[0] = value >> 128
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2020, 32), value.to_bytes(32, "little"))
+
+        # VMOVAPS requires 32-byte alignment while VMOVUPS does not.
+        cpu = cpu_for(bytes.fromhex("c5 fc 28 43 01"))
+        cpu.regs["rbx"] = 0x2000
+        with self.assertRaisesRegex(MemoryFault, "unaligned 256-bit"):
+            cpu.step()
+
+        cpu = cpu_for(bytes.fromhex("c5 fc 10 43 01 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2001, value.to_bytes(32, "little"))
+        cpu.run()
+        self.assertEqual(cpu.ymm_high[0], value >> 128)
+
+        # VMOVDQA/VMOVDQU 128 and 256 forms.
+        cpu = cpu_for(bytes.fromhex("c5 f9 6f c1 f4"))
+        cpu.xmm["xmm1"] = 0x112233445566778899AABBCCDDEEFF00
+        cpu.ymm_high[1] = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         0x112233445566778899AABBCCDDEEFF00)
+        self.assertEqual(cpu.ymm_high[0], 0)
+
+        cpu = cpu_for(bytes.fromhex("c5 fe 6f c1 f4"))
+        cpu.xmm["xmm1"] = value & ((1 << 128) - 1)
+        cpu.ymm_high[1] = value >> 128
+        cpu.run()
+        self.assertEqual(cpu.ymm_high[0], value >> 128)
+
+        # VMOVSS merges into the vvvv upper bits and clears the YMM half.
+        # C5 EA 10 C1: vvvv=xmm2, source=xmm1, destination=xmm0.
+        cpu = cpu_for(bytes.fromhex("c5 ea 10 c1 f4"))
+        cpu.xmm.update({"xmm0": 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF,
+                        "xmm1": 0x112233445566778899AABBCC3F800000,
+                        "xmm2": 0xAAAAAAAAAAAAAAAAAAAAAAAA00000000})
+        cpu.ymm_high[0] = 0x1234
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         0xAAAAAAAAAAAAAAAAAAAAAAAA3F800000)
+        self.assertEqual(cpu.ymm_high[0], 0)
+
+        # VMOVSD uses 64 bits and the F2 equivalent.
+        cpu = cpu_for(bytes.fromhex("c5 eb 10 c1 f4"))
+        cpu.xmm.update({"xmm0": 0, "xmm1": 0x1122334455667788,
+                        "xmm2": 0xAAAAAAAAAAAAAAAA0000000000000000})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         0xAAAAAAAAAAAAAAAA1122334455667788)
+
+        # Store forms update only the low lane of a register destination.
+        cpu = cpu_for(bytes.fromhex("c5 fa 11 c1 f4"))
+        cpu.xmm.update({"xmm0": 0x1122334455667788,
+                        "xmm1": 0xAAAAAAAAAAAAAAAA0000000000000000})
+        cpu.ymm_high[1] = 0x1234
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm1"],
+                         0xAAAAAAAAAAAAAAAA0000000055667788)
+        self.assertEqual(cpu.ymm_high[1], 0)
+
+        cpu = cpu_for(bytes.fromhex("c5 fa 11 03 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.xmm["xmm0"] = 0x1122334455667788
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2000, 4), bytes.fromhex("88 77 66 55"))
+
+        # VZEROUPPER keeps the XMM halves and clears every upper half;
+        # VZEROALL clears everything.
+        cpu = cpu_for(bytes.fromhex("c5 f8 77 f4"))
+        cpu.xmm["xmm0"] = 0x1234
+        cpu.ymm_high.update({index: 0xABCD for index in range(16)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0x1234)
+        self.assertTrue(all(value == 0 for value in cpu.ymm_high.values()))
+
+        cpu = cpu_for(bytes.fromhex("c5 fc 77 f4"))
+        cpu.xmm["xmm0"] = 0x1234
+        cpu.ymm_high[0] = 0xABCD
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0)
+        self.assertEqual(cpu.ymm_high[0], 0)
+
+        # Unsupported VEX instructions and 256-bit scalar forms are rejected.
+        for code in ("c5 f8 5b c1", "c5 ee 10 c1"):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                with self.assertRaises(UnsupportedInstruction):
+                    cpu.step()
+
+    def test_vex_floating_point_arithmetic_and_conversions(self):
+        def f32(value):
+            return int.from_bytes(struct.pack("<f", value), "little")
+
+        def f64(value):
+            return int.from_bytes(struct.pack("<d", value), "little")
+
+        def pack32(*values):
+            result = 0
+            for index, value in enumerate(values):
+                bits = value if isinstance(value, int) else f32(value)
+                result |= (bits & 0xFFFFFFFF) << (32 * index)
+            return result
+
+        def pack64(*values):
+            result = 0
+            for index, value in enumerate(values):
+                bits = value if isinstance(value, int) else f64(value)
+                result |= (bits & ((1 << 64) - 1)) << (64 * index)
+            return result
+
+        # VADDPS ymm0, ymm1, ymm2 adds eight lanes and writes all 256 bits.
+        cpu = cpu_for(bytes.fromhex("c5 f4 58 c2 f4"))
+        cpu.xmm["xmm1"] = pack32(1.0, 2.0, 3.0, 4.0)
+        cpu.ymm_high[1] = pack32(5.0, 6.0, 7.0, 8.0)
+        cpu.xmm["xmm2"] = pack32(10.0, 20.0, 30.0, 40.0)
+        cpu.ymm_high[2] = pack32(50.0, 60.0, 70.0, 80.0)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], pack32(11.0, 22.0, 33.0, 44.0))
+        self.assertEqual(cpu.ymm_high[0], pack32(55.0, 66.0, 77.0, 88.0))
+
+        # VADDPD ymm0, ymm1, ymm2 covers four double lanes.
+        cpu = cpu_for(bytes.fromhex("c5 f5 58 c2 f4"))
+        cpu.xmm["xmm1"] = pack64(1.5, 2.5)
+        cpu.ymm_high[1] = pack64(3.5, 4.5)
+        cpu.xmm["xmm2"] = pack64(0.5, 0.25)
+        cpu.ymm_high[2] = pack64(0.125, 0.0625)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], pack64(2.0, 2.75))
+        self.assertEqual(cpu.ymm_high[0], pack64(3.625, 4.5625))
+
+        # VADDSS xmm0, xmm1, xmm2 zeroes the destination upper bits.
+        cpu = cpu_for(bytes.fromhex("c5 f2 58 c2 f4"))
+        cpu.xmm.update({"xmm1": f32(1.5), "xmm2": f32(2.25)})
+        cpu.ymm_high[0] = 0x1234
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], f32(3.75))
+        self.assertEqual(cpu.ymm_high[0], 0)
+
+        # VSQRTPS ymm0, ymm2 takes the square root of each source lane.
+        cpu = cpu_for(bytes.fromhex("c5 fc 51 c2 f4"))
+        cpu.xmm["xmm2"] = pack32(4.0, 9.0, 16.0, 25.0)
+        cpu.ymm_high[2] = pack32(36.0, 49.0, 64.0, 81.0)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], pack32(2.0, 3.0, 4.0, 5.0))
+        self.assertEqual(cpu.ymm_high[0], pack32(6.0, 7.0, 8.0, 9.0))
+
+        # VCMPPS ymm0, ymm1, ymm2, 0 produces equality masks per lane.
+        cpu = cpu_for(bytes.fromhex("c5 f4 c2 c2 00 f4"))
+        cpu.xmm["xmm1"] = pack32(1.0, 2.0, 3.0, 4.0)
+        cpu.ymm_high[1] = pack32(5.0, 6.0, 7.0, 8.0)
+        cpu.xmm["xmm2"] = pack32(1.0, 9.0, 3.0, 8.0)
+        cpu.ymm_high[2] = pack32(5.0, 0.0, 7.0, 1.0)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         pack32(0xFFFFFFFF, 0, 0xFFFFFFFF, 0))
+        self.assertEqual(cpu.ymm_high[0],
+                         pack32(0xFFFFFFFF, 0, 0xFFFFFFFF, 0))
+
+        # VCOMISS sets the unordered/ordered comparison flags.
+        cpu = cpu_for(bytes.fromhex("c5 f8 2e c1 f4"))
+        cpu.xmm.update({"xmm0": f32(1.0), "xmm1": f32(2.0)})
+        cpu.run()
+        self.assertTrue(cpu.flags["cf"])
+        self.assertFalse(cpu.flags["zf"])
+
+        # VCVTSI2SS merges the converted lane with the vvvv source.
+        cpu = cpu_for(bytes.fromhex("c5 ea 2a c1 f4"))
+        cpu.regs["rcx"] = 42
+        cpu.xmm.update({"xmm2": 0xAAAAAAAAAAAAAAAAAAAAAAAA00000000})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         0xAAAAAAAAAAAAAAAAAAAAAAAA00000000 | f32(42.0))
+
+        # VCVTSS2SI rounds to nearest even into a general-purpose register.
+        cpu = cpu_for(bytes.fromhex("c5 fa 2d c1 f4"))
+        cpu.xmm["xmm1"] = f32(2.5)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 2)
+
+        # VCVTSS2SD merges the widened double with the vvvv upper bits.
+        cpu = cpu_for(bytes.fromhex("c5 ea 5a c1 f4"))
+        cpu.xmm.update({"xmm1": f32(1.5),
+                        "xmm2": 0xAAAAAAAAAAAAAAAA0000000000000000})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         0xAAAAAAAAAAAAAAAA0000000000000000 | f64(1.5))
+
+    def test_vex_integer_lane_operations(self):
+        def dwords(*values):
+            return sum((value & 0xFFFFFFFF) << (32 * index)
+                       for index, value in enumerate(values))
+
+        def qwords(*values):
+            return sum((value & ((1 << 64) - 1)) << (64 * index)
+                       for index, value in enumerate(values))
+
+        def words8(*values):
+            return sum((value & 0xFFFF) << (16 * index)
+                       for index, value in enumerate(values))
+
+        # VPADDD ymm0, ymm1, ymm2 adds eight dword lanes.
+        cpu = cpu_for(bytes.fromhex("c5 f5 fe c2 f4"))
+        cpu.xmm["xmm1"] = dwords(1, 2, 3, 4)
+        cpu.ymm_high[1] = dwords(5, 6, 7, 8)
+        cpu.xmm["xmm2"] = dwords(10, 20, 30, 40)
+        cpu.ymm_high[2] = dwords(50, 60, 70, 80)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(11, 22, 33, 44))
+        self.assertEqual(cpu.ymm_high[0], dwords(55, 66, 77, 88))
+
+        # VPXOR ymm0, ymm1, ymm2 clears matching bits across 256 bits.
+        cpu = cpu_for(bytes.fromhex("c5 f5 ef c2 f4"))
+        cpu.xmm.update({"xmm1": 0x0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F,
+                        "xmm2": 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF})
+        cpu.ymm_high[1] = 0x00FF00FF00FF00FF00FF00FF00FF00FF
+        cpu.ymm_high[2] = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         0xF0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0)
+        self.assertEqual(cpu.ymm_high[0],
+                         0xFF00FF00FF00FF00FF00FF00FF00FF00)
+
+        # VPCMPEQD produces all-ones masks for equal dword lanes.
+        cpu = cpu_for(bytes.fromhex("c5 f5 76 c2 f4"))
+        cpu.xmm["xmm1"] = dwords(1, 2, 3, 4)
+        cpu.ymm_high[1] = dwords(5, 6, 7, 8)
+        cpu.xmm["xmm2"] = dwords(1, 9, 3, 8)
+        cpu.ymm_high[2] = dwords(5, 0, 7, 1)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         dwords(0xFFFFFFFF, 0, 0xFFFFFFFF, 0))
+        self.assertEqual(cpu.ymm_high[0],
+                         dwords(0xFFFFFFFF, 0, 0xFFFFFFFF, 0))
+
+        # VPMULLW multiplies 16-bit lanes, keeping the low halves.
+        cpu = cpu_for(bytes.fromhex("c5 f5 d5 c2 f4"))
+        cpu.xmm["xmm1"] = words8(2, 3, 4, 5, 6, 7, 8, 9)
+        cpu.xmm["xmm2"] = words8(3, 4, 5, 6, 7, 8, 9, 10)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         words8(6, 12, 20, 30, 42, 56, 72, 90))
+
+        # VPMINSW picks signed word minima across all eight lanes.
+        cpu = cpu_for(bytes.fromhex("c5 f5 ea c2 f4"))
+        cpu.xmm["xmm1"] = words8(5, -3, 0, 9, 1, 2, 3, 4)
+        cpu.xmm["xmm2"] = words8(2, -7, 1, 8, 0, 3, 2, 5)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         words8(2, -7, 0, 8, 0, 2, 2, 4))
+
+        # VPADDQ in the 128-bit form updates one register and clears the YMM
+        # upper half.
+        cpu = cpu_for(bytes.fromhex("c5 f1 d4 c2 f4"))
+        cpu.xmm["xmm1"] = qwords(1, 2)
+        cpu.xmm["xmm2"] = qwords(10, 20)
+        cpu.ymm_high[0] = 0x1234
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], qwords(11, 22))
+        self.assertEqual(cpu.ymm_high[0], 0)
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000
