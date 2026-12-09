@@ -129,6 +129,28 @@ class CLITests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("RAX: 42", result.stdout)
 
+    def test_fault_prints_a_backtrace_from_unwind_metadata(self):
+        from tests.test_unwind import build_image as build_unwind_image
+        text = bytearray(bytes([0x90]) * 0x100)
+        text[0:5] = bytes.fromhex("e8 4b 00 00 00")   # call 0x1050
+        text[5] = 0xC3                               # ret
+        text[0x50:0x54] = bytes.fromhex("48 83 ec 28")
+        text[0x54:0x56] = bytes.fromhex("0f 0b")      # ud2
+        data = build_unwind_image(
+            [(0x1000, 0x1010, struct.pack("<BBBB", 1, 0, 0, 0)),
+             (0x1050, 0x1060, struct.pack("<BBBB", 1, 4, 1, 0)
+              + struct.pack("<H", 4 | (0x42 << 8)))],
+            text=bytes(text))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fault.exe"
+            path.write_bytes(data)
+            result = run_cli("run-pe", str(path), "--return-from-entry")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Fault:", result.stderr)
+        self.assertIn("Call stack (unwind metadata, approximated):", result.stderr)
+        self.assertIn("#0 0x140001054 in 0x1050-0x1060", result.stderr)
+        self.assertIn("#1 0x140001005 in 0x1000-0x1010", result.stderr)
+
     def test_tls_directory_is_reported(self):
         from tests.test_tls import build_image
         with tempfile.TemporaryDirectory() as directory:

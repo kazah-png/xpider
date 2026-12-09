@@ -138,6 +138,9 @@ class CPU:
         self._segment_base = 0
         # Deterministic per-step timestamp counter exposed by RDTSC.
         self.tsc = 0
+        # Address of the instruction most recently attempted, which stays put
+        # when a step faults part-way through.
+        self.last_instruction_address = rip
         self.halted = False
         self._fault: Exception | None = None
 
@@ -2829,6 +2832,7 @@ class CPU:
 
     def _step_impl(self) -> None:
         start = self.rip
+        self.last_instruction_address = start
         self._segment_base = 0
         opcode = self._fetch(1)
         if opcode in (0xC4, 0xC5):

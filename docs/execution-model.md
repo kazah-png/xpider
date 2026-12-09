@@ -188,8 +188,13 @@ any specific processor's undefined behavior.
   prolog, frame register and decoded unwind codes. Malformed metadata is
   reported as an error and blocks execution.
 - Structure validation is descriptive only. No guest exception is delivered
-  and no stack is walked: `UD2`, `INT3` and `INT n` remain terminal traps.
+  and no handler runs: `UD2`, `INT3` and `INT n` remain terminal traps.
   `--ignore-exception-directory` skips validation for controlled fixtures.
+- When a step faults, `run-pe` uses the same records to print an approximate
+  call stack: it applies the prolog codes at or below the faulting instruction
+  to locate each return address, reports the containing function range, and
+  stops when an address leaves the image or the stack cannot be read. Frames
+  that use a frame pointer (`UWOP_SET_FPREG`) are not followed.
 
 ## Synthetic thread and process environment
 

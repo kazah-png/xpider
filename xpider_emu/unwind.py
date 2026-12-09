@@ -258,6 +258,90 @@ def summarize_unwind(functions: tuple[RuntimeFunction, ...]) -> str:
     return ", ".join(parts)
 
 
+@dataclass(frozen=True)
+class Frame:
+    """One frame produced by the simplified unwind walk."""
+
+    address: int
+    function: RuntimeFunction | None
+    return_address: int | None
+
+    @property
+    def range(self) -> str:
+        if self.function is None:
+            return "outside known functions"
+        return (f"0x{self.function.begin_address:x}-"
+                f"0x{self.function.end_address:x}")
+
+
+def function_containing(functions: tuple[RuntimeFunction, ...], rva: int):
+    """Return the runtime function covering an RVA, or None."""
+    for function in functions:
+        if function.begin_address <= rva < function.end_address:
+            return function
+    return None
+
+
+def _allocation_size(code: UnwindCode) -> int:
+    """Return the stack bytes a UWOP_ALLOC_* code reserves."""
+    if code.operation == 2:                      # UWOP_ALLOC_SMALL
+        return code.info * 8 + 8
+    if code.info == 0:                           # UWOP_ALLOC_LARGE, one slot
+        return code.operands[0] * 8
+    return code.operands[0] | (code.operands[1] << 16)
+
+
+def _frame_adjust(info: UnwindInfo, prolog_offset: int) -> int:
+    """Return how far the return address sits above the current RSP."""
+    adjust = 0
+    for code in info.codes:
+        if code.operation == 6 or code.offset > prolog_offset:
+            continue
+        if code.operation == 0:                  # UWOP_PUSH_NONVOL
+            adjust += 8
+        elif code.operation in (1, 2):           # UWOP_ALLOC_*
+            adjust += _allocation_size(code)
+        # SAVE_* codes do not move the return address; SET_FPREG makes the
+        # frame pointer authoritative and is not followed here.
+    return adjust
+
+
+def unwind_frames(functions: tuple[RuntimeFunction, ...], *, load_base: int,
+                  image_size: int, rip: int, rsp: int, read_qword, limit: int = 16):
+    """Walk return addresses using the parsed unwind records.
+
+    This is a simplified unwinder: it applies every prolog code whose offset is
+    at or below the current instruction, ignores frame-pointer (SET_FPREG)
+    frames and stops when an address leaves the image or the stack cannot be
+    read. It never executes guest exception dispatch. ``read_qword`` returns
+    8 bytes as an integer, or None when the read fails.
+    """
+    frames = []
+    address = rip
+    lookup = rip
+    stack = rsp
+    while len(frames) < limit:
+        rva = lookup - load_base
+        function = (function_containing(functions, rva)
+                    if 0 <= rva < image_size else None)
+        if function is None:
+            frames.append(Frame(address, None, None))
+            break
+        adjust = (_frame_adjust(function.info, rva - function.begin_address)
+                  if function.info is not None else 0)
+        return_address = read_qword(stack + adjust)
+        if return_address is None:
+            frames.append(Frame(address, function, None))
+            break
+        frames.append(Frame(address, function, return_address))
+        if not return_address:
+            break
+        address = return_address
+        lookup = return_address - 1
+        stack = stack + adjust + 8
+    return tuple(frames)
+
+
 def describe_unwind(image: PEImage) -> str:
     """Validate the image and return a one-line summary of its metadata."""
     return summarize_unwind(unwind_functions(image))

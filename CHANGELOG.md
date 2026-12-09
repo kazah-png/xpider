@@ -19,6 +19,9 @@ All notable changes to Xpider are documented here.
   self pointer, stack limits, client IDs and the PEB pointer, and the PEB
   carries the image base. Test code can read them with `gs:[...]` accesses;
   no real thread or process exists.
+- `run-pe` prints an approximate call stack when a step faults, walking the
+  return addresses with the validated unwind records (prolog codes at or
+  below the faulting instruction; frame-pointer frames are not followed).
 - Bounded parsing and validation of the PE exception directory: every
   RUNTIME_FUNCTION and UNWIND_INFO record is checked for range, version,
   flags, operand slots, prolog offsets, descending order and chained entries,

@@ -3,11 +3,12 @@ import struct
 import unittest
 
 from pe_loader import PEFormatError, parse_pe
+from xpider_emu.cpu import CPUError
 from xpider_emu.pe_runner import PEExecutionError, create_pe_cpu
 from xpider_emu.unwind import (UNWIND_FLAG_CHAIN_INFO,
                                UNWIND_FLAG_EXCEPTION_HANDLER,
                                describe_unwind, unwind_directory,
-                               unwind_functions)
+                               unwind_frames, unwind_functions)
 
 
 TEXT_RVA = 0x1000
@@ -206,6 +207,32 @@ class UnwindParserTests(unittest.TestCase):
                 unwind_functions(image)
             except PEFormatError:
                 pass
+
+    def test_unwind_frames_walk_a_call_chain(self):
+        text = bytearray(b"\x90" * 0x100)
+        text[0:5] = bytes.fromhex("e8 4b 00 00 00")   # call 0x1050
+        text[5] = 0xC3                               # ret
+        text[0x50:0x54] = bytes.fromhex("48 83 ec 28")
+        text[0x54:0x56] = bytes.fromhex("0f 0b")      # ud2
+        image = parse_pe(build_image(
+            [(TEXT_RVA, TEXT_RVA + 0x10, struct.pack("<BBBB", 1, 0, 0, 0)),
+             (TEXT_RVA + 0x50, TEXT_RVA + 0x60,
+              struct.pack("<BBBB", 1, 4, 1, 0)
+              + struct.pack("<H", 4 | (0x42 << 8)))],
+            text=bytes(text)))
+        cpu = create_pe_cpu(image, return_from_entry=True)
+        with self.assertRaises(CPUError):
+            cpu.run(max_steps=100)
+        self.assertEqual(cpu.last_instruction_address, 0x140001054)
+        frames = unwind_frames(
+            unwind_functions(image), load_base=0x140000000,
+            image_size=image.size_of_image,
+            rip=cpu.last_instruction_address, rsp=cpu.regs["rsp"],
+            read_qword=lambda address: int.from_bytes(
+                cpu.memory.read(address, 8), "little"))
+        self.assertEqual([frame.range for frame in frames],
+                         ["0x1050-0x1060", "0x1000-0x1010",
+                          "outside known functions"])
 
     def test_runner_accepts_valid_metadata_and_rejects_invalid(self):
         info = unwind_info((3, 0x00))

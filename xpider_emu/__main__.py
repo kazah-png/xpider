@@ -13,7 +13,7 @@ from .preflight import preflight
 from .tracing import MAX_TRACE_STEPS, run_with_trace
 from .tls import describe_tls, parse_tls
 from .unwind import (describe_unwind, summarize_unwind, unwind_directory,
-                     unwind_functions)
+                     unwind_frames, unwind_functions)
 
 
 DEFAULT_MAX_STEPS = 100_000
@@ -147,11 +147,44 @@ def run_pe(path: Path, max_steps: int, load_base: int | None = None,
     elif unwind_directory(image)[0]:
         print(f"Note: unwind metadata validated ({describe_unwind(image)}); "
               "exception delivery is unsupported.", file=sys.stderr)
-    steps = run_with_trace(cpu, max_steps, sys.stderr) if trace else cpu.run(max_steps=max_steps)
+    try:
+        steps = (run_with_trace(cpu, max_steps, sys.stderr) if trace
+                 else cpu.run(max_steps=max_steps))
+    except CPUError as exc:
+        base = load_base if load_base is not None else image.image_base
+        print(f"Fault: {exc}", file=sys.stderr)
+        print_fault_backtrace(image, base, cpu)
+        return 1
     print("Test PE executed until HLT")
     print(f"Instructions: {steps}")
     print(f"RAX: {cpu.regs['rax']}")
     return 0
+
+
+def print_fault_backtrace(image, load_base: int, cpu) -> None:
+    """Print a call stack built from the image's unwind metadata, if any."""
+    if not unwind_directory(image)[0]:
+        return
+    try:
+        functions = unwind_functions(image)
+    except PEFormatError:
+        return
+    if not functions:
+        return
+
+    def read_qword(address):
+        try:
+            return int.from_bytes(cpu.memory.read(address, 8), "little")
+        except MemoryFault:
+            return None
+
+    frames = unwind_frames(functions, load_base=load_base,
+                           image_size=image.size_of_image,
+                           rip=cpu.last_instruction_address,
+                           rsp=cpu.regs["rsp"], read_qword=read_qword)
+    print("Call stack (unwind metadata, approximated):", file=sys.stderr)
+    for index, frame in enumerate(frames):
+        print(f"  #{index} 0x{frame.address:x} in {frame.range}", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:
