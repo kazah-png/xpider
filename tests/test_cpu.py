@@ -3744,6 +3744,52 @@ class CPUTests(unittest.TestCase):
         cpu.run()
         self.assertEqual(cpu.xmm["xmm0"], high | (0x0123456789ABCDEF << 64))
 
+    def test_sse_dword_double_conversions_and_shuffles(self):
+        def f32(value):
+            return int.from_bytes(struct.pack("<f", value), "little")
+
+        def f64(value):
+            return int.from_bytes(struct.pack("<d", value), "little")
+
+        def dwords(*values):
+            return sum((value & 0xFFFFFFFF) << (32 * index)
+                       for index, value in enumerate(values))
+
+        def qwords(*values):
+            return sum((value & ((1 << 64) - 1)) << (64 * index)
+                       for index, value in enumerate(values))
+
+        # CVTDQ2PD converts the two low dwords and clears the upper half.
+        cpu = cpu_for(bytes.fromhex("f3 0f e6 c1 f4"))
+        cpu.xmm["xmm1"] = dwords(1, -2, 3, 4)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], qwords(f64(1.0), f64(-2.0)))
+
+        # CVTPD2DQ rounds to nearest even into the low two dwords.
+        cpu = cpu_for(bytes.fromhex("f2 0f e6 c1 f4"))
+        cpu.xmm["xmm1"] = qwords(f64(1.5), f64(-2.5))
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(2, 0xFFFFFFFE, 0, 0))
+
+        # CVTTPD2DQ truncates instead.
+        cpu = cpu_for(bytes.fromhex("66 0f e6 c1 f4"))
+        cpu.xmm["xmm1"] = qwords(f64(1.9), f64(-2.9))
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(1, 0xFFFFFFFE, 0, 0))
+
+        # SHUFPS picks two lanes from each operand.
+        cpu = cpu_for(bytes.fromhex("0f c6 c1 1b f4"))
+        cpu.xmm.update({"xmm0": dwords(10, 11, 12, 13),
+                        "xmm1": dwords(20, 21, 22, 23)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(13, 12, 21, 20))
+
+        # SHUFPD picks one double from each operand.
+        cpu = cpu_for(bytes.fromhex("66 0f c6 c1 03 f4"))
+        cpu.xmm.update({"xmm0": qwords(10, 11), "xmm1": qwords(20, 21)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], qwords(11, 21))
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000

@@ -36,6 +36,8 @@ All notable changes to Serio-X are documented here.
   (PSHUFLW/PSHUFHW), lane min/max, rounded averages and PSADBW.
 - XMM-to-XMM/memory `MOVQ` (F3 0F 7E and 66 0F D6) and the qword interleaves
   `PUNPCKLQDQ`/`PUNPCKHQDQ`.
+- Packed dword/double conversions (CVTDQ2PD, CVTPD2DQ, CVTTPD2DQ) and the
+  SHUFPS/SHUFPD lane selects.
 - `CMPXCHG8B` (m64) and `CMPXCHG16B` (m128, REX.W) with RDX:RAX comparison,
   RCX:RBX replacement, ZF-only defined flags and locked write checks.
 - `MOVNTI` non-temporal integer stores and `INT n` software-interrupt traps

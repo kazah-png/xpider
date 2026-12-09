@@ -558,6 +558,36 @@ class CPU:
             result |= (value & ((1 << target_bits) - 1)) << (lane * target_bits)
         self.xmm[f"xmm{reg}"] = result
 
+    def _convert_dword_double(self, operand: tuple[str, int], reg: int,
+                              to_double: bool, truncate: bool = False) -> None:
+        source = self._read_xmm_operand(operand, aligned=True)
+        result = 0
+        if to_double:
+            for lane in range(2):
+                value = self._as_signed((source >> (32 * lane)) & 0xFFFFFFFF, 32)
+                result |= self._int_to_fp_bits(value, 64) << (64 * lane)
+        else:
+            for lane in range(2):
+                bits = (source >> (64 * lane)) & ((1 << 64) - 1)
+                value = self._fp_to_int(bits, 64, 32, truncate)
+                result |= (value & 0xFFFFFFFF) << (32 * lane)
+        self.xmm[f"xmm{reg}"] = result
+
+    @staticmethod
+    def _shuffle_ps(destination: int, source: int, immediate: int) -> int:
+        result = 0
+        for lane in range(4):
+            index = (immediate >> (2 * lane)) & 3
+            group = destination if lane < 2 else source
+            result |= ((group >> (32 * index)) & 0xFFFFFFFF) << (32 * lane)
+        return result
+
+    @staticmethod
+    def _shuffle_pd(destination: int, source: int, immediate: int) -> int:
+        low = (destination >> (64 * (immediate & 1))) & ((1 << 64) - 1)
+        high = (source >> (64 * ((immediate >> 1) & 1))) & ((1 << 64) - 1)
+        return low | (high << 64)
+
     def _convert_int_to_fp(self, operand: tuple[str, int], reg: int,
                            source_width: int, fp_width: int) -> None:
         value = self._as_signed(self._read_operand(operand, source_width),
@@ -993,6 +1023,11 @@ class CPU:
                     _, reg, rm = self._modrm(rex)
                     self._convert_fp_precision(rm, reg, 64, 32)
                     return
+                if second == 0xE6:
+                    # CVTPD2DQ rounds each double to a signed dword.
+                    _, reg, rm = self._modrm(rex)
+                    self._convert_dword_double(rm, reg, to_double=False)
+                    return
                 raise UnsupportedInstruction(
                     f"unsupported prefixed opcode 0f {second:02x} at {start:#x}")
             if mandatory_prefix == 0xf3 and second in (0x10, 0x11):
@@ -1036,6 +1071,11 @@ class CPU:
             if mandatory_prefix == 0xf3 and second == 0x5A:
                 _, reg, rm = self._modrm(rex)
                 self._convert_fp_precision(rm, reg, 32, 64)
+                return
+            if mandatory_prefix == 0xf3 and second == 0xE6:
+                # CVTDQ2PD converts the two low dwords to doubles.
+                _, reg, rm = self._modrm(rex)
+                self._convert_dword_double(rm, reg, to_double=True)
                 return
             if mandatory_prefix == 0xf3 and second == 0x5B:
                 # CVTTPS2DQ truncates each packed single to a signed dword.
@@ -1084,6 +1124,20 @@ class CPU:
                     # CVTPS2DQ rounds each packed single to a signed dword.
                     _, reg, rm = self._modrm(rex)
                     self._convert_packed_float_to_int(rm, reg, 32, 32, False)
+                    return
+                if second == 0xE6:
+                    # CVTTPD2DQ truncates each double to a signed dword.
+                    _, reg, rm = self._modrm(rex)
+                    self._convert_dword_double(rm, reg, to_double=False,
+                                               truncate=True)
+                    return
+                if second == 0xC6:
+                    # SHUFPD selects one lane from each source.
+                    _, reg, rm = self._modrm(rex)
+                    immediate = self._fetch(1)
+                    source = self._read_xmm_operand(rm, aligned=True)
+                    self.xmm[f"xmm{reg}"] = self._shuffle_pd(
+                        self.xmm[f"xmm{reg}"], source, immediate)
                     return
                 if second in (0x51, 0x58, 0x59, 0x5C, 0x5D, 0x5E, 0x5F):
                     # Packed double-precision arithmetic.
@@ -1818,6 +1872,14 @@ class CPU:
                 # Packed single-precision arithmetic.
                 _, reg, rm = self._modrm(rex)
                 self._packed_fp_arithmetic(second, rm, reg, 32)
+                return
+            if second == 0xC6:
+                # SHUFPS selects two lanes from each source.
+                _, reg, rm = self._modrm(rex)
+                immediate = self._fetch(1)
+                source = self._read_xmm_operand(rm, aligned=True)
+                self.xmm[f"xmm{reg}"] = self._shuffle_ps(
+                    self.xmm[f"xmm{reg}"], source, immediate)
                 return
             if second == 0x5B:
                 # CVTDQ2PS converts four packed signed dwords to singles.
