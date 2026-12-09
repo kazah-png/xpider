@@ -4,6 +4,8 @@ All notable changes to Serio-X are documented here.
 
 ## [Unreleased]
 
+## [0.1.0a2] - 2026-12-09
+
 ### Added
 
 - `BT`, `BTS`, `BTR` and `BTC` with register or immediate bit offsets,
@@ -64,6 +66,14 @@ All notable changes to Serio-X are documented here.
 - `UD2` and `INT3` now raise distinct terminal traps (`InvalidOpcodeTrap`,
   `BreakpointTrap`) instead of being reported as undecodable instructions.
   Exception delivery remains unimplemented.
+
+### Limits
+
+- This release still runs only constrained, self-authored test programs.
+- It does not run Xbox One games or implement Xbox firmware, keys, protected
+  content, general Xbox services, GPU, audio, or input support.
+- 16-bit operand-size forms, string instructions, exception delivery and most
+  SIMD instructions remain unimplemented.
 
 
 ## [0.1.0a1] - 2026-11-20
