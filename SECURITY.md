@@ -2,7 +2,7 @@
 
 ## Scope
 
-Serio-X is a prerelease research runtime. It is not a sandbox and must not be
+Xpider is a prerelease research runtime. It is not a sandbox and must not be
 used to execute untrusted PE files. Explicitly registered Python callbacks are
 trusted host code and are outside any guest-security boundary.
 

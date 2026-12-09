@@ -1,10 +1,10 @@
 import struct
 import unittest
 
-from serio_emu.cpu import (BreakpointTrap, CPU, CPUError, CPUFaulted, DivideError,
+from xpider_emu.cpu import (BreakpointTrap, CPU, CPUError, CPUFaulted, DivideError,
                            InvalidOpcodeTrap, SoftwareInterruptTrap,
                            StepLimitExceeded, UnsupportedInstruction)
-from serio_emu.memory import Memory, MemoryFault, MemoryLimitError
+from xpider_emu.memory import Memory, MemoryFault, MemoryLimitError
 
 
 def cpu_for(code: bytes) -> CPU:

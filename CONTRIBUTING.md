@@ -1,6 +1,6 @@
-# Contributing to Serio-X
+# Contributing to Xpider
 
-Serio-X is an experimental x86-64 and PE research runtime for controlled,
+Xpider is an experimental x86-64 and PE research runtime for controlled,
 self-authored test binaries. It is not a functional Xbox One game emulator.
 
 All participants must follow the [Code of Conduct](CODE_OF_CONDUCT.md).
@@ -25,7 +25,7 @@ Python 3.10 or later is required.
 
 ```powershell
 python -m pip install .
-serio-x demo
+xpider demo
 python -m unittest discover -s tests -v
 ```
 

@@ -8,8 +8,8 @@ unexpected Python exception. They are not a security boundary.
 import random
 import unittest
 
-from serio_emu.cpu import CPU, CPUError
-from serio_emu.memory import Memory, MemoryFault
+from xpider_emu.cpu import CPU, CPUError
+from xpider_emu.memory import Memory, MemoryFault
 
 
 class DecoderRobustnessTests(unittest.TestCase):

@@ -3,11 +3,11 @@ import unittest
 
 from examples.import_service_demo import make_example_pe
 from pe_loader import parse_pe
-from serio_emu.cpu import CPU, CPUFaulted, UnsupportedInstruction
-from serio_emu.host_services import GuestMemoryService
-from serio_emu.memory import Memory
-from serio_emu.pe_runner import SERVICE_BASE, create_pe_cpu
-from serio_emu.tracing import MAX_TRACE_STEPS, run_with_trace
+from xpider_emu.cpu import CPU, CPUFaulted, UnsupportedInstruction
+from xpider_emu.host_services import GuestMemoryService
+from xpider_emu.memory import Memory
+from xpider_emu.pe_runner import SERVICE_BASE, create_pe_cpu
+from xpider_emu.tracing import MAX_TRACE_STEPS, run_with_trace
 
 
 class TraceTests(unittest.TestCase):

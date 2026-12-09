@@ -11,8 +11,8 @@ from tests.test_pe_loader import make_pe
 from tests.test_pe_imports import make_import_pe
 from tests.test_pe_relocations import make_reloc_pe
 from tests.test_experimental_kernelx import make_console_type_pe
-from serio_emu.__main__ import MAX_CLI_STEPS
-from serio_emu.tracing import MAX_TRACE_STEPS
+from xpider_emu.__main__ import MAX_CLI_STEPS
+from xpider_emu.tracing import MAX_TRACE_STEPS
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def run_cli(*args):
     return subprocess.run(
-        [sys.executable, "-m", "serio_emu", *args],
+        [sys.executable, "-m", "xpider_emu", *args],
         cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
 

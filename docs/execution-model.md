@@ -2,7 +2,7 @@
 
 This page describes how the experimental interpreter models guest state and
 where it deliberately differs from a physical x86-64 processor. It is a design
-note for controlled, self-authored binaries; the code in `serio_emu/cpu.py`
+note for controlled, self-authored binaries; the code in `xpider_emu/cpu.py`
 remains the authoritative list of decoded opcodes.
 
 ## Guest state

@@ -4,9 +4,9 @@ import struct
 import unittest
 
 from pe_loader import parse_pe
-from serio_emu.memory import MemoryFault
-from serio_emu.pe_runner import ENTRY_RETURN_ADDRESS, SERVICE_BASE, STACK_BASE, create_pe_cpu
-from serio_emu.preflight import preflight
+from xpider_emu.memory import MemoryFault
+from xpider_emu.pe_runner import ENTRY_RETURN_ADDRESS, SERVICE_BASE, STACK_BASE, create_pe_cpu
+from xpider_emu.preflight import preflight
 from tests.test_pe_imports import make_import_pe
 from tests.test_pe_loader import make_pe
 from tests.test_pe_relocations import make_reloc_pe

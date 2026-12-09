@@ -1,4 +1,4 @@
-"""Compare a controlled compiler-built PE on Windows and in Serio-X.
+"""Compare a controlled compiler-built PE on Windows and in Xpider.
 
 The executable is built solely from the test fixture source and has no CRT,
 imports, input or host side effects. Never use this test to run an arbitrary PE.
@@ -11,12 +11,12 @@ import unittest
 
 from examples.msvc_compiler_demo import SOURCE, compiler_available
 from pe_loader import parse_pe
-from serio_emu.pe_runner import create_pe_cpu
+from xpider_emu.pe_runner import create_pe_cpu
 
 
 class MSVCDifferentialTests(unittest.TestCase):
     def check_native_result(self, program, expected, *, ignore_exception_directory=False):
-        with tempfile.TemporaryDirectory(prefix="serio-differential-") as directory:
+        with tempfile.TemporaryDirectory(prefix="xpider-differential-") as directory:
             work = Path(directory)
             source = work / "fixture.c"
             obj = work / "fixture.obj"

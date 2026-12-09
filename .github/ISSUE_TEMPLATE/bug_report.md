@@ -13,7 +13,7 @@ title: "[bug] "
 
 ## Environment
 
-- Serio-X commit or release:
+- Xpider commit or release:
 - Python version:
 - Operating system:
 

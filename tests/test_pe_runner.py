@@ -4,10 +4,10 @@ import unittest
 from pathlib import Path
 
 from pe_loader import parse_pe
-from serio_emu.cpu import StepLimitExceeded
-from serio_emu.host_services import GuestExit, GuestMemoryService
-from serio_emu.memory import MemoryFault
-from serio_emu.pe_runner import create_pe_cpu, ENTRY_RETURN_ADDRESS, PEExecutionError
+from xpider_emu.cpu import StepLimitExceeded
+from xpider_emu.host_services import GuestExit, GuestMemoryService
+from xpider_emu.memory import MemoryFault
+from xpider_emu.pe_runner import create_pe_cpu, ENTRY_RETURN_ADDRESS, PEExecutionError
 from tests.test_cli import run_cli
 from tests.test_pe_loader import make_pe
 from tests.test_pe_imports import make_import_pe

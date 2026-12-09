@@ -13,8 +13,8 @@ import tempfile
 
 from examples.msvc_compiler_demo import compiler_available
 from pe_loader import parse_pe
-from serio_emu.experimental_kernelx import CONSOLE_TYPE_XBOX_ONE, kernelx_services
-from serio_emu.pe_runner import create_pe_cpu
+from xpider_emu.experimental_kernelx import CONSOLE_TYPE_XBOX_ONE, kernelx_services
+from xpider_emu.pe_runner import create_pe_cpu
 
 
 SOURCE = """__declspec(dllimport) unsigned int GetConsoleType(void);
@@ -32,7 +32,7 @@ def run_demo() -> tuple[int, int]:
     """Compile, link and emulate a dependency-controlled test PE."""
     if not toolchain_available():
         raise RuntimeError("x64 MSVC cl.exe, link.exe and lib.exe must be on PATH")
-    with tempfile.TemporaryDirectory(prefix="serio-msvc-import-") as directory:
+    with tempfile.TemporaryDirectory(prefix="xpider-msvc-import-") as directory:
         work = Path(directory)
         source = work / "fixture.c"
         definition = work / "kernelx.def"

@@ -3,8 +3,8 @@
 import unittest
 from unittest.mock import patch
 
-from serio_emu.allocator import GuestArena, MAX_ALLOCATION_SIZE, MAX_ARENA_SIZE
-from serio_emu.memory import Memory, MemoryFault
+from xpider_emu.allocator import GuestArena, MAX_ALLOCATION_SIZE, MAX_ARENA_SIZE
+from xpider_emu.memory import Memory, MemoryFault
 
 
 class MemoryUnmapTests(unittest.TestCase):

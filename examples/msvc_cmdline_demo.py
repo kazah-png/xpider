@@ -12,9 +12,9 @@ import tempfile
 
 from examples.msvc_kernelx_demo import toolchain_available
 from pe_loader import parse_pe
-from serio_emu.experimental_kernelx import CommandLineW, kernelx_services
-from serio_emu.pe_runner import create_pe_cpu
-from serio_emu.startup_data import map_startup_data
+from xpider_emu.experimental_kernelx import CommandLineW, kernelx_services
+from xpider_emu.pe_runner import create_pe_cpu
+from xpider_emu.startup_data import map_startup_data
 
 
 SOURCE = """__declspec(dllimport) const unsigned short *GetCommandLineW(void);
@@ -33,7 +33,7 @@ def run_demo() -> tuple[int, int]:
     """Build and execute a fixture against explicit read-only guest data."""
     if not toolchain_available():
         raise RuntimeError("x64 MSVC cl.exe, link.exe and lib.exe must be on PATH")
-    with tempfile.TemporaryDirectory(prefix="serio-msvc-cmdline-") as directory:
+    with tempfile.TemporaryDirectory(prefix="xpider-msvc-cmdline-") as directory:
         work = Path(directory)
         source, definition = work / "fixture.c", work / "kernelx.def"
         obj, library, executable = work / "fixture.obj", work / "kernelx.lib", work / "fixture.exe"

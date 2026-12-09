@@ -1,6 +1,6 @@
-# Serio-X roadmap
+# Xpider roadmap
 
-Serio-X is an experimental x86-64 and PE research runtime for controlled,
+Xpider is an experimental x86-64 and PE research runtime for controlled,
 self-authored binaries. This roadmap describes research directions, not a
 promise of Xbox One game compatibility or a delivery schedule.
 

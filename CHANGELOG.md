@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to Serio-X are documented here.
+All notable changes to Xpider are documented here.
 
 ## [Unreleased]
 
@@ -55,6 +55,12 @@ All notable changes to Serio-X are documented here.
   RCX:RBX replacement, ZF-only defined flags and locked write checks.
 - `MOVNTI` non-temporal integer stores and `INT n` software-interrupt traps
   that carry the requested vector without delivering it.
+
+### Changed
+
+- The project is now named **Xpider**. The distribution, command-line entry
+  point and import package are `xpider`, `xpider` and `xpider_emu`
+  respectively; the previous `serio-x`/`serio_emu` names are gone.
 
 ## [0.1.0a2] - 2026-12-09
 
@@ -132,7 +138,7 @@ All notable changes to Serio-X are documented here.
 
 ### Added
 
-- Installable `serio-x` command and CI verification from outside the source tree.
+- Installable `xpider` command and CI verification from outside the source tree.
 - Original project icon, root MIT license, and third-party license attribution.
 - Support for byte `TEST`, all `SETcc` forms, signed two-operand `IMUL`,
   and 32/64-bit `CMOVcc`.

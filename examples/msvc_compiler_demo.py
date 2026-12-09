@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 from pe_loader import parse_pe
-from serio_emu.pe_runner import create_pe_cpu
+from xpider_emu.pe_runner import create_pe_cpu
 
 
 SOURCE = "unsigned int entry(void) { volatile int value = -40; return (unsigned int)(-value + 2); }\n"
@@ -39,7 +39,7 @@ def _run_source(source_text: str) -> tuple[int, int]:
     """Build one controlled no-CRT executable in a temporary directory."""
     if not compiler_available():
         raise RuntimeError("MSVC cl.exe and link.exe must be available on PATH on Windows")
-    with tempfile.TemporaryDirectory(prefix="serio-msvc-") as directory:
+    with tempfile.TemporaryDirectory(prefix="xpider-msvc-") as directory:
         work = Path(directory)
         source = work / "fixture.c"
         obj = work / "fixture.obj"

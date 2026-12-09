@@ -2,7 +2,7 @@
 
 ## Our commitment
 
-Serio-X is a small experimental x86-64 and PE research project. We want it to
+Xpider is a small experimental x86-64 and PE research project. We want it to
 be a constructive, inclusive place for people improving controlled,
 self-authored test programs, documentation, and reproducible tooling.
 

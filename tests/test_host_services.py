@@ -1,9 +1,9 @@
 import unittest
 
-from serio_emu.cpu import CPUFaulted, StepLimitExceeded
-from serio_emu.host_services import (GuestExit, GuestMemoryService, HostServiceCPU,
+from xpider_emu.cpu import CPUFaulted, StepLimitExceeded
+from xpider_emu.host_services import (GuestExit, GuestMemoryService, HostServiceCPU,
                                      HostServiceError, MAX_GUEST_MEMORY_ACCESS)
-from serio_emu.memory import Memory, MemoryFault
+from xpider_emu.memory import Memory, MemoryFault
 
 
 def make_cpu(code: bytes) -> HostServiceCPU:

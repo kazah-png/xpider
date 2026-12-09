@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="assets/serio-x-mark.svg" width="144" alt="Serio-X mark">
+  <img src="assets/xpider-mark.svg" width="144" alt="Xpider mark">
 </p>
 
-# Serio-X: experimental x86-64 foundation
+# Xpider: experimental x86-64 foundation
 
 This project is an early research foundation for a future emulator. **It is not yet a functional Xbox One emulator and cannot run Xbox One games.** It runs synthetic programs and a minimal compiler-built test and can inspect certain 64-bit PE32+ files. Successfully inspecting a file does not mean it can be executed.
 
-Only run PE files that you wrote or are authorized to test in a controlled environment. This interpreter is **not** a security sandbox for untrusted binaries. Serio-X is an independent research project and is not affiliated with or endorsed by Microsoft or Xbox.
+Only run PE files that you wrote or are authorized to test in a controlled environment. This interpreter is **not** a security sandbox for untrusted binaries. Xpider is an independent research project and is not affiliated with or endorsed by Microsoft or Xbox.
 
 ## Requirements and usage
 
@@ -14,19 +14,19 @@ Python 3.10 or later is required; no additional packages are needed. From a chec
 
 ```powershell
 python -m pip install .
-serio-x demo
-serio-x inspect-pe path\file.exe
-serio-x inspect-pe path\file.exe --imports
-serio-x check-pe path\file.exe
-serio-x run-pe path\test.exe --max-steps 100000
-serio-x run-pe path\test.exe --trace
-serio-x run-pe path\relocatable.exe --load-base 0x150000000
-serio-x run-pe path\test.exe --return-from-entry
+xpider demo
+xpider inspect-pe path\file.exe
+xpider inspect-pe path\file.exe --imports
+xpider check-pe path\file.exe
+xpider run-pe path\test.exe --max-steps 100000
+xpider run-pe path\test.exe --trace
+xpider run-pe path\relocatable.exe --load-base 0x150000000
+xpider run-pe path\test.exe --return-from-entry
 python -m examples.import_service_demo
 python -m unittest discover -s tests -v
 ```
 
-From a checkout, `python -m serio_emu` remains equivalent to `serio-x`.
+From a checkout, `python -m xpider_emu` remains equivalent to `xpider`.
 
 The demo runs x86-64 instructions that compute `40 + 2`; it should display `RAX: 42` and three instructions. The `inspect-pe` command examines the headers and sections of AMD64 PE32+ files up to 64 MiB. Add `--imports` to list imported modules, symbols and IAT addresses. Inspection does not execute the file or resolve its dependencies.
 
@@ -54,20 +54,20 @@ To test `GetCurrentProcessId` and `GetCurrentThreadId`, pass a `GuestIdentity(pr
 
 For controlled Python tests, `create_pe_cpu(image, services)` accepts a dictionary whose keys are `(dll_name, name_or_ordinal)` and whose values are trusted Python functions. They receive the four integer arguments in RCX, RDX, R8 and R9, and return a 64-bit integer in RAX. Stack arguments and floating-point arguments are not supported. The guest program must reserve the call space and align the stack according to the Windows x64 calling convention.
 
-To let a trusted service read or write guest memory, wrap its callback in `GuestMemoryService` from `serio_emu.host_services`. The callback receives a guest-memory view before the four integer arguments. Accesses respect guest memory permissions and are limited to 1 MiB each. Callbacks run as trusted Python code, so this interface is not a security sandbox; their writes are not rolled back if they fail.
+To let a trusted service read or write guest memory, wrap its callback in `GuestMemoryService` from `xpider_emu.host_services`. The callback receives a guest-memory view before the four integer arguments. Accesses respect guest memory permissions and are limited to 1 MiB each. Callbacks run as trusted Python code, so this interface is not a security sandbox; their writes are not rolled back if they fail.
 
 A trusted callback can raise `GuestExit(code)` from the same module to halt a test program and record its unsigned 32-bit status in `cpu.exit_code`. This is a synthetic termination signal, not an implementation of a Windows or Xbox process API. A program that halts using `HLT` leaves `exit_code` as `None`.
 
 ## Components
 
-- `serio_emu/cpu.py`: educational interpreter for a limited subset of x86-64, including basic operations, jumps and stack operations. Execution stops on HLT, a defined processor trap such as UD2, or an unsupported instruction.
-- `serio_emu/memory.py`: address space with bounded regions and read, write and execute permissions.
-- `serio_emu/allocator.py`: bounded, explicitly configured guest arena for tests. It is not an Xbox or Windows allocation API.
-- `serio_emu/pe_runner.py`: mapping and CPU setup for supported test PE files.
-- `serio_emu/host_services.py`: explicit calls to synthetic test services.
-- `serio_emu/preflight.py`: non-executing reports of known loader restrictions and unresolved imports.
-- `serio_emu/startup_data.py`: explicitly supplied synthetic command-line and environment buffers, not a Windows or Xbox process structure.
-- `serio_emu/experimental_kernelx.py`: one opt-in, reference-derived Xbox ERA service experiment.
+- `xpider_emu/cpu.py`: educational interpreter for a limited subset of x86-64, including basic operations, jumps and stack operations. Execution stops on HLT, a defined processor trap such as UD2, or an unsupported instruction.
+- `xpider_emu/memory.py`: address space with bounded regions and read, write and execute permissions.
+- `xpider_emu/allocator.py`: bounded, explicitly configured guest arena for tests. It is not an Xbox or Windows allocation API.
+- `xpider_emu/pe_runner.py`: mapping and CPU setup for supported test PE files.
+- `xpider_emu/host_services.py`: explicit calls to synthetic test services.
+- `xpider_emu/preflight.py`: non-executing reports of known loader restrictions and unresolved imports.
+- `xpider_emu/startup_data.py`: explicitly supplied synthetic command-line and environment buffers, not a Windows or Xbox process structure.
+- `xpider_emu/experimental_kernelx.py`: one opt-in, reference-derived Xbox ERA service experiment.
 - `pe_loader.py`: basic parsing and mapping of AMD64 PE32+ headers and sections, limited import parsing, and `DIR64` base relocation support.
 - `tests/`: automated tests using synthetic programs and files; no games or console files are included.
 
@@ -95,4 +95,4 @@ binaries.
 
 ## License
 
-Serio-X's original source is available under the [MIT License](LICENSE). Third-party attribution and licensing are retained in [third_party/SlimEra.LICENSE](third_party/SlimEra.LICENSE).
+Xpider's original source is available under the [MIT License](LICENSE). Third-party attribution and licensing are retained in [third_party/SlimEra.LICENSE](third_party/SlimEra.LICENSE).

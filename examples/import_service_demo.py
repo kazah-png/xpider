@@ -7,8 +7,8 @@ This is an educational fixture, not an Xbox executable or Xbox API.
 import struct
 
 from pe_loader import parse_pe
-from serio_emu.host_services import GuestMemoryService
-from serio_emu.pe_runner import create_pe_cpu
+from xpider_emu.host_services import GuestMemoryService
+from xpider_emu.pe_runner import create_pe_cpu
 
 
 def make_example_pe() -> bytes:

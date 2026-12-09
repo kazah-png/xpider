@@ -4,11 +4,11 @@ import struct
 import unittest
 
 from pe_loader import parse_pe
-from serio_emu.experimental_kernelx import CommandLineW, CONSOLE_TYPE_XBOX_ONE, GuestIdentity, LastError, kernelx_services
-from serio_emu.host_services import HostServiceError
-from serio_emu.memory import Memory, MemoryFault
-from serio_emu.pe_runner import PEExecutionError, create_pe_cpu
-from serio_emu.startup_data import StartupData, map_startup_data
+from xpider_emu.experimental_kernelx import CommandLineW, CONSOLE_TYPE_XBOX_ONE, GuestIdentity, LastError, kernelx_services
+from xpider_emu.host_services import HostServiceError
+from xpider_emu.memory import Memory, MemoryFault
+from xpider_emu.pe_runner import PEExecutionError, create_pe_cpu
+from xpider_emu.startup_data import StartupData, map_startup_data
 from tests.test_pe_imports import make_import_pe
 
 

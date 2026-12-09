@@ -3,7 +3,7 @@
 import unittest
 
 from examples.msvc_kernelx_demo import run_demo, toolchain_available
-from serio_emu.experimental_kernelx import CONSOLE_TYPE_XBOX_ONE
+from xpider_emu.experimental_kernelx import CONSOLE_TYPE_XBOX_ONE
 
 
 class MSVCKernelXDemoTests(unittest.TestCase):

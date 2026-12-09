@@ -2,9 +2,9 @@
 
 import unittest
 
-from serio_emu.memory import Memory, MemoryFault
-from serio_emu.host_services import GuestMemoryService, HostServiceCPU
-from serio_emu.startup_data import (MAX_COMMAND_LINE_BYTES, MAX_ENVIRONMENT_BYTES,
+from xpider_emu.memory import Memory, MemoryFault
+from xpider_emu.host_services import GuestMemoryService, HostServiceCPU
+from xpider_emu.startup_data import (MAX_COMMAND_LINE_BYTES, MAX_ENVIRONMENT_BYTES,
                                     MAX_ENVIRONMENT_ENTRIES, map_startup_data)
 
 
