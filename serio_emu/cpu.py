@@ -1,8 +1,8 @@
 """A deliberately small x86-64 interpreter, not an Xbox One emulator.
 
 Supports NOP (including 0F 1F /0), HLT, MOV, LEA, ADD, ADC, SUB, SBB, INC, DEC, AND, OR, XOR, CMP, TEST, SHL, SHR, SAR,
-CMOVcc, MUL, IMUL, DIV, IDIV, CWDE/CDQE, CDQ/CQO, BSWAP,
-XCHG, LAHF, SAHF, LEAVE,
+CMOVcc, MUL, IMUL, DIV, IDIV, BSF, BSR, BSWAP, POPCNT, TZCNT, LZCNT,
+CWDE/CDQE, CDQ/CQO, XCHG, LAHF, SAHF, LEAVE,
 NOT, NEG, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
 short/near JMP and conditional branches, PUSH/POP registers and immediate constants,
 PUSHFQ/POPFQ, near CALL, and RET.
@@ -338,12 +338,34 @@ class CPU:
         if 0x40 <= opcode <= 0x4F:
             rex = opcode
             opcode = self._fetch(1)
+        width = 64 if rex & 8 else 32
         if mandatory_prefix:
             if opcode != 0x0f:
                 raise UnsupportedInstruction(f"unsupported prefixed opcode {opcode:#x} at {start:#x}")
             second = self._fetch(1)
             if mandatory_prefix == 0x66 and second == 0x1f:
                 self._multi_byte_nop(rex, start)
+                return
+            if mandatory_prefix == 0xf3 and second in (0xb8, 0xbc, 0xbd):
+                # POPCNT, TZCNT and LZCNT reuse the BSF/BSR opcodes behind an
+                # F3 hint prefix. Trailing/leading counts are defined by their
+                # BMI semantics rather than by the legacy BSF/BSR behavior.
+                _, reg, rm = self._modrm(rex)
+                source = self._read_operand(rm, width)
+                if second == 0xb8:
+                    result = source.bit_count()
+                    self.flags["cf"] = self.flags["of"] = False
+                    self.flags["sf"] = self.flags["pf"] = False
+                    self.flags["zf"] = result == 0
+                elif second == 0xbc:
+                    result = width if source == 0 else (source & -source).bit_length() - 1
+                    self.flags["cf"] = source == 0
+                    self.flags["zf"] = result == 0
+                else:
+                    result = width if source == 0 else width - source.bit_length()
+                    self.flags["cf"] = source == 0
+                    self.flags["zf"] = result == 0
+                self._write_reg(reg, result, width)
                 return
             if second in (0x6f, 0x7f):
                 _, reg, rm = self._modrm(rex)
@@ -359,7 +381,6 @@ class CPU:
                 self.xmm[f"xmm{reg}"] ^= source
                 return
             raise UnsupportedInstruction(f"unsupported prefixed opcode 0f {second:02x} at {start:#x}")
-        width = 64 if rex & 8 else 32
         if opcode == 0x98:
             # CWDE (default) and CDQE (REX.W) sign-extend into the accumulator.
             if rex & 8:
@@ -445,6 +466,12 @@ class CPU:
             # LEAVE is MOV RSP, RBP followed by POP RBP.
             self.regs["rsp"] = self.regs["rbp"]
             self.regs["rbp"] = self._pop()
+            return
+        if 0xB0 <= opcode <= 0xB7:
+            # MOV r8, imm8. Without REX, encodings 4..7 select AH..BH; any
+            # REX prefix switches them to SPL..DIL instead.
+            reg = (opcode - 0xB0) | (8 if rex & 1 else 0)
+            self._write_byte_reg(reg, self._fetch(1), rex)
             return
         if 0xB8 <= opcode <= 0xBF:
             reg = (opcode - 0xB8) | (8 if rex & 1 else 0)
@@ -740,6 +767,22 @@ class CPU:
                 overflow = not minimum <= product <= maximum
                 self._write_reg(reg, product, width)
                 self.flags["cf"] = self.flags["of"] = overflow
+                return
+            if second in (0xbc, 0xbd):
+                # BSF/BSR write the bit index. A zero source sets ZF and leaves
+                # the destination architecturally undefined; this runtime keeps
+                # its prior value. Only ZF is defined here.
+                _, reg, rm = self._modrm(rex)
+                source = self._read_operand(rm, width)
+                if source == 0:
+                    self.flags["zf"] = True
+                    return
+                if second == 0xbc:
+                    result = (source & -source).bit_length() - 1
+                else:
+                    result = source.bit_length() - 1
+                self._write_reg(reg, result, width)
+                self.flags["zf"] = False
                 return
             if 0xc8 <= second <= 0xcf:
                 # BSWAP reverses the bytes of a 32- or 64-bit register. A

@@ -555,6 +555,25 @@ class CPUTests(unittest.TestCase):
                 self.assertEqual(cpu.regs[dest], expected)
                 self.assertEqual(cpu.flags, flags)
 
+    def test_mov_byte_immediate_short_forms(self):
+        # B0-B7 are the short MOV r8, imm8 encodings. Encodings 4..7 select
+        # AH..BH without REX and SPL..DIL with any REX prefix.
+        for code, registers, dest, expected in (
+            ("b0 12", {"rax": 0x1122334455667788}, "rax", 0x1122334455667712),
+            ("b4 12", {"rax": 0x1122334455667788}, "rax", 0x1122334455661288),
+            ("40 b4 12", {"rsp": 0x1122334455667788}, "rsp", 0x1122334455667712),
+            ("41 b0 12", {"r8": 0x1122334455667788}, "r8", 0x1122334455667712),
+            ("41 b4 12", {"r12": 0x1122334455667788}, "r12", 0x1122334455667712),
+        ):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.regs.update(registers)
+                cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+                original_flags = cpu.flags.copy()
+                cpu.step()
+                self.assertEqual(cpu.regs[dest], expected)
+                self.assertEqual(cpu.flags, original_flags)
+
     def test_mov_byte_immediate_register_encodings(self):
         for code, initial, dest, expected in (
             ("c6 c4 ab", {"rax": 0x1234567890abcdef}, "rax", 0x1234567890ababef),
@@ -1644,6 +1663,120 @@ class CPUTests(unittest.TestCase):
         cpu.regs["r14"] = 0x0123456789ABCDEF
         cpu.run()
         self.assertEqual(cpu.regs["r14"], 0xEFCDAB8967452301)
+
+    def test_bit_scan_forward_and_reverse(self):
+        # bsf reports the lowest set bit and only defines ZF here.
+        cpu = cpu_for(bytes.fromhex("0f bc c1"))
+        cpu.regs["rcx"] = 0x00F0
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 4)
+        self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": False,
+                                     "sf": True, "of": True})
+
+        cpu = cpu_for(bytes.fromhex("48 0f bc c1"))
+        cpu.regs["rcx"] = 1 << 40
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 40)
+
+        # bsr reports the highest set bit.
+        cpu = cpu_for(bytes.fromhex("0f bd c1"))
+        cpu.regs["rcx"] = 0x00F0
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 7)
+
+        cpu = cpu_for(bytes.fromhex("48 0f bd c1"))
+        cpu.regs["rcx"] = 1 << 63
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 63)
+
+        # A zero source defines only ZF; the destination is architecturally
+        # undefined and this runtime keeps its prior value.
+        for code in ("0f bc c1", "0f bd c1"):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.regs.update(rax=0xDEADBEEF, rcx=0)
+                cpu.flags.update(cf=True, pf=True, zf=False, sf=True, of=True)
+                cpu.step()
+                self.assertEqual(cpu.regs["rax"], 0xDEADBEEF)
+                self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": True,
+                                             "sf": True, "of": True})
+
+        # REX.R/B select r9d and a memory source addressed by r8.
+        cpu = cpu_for(bytes.fromhex("45 0f bc 08"))
+        cpu.regs["r8"] = 0x2000
+        cpu.memory.write(0x2000, (0x100).to_bytes(4, "little"))
+        cpu.step()
+        self.assertEqual(cpu.regs["r9"], 8)
+
+        # A faulting source leaves the destination and flags untouched.
+        cpu = cpu_for(bytes.fromhex("0f bc 03"))
+        cpu.regs.update(rax=0x1234, rbx=0x3000)
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        original_flags = cpu.flags.copy()
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x1234)
+        self.assertEqual(cpu.flags, original_flags)
+        self.assertTrue(cpu.faulted)
+
+    def test_popcnt_counts_bits_and_clears_arithmetic_flags(self):
+        cpu = cpu_for(bytes.fromhex("f3 0f b8 c1"))
+        cpu.regs.update(rax=0x1122334455667788, rcx=0xF0F00000)
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 8)
+        self.assertEqual(cpu.flags, {"cf": False, "pf": False, "zf": False,
+                                     "sf": False, "of": False})
+
+        # A zero source produces zero and sets ZF.
+        cpu = cpu_for(bytes.fromhex("f3 0f b8 c1"))
+        cpu.regs.update(rax=0x99, rcx=0)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0)
+        self.assertTrue(cpu.flags["zf"])
+
+        # REX.W counts all 64 bits but leaves a 32-bit destination value.
+        cpu = cpu_for(bytes.fromhex("f3 48 0f b8 c1"))
+        cpu.regs["rcx"] = 0xFFFFFFFFFFFFFFFF
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 64)
+
+        # A readable non-writable memory operand is sufficient.
+        cpu = cpu_for(bytes.fromhex("f3 0f b8 03"))
+        cpu.memory.map(0x3000, 4, "r", (0x0F0F).to_bytes(4, "little"))
+        cpu.regs["rbx"] = 0x3000
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 8)
+
+    def test_tzcnt_and_lzcnt_counts_and_zero_source_flags(self):
+        # TZCNT/LZCNT define CF and ZF; SF, PF and OF are preserved here.
+        for code, value, result, carry, zero in (
+            ("f3 0f bc c1", 0x100, 8, False, False),
+            ("f3 0f bc c1", 1, 0, False, True),
+            ("f3 0f bd c1", 1, 31, False, False),
+            ("f3 0f bd c1", 0x80000000, 0, False, True),
+        ):
+            with self.subTest(code=code, value=value):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.regs["rcx"] = value
+                cpu.flags.update(cf=not carry, pf=True, zf=not zero, sf=True, of=True)
+                cpu.step()
+                self.assertEqual(cpu.regs["rax"], result)
+                self.assertEqual(cpu.flags, {"cf": carry, "pf": True, "zf": zero,
+                                             "sf": True, "of": True})
+
+        # A zero source reports the operand width and sets CF.
+        for code, result in (("f3 0f bc c1", 32), ("f3 0f bd c1", 32),
+                             ("f3 48 0f bc c1", 64), ("f3 48 0f bd c1", 64)):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.regs["rcx"] = 0
+                cpu.flags.update(cf=False, pf=True, zf=True, sf=True, of=True)
+                cpu.step()
+                self.assertEqual(cpu.regs["rax"], result)
+                self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": False,
+                                             "sf": True, "of": True})
 
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))

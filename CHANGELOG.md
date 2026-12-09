@@ -6,6 +6,11 @@ All notable changes to Serio-X are documented here.
 
 ### Added
 
+- Byte `MOV r8, imm8` short forms (`B0`-`B7`), including AH..BH and
+  SPL..DIL selection with and without REX, completing the comparison fixture
+  emitted by recent MSVC versions.
+- `BSF`/`BSR` bit scans with only ZF defined, plus `POPCNT`, `TZCNT` and
+  `LZCNT` (including their `F3` hint forms) for 32- and 64-bit operands.
 - One-operand `MUL`/`IMUL` (`F6`/`F7` `/4` and `/5`) for byte, 32- and
   64-bit widths, covering implicit accumulator halves, signed overflow and
   deterministic preservation of architecturally undefined flags.
