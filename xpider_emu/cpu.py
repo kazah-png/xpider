@@ -93,6 +93,8 @@ class StepLimitExceeded(CPUError):
 REGISTERS = ("rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
              "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15")
 MASK64 = (1 << 64) - 1
+LEGACY_PREFIXES = frozenset((0x66, 0x67, 0xF0, 0xF2, 0xF3,
+                             0x2E, 0x36, 0x3E, 0x26, 0x64, 0x65))
 
 # RFLAGS bit positions for the status flags this interpreter models. Bit 1
 # reads as one and is the only architecturally fixed bit in the model.
@@ -2309,9 +2311,22 @@ class CPU:
         if opcode in (0xC4, 0xC5):
             self._step_vex(opcode, start)
             return
+        # Legacy prefixes may repeat and be combined, as in the multi-byte NOP
+        # padding emitted by some compilers. LOCK and segment prefixes are
+        # accepted but have no additional effect in this single-threaded
+        # interpreter; address-size overrides would change addressing and are
+        # rejected instead of being silently misdecoded.
         mandatory_prefix = 0
-        if opcode in (0x66, 0xF2, 0xF3):
-            mandatory_prefix = opcode
+        prefix_count = 0
+        while opcode in LEGACY_PREFIXES:
+            if opcode == 0x67:
+                raise UnsupportedInstruction(
+                    f"address-size override is not supported at {start:#x}")
+            if opcode in (0x66, 0xF2, 0xF3):
+                mandatory_prefix = opcode
+            prefix_count += 1
+            if prefix_count > 14:
+                raise UnsupportedInstruction(f"too many prefixes at {start:#x}")
             opcode = self._fetch(1)
         rex = 0
         if 0x40 <= opcode <= 0x4F:

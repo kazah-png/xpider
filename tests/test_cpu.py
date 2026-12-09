@@ -758,7 +758,8 @@ class CPUTests(unittest.TestCase):
             cpu.step()
 
     def test_sse2_rejects_unsupported_prefix_combinations(self):
-        for code in ("f3 0f ef c0", "f3 66 0f 6f c0"):
+        # F3 followed by 66 is not rejected: the last mandatory prefix wins.
+        for code in ("f3 0f ef c0",):
             with self.subTest(code=code):
                 cpu = cpu_for(bytes.fromhex(code))
                 cpu.xmm["xmm0"] = 42
@@ -5065,6 +5066,49 @@ class CPUTests(unittest.TestCase):
         cpu.run()
         self.assertEqual(cpu.xmm["xmm0"], dwords(1, 20, 3, 40))
         self.assertEqual(cpu.ymm_high[0], dwords(5, 60, 7, 80))
+
+    def test_repeated_and_segment_prefixes(self):
+        # A multi-byte NOP with repeated operand-size and segment prefixes, as
+        # emitted for padding by some compilers.
+        code = bytes.fromhex("66 66 2e 0f 1f 84 00 00 00 00 00 f4")
+        cpu = cpu_for(code)
+        cpu.regs.update(rax=0x1234, rbx=0x5678, rsp=0x2100)
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        registers, flags = cpu.regs.copy(), cpu.flags.copy()
+        self.assertEqual(cpu.run(), 2)
+        self.assertEqual(cpu.regs, registers)
+        self.assertEqual(cpu.flags, flags)
+        self.assertEqual(cpu.rip, 0x1000 + len(code))
+
+        # Segment prefixes on ordinary instructions are accepted.
+        cpu = cpu_for(bytes.fromhex("2e 90 f4"))
+        self.assertEqual(cpu.run(), 2)
+        self.assertTrue(cpu.halted)
+
+        # The last mandatory prefix selects the SSE instruction: 66 wins over
+        # the preceding F3, yielding a MOVDQA self-copy.
+        cpu = cpu_for(bytes.fromhex("f3 66 0f 6f c0 f4"))
+        cpu.xmm["xmm0"] = 0x112233445566778899AABBCCDDEEFF00
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0x112233445566778899AABBCCDDEEFF00)
+
+        # LOCK is accepted and has no additional effect in this single-threaded
+        # interpreter.
+        cpu = cpu_for(bytes.fromhex("f0 01 03 f4"))
+        cpu.regs.update(rax=1, rbx=0x2000)
+        cpu.memory.write(0x2000, (41).to_bytes(4, "little"))
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2000, 4), (42).to_bytes(4, "little"))
+
+        # Address-size overrides would change addressing and are rejected.
+        cpu = cpu_for(bytes.fromhex("67 90"))
+        with self.assertRaises(UnsupportedInstruction):
+            cpu.step()
+
+        # The prefix count is bounded.
+        cpu = cpu_for(bytes.fromhex("66 " * 15 + "90"))
+        with self.assertRaises(UnsupportedInstruction):
+            cpu.step()
 
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
