@@ -3790,6 +3790,72 @@ class CPUTests(unittest.TestCase):
         cpu.run()
         self.assertEqual(cpu.xmm["xmm0"], qwords(11, 21))
 
+    def test_sse_packed_float_compares_and_precision_converts(self):
+        def f32(value):
+            return int.from_bytes(struct.pack("<f", value), "little")
+
+        def f64(value):
+            return int.from_bytes(struct.pack("<d", value), "little")
+
+        def pack(kind, *values):
+            width = 32 if kind == "f" else 64
+            convert = f32 if kind == "f" else f64
+            result = 0
+            for index, value in enumerate(values):
+                bits = value if isinstance(value, int) else convert(value)
+                result |= (bits & ((1 << width) - 1)) << (width * index)
+            return result
+
+        # CMPPS predicate 0 (ordered equal) produces all-ones lanes.
+        cpu = cpu_for(bytes.fromhex("0f c2 c1 00 f4"))
+        cpu.xmm.update({"xmm0": pack("f", 1.0, 2.0, 0x7FC00000, 4.0),
+                        "xmm1": pack("f", 1.0, 3.0, 3.0, 4.0)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         pack("f", 0xFFFFFFFF, 0, 0, 0xFFFFFFFF))
+
+        # Predicate 3 selects unordered lanes.
+        cpu = cpu_for(bytes.fromhex("0f c2 c1 03 f4"))
+        cpu.xmm.update({"xmm0": pack("f", 1.0, 2.0, 0x7FC00000, 4.0),
+                        "xmm1": pack("f", 1.0, 3.0, 3.0, 4.0)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], pack("f", 0, 0, 0xFFFFFFFF, 0))
+
+        # Predicate 4 is unordered-or-not-equal.
+        cpu = cpu_for(bytes.fromhex("0f c2 c1 04 f4"))
+        cpu.xmm.update({"xmm0": pack("f", 1.0, 2.0, 0x7FC00000, 4.0),
+                        "xmm1": pack("f", 1.0, 3.0, 3.0, 4.0)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         pack("f", 0, 0xFFFFFFFF, 0xFFFFFFFF, 0))
+
+        # CMPPD predicate 1 compares two double lanes for less-than.
+        cpu = cpu_for(bytes.fromhex("66 0f c2 c1 01 f4"))
+        cpu.xmm.update({"xmm0": pack("d", 1.0, 5.0),
+                        "xmm1": pack("d", 2.0, 4.0)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         pack("d", 0xFFFFFFFFFFFFFFFF, 0))
+
+        # CVTPS2PD widens the two low singles; the m64 form tolerates an
+        # unaligned address.
+        cpu = cpu_for(bytes.fromhex("0f 5a c1 f4"))
+        cpu.xmm["xmm1"] = pack("f", 1.5, -2.5, 9.0, 9.0)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], pack("d", 1.5, -2.5))
+
+        cpu = cpu_for(bytes.fromhex("0f 5a 03 f4"))
+        cpu.regs["rbx"] = 0x2001
+        cpu.memory.write(0x2001, pack("f", 1.5, -2.5).to_bytes(8, "little"))
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], pack("d", 1.5, -2.5))
+
+        # CVTPD2PS narrows two doubles into the low 64 bits.
+        cpu = cpu_for(bytes.fromhex("66 0f 5a c1 f4"))
+        cpu.xmm["xmm1"] = pack("d", 1.5, -2.5)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], pack("f", 1.5, -2.5, 0.0, 0.0))
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000

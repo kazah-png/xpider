@@ -558,9 +558,19 @@ class CPU:
             result |= (value & ((1 << target_bits) - 1)) << (lane * target_bits)
         self.xmm[f"xmm{reg}"] = result
 
+    def _read_sized_xmm_source(self, operand: tuple[str, int], size: int,
+                               aligned: bool) -> int:
+        if operand[0] == "reg":
+            return self.xmm[f"xmm{operand[1]}"]
+        address = self._operand_address(operand)
+        if aligned and address & 15:
+            raise MemoryFault(f"unaligned 128-bit SIMD memory operand at {address:#x}")
+        return int.from_bytes(self.memory.read(address, size), "little")
+
     def _convert_dword_double(self, operand: tuple[str, int], reg: int,
                               to_double: bool, truncate: bool = False) -> None:
-        source = self._read_xmm_operand(operand, aligned=True)
+        source = self._read_sized_xmm_source(operand, 8 if to_double else 16,
+                                             aligned=not to_double)
         result = 0
         if to_double:
             for lane in range(2):
@@ -602,25 +612,77 @@ class CPU:
         self._write_reg(reg, self._fp_to_int(bits, fp_width, dest_width, truncate),
                         dest_width)
 
+    @staticmethod
+    def _fp_precision_bits(source: int, source_width: int,
+                           target_width: int) -> int:
+        """Widen or narrow one floating-point lane, canonicalizing NaNs."""
+        if source_width == 32:
+            if CPU._fp_is_nan(source, 32):
+                mantissa = (source & 0x7FFFFF) << 29
+                return ((source & 0x80000000) << 32 | 0x7FF0000000000000
+                        | mantissa | (1 << 51))
+            return CPU._fp_to_bits(CPU._fp_from_bits(source, 32), 64)
+        if CPU._fp_is_nan(source, 64):
+            mantissa = ((source & 0xFFFFFFFFFFFFF) >> 29) & 0x7FFFFF
+            return (((source >> 32) & 0x80000000) | 0x7F800000
+                    | 0x400000 | mantissa)
+        return CPU._fp_to_bits(CPU._fp_from_bits(source, 64), 32)
+
     def _convert_fp_precision(self, operand: tuple[str, int], reg: int,
                               source_width: int, target_width: int) -> None:
         source = self._fp_source(operand, source_width)
-        if source_width == 32:
-            if self._fp_is_nan(source, 32):
-                mantissa = (source & 0x7FFFFF) << 29
-                bits = ((source & 0x80000000) << 32 | 0x7FF0000000000000
-                        | mantissa | (1 << 51))
-            else:
-                bits = self._fp_to_bits(self._fp_from_bits(source, 32), 64)
-        else:
-            if self._fp_is_nan(source, 64):
-                mantissa = ((source & 0xFFFFFFFFFFFFF) >> 29) & 0x7FFFFF
-                bits = (((source >> 32) & 0x80000000) | 0x7F800000
-                        | 0x400000 | mantissa)
-            else:
-                bits = self._fp_to_bits(self._fp_from_bits(source, 64), 32)
+        bits = self._fp_precision_bits(source, source_width, target_width)
         self.xmm[f"xmm{reg}"] = self._merge_lane(self.xmm[f"xmm{reg}"],
                                                   bits, target_width)
+
+    def _convert_packed_fp_precision(self, operand: tuple[str, int], reg: int,
+                                     to_double: bool) -> None:
+        source = self._read_sized_xmm_source(operand, 8 if to_double else 16,
+                                             aligned=not to_double)
+        result = 0
+        if to_double:
+            for lane in range(2):
+                bits = (source >> (32 * lane)) & 0xFFFFFFFF
+                result |= self._fp_precision_bits(bits, 32, 64) << (64 * lane)
+        else:
+            for lane in range(2):
+                bits = (source >> (64 * lane)) & ((1 << 64) - 1)
+                result |= self._fp_precision_bits(bits, 64, 32) << (32 * lane)
+        self.xmm[f"xmm{reg}"] = result
+
+    def _packed_fp_compare(self, operand: tuple[str, int], reg: int,
+                           width: int, predicate: int) -> None:
+        """Apply a legacy CMPPS/CMPPD predicate to every lane."""
+        source = self._read_xmm_operand(operand, aligned=True)
+        destination = self.xmm[f"xmm{reg}"]
+        lane_mask = (1 << width) - 1
+        predicate &= 7
+        result = 0
+        for shift in range(0, 128, width):
+            left_bits = (destination >> shift) & lane_mask
+            right_bits = (source >> shift) & lane_mask
+            unordered = (self._fp_is_nan(left_bits, width)
+                         or self._fp_is_nan(right_bits, width))
+            left = self._fp_from_bits(left_bits, width)
+            right = self._fp_from_bits(right_bits, width)
+            if predicate == 0:
+                matched = not unordered and left == right
+            elif predicate == 1:
+                matched = not unordered and left < right
+            elif predicate == 2:
+                matched = not unordered and left <= right
+            elif predicate == 3:
+                matched = unordered
+            elif predicate == 4:
+                matched = unordered or left != right
+            elif predicate == 5:
+                matched = unordered or not left < right
+            elif predicate == 6:
+                matched = unordered or not left <= right
+            else:
+                matched = not unordered
+            result |= (lane_mask if matched else 0) << shift
+        self.xmm[f"xmm{reg}"] = result
 
     def _fp_source(self, operand: tuple[str, int], width: int) -> int:
         if operand[0] == "reg":
@@ -1143,6 +1205,17 @@ class CPU:
                     # Packed double-precision arithmetic.
                     _, reg, rm = self._modrm(rex)
                     self._packed_fp_arithmetic(second, rm, reg, 64)
+                    return
+                if second == 0xC2:
+                    # CMPPD compares two double lanes with an imm8 predicate.
+                    _, reg, rm = self._modrm(rex)
+                    immediate = self._fetch(1)
+                    self._packed_fp_compare(rm, reg, 64, immediate)
+                    return
+                if second == 0x5A:
+                    # CVTPD2PS narrows to two singles and clears the upper half.
+                    _, reg, rm = self._modrm(rex)
+                    self._convert_packed_fp_precision(rm, reg, to_double=False)
                     return
                 if second in (0x10, 0x11, 0x28, 0x29):
                     # MOVUPD (unaligned) and MOVAPD (aligned) move the full
@@ -1872,6 +1945,17 @@ class CPU:
                 # Packed single-precision arithmetic.
                 _, reg, rm = self._modrm(rex)
                 self._packed_fp_arithmetic(second, rm, reg, 32)
+                return
+            if second == 0xC2:
+                # CMPPS compares four single lanes with an imm8 predicate.
+                _, reg, rm = self._modrm(rex)
+                immediate = self._fetch(1)
+                self._packed_fp_compare(rm, reg, 32, immediate)
+                return
+            if second == 0x5A:
+                # CVTPS2PD widens the two low singles to two doubles.
+                _, reg, rm = self._modrm(rex)
+                self._convert_packed_fp_precision(rm, reg, to_double=True)
                 return
             if second == 0xC6:
                 # SHUFPS selects two lanes from each source.

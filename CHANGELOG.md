@@ -38,6 +38,9 @@ All notable changes to Serio-X are documented here.
   `PUNPCKLQDQ`/`PUNPCKHQDQ`.
 - Packed dword/double conversions (CVTDQ2PD, CVTPD2DQ, CVTTPD2DQ) and the
   SHUFPS/SHUFPD lane selects.
+- `CMPPS`/`CMPPD` with the eight legacy predicates and `CVTPS2PD`/`CVTPD2PS`
+  packed precision conversions, including the m64 forms that do not require
+  16-byte alignment.
 - `CMPXCHG8B` (m64) and `CMPXCHG16B` (m128, REX.W) with RDX:RAX comparison,
   RCX:RBX replacement, ZF-only defined flags and locked write checks.
 - `MOVNTI` non-temporal integer stores and `INT n` software-interrupt traps
