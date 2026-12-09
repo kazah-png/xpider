@@ -2080,7 +2080,7 @@ class CPUTests(unittest.TestCase):
         cpu.regs["rax"] = 0x1122334455667780
         cpu.step()
         self.assertEqual(cpu.regs["rax"], 0x1122334455667780)
-        self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": False,
+        self.assertEqual(cpu.flags, {"cf": True, "pf": False, "zf": False,
                                      "sf": True, "of": True})
 
         # shl/shr/sar al,1 use the byte result for ZF, SF and PF.
