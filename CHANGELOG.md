@@ -6,6 +6,8 @@ All notable changes to Serio-X are documented here.
 
 ### Added
 
+- `PAUSE` (`F3 90`), operand-size `NOP` (`66 90`) and register-form
+  `LFENCE`/`MFENCE`/`SFENCE` hints, which have no architectural effect here.
 - Byte-width ALU forms (`ADD`, `OR`, `ADC`, `SBB`, `AND`, `SUB`, `XOR`,
   `CMP`) in register and immediate (`80`) encodings, including AH..BH versus
   SPL..DIL selection and write-permission coverage.
@@ -50,6 +52,12 @@ All notable changes to Serio-X are documented here.
   byte-level instruction coverage.
 - An isolated source/wheel distribution build and installed-wheel smoke test in
   CI, plus contribution conduct and pull-request guidance.
+
+### Changed
+
+- `UD2` and `INT3` now raise distinct terminal traps (`InvalidOpcodeTrap`,
+  `BreakpointTrap`) instead of being reported as undecodable instructions.
+  Exception delivery remains unimplemented.
 
 
 ## [0.1.0a1] - 2026-11-20

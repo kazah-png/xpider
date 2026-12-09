@@ -38,7 +38,7 @@ class TraceTests(unittest.TestCase):
 
     def test_preexisting_fault_emits_no_extra_trace(self):
         memory = Memory()
-        memory.map(0x1000, 2, "rx", bytes.fromhex("0f 0b"))
+        memory.map(0x1000, 2, "rx", bytes.fromhex("0f ff"))
         cpu = CPU(memory, rip=0x1000)
         with self.assertRaises(UnsupportedInstruction):
             cpu.step()

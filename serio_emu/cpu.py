@@ -6,7 +6,8 @@ ROL, ROR, RCL, RCR, SHLD, SHRD,
 CWDE/CDQE, CDQ/CQO, XCHG, LAHF, SAHF, LEAVE,
 NOT, NEG, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
 short/near JMP and conditional branches, PUSH/POP registers and immediate constants,
-PUSHFQ/POPFQ, near CALL, and RET.
+PUSHFQ/POPFQ, near CALL, and RET. UD2 and INT3 raise terminal traps; PAUSE
+and register-form fence hints are no-ops.
 Byte ALU forms (ADD, OR, ADC, SBB, AND, SUB, XOR, CMP and TEST) are
 supported for register and memory operands; 32/64-bit forms use the usual
 long-mode widths.
@@ -33,6 +34,18 @@ class UnsupportedInstruction(CPUError):
 
 class DivideError(CPUError):
     """The divisor was zero or the quotient did not fit its destination."""
+
+
+class InstructionTrap(CPUError):
+    """A defined processor trap that this runtime cannot deliver."""
+
+
+class InvalidOpcodeTrap(InstructionTrap):
+    """The UD2 instruction requested an invalid-opcode trap (#UD)."""
+
+
+class BreakpointTrap(InstructionTrap):
+    """The INT3 instruction requested a breakpoint trap (#BP)."""
 
 
 class StepLimitExceeded(CPUError):
@@ -393,6 +406,10 @@ class CPU:
             opcode = self._fetch(1)
         width = 64 if rex & 8 else 32
         if mandatory_prefix:
+            if opcode == 0x90:
+                # PAUSE (F3 90) and the operand-size NOP (66 90) are hints
+                # with no architectural register, memory or flag effect.
+                return
             if opcode != 0x0f:
                 raise UnsupportedInstruction(f"unsupported prefixed opcode {opcode:#x} at {start:#x}")
             second = self._fetch(1)
@@ -487,6 +504,8 @@ class CPU:
                 self._write_operand(rm, reg_value, width)
                 self._write_reg(reg, rm_value, width)
             return
+        if opcode == 0xCC:
+            raise BreakpointTrap(f"INT3 requested #BP at {start:#x}")
         if opcode == 0xF4:
             self.halted = True
             return
@@ -877,6 +896,10 @@ class CPU:
             return
         if opcode == 0x0f:
             second = self._fetch(1)
+            if second == 0x0b:
+                # UD2 is a deliberate invalid-opcode trap, not an encoding
+                # this runtime failed to decode.
+                raise InvalidOpcodeTrap(f"UD2 requested #UD at {start:#x}")
             if second == 0x1f:
                 self._multi_byte_nop(rex, start)
                 return
@@ -908,6 +931,13 @@ class CPU:
                 self._write_reg(reg, product, width)
                 self.flags["cf"] = self.flags["of"] = overflow
                 return
+            if second == 0xae:
+                # Only the register-form fence hints are accepted. They are
+                # no-ops in a single-threaded deterministic interpreter.
+                operand = self._fetch(1)
+                if not rex and operand in (0xe8, 0xf0, 0xf8):
+                    return
+                raise UnsupportedInstruction(f"unsupported 0f ae /{(operand >> 3) & 7} at {start:#x}")
             if second in (0xa4, 0xa5, 0xac, 0xad):
                 # SHLD/SHRD combine the destination with part of the source.
                 # The count is masked like a shift and a zero count leaves the

@@ -60,7 +60,7 @@ A trusted callback can raise `GuestExit(code)` from the same module to halt a te
 
 ## Components
 
-- `serio_emu/cpu.py`: educational interpreter for a limited subset of x86-64, including basic operations, jumps and stack operations. Execution stops on HLT or an unsupported instruction.
+- `serio_emu/cpu.py`: educational interpreter for a limited subset of x86-64, including basic operations, jumps and stack operations. Execution stops on HLT, a defined processor trap such as UD2, or an unsupported instruction.
 - `serio_emu/memory.py`: address space with bounded regions and read, write and execute permissions.
 - `serio_emu/allocator.py`: bounded, explicitly configured guest arena for tests. It is not an Xbox or Windows allocation API.
 - `serio_emu/pe_runner.py`: mapping and CPU setup for supported test PE files.

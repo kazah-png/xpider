@@ -1,6 +1,8 @@
 import unittest
 
-from serio_emu.cpu import CPU, CPUError, CPUFaulted, DivideError, StepLimitExceeded, UnsupportedInstruction
+from serio_emu.cpu import (BreakpointTrap, CPU, CPUError, CPUFaulted, DivideError,
+                           InvalidOpcodeTrap, StepLimitExceeded,
+                           UnsupportedInstruction)
 from serio_emu.memory import Memory, MemoryFault, MemoryLimitError
 
 
@@ -401,13 +403,13 @@ class CPUTests(unittest.TestCase):
         cpu = cpu_for(bytes.fromhex("eb fe"))
         with self.assertRaises(StepLimitExceeded):
             cpu.run(5)
-        cpu = cpu_for(bytes.fromhex("0f 0b"))
+        cpu = cpu_for(bytes.fromhex("0f ff"))
         with self.assertRaises(UnsupportedInstruction):
             cpu.run()
 
 
     def test_instruction_faults_are_terminal_without_rollback(self):
-        cpu = cpu_for(bytes.fromhex("0f 0b"))
+        cpu = cpu_for(bytes.fromhex("0f ff"))
         with self.assertRaises(UnsupportedInstruction) as raised:
             cpu.step()
         original = raised.exception
@@ -755,7 +757,7 @@ class CPUTests(unittest.TestCase):
             cpu.step()
 
     def test_sse2_rejects_unsupported_prefix_combinations(self):
-        for code in ("66 90", "f3 0f ef c0", "f3 66 0f 6f c0"):
+        for code in ("f3 0f ef c0", "f3 66 0f 6f c0"):
             with self.subTest(code=code):
                 cpu = cpu_for(bytes.fromhex(code))
                 cpu.xmm["xmm0"] = 42
@@ -2165,6 +2167,41 @@ class CPUTests(unittest.TestCase):
         with self.assertRaises(MemoryFault):
             cpu.step()
         self.assertEqual(cpu.flags, original_flags)
+
+    def test_ud2_and_int3_are_terminal_traps(self):
+        # UD2 and INT3 request architecturally defined traps. This runtime has
+        # no exception delivery, so they latch the CPU as terminally faulted.
+        for code, trap in (("0f 0b", InvalidOpcodeTrap), ("cc", BreakpointTrap)):
+            with self.subTest(code=code, trap=trap.__name__):
+                cpu = cpu_for(bytes.fromhex(code))
+                with self.assertRaises(trap) as raised:
+                    cpu.step()
+                self.assertTrue(cpu.faulted)
+                self.assertIs(cpu.fault, raised.exception)
+                with self.assertRaises(CPUFaulted):
+                    cpu.step()
+
+        # The trap errors remain distinct from a decode failure.
+        self.assertFalse(issubclass(InvalidOpcodeTrap, UnsupportedInstruction))
+        self.assertFalse(issubclass(BreakpointTrap, UnsupportedInstruction))
+
+    def test_pause_and_register_fence_hints_are_no_ops(self):
+        for code in ("f3 90", "66 90", "0f ae e8", "0f ae f0", "0f ae f8"):
+            with self.subTest(code=code):
+                raw = bytes.fromhex(code + " f4")
+                cpu = cpu_for(raw)
+                cpu.regs.update(rax=0x1234, rbx=0x5678, rsp=0x2100)
+                cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+                registers, flags = cpu.regs.copy(), cpu.flags.copy()
+                self.assertEqual(cpu.run(), 2)
+                self.assertEqual(cpu.regs, registers)
+                self.assertEqual(cpu.flags, flags)
+                self.assertTrue(cpu.halted)
+
+        # Memory-form fences and other 0F AE extensions are not accepted.
+        cpu = cpu_for(bytes.fromhex("0f ae 28"))
+        with self.assertRaises(UnsupportedInstruction):
+            cpu.step()
 
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
