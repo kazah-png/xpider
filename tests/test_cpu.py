@@ -2901,6 +2901,139 @@ class CPUTests(unittest.TestCase):
         cpu.run()
         self.assertTrue(cpu.flags["zf"])
 
+    def test_sse_scalar_and_half_register_moves(self):
+        full = 0x112233445566778899AABBCCDDEEFF00
+        low64 = full & ((1 << 64) - 1)
+        high64 = full >> 64
+
+        # MOVSS from memory clears the upper 96 bits.
+        cpu = cpu_for(bytes.fromhex("f3 0f 10 03 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, bytes.fromhex("11 22 33 44"))
+        cpu.xmm["xmm0"] = full
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0x44332211)
+
+        # MOVSS register-to-register only replaces the low 32 bits.
+        cpu = cpu_for(bytes.fromhex("f3 0f 10 c1 f4"))
+        cpu.xmm.update({"xmm0": (1 << 128) - 1, "xmm1": full})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         ((1 << 128) - 1) & ~0xFFFFFFFF | (full & 0xFFFFFFFF))
+
+        # MOVSS stores only four bytes.
+        cpu = cpu_for(bytes.fromhex("f3 0f 11 0b f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.xmm["xmm1"] = full
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2000, 4),
+                         (low64 & 0xFFFFFFFF).to_bytes(4, "little"))
+
+        # MOVSD from memory clears the upper 64 bits; register moves merge.
+        cpu = cpu_for(bytes.fromhex("f2 0f 10 03 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, (0x0123456789ABCDEF).to_bytes(8, "little"))
+        cpu.xmm["xmm0"] = full
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0x0123456789ABCDEF)
+
+        cpu = cpu_for(bytes.fromhex("f2 0f 10 c1 f4"))
+        cpu.xmm.update({"xmm0": (1 << 128) - 1, "xmm1": full})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         (((1 << 128) - 1) & ~((1 << 64) - 1)) | low64)
+
+        cpu = cpu_for(bytes.fromhex("f2 0f 11 0b f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.xmm["xmm1"] = full
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2000, 8), low64.to_bytes(8, "little"))
+
+        # MOVAPD/MOVUPD move whole registers with the expected alignment.
+        cpu = cpu_for(bytes.fromhex("66 0f 28 03 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, full.to_bytes(16, "little"))
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], full)
+
+        cpu = cpu_for(bytes.fromhex("66 0f 29 03 f4"))
+        cpu.regs["rbx"] = 0x2020
+        cpu.xmm["xmm0"] = full
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2020, 16), full.to_bytes(16, "little"))
+
+        cpu = cpu_for(bytes.fromhex("66 0f 28 43 01"))
+        cpu.regs["rbx"] = 0x2000
+        with self.assertRaisesRegex(MemoryFault, "unaligned"):
+            cpu.step()
+
+        cpu = cpu_for(bytes.fromhex("66 0f 10 43 01 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2001, full.to_bytes(16, "little"))
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], full)
+
+        # MOVLPS/MOVHPS merge or store one 64-bit half.
+        cpu = cpu_for(bytes.fromhex("0f 12 03 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, (0xDEADBEEFCAFEF00D).to_bytes(8, "little"))
+        cpu.xmm["xmm0"] = full
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         (full & ~((1 << 64) - 1)) | 0xDEADBEEFCAFEF00D)
+
+        cpu = cpu_for(bytes.fromhex("0f 16 03 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, (0xDEADBEEFCAFEF00D).to_bytes(8, "little"))
+        cpu.xmm["xmm0"] = full
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         (full & ((1 << 64) - 1)) | (0xDEADBEEFCAFEF00D << 64))
+
+        cpu = cpu_for(bytes.fromhex("0f 13 03 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.xmm["xmm0"] = full
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2000, 8), low64.to_bytes(8, "little"))
+
+        cpu = cpu_for(bytes.fromhex("0f 17 03 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.xmm["xmm0"] = full
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2000, 8), high64.to_bytes(8, "little"))
+
+        # MOVHLPS/MOVLHPS are the register forms of 0F 12/16.
+        cpu = cpu_for(bytes.fromhex("0f 12 c1 f4"))
+        cpu.xmm.update({"xmm0": full,
+                        "xmm1": 0x0123456789ABCDEF1122334455667788})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         (full & ~((1 << 64) - 1)) | 0x0123456789ABCDEF)
+
+        cpu = cpu_for(bytes.fromhex("0f 16 c1 f4"))
+        cpu.xmm.update({"xmm0": full, "xmm1": 0x0123456789ABCDEF})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         (full & ((1 << 64) - 1)) |
+                         (0x0123456789ABCDEF << 64))
+
+        # MOVLPD/MOVHPD use the 66-prefixed memory forms.
+        cpu = cpu_for(bytes.fromhex("66 0f 12 03 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, (0x0123456789ABCDEF).to_bytes(8, "little"))
+        cpu.xmm["xmm0"] = full
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         (full & ~((1 << 64) - 1)) | 0x0123456789ABCDEF)
+
+        cpu = cpu_for(bytes.fromhex("66 0f 16 03 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, (0x0123456789ABCDEF).to_bytes(8, "little"))
+        cpu.xmm["xmm0"] = full
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         (full & ((1 << 64) - 1)) | (0x0123456789ABCDEF << 64))
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000

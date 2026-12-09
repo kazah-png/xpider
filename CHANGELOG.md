@@ -18,6 +18,9 @@ All notable changes to Serio-X are documented here.
   and ANDPS/ANDNPS/ORPS/XORPS, plus an auto-vectorized compiler fixture.
 - Accumulator-immediate ALU forms (`04`/`05` through `3C`/`3D`) with REX.W
   sign extension, used by recent MSVC vectorized loops.
+- Bitwise MOVSS/MOVSD, MOVUPD/MOVAPD and the MOVLPS/MOVHPS/MOVHLPS/MOVLHPS
+  and MOVLPD/MOVHPD half-register moves. These transfer bits only; floating
+  point arithmetic and conversion remain unimplemented.
 
 ## [0.1.0a2] - 2026-12-09
 

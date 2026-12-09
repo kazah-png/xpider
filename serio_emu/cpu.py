@@ -17,9 +17,11 @@ supported for register and memory operands; 32/64-bit forms use the usual
 long-mode widths.
 Only CF, PF, ZF, SF and OF are modeled; RFLAGS bits outside that set are
 neither stored nor restored, and AF is always reported as clear.
-SSE2 support is limited to 128-bit aligned/unaligned moves, MOVD/MOVQ,
-packed byte/dword shifts, logical operations, packed add/subtract and
-equality compares, plus PSHUFD. Floating-point SIMD is not implemented.
+SSE/SSE2 support covers 128-bit aligned/unaligned moves (including packed
+double forms), bitwise MOVSS/MOVSD and half-register moves, MOVD/MOVQ,
+packed pack/unpack and word multiplies, per-lane shifts, logical operations
+and packed add/subtract/compares. Floating-point arithmetic and conversion
+are not implemented.
 No interrupts, OS services, or privilege modes.
 """
 
@@ -446,6 +448,32 @@ class CPU:
         return result
 
     @staticmethod
+    def _merge_lane(current: int, value: int, bits: int, high: bool = False) -> int:
+        """Replace one 32- or 64-bit lane of a register, preserving the rest."""
+        mask = (1 << bits) - 1
+        shift = 64 if high else 0
+        return (current & ~(mask << shift)) | ((value & mask) << shift)
+
+    def _scalar_move(self, second: int, reg: int, rm: tuple[str, int], bits: int) -> None:
+        """Apply MOVSS/MOVSD bitwise, without interpreting floating point."""
+        mask = (1 << bits) - 1
+        if second == 0x10:
+            if rm[0] == "reg":
+                self.xmm[f"xmm{reg}"] = self._merge_lane(
+                    self.xmm[f"xmm{reg}"], self.xmm[f"xmm{rm[1]}"], bits)
+            else:
+                address = self._operand_address(rm)
+                value = int.from_bytes(self.memory.read(address, bits // 8), "little")
+                self.xmm[f"xmm{reg}"] = value
+            return
+        value = self.xmm[f"xmm{reg}"] & mask
+        if rm[0] == "reg":
+            self.xmm[f"xmm{rm[1]}"] = self._merge_lane(
+                self.xmm[f"xmm{rm[1]}"], value, bits)
+        else:
+            self.memory.write(self._operand_address(rm), value.to_bytes(bits // 8, "little"))
+
+    @staticmethod
     def _xmm_lane_shift(value: int, bits: int, count: int, kind: str) -> int:
         """Shift each lane independently, saturating the count at the width."""
         mask = (1 << bits) - 1
@@ -630,9 +658,18 @@ class CPU:
                 raise UnsupportedInstruction(f"unsupported prefixed opcode {opcode:#x} at {start:#x}")
             second = self._fetch(1)
             if mandatory_prefix == 0xf2:
-                # No F2-prefixed 0F instruction is implemented yet.
+                if second in (0x10, 0x11):
+                    # MOVSD transfers 64 bits without floating-point semantics.
+                    _, reg, rm = self._modrm(rex)
+                    self._scalar_move(second, reg, rm, 64)
+                    return
                 raise UnsupportedInstruction(
                     f"unsupported prefixed opcode 0f {second:02x} at {start:#x}")
+            if mandatory_prefix == 0xf3 and second in (0x10, 0x11):
+                # MOVSS transfers 32 bits; a memory load clears the upper 96.
+                _, reg, rm = self._modrm(rex)
+                self._scalar_move(second, reg, rm, 32)
+                return
             if mandatory_prefix == 0x66 and second == 0x1f:
                 self._multi_byte_nop(rex, start)
                 return
@@ -666,6 +703,32 @@ class CPU:
                     self._write_xmm_operand(rm, self.xmm[f"xmm{reg}"], aligned=aligned)
                 return
             if mandatory_prefix == 0x66:
+                if second in (0x10, 0x11, 0x28, 0x29):
+                    # MOVUPD (unaligned) and MOVAPD (aligned) move the full
+                    # 128-bit register, identical bitwise to MOVUPS/MOVAPS.
+                    _, reg, rm = self._modrm(rex)
+                    aligned = second in (0x28, 0x29)
+                    if second in (0x10, 0x28):
+                        self.xmm[f"xmm{reg}"] = self._read_xmm_operand(rm, aligned=aligned)
+                    else:
+                        self._write_xmm_operand(rm, self.xmm[f"xmm{reg}"], aligned=aligned)
+                    return
+                if second in (0x12, 0x13, 0x16, 0x17):
+                    # MOVLPD/MOVHPD merge or store one 64-bit half.
+                    _, reg, rm = self._modrm(rex)
+                    if rm[0] == "reg":
+                        raise UnsupportedInstruction(
+                            f"unsupported 66 0f {second:02x} register form at {start:#x}")
+                    address = self._operand_address(rm)
+                    high = second in (0x16, 0x17)
+                    if second in (0x12, 0x16):
+                        value = int.from_bytes(self.memory.read(address, 8), "little")
+                        self.xmm[f"xmm{reg}"] = self._merge_lane(
+                            self.xmm[f"xmm{reg}"], value, 64, high=high)
+                    else:
+                        value = (self.xmm[f"xmm{reg}"] >> (64 if high else 0)) & ((1 << 64) - 1)
+                        self.memory.write(address, value.to_bytes(8, "little"))
+                    return
                 # Legacy SSE2 integer operations require aligned memory
                 # operands; they do not affect the scalar status flags.
                 lane_ops = {0xdb: ("and", 128), 0xdf: ("andn", 128),
@@ -1233,6 +1296,37 @@ class CPU:
                     self.xmm[f"xmm{reg}"] = self._read_xmm_operand(rm, aligned=aligned)
                 else:
                     self._write_xmm_operand(rm, self.xmm[f"xmm{reg}"], aligned=aligned)
+                return
+            if second in (0x12, 0x13, 0x16, 0x17):
+                # MOVLPS/MOVHPS merge or store a 64-bit half when the source is
+                # memory; the register forms are MOVHLPS/MOVLHPS.
+                _, reg, rm = self._modrm(rex)
+                if second == 0x12:
+                    if rm[0] == "reg":
+                        value = self.xmm[f"xmm{rm[1]}"] >> 64
+                        self.xmm[f"xmm{reg}"] = self._merge_lane(
+                            self.xmm[f"xmm{reg}"], value, 64)
+                    else:
+                        value = int.from_bytes(
+                            self.memory.read(self._operand_address(rm), 8), "little")
+                        self.xmm[f"xmm{reg}"] = self._merge_lane(
+                            self.xmm[f"xmm{reg}"], value, 64)
+                    return
+                if second == 0x16:
+                    if rm[0] == "reg":
+                        value = self.xmm[f"xmm{rm[1]}"]
+                    else:
+                        value = int.from_bytes(
+                            self.memory.read(self._operand_address(rm), 8), "little")
+                    self.xmm[f"xmm{reg}"] = self._merge_lane(
+                        self.xmm[f"xmm{reg}"], value, 64, high=True)
+                    return
+                if rm[0] == "reg":
+                    raise UnsupportedInstruction(
+                        f"unsupported 0f {second:02x} register form at {start:#x}")
+                shift = 64 if second == 0x17 else 0
+                value = (self.xmm[f"xmm{reg}"] >> shift) & ((1 << 64) - 1)
+                self.memory.write(self._operand_address(rm), value.to_bytes(8, "little"))
                 return
             if second in (0x54, 0x55, 0x56, 0x57):
                 # ANDPS/ANDNPS/ORPS/XORPS are bitwise XMM operations that do
