@@ -4203,6 +4203,77 @@ class CPUTests(unittest.TestCase):
         cpu.run()
         self.assertEqual(cpu.xmm["xmm2"], 5)
 
+    def test_ssse3_horizontal_and_signed_packed_operations(self):
+        def dwords(*values):
+            return sum((value & 0xFFFFFFFF) << (32 * index)
+                       for index, value in enumerate(values))
+
+        def words8(*values):
+            return sum((value & 0xFFFF) << (16 * index)
+                       for index, value in enumerate(values))
+
+        def bytes16(*values):
+            return int.from_bytes(bytes(value & 0xFF for value in values), "little")
+
+        # PHADDW adds adjacent word pairs from each operand.
+        cpu = cpu_for(bytes.fromhex("66 0f 38 01 c1 f4"))
+        cpu.xmm.update({"xmm0": words8(1, 2, 3, 4, 5, 6, 7, 8),
+                        "xmm1": words8(10, 20, 30, 40, 50, 60, 70, 80)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         words8(3, 7, 11, 15, 30, 70, 110, 150))
+
+        # PHADDD adds adjacent dword pairs.
+        cpu = cpu_for(bytes.fromhex("66 0f 38 02 c1 f4"))
+        cpu.xmm.update({"xmm0": dwords(1, 2, 3, 4),
+                        "xmm1": dwords(10, 20, 30, 40)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(3, 7, 30, 70))
+
+        # PHADDSW saturates signed word sums.
+        cpu = cpu_for(bytes.fromhex("66 0f 38 03 c1 f4"))
+        cpu.xmm.update({"xmm0": words8(0x7FFF, 1, 0, 0, 0, 0, 0, 0),
+                        "xmm1": 0})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], words8(0x7FFF, 0, 0, 0, 0, 0, 0, 0))
+
+        # PHSUBW subtracts adjacent pairs.
+        cpu = cpu_for(bytes.fromhex("66 0f 38 05 c1 f4"))
+        cpu.xmm.update({"xmm0": words8(5, 2, 9, 1, 0, 0, 0, 0),
+                        "xmm1": words8(10, 3, 8, 4, 0, 0, 0, 0)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         words8(3, 8, 0, 0, 7, 4, 0, 0))
+
+        # PMADDUBSW multiplies signed bytes by unsigned bytes and saturates.
+        cpu = cpu_for(bytes.fromhex("66 0f 38 04 c1 f4"))
+        cpu.xmm.update({"xmm0": bytes16(1, 2, 3, 4),
+                        "xmm1": bytes16(10, 20, 30, 40)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], words8(50, 250, 0, 0, 0, 0, 0, 0))
+
+        # PSIGNB copies, negates or zeroes destination bytes by source sign.
+        cpu = cpu_for(bytes.fromhex("66 0f 38 08 c1 f4"))
+        cpu.xmm.update({"xmm0": bytes16(1, 2, 3, 4),
+                        "xmm1": bytes16(0xFF, 0x00, 0x01, 0xFF)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         bytes16(0xFF, 0x00, 0x03, 0xFC))
+
+        # PMULHRSW keeps the rounded high half of signed word products.
+        cpu = cpu_for(bytes.fromhex("66 0f 38 0b c1 f4"))
+        cpu.xmm.update({"xmm0": words8(0x4000, 0, 0, 0, 0, 0, 0, 0),
+                        "xmm1": words8(0x4000, 0, 0, 0, 0, 0, 0, 0)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], words8(0x2000, 0, 0, 0, 0, 0, 0, 0))
+
+        # PMADDWD sums two signed word products into each dword.
+        cpu = cpu_for(bytes.fromhex("66 0f f5 c1 f4"))
+        cpu.xmm.update({"xmm0": words8(1, 2, 3, 4),
+                        "xmm1": words8(5, 6, 7, 8)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(17, 53, 0, 0))
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000

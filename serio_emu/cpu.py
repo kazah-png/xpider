@@ -803,6 +803,37 @@ class CPU:
         if prefix != 0x66:
             raise UnsupportedInstruction(
                 f"unsupported opcode 0f 38 {opcode:02x} at {start:#x}")
+        if opcode in (0x01, 0x02, 0x03, 0x05, 0x06, 0x07):
+            # PHADDW/PHADDD/PHADDSW and the corresponding subtracts.
+            _, reg, rm = self._modrm(rex)
+            source = self._read_xmm_operand(rm, aligned=True)
+            bits = 16 if opcode in (0x01, 0x03, 0x05, 0x07) else 32
+            self.xmm[f"xmm{reg}"] = self._xmm_horizontal(
+                self.xmm[f"xmm{reg}"], source, bits,
+                subtract=opcode >= 0x05, saturate=opcode in (0x03, 0x07))
+            return
+        if opcode == 0x04:
+            # PMADDUBSW: signed bytes times unsigned bytes, saturated pairs.
+            _, reg, rm = self._modrm(rex)
+            source = self._read_xmm_operand(rm, aligned=True)
+            self.xmm[f"xmm{reg}"] = self._xmm_pmaddubsw(
+                self.xmm[f"xmm{reg}"], source)
+            return
+        if opcode in (0x08, 0x09, 0x0A):
+            # PSIGNB/W/D apply the source lane sign to the destination lane.
+            bits = {0x08: 8, 0x09: 16, 0x0A: 32}[opcode]
+            _, reg, rm = self._modrm(rex)
+            source = self._read_xmm_operand(rm, aligned=True)
+            self.xmm[f"xmm{reg}"] = self._xmm_psign(
+                self.xmm[f"xmm{reg}"], source, bits)
+            return
+        if opcode == 0x0B:
+            # PMULHRSW: rounded high half of signed word products.
+            _, reg, rm = self._modrm(rex)
+            source = self._read_xmm_operand(rm, aligned=True)
+            self.xmm[f"xmm{reg}"] = self._xmm_pmulhrsw(
+                self.xmm[f"xmm{reg}"], source)
+            return
         if opcode in (0x10, 0x14, 0x15):
             # PBLENDVB/BLENDVPS/BLENDVPD use XMM0 as the lane mask.
             _, reg, rm = self._modrm(rex)
@@ -922,6 +953,69 @@ class CPU:
             return
         raise UnsupportedInstruction(
             f"unsupported opcode 66 0f 38 {opcode:02x} at {start:#x}")
+
+    @staticmethod
+    def _xmm_horizontal(target: int, source: int, bits: int,
+                        subtract: bool, saturate: bool) -> int:
+        lanes = 128 // bits
+        half = lanes // 2
+        mask = (1 << bits) - 1
+        result = 0
+        for group_index, group in enumerate((target, source)):
+            for lane in range(half):
+                left = (group >> (2 * lane * bits)) & mask
+                right = (group >> ((2 * lane + 1) * bits)) & mask
+                if saturate:
+                    left = CPU._as_signed(left, bits)
+                    right = CPU._as_signed(right, bits)
+                value = left - right if subtract else left + right
+                if saturate:
+                    minimum = -(1 << (bits - 1))
+                    maximum = (1 << (bits - 1)) - 1
+                    value = max(minimum, min(maximum, value))
+                shift = (group_index * half + lane) * bits
+                result |= (value & mask) << shift
+        return result
+
+    @staticmethod
+    def _xmm_pmaddubsw(target: int, source: int) -> int:
+        result = 0
+        for half in range(2):
+            for pair in range(4):
+                shift = half * 64 + pair * 16
+                first = CPU._as_signed((target >> shift) & 0xFF, 8)
+                second = CPU._as_signed((target >> (shift + 8)) & 0xFF, 8)
+                value = (first * ((source >> shift) & 0xFF)
+                         + second * ((source >> (shift + 8)) & 0xFF))
+                value = max(-32768, min(32767, value))
+                result |= (value & 0xFFFF) << shift
+        return result
+
+    @staticmethod
+    def _xmm_psign(target: int, source: int, bits: int) -> int:
+        mask = (1 << bits) - 1
+        result = 0
+        for shift in range(0, 128, bits):
+            value = (target >> shift) & mask
+            sign = CPU._as_signed((source >> shift) & mask, bits)
+            if sign < 0:
+                value = (-value) & mask
+            elif sign == 0:
+                value = 0
+            result |= value << shift
+        return result
+
+    @staticmethod
+    def _xmm_pmulhrsw(target: int, source: int) -> int:
+        result = 0
+        for lane in range(8):
+            shift = 16 * lane
+            left = CPU._as_signed((target >> shift) & 0xFFFF, 16)
+            right = CPU._as_signed((source >> shift) & 0xFFFF, 16)
+            value = (left * right) >> 14
+            value = (value + 1) >> 1
+            result |= (value & 0xFFFF) << shift
+        return result
 
     def _sse_three_byte_3a(self, opcode: int, rex: int, start: int) -> None:
         """Decode the 66-prefixed 0F 3A SSE map subset."""
@@ -1466,6 +1560,26 @@ class CPU:
                     # COMISD/UCOMISD set unordered/ordered comparison flags.
                     _, reg, rm = self._modrm(rex)
                     self._fp_compare(rm, reg, 64)
+                    return
+                if second == 0xF5:
+                    # PMADDWD sums two signed word products into each dword.
+                    _, reg, rm = self._modrm(rex)
+                    source = self._read_xmm_operand(rm, aligned=True)
+                    destination = self.xmm[f"xmm{reg}"]
+                    result = 0
+                    for half in range(2):
+                        for dword in range(2):
+                            total = 0
+                            for pair in range(2):
+                                shift = half * 64 + dword * 32 + pair * 16
+                                left = self._as_signed(
+                                    (destination >> shift) & 0xFFFF, 16)
+                                right = self._as_signed(
+                                    (source >> shift) & 0xFFFF, 16)
+                                total += left * right
+                            result |= (total & 0xFFFFFFFF) << (
+                                half * 64 + dword * 32)
+                    self.xmm[f"xmm{reg}"] = result
                     return
                 if second == 0x5B:
                     # CVTPS2DQ rounds each packed single to a signed dword.

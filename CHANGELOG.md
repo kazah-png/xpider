@@ -43,6 +43,8 @@ All notable changes to Serio-X are documented here.
   16-byte alignment.
 - UNPCKL/HPS/PD dword and qword aliases plus PINSRW/PEXTRW word-lane
   insert and extract.
+- SSSE3 horizontal PHADD/PHSUB (word, dword and saturating word), PMADDUBSW,
+  PSIGNB/W/D, PMULHRSW and the two-byte PMADDWD.
 - Three-byte `0F 38`/`0F 3A` maps: PSHUFB, PTEST, PABSB/W/D, PMOVSX/PMOVZX,
   SSE4.1 min/max, PMULDQ, PMULLD, PCMPEQQ/PCMPGTQ, PACKUSDW, PEXTRB/W/D/Q,
   PINSRB/D/Q, PALIGNR, ROUNDPS/PD/SS/SD, BLENDPS/BLENDPD/PBLENDW,
