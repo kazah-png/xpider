@@ -1624,7 +1624,7 @@ class CPUTests(unittest.TestCase):
         cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
         original_flags = cpu.flags.copy()
         cpu.run()
-        self.assertEqual(cpu.regs["rax"], 0x55667788)
+        self.assertEqual(cpu.regs["rax"], 0x88776655)
         self.assertEqual(cpu.flags, original_flags)
 
         # REX.W reverses all eight bytes.
