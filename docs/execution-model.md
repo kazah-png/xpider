@@ -204,6 +204,21 @@ any specific processor's undefined behavior.
   process, TLS array, loader list or debugger state exists, and the values are
   meaningless outside this runtime.
 
+## TLS directory
+
+- The TLS directory (`IMAGE_TLS_DIRECTORY64`) is parsed and validated: the
+  template range must lie inside the image and be file-backed, the index slot
+  must sit in a writable section, and the callback array must terminate within
+  the image with every entry pointing into executable code.
+- The runner copies the template into a synthetic per-thread block, zero-fills
+  the declared tail, writes the module TLS index as 0 and publishes the block
+  through `ThreadLocalStoragePointer` (TEB+0x58). The access pattern compilers
+  emit for `__declspec(thread)` therefore works: `gs:[0x58]` -> slot[0] ->
+  template bytes.
+- TLS callbacks are validated and counted but never invoked, and there is a
+  single synthetic thread. Malformed metadata is an error and blocks
+  execution.
+
 ## Synthetic identification and time
 
 - CPUID leaf 0 reports the `Xpider` vendor and a maximum basic leaf of 1.

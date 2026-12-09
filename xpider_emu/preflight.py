@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pe_loader import PEFormatError, PEImage, ImportModule
 from .pe_runner import (ENTRY_RETURN_ADDRESS, PEB_BASE, PEB_SIZE, SERVICE_BASE,
                         SERVICE_SIZE, STACK_BASE, STACK_SIZE, TEB_BASE, TEB_SIZE)
+from .tls import parse_tls
 from .unwind import describe_unwind
 
 
@@ -65,6 +66,14 @@ def preflight(image: PEImage, services=None, *, load_base=None,
                 describe_unwind(image)
             except PEFormatError as exc:
                 add("exception_directory", str(exc))
+            continue
+        if index == 9:
+            # TLS is described and installed by the runner; callbacks are not
+            # invoked and no real thread exists.
+            try:
+                parse_tls(image)
+            except PEFormatError as exc:
+                add("tls_directory", str(exc))
             continue
         name = DIRECTORY_NAMES[index] if index < len(DIRECTORY_NAMES) else "unknown"
         add("unsupported_directory", f"unsupported PE directory {index} ({name})")

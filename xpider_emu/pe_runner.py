@@ -3,6 +3,7 @@
 from pe_loader import PEFormatError, PEImage
 from .host_services import HostServiceCPU
 from .memory import Memory
+from .tls import TLSDirectory, parse_tls
 from .unwind import unwind_functions
 
 
@@ -15,6 +16,9 @@ TEB_BASE = 0x7FFD80000000
 TEB_SIZE = 0x1000
 PEB_BASE = TEB_BASE + TEB_SIZE
 PEB_SIZE = 0x1000
+TLS_SLOTS_BASE = PEB_BASE + PEB_SIZE
+TLS_SLOTS_SIZE = 0x1000
+TLS_BLOCK_BASE = TLS_SLOTS_BASE + TLS_SLOTS_SIZE
 
 
 def _install_thread_environment(memory: Memory, image_base: int) -> None:
@@ -40,6 +44,30 @@ def _install_thread_environment(memory: Memory, image_base: int) -> None:
     put(PEB_BASE + 0x20, 0)                         # ProcessParameters, same
 
 
+def _install_tls(memory: Memory, image: PEImage, load_base: int,
+                 directory: TLSDirectory) -> None:
+    """Publish a synthetic per-thread copy of the module TLS template.
+
+    The runtime owns a single synthetic thread, so the module TLS index is
+    written as 0 and the thread's slot array holds one entry. TLS callbacks
+    are validated earlier but not invoked.
+    """
+    template = b""
+    if directory.template_size:
+        template = bytes(image.read_rva(
+            directory.start_address - image.image_base, directory.template_size))
+    total = len(template) + directory.size_of_zero_fill
+    pages = max(1, (total + 0xFFF) // 0x1000)
+    memory.map(TLS_BLOCK_BASE, pages * 0x1000, "rw")
+    if template:
+        memory.write(TLS_BLOCK_BASE, template)
+    memory.map(TLS_SLOTS_BASE, TLS_SLOTS_SIZE, "rw")
+    memory.write(TLS_SLOTS_BASE, TLS_BLOCK_BASE.to_bytes(8, "little"))
+    memory.write(TEB_BASE + 0x58, TLS_SLOTS_BASE.to_bytes(8, "little"))
+    memory.write(load_base + directory.index_address - image.image_base,
+                 (0).to_bytes(4, "little"))
+
+
 class PEExecutionError(ValueError):
     """The image needs a loader feature unavailable to the interpreter."""
 
@@ -60,7 +88,9 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     is accepted once its unwind metadata validates; the runtime still does not
     deliver exceptions, and execution errors remain terminal.
     ignore_exception_directory skips that validation for controlled test
-    images.
+    images. A TLS directory is validated and its template is installed as a
+    synthetic per-thread block published through the TEB; TLS callbacks are
+    not invoked.
     """
     if not image.entry_point_rva:
         raise PEExecutionError("PE has no entry point")
@@ -72,11 +102,12 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         load_base = image.image_base
     if not isinstance(load_base, int) or isinstance(load_base, bool) or load_base < 0 or load_base + image.size_of_image > 1 << 64:
         raise PEExecutionError("invalid image load base")
-    # Debug data and bound imports are ignored; the exception directory is
-    # accepted when its unwind metadata validates. Unwind info is descriptive
-    # only: guest exceptions are never delivered and stacks are never walked.
+    # Debug data, bound imports and the TLS directory are accepted; the
+    # exception directory is accepted when its unwind metadata validates.
+    # Unwind info is descriptive only: guest exceptions are never delivered
+    # and stacks are never walked.
     for index, (rva, size) in enumerate(image.data_directories):
-        if not (rva or size) or index in (1, 5, 6, 12):
+        if not (rva or size) or index in (1, 5, 6, 9, 12):
             continue
         if index == 3:
             if ignore_exception_directory:
@@ -148,6 +179,10 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
             memory.map(load_base + section.virtual_address, section.mapped_size,
                        permissions, patched_data(section.virtual_address, data))
     try:
+        tls = parse_tls(image)
+    except PEFormatError as exc:
+        raise PEExecutionError(f"invalid TLS directory: {exc}") from exc
+    try:
         memory.map(STACK_BASE, STACK_SIZE, "rw")
         memory.map(TEB_BASE, TEB_SIZE, "rw")
         memory.map(PEB_BASE, PEB_SIZE, "rw")
@@ -155,6 +190,12 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         raise PEExecutionError(
             "experimental stack or thread block overlaps the image") from exc
     _install_thread_environment(memory, load_base)
+    if tls is not None:
+        try:
+            _install_tls(memory, image, load_base, tls)
+        except ValueError as exc:
+            raise PEExecutionError(
+                "synthetic TLS block overlaps another region") from exc
     if return_from_entry:
         # Synthetic caller: at function entry RSP is 8 mod 16. The return
         # address is followed by 32 bytes of caller-provided home space.

@@ -6,6 +6,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The TLS directory is parsed and validated (template range, index slot in a
+  writable section, terminated callback array pointing into code) and the
+  runner copies the template into a synthetic per-thread block, writes the TLS
+  index and publishes the block through the TEB, so compiled
+  `__declspec(thread)` access works. TLS callbacks are counted but not
+  invoked.
+
 - `FS`/`GS` segment bases for memory operands and a synthetic TEB/PEB pair
   installed by the PE runner: the GS base points at a one-page TEB with the
   self pointer, stack limits, client IDs and the PEB pointer, and the PEB

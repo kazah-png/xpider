@@ -21,7 +21,8 @@ class PreflightTests(unittest.TestCase):
         report = preflight(parse_pe(data), load_base=0x150000000)
         self.assertEqual(len(report.imports), 1)
         codes = [issue.code for issue in report.issues]
-        self.assertEqual(codes.count("unsupported_directory"), 2)
+        self.assertEqual(codes.count("unsupported_directory"), 1)
+        self.assertIn("tls_directory", codes)
         self.assertIn("entry_point", codes)
         self.assertIn("relocations", codes)
         self.assertEqual(codes.count("unresolved_import"), 2)

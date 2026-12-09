@@ -68,14 +68,14 @@ class PERunnerTests(unittest.TestCase):
     def test_debug_directory_is_ignored(self):
         data = executable_fixture()
         # Debug data is file metadata; even opaque records are not parsed or
-        # executed by this limited runner. TLS and other runtime features
-        # remain unsupported.
+        # executed by this limited runner. Other runtime directories, such as
+        # the load configuration, remain unsupported.
         struct.pack_into("<II", data, 0x98 + 112 + 6 * 8, 0x1140, 28)
         data[0x340:0x35c] = b"\xff" * 28
         cpu = create_pe_cpu(parse_pe(data))
         cpu.run()
         self.assertEqual(cpu.regs["rax"], 42)
-        struct.pack_into("<II", data, 0x98 + 112 + 9 * 8, 0x1140, 28)
+        struct.pack_into("<II", data, 0x98 + 112 + 10 * 8, 0x1140, 28)
         with self.assertRaisesRegex(PEExecutionError, "directories"):
             create_pe_cpu(parse_pe(data))
 
@@ -91,9 +91,10 @@ class PERunnerTests(unittest.TestCase):
         self.assertEqual(cpu.regs["rax"], 42)
         with self.assertRaisesRegex(ValueError, "boolean"):
             create_pe_cpu(image, ignore_exception_directory=1)
-        # Explicitly skipping unwind metadata does not allow unsupported TLS.
+        # A malformed TLS directory is rejected even when unwind metadata is
+        # skipped; TLS itself is otherwise accepted.
         struct.pack_into("<II", data, 0x98 + 112 + 9 * 8, 0x1140, 12)
-        with self.assertRaisesRegex(PEExecutionError, "directories"):
+        with self.assertRaisesRegex(PEExecutionError, "invalid TLS directory"):
             create_pe_cpu(parse_pe(data), ignore_exception_directory=True)
 
     def test_execution_is_bounded(self):

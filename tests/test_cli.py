@@ -129,6 +129,18 @@ class CLITests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("RAX: 42", result.stdout)
 
+    def test_tls_directory_is_reported(self):
+        from tests.test_tls import build_image
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "tls.exe"
+            path.write_bytes(build_image())
+            inspect = run_cli("inspect-pe", str(path))
+            check = run_cli("check-pe", str(path))
+        self.assertEqual(inspect.returncode, 0, inspect.stderr)
+        self.assertIn("TLS: 8-byte template, 1 callback", inspect.stdout)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        self.assertNotIn("unsupported PE directory", check.stdout)
+
     def test_valid_unwind_metadata_is_reported_and_runs(self):
         data = make_pe()
         data[0x200:0x206] = bytes.fromhex("b8 2a 00 00 00 f4")

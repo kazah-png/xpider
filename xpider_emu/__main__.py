@@ -11,6 +11,7 @@ from .memory import Memory, MemoryFault
 from .pe_runner import create_pe_cpu
 from .preflight import preflight
 from .tracing import MAX_TRACE_STEPS, run_with_trace
+from .tls import describe_tls, parse_tls
 from .unwind import (describe_unwind, summarize_unwind, unwind_directory,
                      unwind_functions)
 
@@ -63,6 +64,7 @@ def inspect_pe(path: Path, show_imports: bool = False,
     # Parse before producing output so malformed tables fail cleanly.
     imports = image.imports() if show_imports else ()
     functions = unwind_functions(image) if unwind_directory(image)[0] else ()
+    tls = parse_tls(image)
     print("PE32+ AMD64 valid for the supported inspection subset")
     print(f"Image base: 0x{image.image_base:x}")
     print(f"Entry point: 0x{image.entry_point:x} (RVA 0x{image.entry_point_rva:x})")
@@ -72,6 +74,8 @@ def inspect_pe(path: Path, show_imports: bool = False,
         print(f"  {safe_name(section.name)}: RVA 0x{section.virtual_address:x}, "
               f"virtual {section.virtual_size} bytes, file {section.raw_size} bytes, "
               f"executable {'yes' if section.executable else 'no'}")
+    if tls is not None:
+        print(f"TLS: {describe_tls(image)}")
     if functions:
         print(f"Unwind metadata: {summarize_unwind(functions)}")
         if show_unwind:
