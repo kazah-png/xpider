@@ -3321,6 +3321,44 @@ class CPUTests(unittest.TestCase):
         with self.assertRaises(MemoryFault):
             cpu.step()
 
+    def test_pop_register_and_memory_operands(self):
+        # pop rax loads the top of stack and advances RSP.
+        cpu = cpu_for(bytes.fromhex("8f c0 f4"))
+        cpu.regs["rsp"] = 0x20F0
+        cpu.memory.write(0x20F0, (0x1122334455667788).to_bytes(8, "little"))
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x1122334455667788)
+        self.assertEqual(cpu.regs["rsp"], 0x20F8)
+
+        # A memory destination is written through the decoded address.
+        cpu = cpu_for(bytes.fromhex("8f 03 f4"))
+        cpu.regs.update(rsp=0x20F0, rbx=0x2020)
+        cpu.memory.write(0x20F0, (0x99).to_bytes(8, "little"))
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2020, 8), (0x99).to_bytes(8, "little"))
+        self.assertEqual(cpu.regs["rsp"], 0x20F8)
+
+        # With an RSP-based destination, the effective address is computed
+        # after the pop has incremented RSP.
+        cpu = cpu_for(bytes.fromhex("8f 04 24 f4"))
+        cpu.regs["rsp"] = 0x20E8
+        cpu.memory.write(0x20E8, (0xAA).to_bytes(8, "little"))
+        cpu.run()
+        self.assertEqual(cpu.regs["rsp"], 0x20F0)
+        self.assertEqual(cpu.memory.read(0x20F0, 8), (0xAA).to_bytes(8, "little"))
+
+        # A faulting stack read leaves RSP unchanged.
+        cpu = cpu_for(bytes.fromhex("8f c0"))
+        cpu.regs["rsp"] = 0x3000
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.regs["rsp"], 0x3000)
+
+        # Other group members are rejected.
+        cpu = cpu_for(bytes.fromhex("8f c8"))
+        with self.assertRaises(UnsupportedInstruction):
+            cpu.step()
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000

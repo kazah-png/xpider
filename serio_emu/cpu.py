@@ -8,7 +8,7 @@ ROL, ROR, RCL, RCR, SHLD, SHRD,
 CWDE/CDQE, CDQ/CQO, XCHG, LAHF, SAHF, LEAVE,
 NOT, NEG, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
 short/near JMP and conditional branches, LOOP/LOOPE/LOOPNE/JRCXZ,
-PUSH/POP registers, PUSH r/m64 and immediate constants, PUSHFQ/POPFQ,
+PUSH/POP registers, PUSH/POP r/m64 and immediate constants, PUSHFQ/POPFQ,
 near CALL, and RET. UD2, INT3 and INT n raise terminal traps (INT n
 carries its vector); PAUSE and register-form fence hints are no-ops.
 CLD/STD and the MOVS/STOS/LODS/SCAS/CMPS string instructions execute one
@@ -1219,6 +1219,24 @@ class CPU:
             result = self._arithmetic(kind, left, immediate, width)
             if kind != "cmp":
                 self._write_operand(rm, result, width)
+            return
+        if opcode == 0x8F:
+            # POP r/m64. When the destination is memory, the ISA computes its
+            # effective address after RSP has been incremented; re-decode the
+            # ModRM at that point instead of using the pre-pop address.
+            modrm_start = self.rip
+            extension, _, rm = self._modrm(rex)
+            if extension != 0:
+                raise UnsupportedInstruction(f"unsupported 8f /{extension} at {start:#x}")
+            instruction_end = self.rip
+            value = self._pop()
+            if rm[0] == "reg":
+                self._write_reg(rm[1], value, 64)
+                return
+            self.rip = modrm_start
+            _, _, fresh = self._modrm(rex)
+            self.rip = instruction_end
+            self._write_operand(fresh, value, 64)
             return
         if opcode == 0xFE:
             # Byte INC/DEC update the arithmetic flags except CF.

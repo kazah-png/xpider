@@ -21,8 +21,9 @@ All notable changes to Serio-X are documented here.
 - Bitwise MOVSS/MOVSD, MOVUPD/MOVAPD and the MOVLPS/MOVHPS/MOVHLPS/MOVLHPS
   and MOVLPD/MOVHPD half-register moves. These transfer bits only; floating
   point arithmetic and conversion remain unimplemented.
-- `PUSH r/m64` and the `LOOP`/`LOOPE`/`LOOPNE`/`JRCXZ` count branches, with
-  source-before-stack ordering and unchanged status flags.
+- `PUSH`/`POP r/m64` and the `LOOP`/`LOOPE`/`LOOPNE`/`JRCXZ` count branches,
+  with source-before-stack ordering, post-increment RSP-based POP addressing
+  and unchanged status flags.
 - SSE2 sign masks (PMOVMSKB, MOVMSKPS/MOVMSKPD), word shuffles
   (PSHUFLW/PSHUFHW), lane min/max, rounded averages and PSADBW.
 - `CMPXCHG8B` (m64) and `CMPXCHG16B` (m128, REX.W) with RDX:RAX comparison,
