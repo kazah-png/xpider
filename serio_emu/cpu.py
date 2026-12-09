@@ -7,8 +7,9 @@ CWDE/CDQE, CDQ/CQO, XCHG, LAHF, SAHF, LEAVE,
 NOT, NEG, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
 short/near JMP and conditional branches, PUSH/POP registers and immediate constants,
 PUSHFQ/POPFQ, near CALL, and RET.
-Register/memory MOV, TEST and XCHG support byte operands; other basic arithmetic
-uses 32/64-bit operands with 64-bit ModRM addressing.
+Byte ALU forms (ADD, OR, ADC, SBB, AND, SUB, XOR, CMP and TEST) are
+supported for register and memory operands; 32/64-bit forms use the usual
+long-mode widths.
 Only CF, PF, ZF, SF and OF are modeled; RFLAGS bits outside that set are
 neither stored nor restored, and AF is always reported as clear.
 SSE2 support is limited to MOVDQA, MOVDQU and PXOR on XMM registers.
@@ -132,6 +133,15 @@ class CPU:
         """
         mask = (1 << width) - 1
         sign = 1 << (width - 1)
+        if count >= width:
+            # The result of a shift whose count reaches the operand size is
+            # architecturally undefined. This runtime uses zero for SHL/SHR,
+            # a full sign fill for SAR, and preserves CF.
+            result = mask if kind == 6 and value & sign else 0
+            self.flags["zf"] = result == 0
+            self.flags["sf"] = bool(result & sign)
+            self.flags["pf"] = (result & 0xff).bit_count() % 2 == 0
+            return result
         if kind == 4:  # SHL / SAL
             carry = bool((value >> (width - count)) & 1)
             result = (value << count) & mask
@@ -575,6 +585,41 @@ class CPU:
             value = self._fetch(4, signed=width == 64) & ((1 << width) - 1)
             self._write_operand(rm, value, width)
             return
+        if opcode in (0x00, 0x02, 0x08, 0x0A, 0x10, 0x12, 0x18, 0x1A,
+                      0x20, 0x22, 0x28, 0x2A, 0x30, 0x32, 0x38, 0x3A):
+            # Byte ALU group. Bit 1 of the opcode selects whether the register
+            # or the r/m8 operand is written; the other one is the source.
+            _, reg, rm = self._modrm(rex)
+            kind = {0x00: "add", 0x08: "or", 0x10: "adc", 0x18: "sbb",
+                    0x20: "and", 0x28: "sub", 0x30: "xor",
+                    0x38: "cmp"}[opcode & 0xf8]
+            reverse = bool(opcode & 2)
+            rm_value = self._read_byte_operand(rm, rex)
+            reg_value = self._read_byte_reg(reg, rex)
+            left, right = (reg_value, rm_value) if reverse else (rm_value, reg_value)
+            if kind != "cmp" and not reverse:
+                self._check_operand_write(rm, 8)
+            result = self._arithmetic(kind, left, right, 8)
+            if kind != "cmp":
+                if reverse:
+                    self._write_byte_reg(reg, result, rex)
+                else:
+                    self._write_byte_operand(rm, result, rex)
+            return
+        if opcode == 0x80:
+            # Group 1 with a byte immediate; the ModRM reg field selects the
+            # operation and is not REX.R-extended.
+            extension, _, rm = self._modrm(rex)
+            immediate = self._fetch(1)
+            kind = {0: "add", 1: "or", 2: "adc", 3: "sbb", 4: "and",
+                    5: "sub", 6: "xor", 7: "cmp"}[extension]
+            value = self._read_byte_operand(rm, rex)
+            if kind != "cmp":
+                self._check_operand_write(rm, 8)
+            result = self._arithmetic(kind, value, immediate, 8)
+            if kind != "cmp":
+                self._write_byte_operand(rm, result, rex)
+            return
         if opcode in (0x89, 0x8B, 0x01, 0x03, 0x09, 0x0B, 0x11, 0x13,
                       0x19, 0x1B, 0x21, 0x23, 0x29, 0x2B, 0x31, 0x33,
                       0x39, 0x3B, 0x85):
@@ -631,6 +676,37 @@ class CPU:
             if kind != "cmp":
                 self._write_operand(rm, result, width)
             return
+        if opcode == 0xFE:
+            # Byte INC/DEC update the arithmetic flags except CF.
+            extension, _, rm = self._modrm(rex)
+            if extension not in (0, 1):
+                raise UnsupportedInstruction(f"unsupported fe /{extension} at {start:#x}")
+            value = self._read_byte_operand(rm, rex)
+            self._check_operand_write(rm, 8)
+            carry = self.flags["cf"]
+            result = self._arithmetic("add" if extension == 0 else "sub", value, 1, 8)
+            self.flags["cf"] = carry
+            self._write_byte_operand(rm, result, rex)
+            return
+        if opcode in (0xC0, 0xD0, 0xD2):
+            # Byte shift/rotate group. The count is masked to five bits for an
+            # eight-bit operand, exactly like the 32-bit forms.
+            extension, _, rm = self._modrm(rex)
+            if extension not in (0, 1, 2, 3, 4, 5, 7):
+                raise UnsupportedInstruction(f"unsupported {opcode:02x} /{extension} at {start:#x}")
+            raw_count = (self._fetch(1) if opcode == 0xC0 else
+                         1 if opcode == 0xD0 else self.regs["rcx"] & 0xff)
+            count = raw_count & 0x1f
+            value = self._read_byte_operand(rm, rex)
+            self._check_operand_write(rm, 8)
+            if count and extension <= 3:
+                result = self._rotate(extension, value, count, 8)
+            elif count:
+                result = self._shift(extension, value, count, 8)
+            else:
+                result = value
+            self._write_byte_operand(rm, result, rex)
+            return
         if opcode in (0xC1, 0xD1, 0xD3):
             extension, _, rm = self._modrm(rex)
             if extension not in (0, 1, 2, 3, 4, 5, 7):
@@ -652,6 +728,22 @@ class CPU:
             return
         if opcode == 0xF6:
             extension, _, rm = self._modrm(rex)
+            if extension in (2, 3):
+                # Byte NOT/NEG: NOT preserves every flag; NEG defines the
+                # arithmetic flags. Validate the destination before any change.
+                value = self._read_byte_operand(rm, rex)
+                self._check_operand_write(rm, 8)
+                if extension == 2:
+                    self._write_byte_operand(rm, (~value) & 0xff, rex)
+                    return
+                result = (-value) & 0xff
+                self._write_byte_operand(rm, result, rex)
+                self.flags["cf"] = value != 0
+                self.flags["of"] = value == 0x80
+                self.flags["zf"] = result == 0
+                self.flags["sf"] = bool(result & 0x80)
+                self.flags["pf"] = result.bit_count() % 2 == 0
+                return
             if extension in (4, 5):
                 # One-operand MUL/IMUL: AX = AL * r/m8. Read the multiplier
                 # before replacing AX so a source fault has no effect.

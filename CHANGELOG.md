@@ -6,6 +6,11 @@ All notable changes to Serio-X are documented here.
 
 ### Added
 
+- Byte-width ALU forms (`ADD`, `OR`, `ADC`, `SBB`, `AND`, `SUB`, `XOR`,
+  `CMP`) in register and immediate (`80`) encodings, including AH..BH versus
+  SPL..DIL selection and write-permission coverage.
+- Byte `INC`/`DEC`, `NOT`/`NEG` and the byte shift/rotate group, with count
+  masking and deterministic handling of counts beyond the byte width.
 - `SHLD`/`SHRD` for 32- and 64-bit register/memory destinations with
   immediate and CL counts, including their defined CF/OF/ZF/SF/PF rules and
   zero-count write checks.

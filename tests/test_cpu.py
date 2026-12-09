@@ -1950,6 +1950,222 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.flags, original_flags)
         self.assertTrue(cpu.faulted)
 
+    def test_byte_arithmetic_register_forms_and_flags(self):
+        # add al,cl wraps at eight bits and preserves RAX's upper bytes.
+        cpu = cpu_for(bytes.fromhex("00 c8"))
+        cpu.regs.update(rax=0x11223344556677F0, rcx=0x20)
+        cpu.flags.update(cf=False, of=False)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x1122334455667710)
+        self.assertEqual(cpu.flags, {"cf": True, "pf": False, "zf": False,
+                                     "sf": False, "of": False})
+
+        # The opcode's bit 1 selects the register destination instead.
+        cpu = cpu_for(bytes.fromhex("02 c8"))
+        cpu.regs.update(rax=0xF0, rcx=0x20)
+        cpu.step()
+        self.assertEqual(cpu.regs["rcx"], 0x10)
+        self.assertEqual(cpu.regs["rax"], 0xF0)
+
+        # sub al,cl defines all five modeled flags from the byte result.
+        cpu = cpu_for(bytes.fromhex("2a c1"))
+        cpu.regs.update(rax=0x1122334455667710, rcx=0x20)
+        cpu.flags.update(cf=False, of=True)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x11223344556677F0)
+        self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": False,
+                                     "sf": True, "of": False})
+
+        # cmp al,cl sets flags without writing its destination.
+        cpu = cpu_for(bytes.fromhex("3a c1"))
+        cpu.regs.update(rax=0x1122334455667710, rcx=0x10)
+        cpu.flags.update(cf=True, of=True)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x1122334455667710)
+        self.assertEqual(cpu.flags, {"cf": False, "pf": True, "zf": True,
+                                     "sf": False, "of": False})
+
+        # Every byte ALU opcode maps to its documented operation.
+        for opcode, expected in (("00", 0x12), ("08", 0x0F), ("10", 0x12),
+                                 ("18", 0x0C), ("20", 0x03), ("28", 0x0C),
+                                 ("30", 0x0C), ("38", 0x0F)):
+            with self.subTest(opcode=opcode):
+                cpu = cpu_for(bytes.fromhex(opcode + " c8"))
+                cpu.regs.update(rax=0x0F, rcx=0x03)
+                cpu.flags.update(cf=False)
+                cpu.step()
+                self.assertEqual(cpu.regs["rax"], expected)
+
+    def test_byte_immediate_forms_high_registers_and_memory(self):
+        # 80 /0 adds an unsigned byte immediate and wraps at 8 bits.
+        cpu = cpu_for(bytes.fromhex("80 c0 01"))
+        cpu.regs["rax"] = 0x11223344556677FF
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x1122334455667700)
+        self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": True,
+                                     "sf": False, "of": False})
+
+        # 80 /2 ADC consumes the incoming carry.
+        cpu = cpu_for(bytes.fromhex("80 13 7f"))
+        cpu.regs["rbx"] = 0x2020
+        cpu.memory.write(0x2020, b"\x00")
+        cpu.flags.update(cf=True, of=False)
+        cpu.step()
+        self.assertEqual(cpu.memory.read(0x2020, 1), b"\x80")
+        self.assertEqual(cpu.flags, {"cf": False, "pf": False, "zf": False,
+                                     "sf": True, "of": True})
+
+        # Without REX, encoding 4 selects AH; a REX prefix selects SPL.
+        cpu = cpu_for(bytes.fromhex("00 e0"))
+        cpu.regs["rax"] = 0x1122334455661203
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x1122334455661215)
+
+        cpu = cpu_for(bytes.fromhex("40 00 e0"))
+        cpu.regs.update(rax=0x03, rsp=0x10)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x13)
+
+        # Memory destinations require write permission and leave flags alone
+        # when the check fails.
+        cpu = cpu_for(bytes.fromhex("00 03"))
+        cpu.regs.update(rax=0x01, rbx=0x1000)
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        original_flags = cpu.flags.copy()
+        before = cpu.memory.read(0x1000, 1)
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.memory.read(0x1000, 1), before)
+        self.assertEqual(cpu.flags, original_flags)
+
+        # CMP only reads, so a readable non-writable byte is enough.
+        cpu = cpu_for(bytes.fromhex("80 3b 05"))
+        cpu.regs["rbx"] = 0x1000
+        cpu.step()
+        self.assertFalse(cpu.flags["zf"])
+        self.assertFalse(cpu.flags["cf"])
+
+    def test_byte_unary_inc_dec_and_shift_forms(self):
+        # inc al preserves CF and wraps within the byte.
+        cpu = cpu_for(bytes.fromhex("fe c0"))
+        cpu.regs["rax"] = 0x11223344556677FF
+        cpu.flags.update(cf=True, of=True)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x1122334455667700)
+        self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": True,
+                                     "sf": False, "of": False})
+
+        # dec al from the signed minimum sets OF and clears SF.
+        cpu = cpu_for(bytes.fromhex("fe c8"))
+        cpu.regs["rax"] = 0x1122334455667780
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x112233445566777F)
+        self.assertEqual(cpu.flags, {"cf": False, "pf": False, "zf": False,
+                                     "sf": False, "of": True})
+
+        # not ah without REX, and not spl with any REX prefix.
+        cpu = cpu_for(bytes.fromhex("f6 d4"))
+        cpu.regs["rax"] = 0x1122334455668800
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x1122334455667700)
+
+        cpu = cpu_for(bytes.fromhex("40 f6 d4"))
+        cpu.regs.update(rax=0x80, rsp=0x1122334455667788)
+        cpu.step()
+        self.assertEqual(cpu.regs["rsp"], 0x1122334455667777)
+        self.assertEqual(cpu.regs["rax"], 0x80)
+
+        # neg al of the signed minimum overflows and keeps the byte value.
+        cpu = cpu_for(bytes.fromhex("f6 d8"))
+        cpu.regs["rax"] = 0x1122334455667780
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x1122334455667780)
+        self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": False,
+                                     "sf": True, "of": True})
+
+        # shl/shr/sar al,1 use the byte result for ZF, SF and PF.
+        cpu = cpu_for(bytes.fromhex("d0 e0"))
+        cpu.regs["rax"] = 0x1122334455667780
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x1122334455667700)
+        self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": True,
+                                     "sf": False, "of": True})
+
+        cpu = cpu_for(bytes.fromhex("d0 e8"))
+        cpu.regs["rax"] = 1
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0)
+        self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": True,
+                                     "sf": False, "of": False})
+
+        cpu = cpu_for(bytes.fromhex("d0 f8"))
+        cpu.regs["rax"] = 0x81
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0xC0)
+        self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": False,
+                                     "sf": True, "of": False})
+
+        # Byte rotates take the count from CL and keep their undefined OF when
+        # the count is above one.
+        cpu = cpu_for(bytes.fromhex("d2 c0"))
+        cpu.regs.update(rax=0x80, rcx=1)
+        cpu.flags.update(cf=False, of=False)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 1)
+        self.assertTrue(cpu.flags["cf"])
+        self.assertTrue(cpu.flags["of"])
+
+        cpu = cpu_for(bytes.fromhex("c0 c8 04"))
+        cpu.regs["rax"] = 0x12
+        cpu.flags.update(cf=True, of=True)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x21)
+        self.assertFalse(cpu.flags["cf"])
+        self.assertTrue(cpu.flags["of"])
+
+        cpu = cpu_for(bytes.fromhex("c0 d0 01"))
+        cpu.regs["rax"] = 0x80
+        cpu.flags.update(cf=False, of=False)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0)
+        self.assertTrue(cpu.flags["cf"])
+        self.assertTrue(cpu.flags["of"])
+
+        # A shift count at or above the operand size has an undefined result;
+        # the runtime uses zero and preserves the incoming CF.
+        cpu = cpu_for(bytes.fromhex("c0 e0 08"))
+        cpu.regs["rax"] = 0xFF
+        cpu.flags.update(cf=True, of=True)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0)
+        self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": True,
+                                     "sf": False, "of": True})
+
+        # Byte memory forms honor permissions and never touch flags first.
+        cpu = cpu_for(bytes.fromhex("fe 03"))
+        cpu.regs["rbx"] = 0x2020
+        cpu.memory.write(0x2020, b"\x7f")
+        cpu.step()
+        self.assertEqual(cpu.memory.read(0x2020, 1), b"\x80")
+        self.assertTrue(cpu.flags["of"])
+
+        cpu = cpu_for(bytes.fromhex("f6 13"))
+        cpu.regs["rbx"] = 0x2020
+        cpu.memory.write(0x2020, b"\x0f")
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        original_flags = cpu.flags.copy()
+        cpu.step()
+        self.assertEqual(cpu.memory.read(0x2020, 1), b"\xf0")
+        self.assertEqual(cpu.flags, original_flags)
+
+        cpu = cpu_for(bytes.fromhex("d0 23"))
+        cpu.regs["rbx"] = 0x1000
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        original_flags = cpu.flags.copy()
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.flags, original_flags)
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000
