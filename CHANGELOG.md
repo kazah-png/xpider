@@ -17,6 +17,20 @@ All notable changes to Xpider are documented here.
   compiler differential fixture.
 - AVX2 VSIB gathers and masked moves, with per-lane fault behavior and mask
   clearing for successfully gathered elements.
+- 16-bit operand-size forms of the integer instructions (MOV, ALU, TEST,
+  CMP, INC/DEC, shifts, NEG/NOT, MOV imm16) selected by a lone `66` prefix,
+  with 16-bit writes preserving the upper register bits, plus a compiled
+  `unsigned short` array fixture.
+- VEX bitwise AND/ANDN/OR/XOR families (packed and scalar XOR), VMOVD/VMOVQ,
+  VPHADD/VPHSUB, VPMADDUBSW, VPSIGN, VPMULHRSW and the is4-masked
+  VPBLENDVB/VBLENDVPS/VBLENDVPD, with `/arch:AVX2` vectorized-loop fixtures.
+
+### Fixed
+
+- Alignment is now checked only where the ISA requires it: MOVAPS/MOVAPD/
+  MOVDQA, their VEX forms and the non-temporal stores. Arithmetic, logical,
+  shuffle, packing and conversion memory operands accept unaligned addresses,
+  so compiler-generated vector code no longer faults.
 
 ## [0.1.0a4] - 2026-12-09
 

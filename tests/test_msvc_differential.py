@@ -202,6 +202,52 @@ class MSVCDifferentialTests(unittest.TestCase):
                                  extra_flags=("/arch:AVX2", "/fp:fast"))
 
     @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_vectorized_integer_loop_matches_native_execution(self):
+        # Non-constant arrays let MSVC vectorize the multiply and the reduction;
+        # the generated code uses unaligned VPADDD operands and VPHADDD, and
+        # the folded result is 0x588.
+        source = (
+            "unsigned int entry(void) { volatile int a[16]; volatile int b[16]; "
+            "int c[16]; "
+            "for (int i = 0; i < 16; i++) { a[i] = i * 3 - 8; b[i] = 17 - i; } "
+            "for (int i = 0; i < 16; i++) c[i] = a[i] * b[i] + a[i]; "
+            "int s = 0; for (int i = 0; i < 16; i++) s += c[i]; "
+            "return (unsigned int)(s & 0xffff); }"
+        )
+        self.check_native_result(source, 0x588, ignore_exception_directory=True,
+                                 extra_flags=("/arch:AVX2",), max_steps=20000)
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_vectorized_float_loop_matches_native_execution(self):
+        # The accumulation loop is vectorized with VXORPS/VADDPS; the result
+        # scaled by 100 is 0x2774.
+        source = (
+            "int _fltused = 1; "
+            "unsigned int entry(void) { volatile float a[16]; volatile float b[16]; "
+            "float c[16]; "
+            "for (int i = 0; i < 16; i++) { a[i] = (float)i * 0.5f; "
+            "b[i] = (float)(16 - i) * 0.25f; } "
+            "for (int i = 0; i < 16; i++) c[i] = a[i] * b[i] + 1.0f; "
+            "float s = 0.0f; for (int i = 0; i < 16; i++) s += c[i]; "
+            "return (unsigned int)(s * 100.0f); }"
+        )
+        self.check_native_result(source, 0x2774, ignore_exception_directory=True,
+                                 extra_flags=("/arch:AVX2",), max_steps=20000)
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_sixteen_bit_array_matches_native_execution(self):
+        # Word-sized arrays make MSVC emit 66-prefixed MOV/TEST/CMP forms; the
+        # sum of 0x41..0x4F is 0x438.
+        source = (
+            "unsigned int entry(void) { volatile unsigned short text[16]; "
+            "for (int i = 0; i < 15; i++) text[i] = (unsigned short)(0x41 + i); "
+            "text[15] = 0; int n = 0; while (text[n]) n++; int s = 0; "
+            "for (int i = 0; i < n; i++) s += (int)text[i]; "
+            "return (unsigned int)(s & 0xffff); }"
+        )
+        self.check_native_result(source, 0x438, ignore_exception_directory=True)
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
     def test_compiled_bmi_operations_match_native_execution(self):
         # The intrinsic prototypes are declared inline so the fixture needs no
         # SDK headers and can be compiled by the plain cl.exe on PATH. Volatile

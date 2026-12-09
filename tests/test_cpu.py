@@ -737,7 +737,8 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.xmm["xmm8"], 0)
 
     def test_sse2_aligned_memory_and_permissions_are_enforced(self):
-        for code in ("66 0f 6f 03", "66 0f 7f 03", "66 0f ef 03"):
+        # Only the explicitly aligned moves fault on an unaligned address.
+        for code in ("66 0f 6f 03", "66 0f 7f 03"):
             with self.subTest(code=code):
                 cpu = cpu_for(bytes.fromhex(code))
                 cpu.regs["rbx"] = 0x2001
@@ -747,6 +748,14 @@ class CPUTests(unittest.TestCase):
                     cpu.step()
                 self.assertEqual(cpu.xmm["xmm0"], 42)
                 self.assertEqual(cpu.memory.read(0x2000, 32), before)
+
+        # Arithmetic and logical operands accept unaligned addresses.
+        cpu = cpu_for(bytes.fromhex("66 0f ef 03 f4"))
+        cpu.regs["rbx"] = 0x2001
+        cpu.xmm["xmm0"] = 0xFFFF
+        cpu.memory.write(0x2001, (0x00FF).to_bytes(2, "little"))
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0xFF00)
         # MOVDQU does not bypass the memory access permissions.
         cpu = cpu_for(bytes.fromhex("f3 0f 7f 03"))
         cpu.regs["rbx"] = 0x1000
@@ -2740,11 +2749,14 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.xmm["xmm0"], lanes(0x0F0E0D0C, 0x0B0A0908,
                                                  0x07060504, 0x03020100))
 
-        # A memory operand must be 16-byte aligned for integer SSE2 ops.
-        cpu = cpu_for(bytes.fromhex("66 0f db 43 01"))
+        # Integer SSE2 operations also accept unaligned memory operands.
+        cpu = cpu_for(bytes.fromhex("66 0f db 43 01 f4"))
         cpu.regs["rbx"] = 0x2000
-        with self.assertRaisesRegex(MemoryFault, "unaligned"):
-            cpu.step()
+        cpu.xmm["xmm0"] = 0xFFFF0000FFFF0000
+        cpu.memory.write(0x2001,
+                         (0x0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F).to_bytes(16, "little"))
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0x0F0F00000F0F0000)
 
     def test_sse2_packing_unpacking_and_lane_shifts(self):
         def words(*values):
@@ -3688,7 +3700,7 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.xmm["xmm0"],
                          pack32(1.0, 3.0, 0x7F800001, 2.0))
 
-        # Packed memory operands require 16-byte alignment.
+        # Packed arithmetic accepts aligned and unaligned memory operands.
         cpu = cpu_for(bytes.fromhex("0f 58 03 f4"))
         cpu.regs["rbx"] = 0x2000
         cpu.xmm["xmm0"] = pack32(1.0, 2.0, 3.0, 4.0)
@@ -3696,10 +3708,13 @@ class CPUTests(unittest.TestCase):
         cpu.run()
         self.assertEqual(cpu.xmm["xmm0"], pack32(2.0, 3.0, 4.0, 5.0))
 
-        cpu = cpu_for(bytes.fromhex("0f 58 43 04"))
+        cpu = cpu_for(bytes.fromhex("0f 58 43 04 f4"))
         cpu.regs["rbx"] = 0x2000
-        with self.assertRaisesRegex(MemoryFault, "unaligned"):
-            cpu.step()
+        cpu.xmm["xmm0"] = pack32(1.0, 2.0, 3.0, 4.0)
+        cpu.memory.write(0x2004,
+                         pack32(0.5, 0.5, 0.5, 0.5).to_bytes(16, "little"))
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], pack32(1.5, 2.5, 3.5, 4.5))
 
     def test_sse_movq_and_qword_unpack(self):
         value = 0x112233445566778899AABBCCDDEEFF00
@@ -5066,6 +5081,218 @@ class CPUTests(unittest.TestCase):
         cpu.run()
         self.assertEqual(cpu.xmm["xmm0"], dwords(1, 20, 3, 40))
         self.assertEqual(cpu.ymm_high[0], dwords(5, 60, 7, 80))
+
+    def test_avx_packed_logic_and_integer_moves(self):
+        def dwords(*values):
+            return sum((value & 0xFFFFFFFF) << (32 * index)
+                       for index, value in enumerate(values))
+
+        # VXORPS ymm0, ymm1, ymm2 works across the full 256 bits.
+        cpu = cpu_for(bytes.fromhex("c5 f4 57 c2 f4"))
+        cpu.xmm["xmm1"] = dwords(1, 2, 3, 4)
+        cpu.ymm_high[1] = dwords(5, 6, 7, 8)
+        cpu.xmm["xmm2"] = dwords(1, 0, 3, 0)
+        cpu.ymm_high[2] = dwords(0, 6, 0, 8)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(0, 2, 0, 4))
+        self.assertEqual(cpu.ymm_high[0], dwords(5, 0, 7, 0))
+
+        # VANDNPS computes ~vvvv & r/m.
+        cpu = cpu_for(bytes.fromhex("c5 f4 55 c2 f4"))
+        cpu.xmm["xmm1"] = 0xFFFF0000FFFF0000
+        cpu.xmm["xmm2"] = 0xFFFF
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0xFFFF)
+        self.assertEqual(cpu.ymm_high[0], 0)
+
+        # VXORPD uses the same bitwise operation with the 66 prefix.
+        cpu = cpu_for(bytes.fromhex("c5 f1 57 c2 f4"))
+        cpu.xmm["xmm1"] = 0x1122334455667788
+        cpu.xmm["xmm2"] = 0x1122334455667788
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0)
+
+        # VXORSS merges the low lane into the destination register.
+        cpu = cpu_for(bytes.fromhex("c5 f2 57 c2 f4"))
+        cpu.xmm["xmm0"] = 0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        cpu.xmm["xmm1"] = 0xFFFFFFFF00000000
+        cpu.xmm["xmm2"] = 0x0F0F0F0F0F0F0F0F
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         0xAAAAAAAAAAAAAAAAAAAAAAAA0F0F0F0F)
+
+        # VMOVD eax, xmm0 stores the low dword and zero-extends it.
+        cpu = cpu_for(bytes.fromhex("c5 f9 7e c0 f4"))
+        cpu.xmm["xmm0"] = 0x1122334455667788
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x55667788)
+
+        # VMOVD xmm0, eax clears the rest of the register.
+        cpu = cpu_for(bytes.fromhex("c5 f9 6e c0 f4"))
+        cpu.regs.update(rax=0xFFFF000011223344)
+        cpu.xmm["xmm0"] = 0xFFFF
+        cpu.ymm_high[0] = 0xFFFF
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0x11223344)
+        self.assertEqual(cpu.ymm_high[0], 0)
+
+        # The W bit selects the qword form.
+        cpu = cpu_for(bytes.fromhex("c4 e1 f9 6e c0 f4"))
+        cpu.regs.update(rax=0x1122334455667788)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0x1122334455667788)
+
+        # VMOVQ xmm0, xmm1 loads 64 bits and clears the upper half.
+        cpu = cpu_for(bytes.fromhex("c5 fa 7e c1 f4"))
+        cpu.xmm["xmm1"] = 0xAABBCCDD11223344
+        cpu.xmm["xmm0"] = 0xFFFF
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0xAABBCCDD11223344)
+
+    def test_avx2_horizontal_and_variable_blends(self):
+        def dwords(*values):
+            return sum((value & 0xFFFFFFFF) << (32 * index)
+                       for index, value in enumerate(values))
+
+        # VPHADDD adds adjacent dwords inside each 128-bit lane.
+        cpu = cpu_for(bytes.fromhex("c4 e2 75 02 c2 f4"))
+        cpu.xmm["xmm1"] = dwords(1, 2, 3, 4)
+        cpu.ymm_high[1] = dwords(5, 6, 7, 8)
+        cpu.xmm["xmm2"] = dwords(10, 20, 30, 40)
+        cpu.ymm_high[2] = dwords(50, 60, 70, 80)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(3, 7, 30, 70))
+        self.assertEqual(cpu.ymm_high[0], dwords(11, 15, 110, 150))
+
+        # VPHSUBW subtracts adjacent words.
+        cpu = cpu_for(bytes.fromhex("c4 e2 75 05 c2 f4"))
+        cpu.xmm["xmm1"] = 0x0004000300020001
+        cpu.xmm["xmm2"] = 0
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0x00000000FFFFFFFF)
+
+        # VPSIGNB applies the source byte sign to the destination byte.
+        cpu = cpu_for(bytes.fromhex("c4 e2 75 08 c2 f4"))
+        cpu.xmm["xmm1"] = 0x04030201
+        cpu.xmm["xmm2"] = 0xFF00FF01
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0xFC00FE01)
+
+        # VPMULHRSW rounds the high half of signed word products.
+        cpu = cpu_for(bytes.fromhex("c4 e2 75 0b c2 f4"))
+        cpu.xmm["xmm1"] = 0x4000400040004000
+        cpu.xmm["xmm2"] = 0x4000400040004000
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0x2000200020002000)
+
+        # VPMADDUBSW sums signed byte products into saturated words.
+        cpu = cpu_for(bytes.fromhex("c4 e2 75 04 c2 f4"))
+        cpu.xmm["xmm1"] = 0x04030201040302010403020104030201
+        cpu.xmm["xmm2"] = 0x01010101010101010101010101010101
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         0x00070003000700030007000300070003)
+
+        # VPBLENDVB takes its byte mask from the is4 register.
+        cpu = cpu_for(bytes.fromhex("c4 e3 71 10 c2 30 f4"))
+        cpu.xmm["xmm1"] = dwords(1, 2, 3, 4)
+        cpu.xmm["xmm2"] = dwords(10, 20, 30, 40)
+        cpu.xmm["xmm3"] = dwords(0x80808080, 0, 0x80808080, 0)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(10, 2, 30, 4))
+
+        # VBLENDVPS and VBLENDVPD use per-lane sign bits.
+        cpu = cpu_for(bytes.fromhex("c4 e3 71 14 c2 30 f4"))
+        cpu.xmm["xmm1"] = dwords(1, 2, 3, 4)
+        cpu.xmm["xmm2"] = dwords(10, 20, 30, 40)
+        cpu.xmm["xmm3"] = dwords(0x80000000, 0, 0x80000000, 0)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(10, 2, 30, 4))
+
+        cpu = cpu_for(bytes.fromhex("c4 e3 71 15 c2 30 f4"))
+        cpu.xmm["xmm1"] = 0x0000000000000002_0000000000000001
+        cpu.xmm["xmm2"] = 0x0000000000000020_0000000000000010
+        cpu.xmm["xmm3"] = 0x0000000000000000_8000000000000000
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         0x0000000000000002_0000000000000010)
+
+    def test_sixteen_bit_operand_size_forms(self):
+        # MOV r/m16, r16 stores two bytes and leaves the register alone.
+        cpu = cpu_for(bytes.fromhex("66 89 02 f4"))
+        cpu.regs.update(rax=0x1122334455667788, rdx=0x2000)
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2000, 2), b"\x88\x77")
+
+        # MOV r16, r/m16 preserves the upper 48 bits of the register.
+        cpu = cpu_for(bytes.fromhex("66 8b 03 f4"))
+        cpu.regs.update(rax=0xFFFFFFFF00000000, rbx=0x2000)
+        cpu.memory.write(0x2000, b"\xef\xbe")
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0xFFFFFFFF0000BEEF)
+
+        # MOV r16, imm16 reads exactly two immediate bytes.
+        cpu = cpu_for(bytes.fromhex("66 b8 34 12 f4"))
+        cpu.regs.update(rax=0xFFFF000000000000)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0xFFFF000000001234)
+
+        # MOV r/m16, imm16.
+        cpu = cpu_for(bytes.fromhex("66 c7 03 78 56 f4"))
+        cpu.regs.update(rbx=0x2000)
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2000, 2), b"\x78\x56")
+
+        # ADD ax, cx wraps at 16 bits and flags the carry out.
+        cpu = cpu_for(bytes.fromhex("66 01 c8 f4"))
+        cpu.regs.update(rax=0xFFFFFFFF0000FFFF, rcx=0x1)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0xFFFFFFFF00000000)
+        self.assertTrue(cpu.flags["cf"])
+        self.assertTrue(cpu.flags["zf"])
+
+        # ADD ax, imm16 and the sign-extended imm8 form.
+        cpu = cpu_for(bytes.fromhex("66 81 c0 ff 00 f4"))
+        cpu.regs.update(rax=0xFFFF)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x00FE)
+        self.assertTrue(cpu.flags["cf"])
+
+        cpu = cpu_for(bytes.fromhex("66 83 c0 ff f4"))
+        cpu.regs.update(rax=0x1, rcx=0)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0)
+        self.assertTrue(cpu.flags["cf"])
+
+        # TEST ax, ax and TEST ax, imm16 set ZF from the 16-bit result.
+        cpu = cpu_for(bytes.fromhex("66 85 c0 f4"))
+        cpu.regs.update(rax=0xFFFF0000)
+        cpu.run()
+        self.assertTrue(cpu.flags["zf"])
+
+        cpu = cpu_for(bytes.fromhex("66 a9 00 80 f4"))
+        cpu.regs.update(rax=0x8001)
+        cpu.run()
+        self.assertFalse(cpu.flags["zf"])
+        self.assertTrue(cpu.flags["sf"])
+
+        # CMP ax, cx, a 16-bit shift and a 16-bit NEG.
+        cpu = cpu_for(bytes.fromhex("66 39 c8 f4"))
+        cpu.regs.update(rax=0x0001, rcx=0x0002)
+        cpu.run()
+        self.assertTrue(cpu.flags["cf"])
+
+        cpu = cpu_for(bytes.fromhex("66 d1 e0 f4"))
+        cpu.regs.update(rax=0x8000)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0)
+        self.assertTrue(cpu.flags["cf"])
+
+        cpu = cpu_for(bytes.fromhex("66 f7 d8 f4"))
+        cpu.regs.update(rax=0x0001)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0xFFFF)
+        self.assertTrue(cpu.flags["cf"])
 
     def test_bmi1_scalar_bit_operations(self):
         # ANDN eax, ecx, edx: dest = ~ecx & edx. CF/OF are cleared, ZF/SF

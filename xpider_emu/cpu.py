@@ -18,7 +18,8 @@ element per step, honoring REP, REPE and REPNE repetition. DF is modeled
 separately and included in PUSHFQ/POPFQ.
 Byte ALU forms (ADD, OR, ADC, SBB, AND, SUB, XOR, CMP and TEST) are
 supported for register and memory operands; 32/64-bit forms use the usual
-long-mode widths.
+long-mode widths. A lone 66 prefix selects the 16-bit operand size for the
+same integer instructions, and 16-bit writes preserve the upper 48 bits.
 Only CF, PF, ZF, SF and OF are modeled; RFLAGS bits outside that set are
 neither stored nor restored, and AF is always reported as clear.
 SSE/SSE2 support covers 128-bit aligned/unaligned moves (including packed
@@ -42,7 +43,11 @@ halves. An AVX2 subset adds broadcasts, VPERMD/VPERMPS, variable shifts,
 VPBLENDD, VPERM2I128 and the I128 insert/extract forms. FMA3 scalar and
 packed MADD/MSUB/NMADD/NMSUB and the packed ADDSUB/SUBADD lane variants use
 exact single-rounding arithmetic. AVX2 adds VSIB gathers (VPGATHER*,
-VGATHER*) and the VPMASKMOVD/Q and VMASKMOVPS/PD masked moves.
+VGATHER*) and the VPMASKMOVD/Q and VMASKMOVPS/PD masked moves. VEX also
+covers the bitwise AND/ANDN/OR/XOR families, VMOVD/VMOVQ, VPHADD/VPHSUB,
+VPMADDUBSW, VPSIGN, VPMULHRSW and the is4-masked VPBLENDVB/VBLENDVPS/
+VBLENDVPD. Only the explicitly aligned moves and the non-temporal stores
+check alignment; other SSE/AVX memory operands may be unaligned.
 The scalar BMI1 subset (ANDN, BEXTR, BLSI/BLSMSK/BLSR, BZHI) and BMI2 subset
 (SHLX/SARX/SHRX, PEXT/PDEP, MULX, RORX) are decoded from their VEX 0F 38/3A
 encodings; only the VEX.L=0 form is accepted and the flag-only variants leave
@@ -155,7 +160,13 @@ class CPU:
         return self.regs[REGISTERS[index]] & ((1 << width) - 1)
 
     def _write_reg(self, index: int, value: int, width: int) -> None:
-        self.regs[REGISTERS[index]] = value & ((1 << width) - 1)
+        name = REGISTERS[index]
+        if width == 16:
+            # A 16-bit write leaves the upper 48 bits unchanged, unlike the
+            # zero-extending 32-bit form.
+            self.regs[name] = (self.regs[name] & ~0xFFFF) | (value & 0xFFFF)
+        else:
+            self.regs[name] = value & ((1 << width) - 1)
 
     def _arithmetic(self, kind: str, a: int, b: int, width: int) -> int:
         mask = (1 << width) - 1
@@ -653,7 +664,7 @@ class CPU:
 
     def _convert_packed_int_to_float(self, operand: tuple[str, int], reg: int,
                                      source_bits: int, target_bits: int) -> None:
-        source = self._read_xmm_operand(operand, aligned=True)
+        source = self._read_xmm_operand(operand, aligned=False)
         result = 0
         for lane in range(128 // source_bits):
             value = (source >> (lane * source_bits)) & ((1 << source_bits) - 1)
@@ -664,7 +675,7 @@ class CPU:
     def _convert_packed_float_to_int(self, operand: tuple[str, int], reg: int,
                                      source_bits: int, target_bits: int,
                                      truncate: bool) -> None:
-        source = self._read_xmm_operand(operand, aligned=True)
+        source = self._read_xmm_operand(operand, aligned=False)
         result = 0
         for lane in range(128 // source_bits):
             bits = (source >> (lane * source_bits)) & ((1 << source_bits) - 1)
@@ -684,7 +695,7 @@ class CPU:
     def _convert_dword_double(self, operand: tuple[str, int], reg: int,
                               to_double: bool, truncate: bool = False) -> None:
         source = self._read_sized_xmm_source(operand, 8 if to_double else 16,
-                                             aligned=not to_double)
+                                             aligned=False)
         result = 0
         if to_double:
             for lane in range(2):
@@ -780,7 +791,7 @@ class CPU:
     def _convert_packed_fp_precision(self, operand: tuple[str, int], reg: int,
                                      to_double: bool) -> None:
         source = self._read_sized_xmm_source(operand, 8 if to_double else 16,
-                                             aligned=not to_double)
+                                             aligned=False)
         result = 0
         if to_double:
             for lane in range(2):
@@ -819,7 +830,7 @@ class CPU:
     def _packed_fp_compare(self, operand: tuple[str, int], reg: int,
                            width: int, predicate: int) -> None:
         """Apply a legacy CMPPS/CMPPD predicate to every lane."""
-        source = self._read_xmm_operand(operand, aligned=True)
+        source = self._read_xmm_operand(operand, aligned=False)
         destination = self.xmm[f"xmm{reg}"]
         lane_mask = (1 << width) - 1
         predicate &= 7
@@ -954,7 +965,7 @@ class CPU:
     def _packed_fp_arithmetic(self, operation: int, operand: tuple[str, int],
                               reg: int, width: int) -> None:
         """Apply a legacy packed SSE operation to every lane independently."""
-        source = self._read_xmm_operand(operand, aligned=True)
+        source = self._read_xmm_operand(operand, aligned=False)
         destination = self.xmm[f"xmm{reg}"]
         lane_mask = (1 << width) - 1
         result = 0
@@ -1017,7 +1028,7 @@ class CPU:
         if opcode in (0x01, 0x02, 0x03, 0x05, 0x06, 0x07):
             # PHADDW/PHADDD/PHADDSW and the corresponding subtracts.
             _, reg, rm = self._modrm(rex)
-            source = self._read_xmm_operand(rm, aligned=True)
+            source = self._read_xmm_operand(rm, aligned=False)
             bits = 16 if opcode in (0x01, 0x03, 0x05, 0x07) else 32
             self.xmm[f"xmm{reg}"] = self._xmm_horizontal(
                 self.xmm[f"xmm{reg}"], source, bits,
@@ -1026,7 +1037,7 @@ class CPU:
         if opcode == 0x04:
             # PMADDUBSW: signed bytes times unsigned bytes, saturated pairs.
             _, reg, rm = self._modrm(rex)
-            source = self._read_xmm_operand(rm, aligned=True)
+            source = self._read_xmm_operand(rm, aligned=False)
             self.xmm[f"xmm{reg}"] = self._xmm_pmaddubsw(
                 self.xmm[f"xmm{reg}"], source)
             return
@@ -1034,21 +1045,21 @@ class CPU:
             # PSIGNB/W/D apply the source lane sign to the destination lane.
             bits = {0x08: 8, 0x09: 16, 0x0A: 32}[opcode]
             _, reg, rm = self._modrm(rex)
-            source = self._read_xmm_operand(rm, aligned=True)
+            source = self._read_xmm_operand(rm, aligned=False)
             self.xmm[f"xmm{reg}"] = self._xmm_psign(
                 self.xmm[f"xmm{reg}"], source, bits)
             return
         if opcode == 0x0B:
             # PMULHRSW: rounded high half of signed word products.
             _, reg, rm = self._modrm(rex)
-            source = self._read_xmm_operand(rm, aligned=True)
+            source = self._read_xmm_operand(rm, aligned=False)
             self.xmm[f"xmm{reg}"] = self._xmm_pmulhrsw(
                 self.xmm[f"xmm{reg}"], source)
             return
         if opcode in (0x10, 0x14, 0x15):
             # PBLENDVB/BLENDVPS/BLENDVPD use XMM0 as the lane mask.
             _, reg, rm = self._modrm(rex)
-            source = self._read_xmm_operand(rm, aligned=True)
+            source = self._read_xmm_operand(rm, aligned=False)
             destination = self.xmm[f"xmm{reg}"]
             mask = self.xmm["xmm0"]
             bits = {0x10: 8, 0x14: 32, 0x15: 64}[opcode]
@@ -1064,7 +1075,7 @@ class CPU:
         if opcode == 0x00:
             # PSHUFB: each mask byte selects a source byte or zeroes it.
             _, reg, rm = self._modrm(rex)
-            mask = self._read_xmm_operand(rm, aligned=True)
+            mask = self._read_xmm_operand(rm, aligned=False)
             self.xmm[f"xmm{reg}"] = self._xmm_pshufb(
                 self.xmm[f"xmm{reg}"], mask)
             return
@@ -1072,7 +1083,7 @@ class CPU:
             # PTEST sets ZF when the AND is zero and CF when the source is a
             # subset of the destination.
             _, reg, rm = self._modrm(rex)
-            source = self._read_xmm_operand(rm, aligned=True)
+            source = self._read_xmm_operand(rm, aligned=False)
             destination = self.xmm[f"xmm{reg}"]
             self.flags["zf"] = (destination & source) == 0
             self.flags["cf"] = (source & ~destination) == 0
@@ -1082,7 +1093,7 @@ class CPU:
             # PABSB/PABSW/PABSD take signed lane magnitudes.
             bits = {0x1C: 8, 0x1D: 16, 0x1E: 32}[opcode]
             _, reg, rm = self._modrm(rex)
-            source = self._read_xmm_operand(rm, aligned=True)
+            source = self._read_xmm_operand(rm, aligned=False)
             mask = (1 << bits) - 1
             sign = 1 << (bits - 1)
             result = 0
@@ -1117,7 +1128,7 @@ class CPU:
             return
         if opcode in (0x28, 0x29, 0x2B, 0x37, 0x40):
             _, reg, rm = self._modrm(rex)
-            source = self._read_xmm_operand(rm, aligned=True)
+            source = self._read_xmm_operand(rm, aligned=False)
             destination = self.xmm[f"xmm{reg}"]
             mask64 = (1 << 64) - 1
             if opcode == 0x28:  # PMULDQ: signed dwords 0 and 2
@@ -1150,7 +1161,7 @@ class CPU:
                             0x3C: (8, True), 0x3D: (32, True),
                             0x3E: (16, False), 0x3F: (32, False)}[opcode]
             _, reg, rm = self._modrm(rex)
-            source = self._read_xmm_operand(rm, aligned=True)
+            source = self._read_xmm_operand(rm, aligned=False)
             self.xmm[f"xmm{reg}"] = self._xmm_lane_minmax(
                 self.xmm[f"xmm{reg}"], source, bits, signed,
                 maximum=opcode >= 0x3C)
@@ -1227,7 +1238,7 @@ class CPU:
             # PCLMULQDQ multiplies two selected qwords without carries.
             _, reg, rm = self._modrm(rex)
             immediate = self._fetch(1)
-            source = self._read_xmm_operand(rm, aligned=True)
+            source = self._read_xmm_operand(rm, aligned=False)
             mask64 = (1 << 64) - 1
             left = (self.xmm[f"xmm{reg}"] >> (64 * (immediate & 1))) & mask64
             right = (source >> (64 * ((immediate >> 4) & 1))) & mask64
@@ -1273,7 +1284,7 @@ class CPU:
             # PALIGNR concatenates destination:source and shifts right by bytes.
             _, reg, rm = self._modrm(rex)
             immediate = self._fetch(1)
-            source = self._read_xmm_operand(rm, aligned=True)
+            source = self._read_xmm_operand(rm, aligned=False)
             self.xmm[f"xmm{reg}"] = self._xmm_alignr(
                 self.xmm[f"xmm{reg}"], source, immediate)
             return
@@ -1290,7 +1301,7 @@ class CPU:
                 source = self._read_sized_xmm_source(rm, width // 8,
                                                      aligned=False)
             else:
-                source = self._read_xmm_operand(rm, aligned=True)
+                source = self._read_xmm_operand(rm, aligned=False)
             result = 0
             lane_count = 1 if scalar else 128 // width
             for lane in range(lane_count):
@@ -1309,7 +1320,7 @@ class CPU:
             _, reg, rm = self._modrm(rex)
             immediate = self._fetch(1)
             bits = {0x0C: 32, 0x0D: 64, 0x0E: 16}[opcode]
-            source = self._read_xmm_operand(rm, aligned=True)
+            source = self._read_xmm_operand(rm, aligned=False)
             destination = self.xmm[f"xmm{reg}"]
             result = destination
             for lane in range(128 // bits):
@@ -1725,6 +1736,28 @@ class CPU:
                     self._write_vex_operand(rm, self._read_vector(reg, bits),
                                             bits, aligned)
                 return
+            if prefix == 1 and opcode in (0x6E, 0x7E):
+                # VMOVD/VMOVQ move one integer between a GPR or memory and
+                # the low end of an XMM register.
+                if bits != 128:
+                    raise UnsupportedInstruction(
+                        f"VMOVD/VMOVQ requires 128 bits at {start:#x}")
+                _, reg, rm = self._modrm(rex)
+                width = 64 if rex & 8 else 32
+                if opcode == 0x6E:
+                    self._write_vector(reg, self._read_operand(rm, width), 128)
+                else:
+                    value = self._read_vector(reg, 128) & ((1 << width) - 1)
+                    self._write_operand(rm, value, width)
+                return
+            if prefix == 2 and opcode == 0x7E:
+                # VMOVQ loads 64 bits and clears the rest of the register.
+                if bits != 128:
+                    raise UnsupportedInstruction(
+                        f"VMOVQ requires 128 bits at {start:#x}")
+                _, reg, rm = self._modrm(rex)
+                self._write_vector(reg, self._read_vex_scalar(rm, 64), 128)
+                return
             if prefix in (1, 2) and opcode in (0x6F, 0x7F):
                 # VMOVDQA (66) and VMOVDQU (F3).
                 aligned = prefix == 1
@@ -1762,7 +1795,7 @@ class CPU:
                 # Packed floating-point arithmetic in 128 or 256 bits.
                 lane_bits = 32 if prefix == 0 else 64
                 _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=True)
+                source = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)
                 lane_mask = (1 << lane_bits) - 1
                 result = 0
@@ -1786,6 +1819,34 @@ class CPU:
                 result = self._fp_operation(opcode, left, source, lane_bits)
                 self._write_vector(reg, result, 128)
                 return
+            if prefix in (0, 1) and opcode in (0x54, 0x55, 0x56, 0x57):
+                # Bitwise packed logical operations across the whole register.
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=False)
+                left = self._read_vector(vvvv, bits)
+                if opcode == 0x54:
+                    result = left & source
+                elif opcode == 0x55:
+                    result = (~left) & source & ((1 << bits) - 1)
+                elif opcode == 0x56:
+                    result = left | source
+                else:
+                    result = left ^ source
+                self._write_vector(reg, result, bits)
+                return
+            if prefix in (2, 3) and opcode == 0x57:
+                # VXORSS/VXORSD merge the low lane with the destination.
+                if bits != 128:
+                    raise UnsupportedInstruction(
+                        f"unsupported 256-bit scalar VEX logic at {start:#x}")
+                lane_bits = 32 if prefix == 2 else 64
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_scalar(rm, lane_bits)
+                left = self.xmm[f"xmm{vvvv}"] & ((1 << lane_bits) - 1)
+                lane_mask = (1 << lane_bits) - 1
+                merged = (self.xmm[f"xmm{reg}"] & ~lane_mask) | (left ^ source)
+                self._write_vector(reg, merged, 128)
+                return
             if prefix in (0, 1) and opcode in (0x2E, 0x2F):
                 if bits != 128:
                     raise UnsupportedInstruction(
@@ -1798,7 +1859,7 @@ class CPU:
                 lane_bits = 32 if prefix == 0 else 64
                 _, reg, rm = self._modrm(rex)
                 immediate = self._fetch(1)
-                source = self._read_vex_operand(rm, bits, aligned=True)
+                source = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)
                 lane_mask = (1 << lane_bits) - 1
                 result = 0
@@ -1842,7 +1903,7 @@ class CPU:
             if prefix == 1 and opcode in lane_ops:
                 lane_bits, operation = lane_ops[opcode]
                 _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=True)
+                source = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)
                 result = self._xmm_lane_combine(left, source, lane_bits,
                                                 operation, total_bits=bits)
@@ -1853,7 +1914,7 @@ class CPU:
             if prefix == 1 and opcode in minmax_ops:
                 lane_bits, signed, maximum = minmax_ops[opcode]
                 _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=True)
+                source = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)
                 result = self._xmm_lane_minmax(left, source, lane_bits, signed,
                                                maximum, total_bits=bits)
@@ -1861,7 +1922,7 @@ class CPU:
                 return
             if prefix == 1 and opcode in (0xD5, 0xE4, 0xE5):
                 _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=True)
+                source = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)
                 result = self._xmm_multiply_words(
                     left, source, high=opcode != 0xD5,
@@ -1872,7 +1933,7 @@ class CPU:
                 # VPSHUFD shuffles dwords within each 128-bit lane.
                 _, reg, rm = self._modrm(rex)
                 immediate = self._fetch(1)
-                source = self._read_vex_operand(rm, bits, aligned=True)
+                source = self._read_vex_operand(rm, bits, aligned=False)
                 result = self._lane128_binary(
                     lambda dest, src: self._xmm_shuffle_dwords(src, immediate),
                     source, source, bits)
@@ -1882,7 +1943,7 @@ class CPU:
                 # VSHUFPS/VSHUFPD select lanes within each 128-bit lane.
                 _, reg, rm = self._modrm(rex)
                 immediate = self._fetch(1)
-                source = self._read_vex_operand(rm, bits, aligned=True)
+                source = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)
                 if prefix == 0:
                     result = self._lane128_binary(
@@ -1901,7 +1962,7 @@ class CPU:
             if prefix == 1 and opcode in unpack_ops:
                 lane_bits, high = unpack_ops[opcode]
                 _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=True)
+                source = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)
                 result = self._lane128_binary(
                     lambda dest, src: self._xmm_unpack(dest, src, lane_bits, high),
@@ -1913,7 +1974,7 @@ class CPU:
             if prefix == 1 and opcode in pack_ops:
                 source_bits, signed = pack_ops[opcode]
                 _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=True)
+                source = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)
                 result = self._lane128_binary(
                     lambda dest, src: self._xmm_pack(dest, src, source_bits, signed),
@@ -1925,7 +1986,7 @@ class CPU:
                 extension, _, rm = self._modrm(rex)
                 if opcode == 0x73 and extension in (3, 7):
                     count = (self._fetch(1) & 0xFF) * 8
-                    source = self._read_vex_operand(rm, bits, aligned=True)
+                    source = self._read_vex_operand(rm, bits, aligned=False)
                     if extension == 3:
                         def shift(dest, src, count=count):
                             return src >> count
@@ -1933,7 +1994,7 @@ class CPU:
                         def shift(dest, src, count=count):
                             return (src << count) & ((1 << 128) - 1)
                     result = self._lane128_binary(shift, source, source, bits)
-                    self._write_vex_operand(rm, result, bits, aligned=True)
+                    self._write_vex_operand(rm, result, bits, aligned=False)
                     return
                 kinds = {2: "right", 4: "arith", 6: "left"}
                 if extension not in kinds or (opcode == 0x73 and extension == 4):
@@ -1941,12 +2002,12 @@ class CPU:
                         f"unsupported VEX shift {opcode:02x} /{extension} at {start:#x}")
                 lane_bits = {0x71: 16, 0x72: 32, 0x73: 64}[opcode]
                 immediate = self._fetch(1) & 0xFF
-                source = self._read_vex_operand(rm, bits, aligned=True)
+                source = self._read_vex_operand(rm, bits, aligned=False)
                 result = self._lane128_binary(
                     lambda dest, src: self._xmm_lane_shift(
                         src, lane_bits, immediate, kinds[extension]),
                     source, source, bits)
-                self._write_vex_operand(rm, result, bits, aligned=True)
+                self._write_vex_operand(rm, result, bits, aligned=False)
                 return
             if prefix in (2, 3) and opcode == 0x5A and bits == 128:
                 # VCVTSS2SD/VCVTSD2SS merge with the vvvv upper bits.
@@ -2116,9 +2177,45 @@ class CPU:
             if opcode == 0x00:
                 # VPSHUFB shuffles bytes within each 128-bit lane.
                 _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=True)
+                source = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)
                 result = self._lane128_binary(self._xmm_pshufb, left, source, bits)
+                self._write_vector(reg, result, bits)
+                return
+            if opcode in (0x01, 0x02, 0x03, 0x05, 0x06, 0x07):
+                # VPHADD/VPHSUB halve each 128-bit lane horizontally.
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=False)
+                left = self._read_vector(vvvv, bits)
+                lane_bits = 16 if opcode in (0x01, 0x03, 0x05, 0x07) else 32
+                subtract = opcode >= 0x05
+                saturate = opcode in (0x03, 0x07)
+                result = self._lane128_binary(
+                    lambda dest, src: self._xmm_horizontal(
+                        dest, src, lane_bits, subtract=subtract,
+                        saturate=saturate),
+                    left, source, bits)
+                self._write_vector(reg, result, bits)
+                return
+            if opcode in (0x04, 0x0B):
+                # VPMADDUBSW and VPMULHRSW round within each 128-bit lane.
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=False)
+                left = self._read_vector(vvvv, bits)
+                operation = (self._xmm_pmaddubsw if opcode == 0x04
+                             else self._xmm_pmulhrsw)
+                result = self._lane128_binary(operation, left, source, bits)
+                self._write_vector(reg, result, bits)
+                return
+            if opcode in (0x08, 0x09, 0x0A):
+                # VPSIGNB/W/D apply the source lane sign to each lane.
+                lane_bits = {0x08: 8, 0x09: 16, 0x0A: 32}[opcode]
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=False)
+                left = self._read_vector(vvvv, bits)
+                result = self._lane128_binary(
+                    lambda dest, src: self._xmm_psign(dest, src, lane_bits),
+                    left, source, bits)
                 self._write_vector(reg, result, bits)
                 return
             if opcode == 0x17:
@@ -2126,7 +2223,7 @@ class CPU:
                     raise UnsupportedInstruction(
                         f"VPTEST requires 128 bits at {start:#x}")
                 _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, 128, aligned=True)
+                source = self._read_vex_operand(rm, 128, aligned=False)
                 destination = self.xmm[f"xmm{reg}"]
                 self.flags["zf"] = (destination & source) == 0
                 self.flags["cf"] = (source & ~destination) == 0
@@ -2136,7 +2233,7 @@ class CPU:
                 # VPABSB/W/D take signed lane magnitudes.
                 lane_bits = {0x1C: 8, 0x1D: 16, 0x1E: 32}[opcode]
                 _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=True)
+                source = self._read_vex_operand(rm, bits, aligned=False)
                 mask = (1 << lane_bits) - 1
                 sign = 1 << (lane_bits - 1)
                 result = 0
@@ -2176,7 +2273,7 @@ class CPU:
             if opcode == 0x28:
                 # VPMULDQ multiplies signed dwords 0, 2, 4 and 6.
                 _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=True)
+                source = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)
                 result = 0
                 for lane in range(bits // 64):
@@ -2189,7 +2286,7 @@ class CPU:
             if opcode == 0x29:
                 # VPCMPEQQ produces qword equality masks.
                 _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=True)
+                source = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)
                 result = 0
                 mask64 = (1 << 64) - 1
@@ -2202,7 +2299,7 @@ class CPU:
             if opcode == 0x2B:
                 # VPACKUSDW saturates per 128-bit lane.
                 _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=True)
+                source = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)
                 result = self._lane128_binary(
                     lambda dest, src: self._xmm_pack(dest, src, 32, False),
@@ -2212,7 +2309,7 @@ class CPU:
             if opcode == 0x37:
                 # VPCMPGTQ compares signed qword lanes.
                 _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=True)
+                source = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)
                 result = 0
                 mask64 = (1 << 64) - 1
@@ -2228,7 +2325,7 @@ class CPU:
                                      0x3C: (8, True), 0x3D: (32, True),
                                      0x3E: (16, False), 0x3F: (32, False)}[opcode]
                 _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=True)
+                source = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)
                 result = self._xmm_lane_minmax(
                     left, source, bits_lane, signed, maximum=opcode >= 0x3C,
@@ -2238,7 +2335,7 @@ class CPU:
             if opcode == 0x40:
                 # VPMULLD multiplies dword lanes, keeping the low halves.
                 _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=True)
+                source = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)
                 result = self._xmm_lane_combine(left, source, 32, "mul",
                                                 total_bits=bits)
@@ -2285,7 +2382,7 @@ class CPU:
                     raise UnsupportedInstruction(
                         f"VPERMD/VPERMPS requires 256 bits at {start:#x}")
                 _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, 256, aligned=True)
+                source = self._read_vex_operand(rm, 256, aligned=False)
                 mask = self._read_vector(vvvv, 256)
                 result = 0
                 for lane in range(8):
@@ -2300,7 +2397,7 @@ class CPU:
                     raise UnsupportedInstruction(
                         f"VPSRAVQ is not implemented at {start:#x}")
                 _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=True)
+                source = self._read_vex_operand(rm, bits, aligned=False)
                 counts = self._read_vector(vvvv, bits)
                 lane_mask = (1 << lane_bits) - 1
                 sign = 1 << (lane_bits - 1)
@@ -2355,7 +2452,7 @@ class CPU:
                     self._write_vector(reg, self._fma_bits(kind, a, b, c, lane_bits), 128)
                 else:
                     destination = self._read_vector(reg, bits)
-                    source = self._read_vex_operand(rm, bits, aligned=True)
+                    source = self._read_vex_operand(rm, bits, aligned=False)
                     third = self._read_vector(vvvv, bits)
                     lane_mask = (1 << lane_bits) - 1
                     result = 0
@@ -2437,7 +2534,7 @@ class CPU:
                 # VPERMILPS/VPERMILPD use a per-lane index vector.
                 lane_bits = 32 if opcode == 0x0C else 64
                 _, reg, rm = self._modrm(rex)
-                mask = self._read_vex_operand(rm, bits, aligned=True)
+                mask = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)
 
                 def permil(dest, mask_lanes, lane_bits=lane_bits):
@@ -2454,11 +2551,28 @@ class CPU:
                 self._write_vector(reg, result, bits)
                 return
         if map_id == 3 and prefix == 1:
+            if opcode in (0x10, 0x14, 0x15):
+                # VPBLENDVB/VBLENDVPS/VBLENDVPD read their mask from is4.
+                _, reg, rm = self._modrm(rex)
+                is4 = self._fetch(1)
+                lane_bits = {0x10: 8, 0x14: 32, 0x15: 64}[opcode]
+                source = self._read_vex_operand(rm, bits, aligned=False)
+                left = self._read_vector(vvvv, bits)
+                mask = self._read_vector((is4 >> 4) & 0xF, bits)
+                lane_mask = (1 << lane_bits) - 1
+                result = left
+                for lane in range(bits // lane_bits):
+                    shift = lane * lane_bits
+                    if mask & (1 << (lane_bits - 1 + shift)):
+                        result = (result & ~(lane_mask << shift)) | (
+                            ((source >> shift) & lane_mask) << shift)
+                self._write_vector(reg, result, bits)
+                return
             if opcode == 0x02:
                 # VPBLENDD selects dword lanes with an immediate mask.
                 _, reg, rm = self._modrm(rex)
                 immediate = self._fetch(1)
-                source = self._read_vex_operand(rm, bits, aligned=True)
+                source = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)
                 self._write_vector(
                     reg, self._blend_immediate(left, source, 32, immediate,
@@ -2471,7 +2585,7 @@ class CPU:
                         f"VPERM2I128 requires 256 bits at {start:#x}")
                 _, reg, rm = self._modrm(rex)
                 immediate = self._fetch(1)
-                source = self._read_vex_operand(rm, 256, aligned=True)
+                source = self._read_vex_operand(rm, 256, aligned=False)
                 left = self._read_vector(vvvv, 256)
                 lane_mask = (1 << 128) - 1
 
@@ -2519,7 +2633,7 @@ class CPU:
                 is4 = self._fetch(1)
                 mask_reg = (is4 >> 4) & 0xF
                 lane_bits = {0x4A: 32, 0x4B: 64, 0x4C: 8}[opcode]
-                source = self._read_vex_operand(rm, bits, aligned=True)
+                source = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)
                 mask = self._read_vector(mask_reg, bits)
                 result = left
@@ -2550,7 +2664,7 @@ class CPU:
                               & ~((1 << width) - 1)) | rounded
                     self._write_vector(reg, merged, 128)
                 else:
-                    source = self._read_vex_operand(rm, bits, aligned=True)
+                    source = self._read_vex_operand(rm, bits, aligned=False)
                     result = 0
                     lane_mask = (1 << width) - 1
                     for shift in range(0, bits, width):
@@ -2599,7 +2713,7 @@ class CPU:
                 # VPERMILPS/PD with an immediate index mask.
                 _, reg, rm = self._modrm(rex)
                 immediate = self._fetch(1)
-                source = self._read_vex_operand(rm, bits, aligned=True)
+                source = self._read_vex_operand(rm, bits, aligned=False)
                 if opcode == 0x04:
                     def permute(src, immediate=immediate):
                         result = 0
@@ -2626,7 +2740,7 @@ class CPU:
                         f"VPERM2F128 requires 256 bits at {start:#x}")
                 _, reg, rm = self._modrm(rex)
                 immediate = self._fetch(1)
-                source = self._read_vex_operand(rm, 256, aligned=True)
+                source = self._read_vex_operand(rm, 256, aligned=False)
                 left = self._read_vector(vvvv, 256)
                 lane_mask = (1 << 128) - 1
 
@@ -2647,7 +2761,7 @@ class CPU:
                 # VPALIGNR concatenates and shifts each 128-bit lane.
                 _, reg, rm = self._modrm(rex)
                 immediate = self._fetch(1)
-                source = self._read_vex_operand(rm, bits, aligned=True)
+                source = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)
                 result = self._lane128_binary(
                     lambda dest, src: self._xmm_alignr(dest, src, immediate),
@@ -2659,7 +2773,7 @@ class CPU:
                 _, reg, rm = self._modrm(rex)
                 immediate = self._fetch(1)
                 lane_bits = {0x0C: 32, 0x0D: 64, 0x0E: 16}[opcode]
-                source = self._read_vex_operand(rm, bits, aligned=True)
+                source = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)
                 if opcode == 0x0E:
                     result = self._lane128_binary(
@@ -2731,7 +2845,10 @@ class CPU:
         if 0x40 <= opcode <= 0x4F:
             rex = opcode
             opcode = self._fetch(1)
-        width = 64 if rex & 8 else 32
+        width = 64 if rex & 8 else (16 if mandatory_prefix == 0x66 else 32)
+        # Immediate sizes follow the operand size; REX.W keeps the
+        # sign-extended imm32 form (MOV r64, imm64 is handled separately).
+        immediate_size = 4 if width == 64 else width // 8
         if mandatory_prefix:
             if opcode == 0x90:
                 # PAUSE (F3 90) and the operand-size NOP (66 90) are hints
@@ -2747,403 +2864,411 @@ class CPU:
                 self._string_op(opcode, rex, mandatory_prefix, start)
                 return
             if opcode != 0x0f:
-                raise UnsupportedInstruction(f"unsupported prefixed opcode {opcode:#x} at {start:#x}")
-            second = self._fetch(1)
-            if second in (0x38, 0x3A):
-                if mandatory_prefix == 0xF2 and second == 0x38:
-                    third = self._fetch(1)
-                    if third in (0xF0, 0xF1):
-                        self._crc32(third, rex)
-                        return
-                    raise UnsupportedInstruction(
-                        f"unsupported opcode f2 0f 38 {third:02x} at {start:#x}")
                 if mandatory_prefix != 0x66:
                     raise UnsupportedInstruction(
-                        f"unsupported opcode 0f {second:02x} at {start:#x}")
-                third = self._fetch(1)
-                self._sse_three_byte(second, third, rex, start, mandatory_prefix)
-                return
-            if mandatory_prefix == 0xf2:
-                if second in (0x10, 0x11):
-                    # MOVSD transfers 64 bits without floating-point semantics.
-                    _, reg, rm = self._modrm(rex)
-                    self._scalar_move(second, reg, rm, 64)
+                        f"unsupported prefixed opcode {opcode:#x} at {start:#x}")
+                # A lone 66 prefix only selects the 16-bit operand size,
+                # which the shared integer handlers below implement. The
+                # F2/F3 prefixes and the 0F maps need the SIMD dispatch.
+            else:
+                second = self._fetch(1)
+                if second in (0x38, 0x3A):
+                    if mandatory_prefix == 0xF2 and second == 0x38:
+                        third = self._fetch(1)
+                        if third in (0xF0, 0xF1):
+                            self._crc32(third, rex)
+                            return
+                        raise UnsupportedInstruction(
+                            f"unsupported opcode f2 0f 38 {third:02x} at {start:#x}")
+                    if mandatory_prefix != 0x66:
+                        raise UnsupportedInstruction(
+                            f"unsupported opcode 0f {second:02x} at {start:#x}")
+                    third = self._fetch(1)
+                    self._sse_three_byte(second, third, rex, start, mandatory_prefix)
                     return
-                if second == 0x70:
-                    # PSHUFLW permutes the low four word lanes.
+                if mandatory_prefix == 0xf2:
+                    if second in (0x10, 0x11):
+                        # MOVSD transfers 64 bits without floating-point semantics.
+                        _, reg, rm = self._modrm(rex)
+                        self._scalar_move(second, reg, rm, 64)
+                        return
+                    if second == 0x70:
+                        # PSHUFLW permutes the low four word lanes.
+                        _, reg, rm = self._modrm(rex)
+                        immediate = self._fetch(1)
+                        source = self._read_xmm_operand(rm, aligned=False)
+                        self.xmm[f"xmm{reg}"] = self._xmm_shuffle_words(
+                            source, immediate, high=False)
+                        return
+                    if second in (0x51, 0x58, 0x59, 0x5C, 0x5D, 0x5E, 0x5F):
+                        # Scalar double-precision arithmetic.
+                        _, reg, rm = self._modrm(rex)
+                        self._scalar_fp_arithmetic(second, rm, reg, 64)
+                        return
+                    if second == 0x2A:
+                        # CVTSI2SD converts a signed 32- or 64-bit integer.
+                        _, reg, rm = self._modrm(rex)
+                        self._convert_int_to_fp(rm, reg, width, 64)
+                        return
+                    if second in (0x2C, 0x2D):
+                        # CVTTSD2SI truncates; CVTSD2SI rounds to nearest even.
+                        _, reg, rm = self._modrm(rex)
+                        self._convert_fp_to_int(rm, reg, 64, width, second == 0x2C)
+                        return
+                    if second == 0x5A:
+                        _, reg, rm = self._modrm(rex)
+                        self._convert_fp_precision(rm, reg, 64, 32)
+                        return
+                    if second == 0xE6:
+                        # CVTPD2DQ rounds each double to a signed dword.
+                        _, reg, rm = self._modrm(rex)
+                        self._convert_dword_double(rm, reg, to_double=False)
+                        return
+                    raise UnsupportedInstruction(
+                        f"unsupported prefixed opcode 0f {second:02x} at {start:#x}")
+                if mandatory_prefix == 0xf3 and second in (0x10, 0x11):
+                    # MOVSS transfers 32 bits; a memory load clears the upper 96.
+                    _, reg, rm = self._modrm(rex)
+                    self._scalar_move(second, reg, rm, 32)
+                    return
+                if mandatory_prefix == 0xf3 and second == 0x70:
+                    # PSHUFHW permutes the high four word lanes.
                     _, reg, rm = self._modrm(rex)
                     immediate = self._fetch(1)
-                    source = self._read_xmm_operand(rm, aligned=True)
+                    source = self._read_xmm_operand(rm, aligned=False)
                     self.xmm[f"xmm{reg}"] = self._xmm_shuffle_words(
-                        source, immediate, high=False)
+                        source, immediate, high=True)
                     return
-                if second in (0x51, 0x58, 0x59, 0x5C, 0x5D, 0x5E, 0x5F):
-                    # Scalar double-precision arithmetic.
+                if mandatory_prefix == 0xf3 and second == 0x7E:
+                    # MOVQ xmm, xmm/m64 moves the low qword and clears the upper.
                     _, reg, rm = self._modrm(rex)
-                    self._scalar_fp_arithmetic(second, rm, reg, 64)
+                    if rm[0] == "reg":
+                        value = self.xmm[f"xmm{rm[1]}"] & ((1 << 64) - 1)
+                    else:
+                        value = int.from_bytes(
+                            self.memory.read(self._operand_address(rm), 8), "little")
+                    self.xmm[f"xmm{reg}"] = value
                     return
-                if second == 0x2A:
-                    # CVTSI2SD converts a signed 32- or 64-bit integer.
+                if mandatory_prefix == 0xf3 and second in (0x51, 0x58, 0x59, 0x5C, 0x5D, 0x5E, 0x5F):
+                    # Scalar single-precision arithmetic.
                     _, reg, rm = self._modrm(rex)
-                    self._convert_int_to_fp(rm, reg, width, 64)
+                    self._scalar_fp_arithmetic(second, rm, reg, 32)
                     return
-                if second in (0x2C, 0x2D):
-                    # CVTTSD2SI truncates; CVTSD2SI rounds to nearest even.
+                if mandatory_prefix == 0xf3 and second == 0x2A:
+                    # CVTSI2SS converts a signed 32- or 64-bit integer.
                     _, reg, rm = self._modrm(rex)
-                    self._convert_fp_to_int(rm, reg, 64, width, second == 0x2C)
+                    self._convert_int_to_fp(rm, reg, width, 32)
                     return
-                if second == 0x5A:
+                if mandatory_prefix == 0xf3 and second in (0x2C, 0x2D):
+                    # CVTTSS2SI truncates; CVTSS2SI rounds to nearest even.
                     _, reg, rm = self._modrm(rex)
-                    self._convert_fp_precision(rm, reg, 64, 32)
+                    self._convert_fp_to_int(rm, reg, 32, width, second == 0x2C)
                     return
-                if second == 0xE6:
-                    # CVTPD2DQ rounds each double to a signed dword.
+                if mandatory_prefix == 0xf3 and second == 0x5A:
                     _, reg, rm = self._modrm(rex)
-                    self._convert_dword_double(rm, reg, to_double=False)
+                    self._convert_fp_precision(rm, reg, 32, 64)
                     return
-                raise UnsupportedInstruction(
-                    f"unsupported prefixed opcode 0f {second:02x} at {start:#x}")
-            if mandatory_prefix == 0xf3 and second in (0x10, 0x11):
-                # MOVSS transfers 32 bits; a memory load clears the upper 96.
-                _, reg, rm = self._modrm(rex)
-                self._scalar_move(second, reg, rm, 32)
-                return
-            if mandatory_prefix == 0xf3 and second == 0x70:
-                # PSHUFHW permutes the high four word lanes.
-                _, reg, rm = self._modrm(rex)
-                immediate = self._fetch(1)
-                source = self._read_xmm_operand(rm, aligned=True)
-                self.xmm[f"xmm{reg}"] = self._xmm_shuffle_words(
-                    source, immediate, high=True)
-                return
-            if mandatory_prefix == 0xf3 and second == 0x7E:
-                # MOVQ xmm, xmm/m64 moves the low qword and clears the upper.
-                _, reg, rm = self._modrm(rex)
-                if rm[0] == "reg":
-                    value = self.xmm[f"xmm{rm[1]}"] & ((1 << 64) - 1)
-                else:
-                    value = int.from_bytes(
-                        self.memory.read(self._operand_address(rm), 8), "little")
-                self.xmm[f"xmm{reg}"] = value
-                return
-            if mandatory_prefix == 0xf3 and second in (0x51, 0x58, 0x59, 0x5C, 0x5D, 0x5E, 0x5F):
-                # Scalar single-precision arithmetic.
-                _, reg, rm = self._modrm(rex)
-                self._scalar_fp_arithmetic(second, rm, reg, 32)
-                return
-            if mandatory_prefix == 0xf3 and second == 0x2A:
-                # CVTSI2SS converts a signed 32- or 64-bit integer.
-                _, reg, rm = self._modrm(rex)
-                self._convert_int_to_fp(rm, reg, width, 32)
-                return
-            if mandatory_prefix == 0xf3 and second in (0x2C, 0x2D):
-                # CVTTSS2SI truncates; CVTSS2SI rounds to nearest even.
-                _, reg, rm = self._modrm(rex)
-                self._convert_fp_to_int(rm, reg, 32, width, second == 0x2C)
-                return
-            if mandatory_prefix == 0xf3 and second == 0x5A:
-                _, reg, rm = self._modrm(rex)
-                self._convert_fp_precision(rm, reg, 32, 64)
-                return
-            if mandatory_prefix == 0xf3 and second == 0xE6:
-                # CVTDQ2PD converts the two low dwords to doubles.
-                _, reg, rm = self._modrm(rex)
-                self._convert_dword_double(rm, reg, to_double=True)
-                return
-            if mandatory_prefix == 0xf3 and second == 0x5B:
-                # CVTTPS2DQ truncates each packed single to a signed dword.
-                _, reg, rm = self._modrm(rex)
-                self._convert_packed_float_to_int(rm, reg, 32, 32, True)
-                return
-            if mandatory_prefix == 0x66 and second == 0x1f:
-                self._multi_byte_nop(rex, start)
-                return
-            if mandatory_prefix == 0xf3 and second in (0xb8, 0xbc, 0xbd):
-                # POPCNT, TZCNT and LZCNT reuse the BSF/BSR opcodes behind an
-                # F3 hint prefix. Trailing/leading counts are defined by their
-                # BMI semantics rather than by the legacy BSF/BSR behavior.
-                _, reg, rm = self._modrm(rex)
-                source = self._read_operand(rm, width)
-                if second == 0xb8:
-                    result = source.bit_count()
-                    self.flags["cf"] = self.flags["of"] = False
-                    self.flags["sf"] = self.flags["pf"] = False
-                    self.flags["zf"] = result == 0
-                elif second == 0xbc:
-                    result = width if source == 0 else (source & -source).bit_length() - 1
-                    self.flags["cf"] = source == 0
-                    self.flags["zf"] = result == 0
-                else:
-                    result = width if source == 0 else width - source.bit_length()
-                    self.flags["cf"] = source == 0
-                    self.flags["zf"] = result == 0
-                self._write_reg(reg, result, width)
-                return
-            if second in (0x6f, 0x7f):
-                _, reg, rm = self._modrm(rex)
-                aligned = mandatory_prefix == 0x66
-                if second == 0x6f:
-                    self.xmm[f"xmm{reg}"] = self._read_xmm_operand(rm, aligned=aligned)
-                else:
-                    self._write_xmm_operand(rm, self.xmm[f"xmm{reg}"], aligned=aligned)
-                return
-            if mandatory_prefix == 0x66:
-                if second in (0x2B, 0xE7):
-                    # MOVNTPD/MOVNTDQ store a full aligned register.
+                if mandatory_prefix == 0xf3 and second == 0xE6:
+                    # CVTDQ2PD converts the two low dwords to doubles.
                     _, reg, rm = self._modrm(rex)
-                    self._write_xmm_operand(rm, self.xmm[f"xmm{reg}"],
-                                            aligned=True)
+                    self._convert_dword_double(rm, reg, to_double=True)
                     return
-                if second in (0x2E, 0x2F):
-                    # COMISD/UCOMISD set unordered/ordered comparison flags.
+                if mandatory_prefix == 0xf3 and second == 0x5B:
+                    # CVTTPS2DQ truncates each packed single to a signed dword.
                     _, reg, rm = self._modrm(rex)
-                    self._fp_compare(rm, reg, 64)
+                    self._convert_packed_float_to_int(rm, reg, 32, 32, True)
                     return
-                if second == 0xF5:
-                    # PMADDWD sums two signed word products into each dword.
-                    _, reg, rm = self._modrm(rex)
-                    source = self._read_xmm_operand(rm, aligned=True)
-                    destination = self.xmm[f"xmm{reg}"]
-                    result = 0
-                    for half in range(2):
-                        for dword in range(2):
-                            total = 0
-                            for pair in range(2):
-                                shift = half * 64 + dword * 32 + pair * 16
-                                left = self._as_signed(
-                                    (destination >> shift) & 0xFFFF, 16)
-                                right = self._as_signed(
-                                    (source >> shift) & 0xFFFF, 16)
-                                total += left * right
-                            result |= (total & 0xFFFFFFFF) << (
-                                half * 64 + dword * 32)
-                    self.xmm[f"xmm{reg}"] = result
+                if mandatory_prefix == 0x66 and second == 0x1f:
+                    self._multi_byte_nop(rex, start)
                     return
-                if second == 0x5B:
-                    # CVTPS2DQ rounds each packed single to a signed dword.
+                if mandatory_prefix == 0xf3 and second in (0xb8, 0xbc, 0xbd):
+                    # POPCNT, TZCNT and LZCNT reuse the BSF/BSR opcodes behind an
+                    # F3 hint prefix. Trailing/leading counts are defined by their
+                    # BMI semantics rather than by the legacy BSF/BSR behavior.
                     _, reg, rm = self._modrm(rex)
-                    self._convert_packed_float_to_int(rm, reg, 32, 32, False)
+                    source = self._read_operand(rm, width)
+                    if second == 0xb8:
+                        result = source.bit_count()
+                        self.flags["cf"] = self.flags["of"] = False
+                        self.flags["sf"] = self.flags["pf"] = False
+                        self.flags["zf"] = result == 0
+                    elif second == 0xbc:
+                        result = width if source == 0 else (source & -source).bit_length() - 1
+                        self.flags["cf"] = source == 0
+                        self.flags["zf"] = result == 0
+                    else:
+                        result = width if source == 0 else width - source.bit_length()
+                        self.flags["cf"] = source == 0
+                        self.flags["zf"] = result == 0
+                    self._write_reg(reg, result, width)
                     return
-                if second == 0xE6:
-                    # CVTTPD2DQ truncates each double to a signed dword.
+                if second in (0x6f, 0x7f):
                     _, reg, rm = self._modrm(rex)
-                    self._convert_dword_double(rm, reg, to_double=False,
-                                               truncate=True)
-                    return
-                if second == 0xC6:
-                    # SHUFPD selects one lane from each source.
-                    _, reg, rm = self._modrm(rex)
-                    immediate = self._fetch(1)
-                    source = self._read_xmm_operand(rm, aligned=True)
-                    self.xmm[f"xmm{reg}"] = self._shuffle_pd(
-                        self.xmm[f"xmm{reg}"], source, immediate)
-                    return
-                if second in (0x51, 0x58, 0x59, 0x5C, 0x5D, 0x5E, 0x5F):
-                    # Packed double-precision arithmetic.
-                    _, reg, rm = self._modrm(rex)
-                    self._packed_fp_arithmetic(second, rm, reg, 64)
-                    return
-                if second == 0xC2:
-                    # CMPPD compares two double lanes with an imm8 predicate.
-                    _, reg, rm = self._modrm(rex)
-                    immediate = self._fetch(1)
-                    self._packed_fp_compare(rm, reg, 64, immediate)
-                    return
-                if second == 0x5A:
-                    # CVTPD2PS narrows to two singles and clears the upper half.
-                    _, reg, rm = self._modrm(rex)
-                    self._convert_packed_fp_precision(rm, reg, to_double=False)
-                    return
-                if second in (0x10, 0x11, 0x28, 0x29):
-                    # MOVUPD (unaligned) and MOVAPD (aligned) move the full
-                    # 128-bit register, identical bitwise to MOVUPS/MOVAPS.
-                    _, reg, rm = self._modrm(rex)
-                    aligned = second in (0x28, 0x29)
-                    if second in (0x10, 0x28):
+                    aligned = mandatory_prefix == 0x66
+                    if second == 0x6f:
                         self.xmm[f"xmm{reg}"] = self._read_xmm_operand(rm, aligned=aligned)
                     else:
                         self._write_xmm_operand(rm, self.xmm[f"xmm{reg}"], aligned=aligned)
                     return
-                if second in (0x12, 0x13, 0x16, 0x17):
-                    # MOVLPD/MOVHPD merge or store one 64-bit half.
-                    _, reg, rm = self._modrm(rex)
-                    if rm[0] == "reg":
-                        raise UnsupportedInstruction(
-                            f"unsupported 66 0f {second:02x} register form at {start:#x}")
-                    address = self._operand_address(rm)
-                    high = second in (0x16, 0x17)
-                    if second in (0x12, 0x16):
-                        value = int.from_bytes(self.memory.read(address, 8), "little")
-                        self.xmm[f"xmm{reg}"] = self._merge_lane(
-                            self.xmm[f"xmm{reg}"], value, 64, high=high)
-                    else:
-                        value = (self.xmm[f"xmm{reg}"] >> (64 if high else 0)) & ((1 << 64) - 1)
-                        self.memory.write(address, value.to_bytes(8, "little"))
-                    return
-                # Legacy SSE2 integer operations require aligned memory
-                # operands; they do not affect the scalar status flags.
-                lane_ops = {0xdb: ("and", 128), 0xdf: ("andn", 128),
-                            0xeb: ("or", 128), 0xef: ("xor", 128),
-                            0xfc: ("add", 8), 0xfd: ("add", 16),
-                            0xfe: ("add", 32), 0xd4: ("add", 64),
-                            0xf8: ("sub", 8), 0xf9: ("sub", 16),
-                            0xfa: ("sub", 32), 0xfb: ("sub", 64),
-                            0x74: ("eq", 8), 0x75: ("eq", 16),
-                            0x76: ("eq", 32)}
-                if second in lane_ops:
-                    _, reg, rm = self._modrm(rex)
-                    operation, bits = lane_ops[second]
-                    source = self._read_xmm_operand(rm, aligned=True)
-                    self.xmm[f"xmm{reg}"] = self._xmm_lane_combine(
-                        self.xmm[f"xmm{reg}"], source, bits, operation)
-                    return
-                if second == 0x70:
-                    # PSHUFD selects four dword lanes from the source.
-                    _, reg, rm = self._modrm(rex)
-                    immediate = self._fetch(1)
-                    source = self._read_xmm_operand(rm, aligned=True)
-                    self.xmm[f"xmm{reg}"] = self._xmm_shuffle_dwords(source, immediate)
-                    return
-                if second in (0x6e, 0x7e):
-                    # MOVD/MOVQ transfer one integer between a GPR or memory
-                    # location and the low end of an XMM register.
-                    _, reg, rm = self._modrm(rex)
-                    if second == 0x6e:
-                        self.xmm[f"xmm{reg}"] = self._read_operand(rm, width)
-                    else:
-                        value = self.xmm[f"xmm{reg}"] & ((1 << width) - 1)
-                        self._write_operand(rm, value, width)
-                    return
-                if second in (0xda, 0xde, 0xea, 0xee):
-                    # PMINUB/PMAXUB (byte, unsigned) and PMINSW/PMAXSW
-                    # (word, signed) select per-lane minima or maxima.
-                    _, reg, rm = self._modrm(rex)
-                    source = self._read_xmm_operand(rm, aligned=True)
-                    bits, signed = (8, False) if second in (0xda, 0xde) else (16, True)
-                    self.xmm[f"xmm{reg}"] = self._xmm_lane_minmax(
-                        self.xmm[f"xmm{reg}"], source, bits, signed,
-                        maximum=second in (0xde, 0xee))
-                    return
-                if second in (0xe0, 0xe3):
-                    # PAVGB/PAVGW round each lane average up.
-                    _, reg, rm = self._modrm(rex)
-                    source = self._read_xmm_operand(rm, aligned=True)
-                    self.xmm[f"xmm{reg}"] = self._xmm_average(
-                        self.xmm[f"xmm{reg}"], source, 8 if second == 0xe0 else 16)
-                    return
-                if second == 0xf6:
-                    # PSADBW sums absolute byte differences into words 0 and 4.
-                    _, reg, rm = self._modrm(rex)
-                    source = self._read_xmm_operand(rm, aligned=True)
-                    self.xmm[f"xmm{reg}"] = self._xmm_sad_bytes(
-                        self.xmm[f"xmm{reg}"], source)
-                    return
-                if second == 0xd7:
-                    # PMOVMSKB collects the sixteen byte sign bits.
-                    _, reg, rm = self._modrm(rex)
-                    if rm[0] != "reg":
-                        raise UnsupportedInstruction(
-                            f"PMOVMSKB requires a register source at {start:#x}")
-                    mask = self._xmm_sign_mask(self.xmm[f"xmm{rm[1]}"], 16, 8)
-                    self._write_reg(reg, mask, 32)
-                    return
-                if second == 0x50:
-                    # MOVMSKPD collects the two qword sign bits.
-                    _, reg, rm = self._modrm(rex)
-                    if rm[0] != "reg":
-                        raise UnsupportedInstruction(
-                            f"MOVMSKPD requires a register source at {start:#x}")
-                    mask = self._xmm_sign_mask(self.xmm[f"xmm{rm[1]}"], 2, 64)
-                    self._write_reg(reg, mask, 32)
-                    return
-                if second in (0x63, 0x67, 0x6b):
-                    # PACKSSWB/PACKUSWB/PACKSSDW saturate and pack lane pairs.
-                    _, reg, rm = self._modrm(rex)
-                    source = self._read_xmm_operand(rm, aligned=True)
-                    self.xmm[f"xmm{reg}"] = self._xmm_pack(
-                        self.xmm[f"xmm{reg}"], source,
-                        32 if second == 0x6b else 16, second != 0x67)
-                    return
-                if second in (0x60, 0x61, 0x62, 0x68, 0x69, 0x6a, 0x6c, 0x6d):
-                    # PUNPCKL/H interleave the low or high halves of lanes.
-                    _, reg, rm = self._modrm(rex)
-                    source = self._read_xmm_operand(rm, aligned=True)
-                    bits = {0x60: 8, 0x61: 16, 0x62: 32,
-                            0x68: 8, 0x69: 16, 0x6a: 32,
-                            0x6c: 64, 0x6d: 64}[second]
-                    self.xmm[f"xmm{reg}"] = self._xmm_unpack(
-                        self.xmm[f"xmm{reg}"], source, bits,
-                        second in (0x68, 0x69, 0x6a, 0x6d))
-                    return
-                if second in (0x14, 0x15):
-                    # UNPCKLPD/UNPCKHPD interleave qword halves.
-                    _, reg, rm = self._modrm(rex)
-                    source = self._read_xmm_operand(rm, aligned=True)
-                    self.xmm[f"xmm{reg}"] = self._xmm_unpack(
-                        self.xmm[f"xmm{reg}"], source, 64, second == 0x15)
-                    return
-                if second == 0xc4:
-                    # PINSRW inserts the low word of r32/m16 into one lane.
-                    _, reg, rm = self._modrm(rex)
-                    lane = self._fetch(1) & 7
-                    value = self._read_operand(rm, 16) << (16 * lane)
-                    mask = 0xFFFF << (16 * lane)
-                    self.xmm[f"xmm{reg}"] = (self.xmm[f"xmm{reg}"] & ~mask) | value
-                    return
-                if second == 0xc5:
-                    # PEXTRW extracts one word lane into a 32-bit register.
-                    _, reg, rm = self._modrm(rex)
-                    if rm[0] != "reg":
-                        raise UnsupportedInstruction(
-                            f"PEXTRW requires an XMM source at {start:#x}")
-                    lane = self._fetch(1) & 7
-                    value = (self.xmm[f"xmm{rm[1]}"] >> (16 * lane)) & 0xFFFF
-                    self._write_reg(reg, value, 32)
-                    return
-                if second == 0xd6:
-                    # MOVQ xmm/m64, xmm stores the low qword and clears the
-                    # upper half of a register destination.
-                    _, reg, rm = self._modrm(rex)
-                    value = self.xmm[f"xmm{reg}"] & ((1 << 64) - 1)
-                    if rm[0] == "reg":
-                        self.xmm[f"xmm{rm[1]}"] = value
-                    else:
-                        self.memory.write(self._operand_address(rm),
-                                          value.to_bytes(8, "little"))
-                    return
-                if second in (0xd5, 0xe4, 0xe5):
-                    # PMULLW, PMULHUW and PMULHW operate on 16-bit lanes.
-                    _, reg, rm = self._modrm(rex)
-                    source = self._read_xmm_operand(rm, aligned=True)
-                    self.xmm[f"xmm{reg}"] = self._xmm_multiply_words(
-                        self.xmm[f"xmm{reg}"], source,
-                        high=second != 0xd5, signed=second != 0xe4)
-                    return
-                if second in (0x71, 0x72, 0x73):
-                    # Lane shifts (PSRL/PSRA/PSLL for word, dword and qword)
-                    # and the whole-register PSRLDQ/PSLLDQ byte shifts.
-                    extension, _, rm = self._modrm(rex)
-                    if second == 0x73 and extension in (3, 7):
-                        count = (self._fetch(1) & 0xff) * 8
-                        value = self._read_xmm_operand(rm, aligned=True)
-                        if extension == 3:
-                            result = value >> count
-                        else:
-                            result = (value << count) & ((1 << 128) - 1)
-                        self._write_xmm_operand(rm, result, aligned=True)
+                if mandatory_prefix == 0x66:
+                    if second in (0x2B, 0xE7):
+                        # MOVNTPD/MOVNTDQ store a full aligned register.
+                        _, reg, rm = self._modrm(rex)
+                        self._write_xmm_operand(rm, self.xmm[f"xmm{reg}"],
+                                                aligned=True)
                         return
-                    kinds = {2: "right", 4: "arith", 6: "left"}
-                    if extension not in kinds or (second == 0x73 and extension == 4):
-                        raise UnsupportedInstruction(
-                            f"unsupported 66 0f {second:02x} /{extension} at {start:#x}")
-                    bits = {0x71: 16, 0x72: 32, 0x73: 64}[second]
-                    count = self._fetch(1) & 0xff
-                    value = self._read_xmm_operand(rm, aligned=True)
-                    result = self._xmm_lane_shift(value, bits, count,
-                                                  kinds[extension])
-                    self._write_xmm_operand(rm, result, aligned=True)
-                    return
-            raise UnsupportedInstruction(f"unsupported prefixed opcode 0f {second:02x} at {start:#x}")
+                    if second in (0x2E, 0x2F):
+                        # COMISD/UCOMISD set unordered/ordered comparison flags.
+                        _, reg, rm = self._modrm(rex)
+                        self._fp_compare(rm, reg, 64)
+                        return
+                    if second == 0xF5:
+                        # PMADDWD sums two signed word products into each dword.
+                        _, reg, rm = self._modrm(rex)
+                        source = self._read_xmm_operand(rm, aligned=False)
+                        destination = self.xmm[f"xmm{reg}"]
+                        result = 0
+                        for half in range(2):
+                            for dword in range(2):
+                                total = 0
+                                for pair in range(2):
+                                    shift = half * 64 + dword * 32 + pair * 16
+                                    left = self._as_signed(
+                                        (destination >> shift) & 0xFFFF, 16)
+                                    right = self._as_signed(
+                                        (source >> shift) & 0xFFFF, 16)
+                                    total += left * right
+                                result |= (total & 0xFFFFFFFF) << (
+                                    half * 64 + dword * 32)
+                        self.xmm[f"xmm{reg}"] = result
+                        return
+                    if second == 0x5B:
+                        # CVTPS2DQ rounds each packed single to a signed dword.
+                        _, reg, rm = self._modrm(rex)
+                        self._convert_packed_float_to_int(rm, reg, 32, 32, False)
+                        return
+                    if second == 0xE6:
+                        # CVTTPD2DQ truncates each double to a signed dword.
+                        _, reg, rm = self._modrm(rex)
+                        self._convert_dword_double(rm, reg, to_double=False,
+                                                   truncate=True)
+                        return
+                    if second == 0xC6:
+                        # SHUFPD selects one lane from each source.
+                        _, reg, rm = self._modrm(rex)
+                        immediate = self._fetch(1)
+                        source = self._read_xmm_operand(rm, aligned=False)
+                        self.xmm[f"xmm{reg}"] = self._shuffle_pd(
+                            self.xmm[f"xmm{reg}"], source, immediate)
+                        return
+                    if second in (0x51, 0x58, 0x59, 0x5C, 0x5D, 0x5E, 0x5F):
+                        # Packed double-precision arithmetic.
+                        _, reg, rm = self._modrm(rex)
+                        self._packed_fp_arithmetic(second, rm, reg, 64)
+                        return
+                    if second == 0xC2:
+                        # CMPPD compares two double lanes with an imm8 predicate.
+                        _, reg, rm = self._modrm(rex)
+                        immediate = self._fetch(1)
+                        self._packed_fp_compare(rm, reg, 64, immediate)
+                        return
+                    if second == 0x5A:
+                        # CVTPD2PS narrows to two singles and clears the upper half.
+                        _, reg, rm = self._modrm(rex)
+                        self._convert_packed_fp_precision(rm, reg, to_double=False)
+                        return
+                    if second in (0x10, 0x11, 0x28, 0x29):
+                        # MOVUPD (unaligned) and MOVAPD (aligned) move the full
+                        # 128-bit register, identical bitwise to MOVUPS/MOVAPS.
+                        _, reg, rm = self._modrm(rex)
+                        aligned = second in (0x28, 0x29)
+                        if second in (0x10, 0x28):
+                            self.xmm[f"xmm{reg}"] = self._read_xmm_operand(rm, aligned=aligned)
+                        else:
+                            self._write_xmm_operand(rm, self.xmm[f"xmm{reg}"], aligned=aligned)
+                        return
+                    if second in (0x12, 0x13, 0x16, 0x17):
+                        # MOVLPD/MOVHPD merge or store one 64-bit half.
+                        _, reg, rm = self._modrm(rex)
+                        if rm[0] == "reg":
+                            raise UnsupportedInstruction(
+                                f"unsupported 66 0f {second:02x} register form at {start:#x}")
+                        address = self._operand_address(rm)
+                        high = second in (0x16, 0x17)
+                        if second in (0x12, 0x16):
+                            value = int.from_bytes(self.memory.read(address, 8), "little")
+                            self.xmm[f"xmm{reg}"] = self._merge_lane(
+                                self.xmm[f"xmm{reg}"], value, 64, high=high)
+                        else:
+                            value = (self.xmm[f"xmm{reg}"] >> (64 if high else 0)) & ((1 << 64) - 1)
+                            self.memory.write(address, value.to_bytes(8, "little"))
+                        return
+                    # Legacy SSE2 integer operations require aligned memory
+                    # operands; they do not affect the scalar status flags.
+                    lane_ops = {0xdb: ("and", 128), 0xdf: ("andn", 128),
+                                0xeb: ("or", 128), 0xef: ("xor", 128),
+                                0xfc: ("add", 8), 0xfd: ("add", 16),
+                                0xfe: ("add", 32), 0xd4: ("add", 64),
+                                0xf8: ("sub", 8), 0xf9: ("sub", 16),
+                                0xfa: ("sub", 32), 0xfb: ("sub", 64),
+                                0x74: ("eq", 8), 0x75: ("eq", 16),
+                                0x76: ("eq", 32)}
+                    if second in lane_ops:
+                        _, reg, rm = self._modrm(rex)
+                        operation, bits = lane_ops[second]
+                        source = self._read_xmm_operand(rm, aligned=False)
+                        self.xmm[f"xmm{reg}"] = self._xmm_lane_combine(
+                            self.xmm[f"xmm{reg}"], source, bits, operation)
+                        return
+                    if second == 0x70:
+                        # PSHUFD selects four dword lanes from the source.
+                        _, reg, rm = self._modrm(rex)
+                        immediate = self._fetch(1)
+                        source = self._read_xmm_operand(rm, aligned=False)
+                        self.xmm[f"xmm{reg}"] = self._xmm_shuffle_dwords(source, immediate)
+                        return
+                    if second in (0x6e, 0x7e):
+                        # MOVD/MOVQ transfer one integer between a GPR or memory
+                        # location and the low end of an XMM register. The 66
+                        # prefix belongs to the opcode, not the operand size.
+                        move_width = 64 if rex & 8 else 32
+                        _, reg, rm = self._modrm(rex)
+                        if second == 0x6e:
+                            self.xmm[f"xmm{reg}"] = self._read_operand(rm, move_width)
+                        else:
+                            value = self.xmm[f"xmm{reg}"] & ((1 << move_width) - 1)
+                            self._write_operand(rm, value, move_width)
+                        return
+                    if second in (0xda, 0xde, 0xea, 0xee):
+                        # PMINUB/PMAXUB (byte, unsigned) and PMINSW/PMAXSW
+                        # (word, signed) select per-lane minima or maxima.
+                        _, reg, rm = self._modrm(rex)
+                        source = self._read_xmm_operand(rm, aligned=False)
+                        bits, signed = (8, False) if second in (0xda, 0xde) else (16, True)
+                        self.xmm[f"xmm{reg}"] = self._xmm_lane_minmax(
+                            self.xmm[f"xmm{reg}"], source, bits, signed,
+                            maximum=second in (0xde, 0xee))
+                        return
+                    if second in (0xe0, 0xe3):
+                        # PAVGB/PAVGW round each lane average up.
+                        _, reg, rm = self._modrm(rex)
+                        source = self._read_xmm_operand(rm, aligned=False)
+                        self.xmm[f"xmm{reg}"] = self._xmm_average(
+                            self.xmm[f"xmm{reg}"], source, 8 if second == 0xe0 else 16)
+                        return
+                    if second == 0xf6:
+                        # PSADBW sums absolute byte differences into words 0 and 4.
+                        _, reg, rm = self._modrm(rex)
+                        source = self._read_xmm_operand(rm, aligned=False)
+                        self.xmm[f"xmm{reg}"] = self._xmm_sad_bytes(
+                            self.xmm[f"xmm{reg}"], source)
+                        return
+                    if second == 0xd7:
+                        # PMOVMSKB collects the sixteen byte sign bits.
+                        _, reg, rm = self._modrm(rex)
+                        if rm[0] != "reg":
+                            raise UnsupportedInstruction(
+                                f"PMOVMSKB requires a register source at {start:#x}")
+                        mask = self._xmm_sign_mask(self.xmm[f"xmm{rm[1]}"], 16, 8)
+                        self._write_reg(reg, mask, 32)
+                        return
+                    if second == 0x50:
+                        # MOVMSKPD collects the two qword sign bits.
+                        _, reg, rm = self._modrm(rex)
+                        if rm[0] != "reg":
+                            raise UnsupportedInstruction(
+                                f"MOVMSKPD requires a register source at {start:#x}")
+                        mask = self._xmm_sign_mask(self.xmm[f"xmm{rm[1]}"], 2, 64)
+                        self._write_reg(reg, mask, 32)
+                        return
+                    if second in (0x63, 0x67, 0x6b):
+                        # PACKSSWB/PACKUSWB/PACKSSDW saturate and pack lane pairs.
+                        _, reg, rm = self._modrm(rex)
+                        source = self._read_xmm_operand(rm, aligned=False)
+                        self.xmm[f"xmm{reg}"] = self._xmm_pack(
+                            self.xmm[f"xmm{reg}"], source,
+                            32 if second == 0x6b else 16, second != 0x67)
+                        return
+                    if second in (0x60, 0x61, 0x62, 0x68, 0x69, 0x6a, 0x6c, 0x6d):
+                        # PUNPCKL/H interleave the low or high halves of lanes.
+                        _, reg, rm = self._modrm(rex)
+                        source = self._read_xmm_operand(rm, aligned=False)
+                        bits = {0x60: 8, 0x61: 16, 0x62: 32,
+                                0x68: 8, 0x69: 16, 0x6a: 32,
+                                0x6c: 64, 0x6d: 64}[second]
+                        self.xmm[f"xmm{reg}"] = self._xmm_unpack(
+                            self.xmm[f"xmm{reg}"], source, bits,
+                            second in (0x68, 0x69, 0x6a, 0x6d))
+                        return
+                    if second in (0x14, 0x15):
+                        # UNPCKLPD/UNPCKHPD interleave qword halves.
+                        _, reg, rm = self._modrm(rex)
+                        source = self._read_xmm_operand(rm, aligned=False)
+                        self.xmm[f"xmm{reg}"] = self._xmm_unpack(
+                            self.xmm[f"xmm{reg}"], source, 64, second == 0x15)
+                        return
+                    if second == 0xc4:
+                        # PINSRW inserts the low word of r32/m16 into one lane.
+                        _, reg, rm = self._modrm(rex)
+                        lane = self._fetch(1) & 7
+                        value = self._read_operand(rm, 16) << (16 * lane)
+                        mask = 0xFFFF << (16 * lane)
+                        self.xmm[f"xmm{reg}"] = (self.xmm[f"xmm{reg}"] & ~mask) | value
+                        return
+                    if second == 0xc5:
+                        # PEXTRW extracts one word lane into a 32-bit register.
+                        _, reg, rm = self._modrm(rex)
+                        if rm[0] != "reg":
+                            raise UnsupportedInstruction(
+                                f"PEXTRW requires an XMM source at {start:#x}")
+                        lane = self._fetch(1) & 7
+                        value = (self.xmm[f"xmm{rm[1]}"] >> (16 * lane)) & 0xFFFF
+                        self._write_reg(reg, value, 32)
+                        return
+                    if second == 0xd6:
+                        # MOVQ xmm/m64, xmm stores the low qword and clears the
+                        # upper half of a register destination.
+                        _, reg, rm = self._modrm(rex)
+                        value = self.xmm[f"xmm{reg}"] & ((1 << 64) - 1)
+                        if rm[0] == "reg":
+                            self.xmm[f"xmm{rm[1]}"] = value
+                        else:
+                            self.memory.write(self._operand_address(rm),
+                                              value.to_bytes(8, "little"))
+                        return
+                    if second in (0xd5, 0xe4, 0xe5):
+                        # PMULLW, PMULHUW and PMULHW operate on 16-bit lanes.
+                        _, reg, rm = self._modrm(rex)
+                        source = self._read_xmm_operand(rm, aligned=False)
+                        self.xmm[f"xmm{reg}"] = self._xmm_multiply_words(
+                            self.xmm[f"xmm{reg}"], source,
+                            high=second != 0xd5, signed=second != 0xe4)
+                        return
+                    if second in (0x71, 0x72, 0x73):
+                        # Lane shifts (PSRL/PSRA/PSLL for word, dword and qword)
+                        # and the whole-register PSRLDQ/PSLLDQ byte shifts.
+                        extension, _, rm = self._modrm(rex)
+                        if second == 0x73 and extension in (3, 7):
+                            count = (self._fetch(1) & 0xff) * 8
+                            value = self._read_xmm_operand(rm, aligned=False)
+                            if extension == 3:
+                                result = value >> count
+                            else:
+                                result = (value << count) & ((1 << 128) - 1)
+                            self._write_xmm_operand(rm, result, aligned=False)
+                            return
+                        kinds = {2: "right", 4: "arith", 6: "left"}
+                        if extension not in kinds or (second == 0x73 and extension == 4):
+                            raise UnsupportedInstruction(
+                                f"unsupported 66 0f {second:02x} /{extension} at {start:#x}")
+                        bits = {0x71: 16, 0x72: 32, 0x73: 64}[second]
+                        count = self._fetch(1) & 0xff
+                        value = self._read_xmm_operand(rm, aligned=False)
+                        result = self._xmm_lane_shift(value, bits, count,
+                                                      kinds[extension])
+                        self._write_xmm_operand(rm, result, aligned=False)
+                        return
+                raise UnsupportedInstruction(f"unsupported prefixed opcode 0f {second:02x} at {start:#x}")
         if opcode == 0x98:
             # CWDE (default) and CDQE (REX.W) sign-extend into the accumulator.
             if rex & 8:
@@ -3175,7 +3300,8 @@ class CPU:
             kind = {0x05: "add", 0x0D: "or", 0x15: "adc", 0x1D: "sbb",
                     0x25: "and", 0x2D: "sub", 0x35: "xor",
                     0x3D: "cmp"}[opcode]
-            immediate = self._fetch(4, signed=True) & ((1 << width) - 1)
+            immediate = (self._fetch(immediate_size, signed=width == 64)
+                         & ((1 << width) - 1))
             result = self._arithmetic(kind, self._read_reg(0, width), immediate, width)
             if kind != "cmp":
                 self._write_reg(0, result, width)
@@ -3188,7 +3314,8 @@ class CPU:
         if opcode == 0xA9:
             # TEST accumulator, imm32. REX.W selects RAX and sign-extends the
             # immediate; the default long-mode form uses EAX.
-            immediate = self._fetch(4, signed=True) & ((1 << width) - 1)
+            immediate = (self._fetch(immediate_size, signed=width == 64)
+                         & ((1 << width) - 1))
             self._arithmetic("test", self._read_reg(0, width), immediate, width)
             return
         if 0x90 <= opcode <= 0x97:
@@ -3290,7 +3417,8 @@ class CPU:
             return
         if 0xB8 <= opcode <= 0xBF:
             reg = (opcode - 0xB8) | (8 if rex & 1 else 0)
-            self._write_reg(reg, self._fetch(8 if width == 64 else 4), width)
+            self._write_reg(reg, self._fetch(8 if width == 64 else width // 8),
+                            width)
             return
         if 0x50 <= opcode <= 0x57:
             reg = (opcode - 0x50) | (8 if rex & 1 else 0)
@@ -3344,7 +3472,8 @@ class CPU:
             if extension != 0:
                 raise UnsupportedInstruction(f"unsupported c7 /{extension} at {start:#x}")
             # REX.W encodes a sign-extended imm32, not an eight-byte immediate.
-            value = self._fetch(4, signed=width == 64) & ((1 << width) - 1)
+            value = self._fetch(immediate_size, signed=width == 64) & (
+                (1 << width) - 1)
             self._write_operand(rm, value, width)
             return
         if opcode in (0x00, 0x02, 0x08, 0x0A, 0x10, 0x12, 0x18, 0x1A,
@@ -3413,7 +3542,8 @@ class CPU:
             # IMUL r, r/m, imm: source and immediate are both signed. The
             # immediate is sign-extended from imm8 or imm32 even with REX.W.
             _, reg, rm = self._modrm(rex)
-            immediate = self._fetch(1 if opcode == 0x6B else 4, signed=True)
+            immediate = self._fetch(
+                1 if opcode == 0x6B else immediate_size, signed=True)
             source = self._as_signed(self._read_operand(rm, width), width)
             product = source * immediate
             minimum = -(1 << (width - 1))
@@ -3430,7 +3560,9 @@ class CPU:
                 raise UnsupportedInstruction(f"unsupported {opcode:02x} /{extension} at {start:#x}")
             kind = {0: "add", 1: "or", 2: "adc", 3: "sbb", 4: "and",
                     5: "sub", 6: "xor", 7: "cmp"}[extension]
-            immediate = self._fetch(1 if opcode == 0x83 else 4, signed=True) & ((1 << width) - 1)
+            immediate = self._fetch(
+                1 if opcode == 0x83 else immediate_size, signed=True) & (
+                    (1 << width) - 1)
             left = self._read_operand(rm, width)
             if kind != "cmp":
                 self._check_operand_write(rm, width)
@@ -3728,7 +3860,7 @@ class CPU:
             if second in (0x14, 0x15):
                 # UNPCKLPS/UNPCKHPS interleave dword lanes.
                 _, reg, rm = self._modrm(rex)
-                source = self._read_xmm_operand(rm, aligned=True)
+                source = self._read_xmm_operand(rm, aligned=False)
                 self.xmm[f"xmm{reg}"] = self._xmm_unpack(
                     self.xmm[f"xmm{reg}"], source, 32, second == 0x15)
                 return
@@ -3736,7 +3868,7 @@ class CPU:
                 # SHUFPS selects two lanes from each source.
                 _, reg, rm = self._modrm(rex)
                 immediate = self._fetch(1)
-                source = self._read_xmm_operand(rm, aligned=True)
+                source = self._read_xmm_operand(rm, aligned=False)
                 self.xmm[f"xmm{reg}"] = self._shuffle_ps(
                     self.xmm[f"xmm{reg}"], source, immediate)
                 return
@@ -3784,7 +3916,7 @@ class CPU:
                 # ANDPS/ANDNPS/ORPS/XORPS are bitwise XMM operations that do
                 # not depend on the floating-point interpretation of the data.
                 _, reg, rm = self._modrm(rex)
-                source = self._read_xmm_operand(rm, aligned=True)
+                source = self._read_xmm_operand(rm, aligned=False)
                 operation = {0x54: "and", 0x55: "andn", 0x56: "or",
                              0x57: "xor"}[second]
                 self.xmm[f"xmm{reg}"] = self._xmm_lane_combine(

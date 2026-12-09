@@ -63,6 +63,11 @@ any specific processor's undefined behavior.
   single-threaded; inter-thread atomicity is not modeled.
 - Address-size overrides (`67`) are rejected because they would change the
   effective-address calculation, which this runtime does not implement.
+- A lone `66` prefix selects the 16-bit operand size for the integer
+  instructions, which is what compilers emit for `short`/`unsigned short`
+  data and UTF-16 text loops. 16-bit register writes keep the upper 48 bits,
+  unlike the zero-extending 32-bit form, and immediates follow the operand
+  size except for the sign-extended `imm32` form under REX.W.
 - The number of prefixes is bounded so decoding remains finite.
 
 ## Floating point
@@ -89,8 +94,11 @@ any specific processor's undefined behavior.
 - Section permissions from the PE image are enforced: headers are read-only,
   code sections are executable, and writable sections require explicit flags.
 - Guest memory has per-region and total quotas; mapping is all-or-nothing.
-- Legacy SSE integer operations require 16-byte alignment for memory operands;
-  MOVUPS/MOVDQU and the scalar moves do not.
+- Only the explicitly aligned moves (MOVAPS/MOVAPD/MOVDQA and their VEX
+  forms) and the non-temporal stores require aligned memory operands. Every
+  other SSE/AVX instruction accepts unaligned operands, as the ISA specifies,
+  so compiler output that mixes vector loads with unaligned arithmetic runs
+  unchanged.
 - Instructions that are a locked read-modify-write in hardware—XCHG with
   memory, CMPXCHG, CMPXCHG8B/16B, XADD, BTS/BTR/BTC—check write permission even
   on a path that would not store a new value.
@@ -120,6 +128,12 @@ any specific processor's undefined behavior.
 - FMA3 scalar and packed MADD/MSUB/NMADD/NMSUB plus the packed ADDSUB/SUBADD
   lane variants use exact rational arithmetic so the result is rounded only
   once.
+- VEX bitwise operations cover VANDPS/PD, VANDNPS/PD, VORPS/PD, VXORPS/PD
+  and the scalar VXORSS/VXORSD merge forms, and VMOVD/VMOVQ move one integer
+  or qword between a GPR or memory and the low end of an XMM register.
+- AVX2 adds VPHADDW/D and VPHSUBW/D with their saturating word forms,
+  VPMADDUBSW, VPSIGNB/W/D, VPMULHRSW, VPBLENDVB and VBLENDVPS/VBLENDVPD with
+  their per-lane is4 masks.
 - AVX2 masked moves (VPMASKMOVD/Q, VMASKMOVPS/PD) and VSIB gathers
   (VPGATHERDD/DQ/QD/QQ, VGATHERDPS/DPD/QPS/QPD) access only active lanes and
   clear their gather masks as elements are loaded.
