@@ -1,7 +1,8 @@
 """A deliberately small x86-64 interpreter, not an Xbox One emulator.
 
 Supports NOP (including 0F 1F /0), HLT, MOV, LEA, ADD, ADC, SUB, SBB, INC, DEC, AND, OR, XOR, CMP, TEST, SHL, SHR, SAR,
-CMOVcc, MUL, IMUL, DIV, IDIV, CMPXCHG, XADD, BSF, BSR, BSWAP, POPCNT,
+CMOVcc, MUL, IMUL, DIV, IDIV, CMPXCHG, CMPXCHG8B/16B, XADD,
+BSF, BSR, BSWAP, POPCNT,
 TZCNT, LZCNT, BT, BTS, BTR, BTC,
 ROL, ROR, RCL, RCR, SHLD, SHRD,
 CWDE/CDQE, CDQ/CQO, XCHG, LAHF, SAHF, LEAVE,
@@ -1563,6 +1564,31 @@ class CPU:
                 offset = self._fetch(1)
                 self._bit_test({4: "bt", 5: "bts", 6: "btr", 7: "btc"}[extension],
                                rm, offset, width)
+                return
+            if second == 0xc7:
+                # CMPXCHG8B (/1, m64) and CMPXCHG16B (/1 with REX.W, m128)
+                # compare RDX:RAX with memory and swap RCX:RBX on equality.
+                extension, _, rm = self._modrm(rex)
+                if extension != 1:
+                    raise UnsupportedInstruction(
+                        f"unsupported 0f c7 /{extension} at {start:#x}")
+                if rm[0] == "reg":
+                    raise UnsupportedInstruction(
+                        f"CMPXCHG8B/16B requires memory at {start:#x}")
+                address = self._operand_address(rm)
+                size = 16 if rex & 8 else 8
+                self.memory.check_write(address, size)
+                current = int.from_bytes(self.memory.read(address, size), "little")
+                half = size * 4
+                accumulator = (self._read_reg(2, half) << half) | self._read_reg(0, half)
+                replacement = (self._read_reg(1, half) << half) | self._read_reg(3, half)
+                if accumulator == current:
+                    self.memory.write(address, replacement.to_bytes(size, "little"))
+                    self.flags["zf"] = True
+                else:
+                    self._write_reg(2, current >> half, half)
+                    self._write_reg(0, current, half)
+                    self.flags["zf"] = False
                 return
             if second in (0xb0, 0xb1):
                 # CMPXCHG compares the accumulator with the destination and

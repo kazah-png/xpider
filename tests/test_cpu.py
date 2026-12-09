@@ -3224,6 +3224,63 @@ class CPUTests(unittest.TestCase):
         with self.assertRaises(UnsupportedInstruction):
             cpu.step()
 
+    def test_cmpxchg8b_and_16b(self):
+        # Equal EDX:EAX and memory swap in ECX:EBX. RDI addresses the memory
+        # operand so RBX can hold the replacement value.
+        cpu = cpu_for(bytes.fromhex("0f c7 0f f4"))
+        cpu.regs.update(rax=0x11111111, rdx=0x22222222,
+                        rbx=0x33333333, rcx=0x44444444, rdi=0x2000)
+        cpu.memory.write(0x2000, (0x2222222211111111).to_bytes(8, "little"))
+        cpu.flags.update(cf=True, pf=True, zf=False, sf=True, of=True)
+        cpu.step()
+        self.assertTrue(cpu.flags["zf"])
+        self.assertEqual(cpu.memory.read(0x2000, 8),
+                         (0x4444444433333333).to_bytes(8, "little"))
+        self.assertEqual((cpu.regs["rdx"], cpu.regs["rax"]),
+                         (0x22222222, 0x11111111))
+        # Undefined status flags are preserved.
+        self.assertTrue(cpu.flags["cf"])
+        self.assertTrue(cpu.flags["sf"])
+
+        # A mismatch loads memory into EDX:EAX and leaves memory unchanged.
+        cpu = cpu_for(bytes.fromhex("0f c7 0f f4"))
+        cpu.regs.update(rax=0x11111111, rdx=0x22222222, rdi=0x2000)
+        cpu.memory.write(0x2000, (0x9999999988888888).to_bytes(8, "little"))
+        cpu.step()
+        self.assertFalse(cpu.flags["zf"])
+        self.assertEqual((cpu.regs["rdx"], cpu.regs["rax"]),
+                         (0x99999999, 0x88888888))
+        self.assertEqual(cpu.memory.read(0x2000, 8),
+                         (0x9999999988888888).to_bytes(8, "little"))
+
+        # REX.W selects the 128-bit form with RDX:RAX and RCX:RBX.
+        cpu = cpu_for(bytes.fromhex("48 0f c7 0f f4"))
+        cpu.regs.update(rax=0x0123456789ABCDEF, rdx=0xFEDCBA9876543210,
+                        rbx=0x1111222233334444, rcx=0x5555666677778888,
+                        rdi=0x2000)
+        cpu.memory.write(0x2000, bytes.fromhex(
+            "ef cd ab 89 67 45 23 01 10 32 54 76 98 ba dc fe"))
+        cpu.step()
+        self.assertTrue(cpu.flags["zf"])
+        self.assertEqual(cpu.memory.read(0x2000, 16), bytes.fromhex(
+            "44 44 33 33 22 22 11 11 88 88 77 77 66 66 55 55"))
+
+        # A register destination and other group members are rejected.
+        for code in ("0f c7 c8", "0f c7 10"):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                with self.assertRaises(UnsupportedInstruction):
+                    cpu.step()
+
+        # The locked read-modify-write requires a writable destination.
+        cpu = cpu_for(bytes.fromhex("0f c7 0f f4"))
+        cpu.regs["rdi"] = 0x1000
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        original_flags = cpu.flags.copy()
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.flags, original_flags)
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000
