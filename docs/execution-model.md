@@ -53,6 +53,18 @@ runtime always makes a deterministic choice and documents it:
 These choices make tests reproducible across hosts. They are not a claim about
 any specific processor's undefined behavior.
 
+## Instruction prefixes
+
+- Repeated and combined `66`/`F2`/`F3` and segment prefixes are accepted,
+  matching compiler NOP padding such as `66 66 2E 0F 1F ...`.
+- When more than one mandatory SSE prefix is present, the last one selects the
+  instruction.
+- `LOCK` is accepted without additional effect because execution is
+  single-threaded; inter-thread atomicity is not modeled.
+- Address-size overrides (`67`) are rejected because they would change the
+  effective-address calculation, which this runtime does not implement.
+- The number of prefixes is bounded so decoding remains finite.
+
 ## Floating point
 
 - Scalar and packed `ADD`, `SUB`, `MUL`, `DIV`, `SQRT`, `MIN` and `MAX` are
