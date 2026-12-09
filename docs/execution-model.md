@@ -61,6 +61,10 @@ any specific processor's undefined behavior.
   instruction.
 - `LOCK` is accepted without additional effect because execution is
   single-threaded; inter-thread atomicity is not modeled.
+- `FS`/`GS` prefixes add their segment base to memory operands. Both bases are
+  zero unless a caller installs them; the PE runner points `GS` at its
+  synthetic TEB. The `DS`/`ES`/`SS`/`CS` prefixes are accepted and ignored in
+  64-bit mode, as the architecture specifies.
 - Address-size overrides (`67`) are rejected because they would change the
   effective-address calculation, which this runtime does not implement.
 - A lone `66` prefix selects the 16-bit operand size for the integer
@@ -184,6 +188,19 @@ any specific processor's undefined behavior.
 - Structure validation is descriptive only. No guest exception is delivered
   and no stack is walked: `UD2`, `INT3` and `INT n` remain terminal traps.
   `--ignore-exception-directory` skips validation for controlled fixtures.
+
+## Synthetic thread and process environment
+
+- `create_pe_cpu` maps a one-page TEB and a one-page PEB and points the GS
+  base at the TEB, so `gs:[offset]` accesses resolve instead of faulting.
+- The TEB carries the fields test code reads: `ExceptionList` (-1),
+  `StackBase`, `StackLimit`, `Self`, `ClientId` and the PEB pointer. The PEB
+  carries `BeingDebugged` (0) and `ImageBaseAddress`; `Ldr` and
+  `ProcessParameters` stay zero because no loader list or command-line block
+  is synthesized.
+- These structures are placeholders for controlled fixtures. No real thread,
+  process, TLS array, loader list or debugger state exists, and the values are
+  meaningless outside this runtime.
 
 ## Synthetic identification and time
 

@@ -5484,6 +5484,56 @@ class CPUTests(unittest.TestCase):
         with self.assertRaises(UnsupportedInstruction):
             cpu_for(bytes.fromhex("c4 e2 75 f7 c2 f4")).run()
 
+    def test_fs_and_gs_bases_apply_to_memory_operands(self):
+        # mov rax, gs:[0x1000] with a GS base of 0x1000 reads 0x2000.
+        cpu = cpu_for(bytes.fromhex("65 48 8b 04 25 00 10 00 00 f4"))
+        cpu.gs_base = 0x1000
+        cpu.memory.write(0x2000, (0x1122334455667788).to_bytes(8, "little"))
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x1122334455667788)
+
+        # FS has its own base.
+        cpu = cpu_for(bytes.fromhex("64 48 8b 04 25 00 10 00 00 f4"))
+        cpu.fs_base = 0x1000
+        cpu.memory.write(0x2000, (0x99).to_bytes(8, "little"))
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x99)
+
+        # DS/ES/SS/CS prefixes are ignored in 64-bit mode, and a segment
+        # prefix on a register-only instruction changes nothing.
+        cpu = cpu_for(bytes.fromhex("3e 48 8b 04 25 00 20 00 00 f4"))
+        cpu.gs_base = 0x1000
+        cpu.memory.write(0x2000, (0x77).to_bytes(8, "little"))
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x77)
+
+        cpu = cpu_for(bytes.fromhex("65 8b c0 f4"))
+        cpu.gs_base = 0x1234
+        cpu.regs["rax"] = 0x55
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x55)
+
+        # The base is reset per instruction, so a later unprefixed access is
+        # unaffected.
+        cpu = cpu_for(bytes.fromhex("65 8b 03 8b 0b f4"))
+        cpu.gs_base = 0x20
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, (0x11).to_bytes(4, "little"))
+        cpu.memory.write(0x2020, (0x22).to_bytes(4, "little"))
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x22)
+        self.assertEqual(cpu.regs["rcx"], 0x11)
+
+        # A VEX instruction after a GS-prefixed one does not inherit the base.
+        cpu = cpu_for(bytes.fromhex("65 8b 03 c5 f9 6f 03 f4"))
+        cpu.gs_base = 0x20
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, b"\x11" * 16)
+        cpu.memory.write(0x2020, b"\x22" * 16)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x22222222)
+        self.assertEqual(cpu.xmm["xmm0"], int.from_bytes(b"\x11" * 16, "little"))
+
     def test_repeated_and_segment_prefixes(self):
         # A multi-byte NOP with repeated operand-size and segment prefixes, as
         # emitted for padding by some compilers.

@@ -11,6 +11,33 @@ STACK_SIZE = 0x10000
 SERVICE_BASE = 0x7FFE00000000
 SERVICE_SIZE = 0x100000
 ENTRY_RETURN_ADDRESS = 0x7FFD00000000
+TEB_BASE = 0x7FFD80000000
+TEB_SIZE = 0x1000
+PEB_BASE = TEB_BASE + TEB_SIZE
+PEB_SIZE = 0x1000
+
+
+def _install_thread_environment(memory: Memory, image_base: int) -> None:
+    """Write a synthetic TEB/PEB pair for controlled test binaries.
+
+    Only the fields that test code actually reads are populated, at their
+    documented offsets; everything else stays zero. There is no real thread,
+    process or loader data behind these structures.
+    """
+    def put(address: int, value: int, size: int = 8) -> None:
+        memory.write(address, value.to_bytes(size, "little"))
+
+    put(TEB_BASE + 0x00, (1 << 64) - 1)             # ExceptionList
+    put(TEB_BASE + 0x08, STACK_BASE + STACK_SIZE)   # StackBase
+    put(TEB_BASE + 0x10, STACK_BASE)                # StackLimit
+    put(TEB_BASE + 0x30, TEB_BASE)                  # Self
+    put(TEB_BASE + 0x40, 0x1234)                    # ClientId.UniqueProcess
+    put(TEB_BASE + 0x48, 0x5678)                    # ClientId.UniqueThread
+    put(TEB_BASE + 0x60, PEB_BASE)                  # ProcessEnvironmentBlock
+    put(PEB_BASE + 0x02, 0, 1)                      # BeingDebugged
+    put(PEB_BASE + 0x10, image_base)                # ImageBaseAddress
+    put(PEB_BASE + 0x18, 0)                         # Ldr is not modeled
+    put(PEB_BASE + 0x20, 0)                         # ProcessParameters, same
 
 
 class PEExecutionError(ValueError):
@@ -122,8 +149,12 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                        permissions, patched_data(section.virtual_address, data))
     try:
         memory.map(STACK_BASE, STACK_SIZE, "rw")
+        memory.map(TEB_BASE, TEB_SIZE, "rw")
+        memory.map(PEB_BASE, PEB_SIZE, "rw")
     except ValueError as exc:
-        raise PEExecutionError("experimental stack overlaps the image") from exc
+        raise PEExecutionError(
+            "experimental stack or thread block overlaps the image") from exc
+    _install_thread_environment(memory, load_base)
     if return_from_entry:
         # Synthetic caller: at function entry RSP is 8 mod 16. The return
         # address is followed by 32 bytes of caller-provided home space.
@@ -134,6 +165,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         stack_pointer = STACK_BASE + STACK_SIZE
     cpu = HostServiceCPU(memory, rip=load_base + image.entry_point_rva)
     cpu.regs["rsp"] = stack_pointer
+    # Windows x64 keeps the thread environment block at the GS base.
+    cpu.gs_base = TEB_BASE
     for address, callback in callbacks:
         cpu.register_service(address, callback)
     return cpu

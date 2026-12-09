@@ -130,6 +130,12 @@ class CPU:
         # DF is kept outside the modeled arithmetic flags because no
         # arithmetic instruction reads it, but PUSHFQ/POPFQ expose it.
         self.df = False
+        # FS/GS segment bases used by FS:/GS: memory operands. They are zero
+        # unless a caller installs them, as the PE runner does for its
+        # synthetic thread environment block.
+        self.fs_base = 0
+        self.gs_base = 0
+        self._segment_base = 0
         # Deterministic per-step timestamp counter exposed by RDTSC.
         self.tsc = 0
         self.halted = False
@@ -452,7 +458,8 @@ class CPU:
 
     def _operand_address(self, operand: tuple[str, int]) -> int:
         kind, value = operand
-        return (value + (self.rip if kind == "rip" else 0)) & MASK64
+        address = value + (self.rip if kind == "rip" else 0) + self._segment_base
+        return address & MASK64
 
     def _read_operand(self, operand: tuple[str, int], width: int) -> int:
         if operand[0] == "reg":
@@ -2822,6 +2829,7 @@ class CPU:
 
     def _step_impl(self) -> None:
         start = self.rip
+        self._segment_base = 0
         opcode = self._fetch(1)
         if opcode in (0xC4, 0xC5):
             self._step_vex(opcode, start)
@@ -2839,6 +2847,11 @@ class CPU:
                     f"address-size override is not supported at {start:#x}")
             if opcode in (0x66, 0xF2, 0xF3):
                 mandatory_prefix = opcode
+            elif opcode in (0x64, 0x65):
+                # In 64-bit mode only FS and GS carry a usable base; the DS,
+                # ES, SS and CS prefixes are accepted and ignored.
+                self._segment_base = (self.fs_base if opcode == 0x64
+                                      else self.gs_base)
             prefix_count += 1
             if prefix_count > 14:
                 raise UnsupportedInstruction(f"too many prefixes at {start:#x}")

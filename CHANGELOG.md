@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- `FS`/`GS` segment bases for memory operands and a synthetic TEB/PEB pair
+  installed by the PE runner: the GS base points at a one-page TEB with the
+  self pointer, stack limits, client IDs and the PEB pointer, and the PEB
+  carries the image base. Test code can read them with `gs:[...]` accesses;
+  no real thread or process exists.
 - Bounded parsing and validation of the PE exception directory: every
   RUNTIME_FUNCTION and UNWIND_INFO record is checked for range, version,
   flags, operand slots, prolog offsets, descending order and chained entries,

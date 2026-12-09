@@ -7,7 +7,8 @@ program will run, determine instruction coverage, or assess Xbox compatibility.
 from dataclasses import dataclass
 
 from pe_loader import PEFormatError, PEImage, ImportModule
-from .pe_runner import ENTRY_RETURN_ADDRESS, SERVICE_BASE, SERVICE_SIZE, STACK_BASE, STACK_SIZE
+from .pe_runner import (ENTRY_RETURN_ADDRESS, PEB_BASE, PEB_SIZE, SERVICE_BASE,
+                        SERVICE_SIZE, STACK_BASE, STACK_SIZE, TEB_BASE, TEB_SIZE)
 from .unwind import describe_unwind
 
 
@@ -82,6 +83,10 @@ def preflight(image: PEImage, services=None, *, load_base=None,
         add("load_base", "invalid image load base")
     elif load_base < STACK_BASE + STACK_SIZE and STACK_BASE < load_base + image.size_of_image:
         add("stack_overlap", "experimental stack overlaps the image")
+    if valid_base and (load_base < PEB_BASE + PEB_SIZE
+                       and TEB_BASE < load_base + image.size_of_image):
+        add("thread_block_overlap",
+            "synthetic thread environment block overlaps the image")
     if not isinstance(return_from_entry, bool):
         add("entry_return", "return_from_entry must be a boolean")
     elif (return_from_entry and valid_base

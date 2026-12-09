@@ -7,7 +7,8 @@ from pe_loader import parse_pe
 from xpider_emu.cpu import StepLimitExceeded
 from xpider_emu.host_services import GuestExit, GuestMemoryService
 from xpider_emu.memory import MemoryFault
-from xpider_emu.pe_runner import create_pe_cpu, ENTRY_RETURN_ADDRESS, PEExecutionError
+from xpider_emu.pe_runner import (ENTRY_RETURN_ADDRESS, PEB_BASE, STACK_BASE, STACK_SIZE,
+                                  TEB_BASE, create_pe_cpu, PEExecutionError)
 from tests.test_cli import run_cli
 from tests.test_pe_loader import make_pe
 from tests.test_pe_imports import make_import_pe
@@ -31,6 +32,24 @@ class PERunnerTests(unittest.TestCase):
         self.assertEqual(cpu.memory.read(0x140001200, 0x100), bytes(0x100))
         with self.assertRaises(MemoryFault):
             cpu.memory.write(0x140001000, b"\x90")
+
+    def test_thread_environment_block_is_reachable_through_gs(self):
+        code = bytes.fromhex(
+            "65 48 8b 04 25 30 00 00 00"    # mov rax, gs:[0x30] (TEB self)
+            "65 48 8b 1c 25 08 00 00 00"    # mov rbx, gs:[0x08] (StackBase)
+            "65 48 8b 0c 25 10 00 00 00"    # mov rcx, gs:[0x10] (StackLimit)
+            "65 48 8b 14 25 60 00 00 00"    # mov rdx, gs:[0x60] (PEB)
+            "f4")
+        cpu = create_pe_cpu(parse_pe(executable_fixture(code)))
+        cpu.run(max_steps=10)
+        self.assertEqual(cpu.regs["rax"], TEB_BASE)
+        self.assertEqual(cpu.regs["rbx"], STACK_BASE + STACK_SIZE)
+        self.assertEqual(cpu.regs["rcx"], STACK_BASE)
+        self.assertEqual(cpu.regs["rdx"], PEB_BASE)
+        self.assertEqual(cpu.memory.read(TEB_BASE, 8), b"\xff" * 8)
+        self.assertEqual(cpu.memory.read(PEB_BASE + 2, 1), b"\0")
+        self.assertEqual(cpu.memory.read(PEB_BASE + 0x10, 8),
+                         (0x140000000).to_bytes(8, "little"))
 
     def test_rejects_unsupported_runtime_and_nonexecutable_entry(self):
         data = executable_fixture()

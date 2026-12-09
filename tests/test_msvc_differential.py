@@ -235,6 +235,23 @@ class MSVCDifferentialTests(unittest.TestCase):
                                  extra_flags=("/arch:AVX2",), max_steps=20000)
 
     @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_gs_relative_teb_access_matches_native_execution(self):
+        # Both the host and the synthetic TEB keep a self pointer at 0x30, a
+        # PEB pointer at 0x60 and stack limits at 0x08/0x10, so a shape check
+        # returns 1 in both environments.
+        source = (
+            "unsigned __int64 __readgsqword(unsigned long);\n"
+            "#pragma intrinsic(__readgsqword)\n"
+            "unsigned int entry(void) { "
+            "unsigned __int64 self = __readgsqword(0x30); "
+            "unsigned __int64 base = __readgsqword(0x08); "
+            "unsigned __int64 limit = __readgsqword(0x10); "
+            "unsigned __int64 peb = __readgsqword(0x60); "
+            "return (unsigned int)(self != 0 && peb != 0 && limit < base); }"
+        )
+        self.check_native_result(source, 1)
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
     def test_compiled_unwind_metadata_is_validated(self):
         # A stack frame makes MSVC emit .pdata/.xdata. The runner validates the
         # unwind metadata instead of rejecting the image, and the program still
