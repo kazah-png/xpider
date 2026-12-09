@@ -5175,6 +5175,44 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.xmm["xmm0"], pack32(4.0, 6.0, 8.0, 10.0))
         self.assertEqual(cpu.ymm_high[0], pack32(12.0, 14.0, 16.0, 18.0))
 
+        # VFMADDSUB231PS alternates subtract on even lanes and add on odd.
+        cpu = cpu_for(bytes.fromhex("c4 e2 75 b6 c2 f4"))
+        cpu.xmm["xmm1"] = pack32(*([2.0] * 4))
+        cpu.ymm_high[1] = pack32(*([2.0] * 4))
+        cpu.xmm["xmm2"] = pack32(*([3.0] * 4))
+        cpu.ymm_high[2] = pack32(*([3.0] * 4))
+        cpu.xmm["xmm0"] = pack32(*([1.0] * 4))
+        cpu.ymm_high[0] = pack32(*([1.0] * 4))
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], pack32(5.0, 7.0, 5.0, 7.0))
+        self.assertEqual(cpu.ymm_high[0], pack32(5.0, 7.0, 5.0, 7.0))
+
+        # VFMSUBADD231PS reverses the alternation.
+        cpu = cpu_for(bytes.fromhex("c4 e2 75 b7 c2 f4"))
+        cpu.xmm["xmm1"] = pack32(*([2.0] * 4))
+        cpu.ymm_high[1] = pack32(*([2.0] * 4))
+        cpu.xmm["xmm2"] = pack32(*([3.0] * 4))
+        cpu.ymm_high[2] = pack32(*([3.0] * 4))
+        cpu.xmm["xmm0"] = pack32(*([1.0] * 4))
+        cpu.ymm_high[0] = pack32(*([1.0] * 4))
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], pack32(7.0, 5.0, 7.0, 5.0))
+        self.assertEqual(cpu.ymm_high[0], pack32(7.0, 5.0, 7.0, 5.0))
+
+        # The 66/W double form alternates qword lanes and the 132 order works.
+        cpu = cpu_for(bytes.fromhex("c4 e2 f5 b6 c2 f4"))
+        cpu.xmm["xmm1"] = sum(f64(2.0) << (64 * index) for index in range(2))
+        cpu.ymm_high[1] = sum(f64(2.0) << (64 * index) for index in range(2))
+        cpu.xmm["xmm2"] = sum(f64(3.0) << (64 * index) for index in range(2))
+        cpu.ymm_high[2] = sum(f64(3.0) << (64 * index) for index in range(2))
+        cpu.xmm["xmm0"] = sum(f64(1.0) << (64 * index) for index in range(2))
+        cpu.ymm_high[0] = sum(f64(1.0) << (64 * index) for index in range(2))
+        cpu.run()
+        expected_pd = sum(f64(value) << (64 * index)
+                          for index, value in enumerate((5.0, 7.0)))
+        self.assertEqual(cpu.xmm["xmm0"], expected_pd)
+        self.assertEqual(cpu.ymm_high[0], expected_pd)
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000

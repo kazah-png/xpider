@@ -38,8 +38,8 @@ and pack, per-lane shifts, broadcasts, 128-bit lane insert/extract, the VEX
 permutes and variable blends; VZEROUPPER and VZEROALL manage the upper YMM
 halves. An AVX2 subset adds broadcasts, VPERMD/VPERMPS, variable shifts,
 VPBLENDD, VPERM2I128 and the I128 insert/extract forms. FMA3 scalar and
-packed MADD/MSUB/NMADD/NMSUB use exact single-rounding arithmetic. AVX2
-gather and mask-move forms and the FMA ADDSUB/SUBADD variants are absent.
+packed MADD/MSUB/NMADD/NMSUB and the packed ADDSUB/SUBADD lane variants use
+exact single-rounding arithmetic. AVX2 gather and mask-move forms are absent.
 CPUID returns a documented synthetic identity with a conservative feature
 set, and RDTSC reads a deterministic per-instruction counter. Neither value
 represents real hardware. No interrupts, OS services, or privilege modes.
@@ -2127,14 +2127,21 @@ class CPU:
                     result |= value << (lane * lane_bits)
                 self._write_vector(reg, result, bits)
                 return
-            if prefix == 1 and (0x98 <= opcode <= 0x9F or 0xA8 <= opcode <= 0xAF
-                                or 0xB8 <= opcode <= 0xBF):
-                # FMA3 groups 132, 213 and 231; odd opcodes are scalar.
-                base = 0x98 if opcode <= 0x9F else (0xA8 if opcode <= 0xAF else 0xB8)
+            if prefix == 1 and (0x96 <= opcode <= 0x9F or 0xA6 <= opcode <= 0xAF
+                                or 0xB6 <= opcode <= 0xBF):
+                # FMA3 groups 132, 213 and 231. The 6/7 opcodes alternate
+                # subtract/add (or add/subtract) between adjacent lanes; the
+                # remaining odd opcodes are scalar.
+                base = 0x96 if opcode <= 0x9F else (0xA6 if opcode <= 0xAF else 0xB6)
                 offset = opcode - base
-                kind = offset >> 1
-                scalar = offset & 1
-                order = (opcode - 0x98) // 0x10
+                order = (opcode - 0x96) // 0x10
+                alternate = offset in (0, 1)
+                if alternate:
+                    kind = 0
+                    scalar = False
+                else:
+                    kind = (offset - 2) >> 1
+                    scalar = (offset - 2) & 1
                 lane_bits = 64 if rex & 8 else 32
                 if scalar and bits != 128:
                     raise UnsupportedInstruction(
@@ -2168,7 +2175,10 @@ class CPU:
                             a, b, c = t, d, s
                         else:
                             a, b, c = t, s, d
-                        result |= self._fma_bits(kind, a, b, c, lane_bits) << shift
+                        lane_kind = kind
+                        if alternate:
+                            lane_kind = 1 if (lane & 1) == offset else 0
+                        result |= self._fma_bits(lane_kind, a, b, c, lane_bits) << shift
                     self._write_vector(reg, result, bits)
                 return
             if opcode in (0x0C, 0x0D):

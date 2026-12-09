@@ -18,8 +18,9 @@ All notable changes to Xpider are documented here.
   VPBLENDD, VPERM2I128, VINSERTI128/VEXTRACTI128, plus an `/arch:AVX2`
   compiler differential fixture.
 - FMA3 scalar and packed MADD/MSUB/NMADD/NMSUB in the 132, 213 and 231
-  operand orders, with exact single-rounding arithmetic, native comparison
-  probes and an `/fp:fast` compiler differential fixture.
+  operand orders, plus the packed ADDSUB/SUBADD lane variants, with exact
+  single-rounding arithmetic, native comparison probes and an `/fp:fast`
+  compiler differential fixture.
 - Broader compiler differential coverage for switch tables, stack arguments,
   bitfields, recursion and byte-copy loops.
 

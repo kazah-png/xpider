@@ -117,11 +117,11 @@ any specific processor's undefined behavior.
   registers.
 - An AVX2 subset adds VPBROADCASTB/W/D/Q, VPERMD/VPERMPS, VPSLLVD/VPSRLVD/
   VPSRAVD, VPBLENDD, VPERM2I128 and VINSERTI128/VEXTRACTI128.
-- FMA3 scalar and packed MADD/MSUB/NMADD/NMSUB in the 132, 213 and 231
-  operand orders use exact rational arithmetic so the result is rounded only
+- FMA3 scalar and packed MADD/MSUB/NMADD/NMSUB plus the packed ADDSUB/SUBADD
+  lane variants use exact rational arithmetic so the result is rounded only
   once.
-- AVX2 gather/mask-move forms and the FMA ADDSUB/SUBADD lane variants are not
-  implemented, and CPUID does not advertise AVX or AVX2.
+- AVX2 gather/mask-move forms are not implemented, and CPUID does not
+  advertise AVX or AVX2.
 
 ## Synthetic identification and time
 
