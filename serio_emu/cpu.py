@@ -1,11 +1,14 @@
 """A deliberately small x86-64 interpreter, not an Xbox One emulator.
 
 Supports NOP (including 0F 1F /0), HLT, MOV, LEA, ADD, ADC, SUB, SBB, INC, DEC, AND, OR, XOR, CMP, TEST, SHL, SHR, SAR,
-CMOVcc, IMUL, DIV, IDIV, CWDE/CDQE, CDQ/CQO, NOT, NEG, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
+CMOVcc, IMUL, DIV, IDIV, CWDE/CDQE, CDQ/CQO, XCHG, LAHF, SAHF, LEAVE,
+NOT, NEG, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
 short/near JMP and conditional branches, PUSH/POP registers and immediate constants,
-near CALL, and RET.
-Register/memory MOV and TEST support byte operands; other basic arithmetic
+PUSHFQ/POPFQ, near CALL, and RET.
+Register/memory MOV, TEST and XCHG support byte operands; other basic arithmetic
 uses 32/64-bit operands with 64-bit ModRM addressing.
+Only CF, PF, ZF, SF and OF are modeled; RFLAGS bits outside that set are
+neither stored nor restored, and AF is always reported as clear.
 SSE2 support is limited to MOVDQA, MOVDQU and PXOR on XMM registers.
 No interrupts, OS services, or privilege modes.
 """
@@ -36,6 +39,11 @@ class StepLimitExceeded(CPUError):
 REGISTERS = ("rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
              "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15")
 MASK64 = (1 << 64) - 1
+
+# RFLAGS bit positions for the status flags this interpreter models. Bit 1
+# reads as one and is the only architecturally fixed bit in the model.
+MODELED_RFLAGS = (("cf", 0), ("pf", 2), ("zf", 6), ("sf", 7), ("of", 11))
+RFLAGS_RESERVED_ONE = 0x2
 
 
 class CPU:
@@ -269,6 +277,25 @@ class CPU:
         self.regs["rsp"] = (address + 8) & MASK64
         return value
 
+    def _read_rflags(self) -> int:
+        """Compose the modeled RFLAGS value pushed by PUSHFQ.
+
+        Only the modeled status flags and the reserved bit 1 are represented;
+        every unmodeled bit, including DF and IF, reads as zero.
+        """
+        return RFLAGS_RESERVED_ONE | sum(
+            int(self.flags[name]) << bit for name, bit in MODELED_RFLAGS
+        )
+
+    def _write_rflags(self, value: int) -> None:
+        """Load the modeled status flags from a POPFQ operand.
+
+        Unmodeled bits are ignored rather than stored, so a later PUSHFQ does
+        not round-trip them.
+        """
+        for name, bit in MODELED_RFLAGS:
+            self.flags[name] = bool(value & (1 << bit))
+
     def _condition(self, code: int, start: int) -> bool:
         """Evaluate a Jcc condition using the flags modeled by this CPU."""
         cf, pf, zf, sf, of = (self.flags[name] for name in ("cf", "pf", "zf", "sf", "of"))
@@ -359,16 +386,64 @@ class CPU:
             immediate = self._fetch(4, signed=True) & ((1 << width) - 1)
             self._arithmetic("test", self._read_reg(0, width), immediate, width)
             return
-        if opcode == 0x90 and rex & 1:
-            # REX.B turns 90 into XCHG EAX/RAX, R8D/R8.
-            a, b = self._read_reg(0, width), self._read_reg(8, width)
-            self._write_reg(0, b, width)
-            self._write_reg(8, a, width)
+        if 0x90 <= opcode <= 0x97:
+            # Short XCHG forms: 90 is the canonical NOP, and REX.B extends the
+            # encoded register to R8..R15.
+            reg = (opcode - 0x90) | (8 if rex & 1 else 0)
+            if reg:
+                a, b = self._read_reg(0, width), self._read_reg(reg, width)
+                self._write_reg(0, b, width)
+                self._write_reg(reg, a, width)
             return
-        if opcode == 0x90:
+        if opcode in (0x86, 0x87):
+            # XCHG r/m, r. Both sources are read before either destination is
+            # touched so a memory fault cannot leave the register half-updated.
+            _, reg, rm = self._modrm(rex)
+            if opcode == 0x86:
+                rm_value = self._read_byte_operand(rm, rex)
+                reg_value = self._read_byte_reg(reg, rex)
+                self._check_operand_write(rm, 8)
+                self._write_byte_operand(rm, reg_value, rex)
+                self._write_byte_reg(reg, rm_value, rex)
+            else:
+                rm_value = self._read_operand(rm, width)
+                reg_value = self._read_reg(reg, width)
+                self._check_operand_write(rm, width)
+                self._write_operand(rm, reg_value, width)
+                self._write_reg(reg, rm_value, width)
             return
         if opcode == 0xF4:
             self.halted = True
+            return
+        if opcode == 0x9C:
+            self._push(self._read_rflags())
+            return
+        if opcode == 0x9D:
+            self._write_rflags(self._pop())
+            return
+        if opcode == 0x9E:
+            # LAHF loads AH from SF:ZF:0:AF:0:PF:1:CF. AF is unmodeled and
+            # therefore reported as clear, like PUSHFQ.
+            value = (RFLAGS_RESERVED_ONE
+                     | (int(self.flags["cf"]))
+                     | (int(self.flags["pf"]) << 2)
+                     | (int(self.flags["zf"]) << 6)
+                     | (int(self.flags["sf"]) << 7))
+            self._write_byte_reg(4, value, 0)
+            return
+        if opcode == 0x9F:
+            # SAHF only updates CF, PF, ZF and SF. AF and the arithmetic flags
+            # outside the modeled set are ignored, and OF is preserved.
+            value = (self.regs["rax"] >> 8) & 0xff
+            self.flags["cf"] = bool(value & 0x01)
+            self.flags["pf"] = bool(value & 0x04)
+            self.flags["zf"] = bool(value & 0x40)
+            self.flags["sf"] = bool(value & 0x80)
+            return
+        if opcode == 0xC9:
+            # LEAVE is MOV RSP, RBP followed by POP RBP.
+            self.regs["rsp"] = self.regs["rbp"]
+            self.regs["rbp"] = self._pop()
             return
         if 0xB8 <= opcode <= 0xBF:
             reg = (opcode - 0xB8) | (8 if rex & 1 else 0)

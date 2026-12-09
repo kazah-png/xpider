@@ -6,6 +6,11 @@ All notable changes to Serio-X are documented here.
 
 ### Added
 
+- `XCHG` register/memory byte, 32-bit and 64-bit forms plus the short
+  accumulator encodings, with AH/SPL selection and write-permission tests.
+- `PUSHFQ`/`POPFQ` and `LAHF`/`SAHF` over the explicitly modeled status
+  flags, including documented handling of unmodeled RFLAGS bits.
+- `LEAVE` frame teardown for controlled function epilogues.
 - 32- and 64-bit unary `NOT` and `NEG` instruction support, including
   deterministic flag, memory-permission, and terminal-fault tests.
 - Signed immediate forms of two-operand `IMUL` (`6B` and `69`), with

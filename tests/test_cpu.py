@@ -1417,5 +1417,130 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.memory.read(0x1000, 3), before)
         self.assertEqual(cpu.flags, original_flags)
 
+    def test_xchg_short_register_and_memory_forms(self):
+        # xchg eax,ecx (91) and xchg rax,rcx (48 91) share an opcode; only
+        # REX.W selects 64 bits, so a 32-bit exchange zero-extends both sides.
+        for code, second, left, right, left_after, right_after in (
+            ("91", "rcx", 0x1_0000_0001, 0x2_0000_0002, 2, 1),
+            ("48 91", "rcx", 0x1_0000_0001, 0x2_0000_0002,
+             0x2_0000_0002, 0x1_0000_0001),
+            ("49 92", "r10", 0xFFFF_FFFF_FFFF_FFFF, 0x0123_4567_89AB_CDEF,
+             0x0123_4567_89AB_CDEF, 0xFFFF_FFFF_FFFF_FFFF),
+        ):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code + " f4"))
+                cpu.regs["rax"] = left
+                cpu.regs[second] = right
+                cpu.run()
+                self.assertEqual(cpu.regs["rax"], left_after)
+                self.assertEqual(cpu.regs[second], right_after)
+
+        # 87 /r exchanges a 32-bit register with memory and leaves flags alone.
+        cpu = cpu_for(bytes.fromhex("87 08 f4"))
+        cpu.regs["rax"], cpu.regs["rcx"] = 0x2000, 0x11223344
+        cpu.memory.write(0x2000, bytes.fromhex("dd cc bb aa 11 22 33 44"))
+        cpu.flags.update(cf=True, pf=True, zf=False, sf=True, of=True)
+        original_flags = cpu.flags.copy()
+        cpu.run()
+        self.assertEqual(cpu.regs["rcx"], 0xAABBCCDD)
+        self.assertEqual(cpu.memory.read(0x2000, 4), bytes.fromhex("44 33 22 11"))
+        self.assertEqual(cpu.flags, original_flags)
+
+    def test_xchg_byte_registers_and_write_permissions(self):
+        # Without REX, ModRM r/m encoding 4 selects AH rather than SPL.
+        cpu = cpu_for(bytes.fromhex("86 e0 f4"))
+        cpu.regs["rax"] = 0x1122334455667788
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x1122334455668877)
+
+        # Any REX prefix selects SPL for the same encoding.
+        cpu = cpu_for(bytes.fromhex("40 86 e0 f4"))
+        cpu.regs["rax"] = 0x1122334455667788
+        cpu.regs["rsp"] = 0x11223344556677AA
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x11223344556677AA)
+        self.assertEqual(cpu.regs["rsp"], 0x1122334455667788)
+
+        # A memory destination must be writable. The write is validated before
+        # either side changes, so a fault leaves both values intact.
+        cpu = cpu_for(bytes.fromhex("86 08"))
+        cpu.regs["rax"], cpu.regs["rcx"] = 0x1000, 0x5A
+        before = cpu.memory.read(0x1000, 1)
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.memory.read(0x1000, 1), before)
+        self.assertEqual(cpu.regs["rcx"], 0x5A)
+        self.assertTrue(cpu.faulted)
+
+    def test_pushfq_popfq_round_trip_and_modeled_bits(self):
+        cpu = cpu_for(bytes.fromhex("9c 9d f4"))
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=False, of=True)
+        original_flags = cpu.flags.copy()
+        cpu.run()
+        self.assertEqual(cpu.flags, original_flags)
+        self.assertEqual(cpu.regs["rsp"], 0x2100)
+        # CF, PF, ZF, OF and the reserved bit 1; SF was clear.
+        self.assertEqual(
+            int.from_bytes(cpu.memory.read(0x20F8, 8), "little"), 0x847
+        )
+
+        # POPFQ ignores unmodeled bits such as DF and IF, so a later PUSHFQ
+        # does not round-trip them.
+        cpu = cpu_for(bytes.fromhex("9d 9c f4"))
+        cpu.regs["rsp"] = 0x2080
+        cpu.memory.write(0x2080, (0x2 | 0x800 | 0x400 | 0x200 | 0x80).to_bytes(8, "little"))
+        cpu.run()
+        self.assertEqual(cpu.flags, {"cf": False, "pf": False, "zf": False,
+                                     "sf": True, "of": True})
+        self.assertEqual(
+            int.from_bytes(cpu.memory.read(0x2080, 8), "little"), 0x882
+        )
+
+        # A faulting stack write must not move RSP.
+        cpu = cpu_for(bytes.fromhex("9c"))
+        cpu.regs["rsp"] = 0x1000
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.regs["rsp"], 0x1000)
+        self.assertTrue(cpu.faulted)
+
+    def test_lahf_sahf_round_trip_and_preserved_flags(self):
+        # LAHF always targets AH and reports AF as clear.
+        cpu = cpu_for(bytes.fromhex("9e f4"))
+        cpu.regs["rax"] = 0x1122334455667788
+        cpu.flags.update(cf=True, pf=False, zf=True, sf=True, of=True)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x112233445566C388)
+
+        # SAHF applies CF, PF, ZF and SF from AH, ignores AF and bit 1, and
+        # preserves OF.
+        cpu = cpu_for(bytes.fromhex("9f f4"))
+        cpu.regs["rax"] = 0x000000000000D500
+        cpu.flags.update(cf=False, pf=False, zf=False, sf=False, of=True)
+        cpu.run()
+        self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": True,
+                                     "sf": True, "of": True})
+
+        cpu = cpu_for(bytes.fromhex("9f f4"))
+        cpu.regs["rax"] = 0
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=False)
+        cpu.run()
+        self.assertEqual(cpu.flags, {"cf": False, "pf": False, "zf": False,
+                                     "sf": False, "of": False})
+
+    def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
+        cpu = cpu_for(bytes.fromhex("c9 f4"))
+        cpu.regs["rbp"] = 0x2000
+        cpu.regs["rsp"] = 0x20F8
+        cpu.memory.write(0x2000, (0x123456789ABCDEF0).to_bytes(8, "little"))
+        cpu.memory.write(0x20F8, (0xDEADBEEF).to_bytes(8, "little"))
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        original_flags = cpu.flags.copy()
+        cpu.run()
+        self.assertEqual(cpu.regs["rbp"], 0x123456789ABCDEF0)
+        self.assertEqual(cpu.regs["rsp"], 0x2008)
+        self.assertEqual(cpu.flags, original_flags)
+
+
 if __name__ == "__main__":
     unittest.main()
