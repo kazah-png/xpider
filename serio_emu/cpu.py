@@ -2,7 +2,7 @@
 
 Supports NOP (including 0F 1F /0), HLT, MOV, LEA, ADD, ADC, SUB, SBB, INC, DEC, AND, OR, XOR, CMP, TEST, SHL, SHR, SAR,
 CMOVcc, MUL, IMUL, DIV, IDIV, CMPXCHG, XADD, BSF, BSR, BSWAP, POPCNT,
-TZCNT, LZCNT,
+TZCNT, LZCNT, BT, BTS, BTR, BTC,
 ROL, ROR, RCL, RCR, SHLD, SHRD,
 CWDE/CDQE, CDQ/CQO, XCHG, LAHF, SAHF, LEAVE,
 NOT, NEG, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
@@ -219,6 +219,40 @@ class CPU:
             if count == 1:
                 self.flags["of"] = bool(result & sign) ^ bool(result & (sign >> 1))
         return result
+
+    def _bit_test(self, operation: str, operand: tuple[str, int],
+                  offset: int, width: int) -> None:
+        """Apply BT/BTS/BTR/BTC with a signed bit offset.
+
+        A memory operand addresses a bit string: the offset selects a
+        width-sized word relative to the operand address, including negative
+        offsets. Only CF is defined; the other status flags are preserved.
+        """
+        if operand[0] == "reg":
+            address = None
+            bit = offset & (width - 1)
+            value = self._read_reg(operand[1], width)
+        else:
+            block, bit = divmod(offset, width)
+            address = (self._operand_address(operand) + block * (width // 8)) & MASK64
+            value = int.from_bytes(self.memory.read(address, width // 8), "little")
+            if operation != "bt":
+                self.memory.check_write(address, width // 8)
+        self.flags["cf"] = bool((value >> bit) & 1)
+        if operation == "bt":
+            return
+        mask = 1 << bit
+        if operation == "bts":
+            value |= mask
+        elif operation == "btr":
+            value &= ~mask
+        else:
+            value ^= mask
+        value &= (1 << width) - 1
+        if address is None:
+            self._write_reg(operand[1], value, width)
+        else:
+            self.memory.write(address, value.to_bytes(width // 8, "little"))
 
     def _modrm(self, rex: int) -> tuple[int, int, tuple[str, int]]:
         value = self._fetch(1)
@@ -969,6 +1003,26 @@ class CPU:
                     # OF reports whether the destination's sign bit changed.
                     self.flags["of"] = bool(result & sign) ^ bool(value & sign)
                 self._write_operand(rm, result, width)
+                return
+            if second in (0xa3, 0xab, 0xb3, 0xbb):
+                # BT/BTS/BTR/BTC with a register bit offset. A register
+                # destination masks the offset; a memory destination uses a
+                # signed bit-string index instead.
+                _, reg, rm = self._modrm(rex)
+                offset = self._read_reg(reg, width)
+                if offset & (1 << (width - 1)):
+                    offset -= 1 << width
+                self._bit_test({0xa3: "bt", 0xab: "bts", 0xb3: "btr",
+                                0xbb: "btc"}[second], rm, offset, width)
+                return
+            if second == 0xba:
+                # Group 8: BT/BTS/BTR/BTC with an unsigned imm8 bit offset.
+                extension, _, rm = self._modrm(rex)
+                if extension not in (4, 5, 6, 7):
+                    raise UnsupportedInstruction(f"unsupported 0f ba /{extension} at {start:#x}")
+                offset = self._fetch(1)
+                self._bit_test({4: "bt", 5: "bts", 6: "btr", 7: "btc"}[extension],
+                               rm, offset, width)
                 return
             if second in (0xb0, 0xb1):
                 # CMPXCHG compares the accumulator with the destination and

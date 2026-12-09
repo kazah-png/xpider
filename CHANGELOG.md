@@ -6,6 +6,9 @@ All notable changes to Serio-X are documented here.
 
 ### Added
 
+- `BT`, `BTS`, `BTR` and `BTC` with register or immediate bit offsets,
+  including signed multi-word memory bit-string addressing, CF-only defined
+  flags and write checks for the modifying forms.
 - `CMPXCHG` and `XADD` in byte, 32- and 64-bit register/memory forms,
   including accumulator exchange semantics, comparison flags and locked-style
   write checks on memory destinations.

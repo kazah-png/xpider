@@ -2302,6 +2302,92 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.memory.read(0x2020, 4), (12).to_bytes(4, "little"))
         self.assertEqual(cpu.regs["rdx"], 5)
 
+    def test_bit_test_and_modify_register_and_memory_forms(self):
+        # BT only defines CF; every other modeled flag is preserved.
+        cpu = cpu_for(bytes.fromhex("0f a3 c8"))
+        cpu.regs.update(rax=0x80000000, rcx=31)
+        cpu.flags.update(cf=False, pf=True, zf=True, sf=True, of=True)
+        cpu.step()
+        self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": True,
+                                     "sf": True, "of": True})
+
+        # A register destination masks the offset to the operand size.
+        cpu = cpu_for(bytes.fromhex("0f a3 c8"))
+        cpu.regs.update(rax=0x80000000, rcx=63)
+        cpu.step()
+        self.assertTrue(cpu.flags["cf"])
+
+        cpu = cpu_for(bytes.fromhex("0f a3 c8"))
+        cpu.regs.update(rax=1, rcx=32)
+        cpu.step()
+        self.assertTrue(cpu.flags["cf"])
+
+        # BTS/BTR/BTC set, clear and toggle the selected bit.
+        for code, initial, offset, expected, carry in (
+            ("0f ab c8", 0, 5, 0x20, False),
+            ("0f b3 c8", 0xFFFFFFFF, 0, 0xFFFFFFFE, True),
+            ("0f bb c8", 1, 0, 0, True),
+        ):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.regs.update(rax=initial, rcx=offset)
+                cpu.step()
+                self.assertEqual(cpu.regs["rax"], expected)
+                self.assertEqual(cpu.flags["cf"], carry)
+
+        # REX.W selects the 64-bit form and full-width bit positions.
+        cpu = cpu_for(bytes.fromhex("48 0f a3 c8"))
+        cpu.regs.update(rax=1 << 63, rcx=63)
+        cpu.step()
+        self.assertTrue(cpu.flags["cf"])
+
+        # The imm8 forms select the operation in the ModRM reg field.
+        cpu = cpu_for(bytes.fromhex("0f ba e8 07"))
+        cpu.regs["rax"] = 0
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x80)
+        self.assertFalse(cpu.flags["cf"])
+
+        cpu = cpu_for(bytes.fromhex("0f ba c0 01"))
+        with self.assertRaises(UnsupportedInstruction):
+            cpu.step()
+
+        # A memory operand is a bit string: offset 32 selects bit 0 of the
+        # next 32-bit word.
+        cpu = cpu_for(bytes.fromhex("0f a3 0b"))
+        cpu.regs.update(rbx=0x2000, rcx=32)
+        cpu.memory.write(0x2004, (1).to_bytes(4, "little"))
+        cpu.step()
+        self.assertTrue(cpu.flags["cf"])
+
+        # Negative offsets address earlier words of the same bit string.
+        cpu = cpu_for(bytes.fromhex("0f a3 0b"))
+        cpu.regs.update(rbx=0x2008, rcx=0xFFFFFFFF)
+        cpu.memory.write(0x2004, (0x80000000).to_bytes(4, "little"))
+        cpu.step()
+        self.assertTrue(cpu.flags["cf"])
+
+        cpu = cpu_for(bytes.fromhex("0f ab 0b"))
+        cpu.regs.update(rbx=0x2008, rcx=0xFFFFFFFF)
+        cpu.step()
+        self.assertEqual(cpu.memory.read(0x2004, 4),
+                         (0x80000000).to_bytes(4, "little"))
+
+        # BT reads a non-writable operand, while BTS needs write permission and
+        # leaves CF untouched when the check fails.
+        cpu = cpu_for(bytes.fromhex("0f a3 0b 90"))
+        cpu.regs.update(rbx=0x1000, rcx=0)
+        cpu.step()
+        self.assertFalse(cpu.faulted)
+
+        cpu = cpu_for(bytes.fromhex("0f ab 0b 90"))
+        cpu.regs.update(rbx=0x1000, rcx=0)
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        original_flags = cpu.flags.copy()
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.flags, original_flags)
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000
