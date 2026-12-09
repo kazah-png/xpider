@@ -27,6 +27,9 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- AVX2 variable shifts (VPSLLVD/VPSRLVD/VPSRAVD and the qword variants) read
+  the data and the per-lane counts from the wrong operands. The data now comes
+  from vvvv and the counts from r/m, as the ISA specifies.
 - Alignment is now checked only where the ISA requires it: MOVAPS/MOVAPD/
   MOVDQA, their VEX forms and the non-temporal stores. Arithmetic, logical,
   shuffle, packing and conversion memory operands accept unaligned addresses,

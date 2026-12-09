@@ -2397,8 +2397,10 @@ class CPU:
                     raise UnsupportedInstruction(
                         f"VPSRAVQ is not implemented at {start:#x}")
                 _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                counts = self._read_vector(vvvv, bits)
+                # The data comes from vvvv and the per-lane counts from r/m,
+                # as the SDM specifies for the variable shift forms.
+                source = self._read_vector(vvvv, bits)
+                counts = self._read_vex_operand(rm, bits, aligned=False)
                 lane_mask = (1 << lane_bits) - 1
                 sign = 1 << (lane_bits - 1)
                 lanes = bits // lane_bits

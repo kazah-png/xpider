@@ -5035,15 +5035,34 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.xmm["xmm0"], dwords(8, 7, 6, 5))
         self.assertEqual(cpu.ymm_high[0], dwords(4, 3, 2, 1))
 
-        # VPSLLVD shifts each dword by its own count.
+        # VPSLLVD shifts the vvvv lanes by the counts from the r/m operand.
         cpu = cpu_for(bytes.fromhex("c4 e2 75 47 c2 f4"))
         cpu.xmm["xmm1"] = dwords(1, 2, 3, 4)
-        cpu.ymm_high[1] = dwords(0, 1, 2, 3)
+        cpu.ymm_high[1] = dwords(5, 6, 7, 8)
         cpu.xmm["xmm2"] = dwords(1, 1, 1, 1)
-        cpu.ymm_high[2] = dwords(2, 2, 2, 2)
+        cpu.ymm_high[2] = dwords(0, 1, 2, 3)
         cpu.run()
-        self.assertEqual(cpu.xmm["xmm0"], dwords(2, 4, 8, 16))
-        self.assertEqual(cpu.ymm_high[0], dwords(2, 4, 8, 16))
+        self.assertEqual(cpu.xmm["xmm0"], dwords(2, 4, 6, 8))
+        self.assertEqual(cpu.ymm_high[0], dwords(5, 12, 28, 64))
+
+        # VPSRLVD keeps the data in vvvv and the counts in r/m.
+        cpu = cpu_for(bytes.fromhex("c4 e2 7d 45 ca f4"))
+        cpu.xmm["xmm0"] = dwords(32, 28, 24, 20)
+        cpu.ymm_high[0] = dwords(16, 12, 8, 4)
+        cpu.xmm["xmm2"] = dwords(1, 1, 1, 1)
+        cpu.ymm_high[2] = dwords(1, 1, 1, 1)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm1"], dwords(16, 14, 12, 10))
+        self.assertEqual(cpu.ymm_high[1], dwords(8, 6, 4, 2))
+
+        # VPSRAVD sign-fills when the count reaches the lane width.
+        cpu = cpu_for(bytes.fromhex("c4 e2 7d 46 ca f4"))
+        cpu.xmm["xmm0"] = dwords(0x80000000, 0xFFFFFFF0, 4, 0)
+        cpu.ymm_high[0] = 0
+        cpu.xmm["xmm2"] = dwords(1, 4, 40, 0)
+        cpu.ymm_high[2] = 0
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm1"], dwords(0xC0000000, 0xFFFFFFFF, 0, 0))
 
         # VPERM2I128 composes lanes from both sources.
         cpu = cpu_for(bytes.fromhex("c4 e3 75 46 c2 20 f4"))
