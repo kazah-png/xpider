@@ -11,7 +11,8 @@ from .memory import Memory, MemoryFault
 from .pe_runner import create_pe_cpu
 from .preflight import preflight
 from .tracing import MAX_TRACE_STEPS, run_with_trace
-from .unwind import describe_unwind, unwind_directory
+from .unwind import (describe_unwind, summarize_unwind, unwind_directory,
+                     unwind_functions)
 
 
 DEFAULT_MAX_STEPS = 100_000
@@ -40,11 +41,28 @@ def read_pe(path: Path):
     return parse_pe(data)
 
 
-def inspect_pe(path: Path, show_imports: bool = False) -> int:
+def print_unwind_function(function) -> None:
+    """Print one validated RUNTIME_FUNCTION and its unwind codes."""
+    info = function.info
+    frame = (f", frame r{info.frame_register} at offset {info.frame_offset * 16}"
+             if info.frame_register else "")
+    print(f"  0x{function.begin_address:x}-0x{function.end_address:x}: "
+          f"prolog {info.prolog_size} bytes, version {info.version}, "
+          f"flags {info.flags:#x}{frame}")
+    for code in info.codes:
+        operands = "".join(f" 0x{operand:x}" for operand in code.operands)
+        print(f"    +{code.offset}: {code.name} info {code.info}{operands}")
+    if info.chained is not None:
+        print(f"    chained: 0x{info.chained.begin_address:x}-"
+              f"0x{info.chained.end_address:x}")
+
+
+def inspect_pe(path: Path, show_imports: bool = False,
+               show_unwind: bool = False) -> int:
     image = read_pe(path)
     # Parse before producing output so malformed tables fail cleanly.
     imports = image.imports() if show_imports else ()
-    unwind = describe_unwind(image) if unwind_directory(image)[0] else ""
+    functions = unwind_functions(image) if unwind_directory(image)[0] else ()
     print("PE32+ AMD64 valid for the supported inspection subset")
     print(f"Image base: 0x{image.image_base:x}")
     print(f"Entry point: 0x{image.entry_point:x} (RVA 0x{image.entry_point_rva:x})")
@@ -54,8 +72,11 @@ def inspect_pe(path: Path, show_imports: bool = False) -> int:
         print(f"  {safe_name(section.name)}: RVA 0x{section.virtual_address:x}, "
               f"virtual {section.virtual_size} bytes, file {section.raw_size} bytes, "
               f"executable {'yes' if section.executable else 'no'}")
-    if unwind:
-        print(f"Unwind metadata: {unwind}")
+    if functions:
+        print(f"Unwind metadata: {summarize_unwind(functions)}")
+        if show_unwind:
+            for function in functions:
+                print_unwind_function(function)
     if show_imports:
         print(f"Import modules: {len(imports)}")
         for module in imports:
@@ -138,6 +159,8 @@ def main(argv: list[str] | None = None) -> int:
     inspect = commands.add_parser("inspect-pe", help="inspect an AMD64 PE32+ file")
     inspect.add_argument("path", type=Path, help="path to the PE file")
     inspect.add_argument("--imports", action="store_true", help="list imported symbols")
+    inspect.add_argument("--unwind", action="store_true",
+                         help="list validated unwind records")
     check = commands.add_parser("check-pe", help="report known loader restrictions without executing")
     check.add_argument("path", type=Path, help="path to the PE file")
     check.add_argument("--load-base", type=lambda value: int(value, 0),
@@ -172,7 +195,7 @@ def main(argv: list[str] | None = None) -> int:
             return check_pe(args.path, args.load_base, return_from_entry=args.return_from_entry,
                             experimental_kernelx=args.experimental_kernelx,
                             ignore_exception_directory=args.ignore_exception_directory)
-        return inspect_pe(args.path, args.imports)
+        return inspect_pe(args.path, args.imports, args.unwind)
     except (OSError, ValueError, PEFormatError, CPUError, MemoryFault) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

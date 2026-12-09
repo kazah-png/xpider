@@ -239,9 +239,8 @@ def unwind_functions(image: PEImage) -> tuple[RuntimeFunction, ...]:
     return tuple(functions)
 
 
-def describe_unwind(image: PEImage) -> str:
-    """Return a one-line summary of the validated unwind metadata."""
-    functions = unwind_functions(image)
+def summarize_unwind(functions: tuple[RuntimeFunction, ...]) -> str:
+    """Return a one-line summary of already validated unwind records."""
     if not functions:
         return "no unwind metadata"
     versions = sorted({function.info.version for function in functions
@@ -257,3 +256,8 @@ def describe_unwind(image: PEImage) -> str:
     if chained:
         parts.append(f"{chained} chained")
     return ", ".join(parts)
+
+
+def describe_unwind(image: PEImage) -> str:
+    """Validate the image and return a one-line summary of its metadata."""
+    return summarize_unwind(unwind_functions(image))

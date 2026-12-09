@@ -141,10 +141,15 @@ class CLITests(unittest.TestCase):
             path = Path(directory) / "unwind-valid.exe"
             path.write_bytes(data)
             inspect = run_cli("inspect-pe", str(path))
+            detailed = run_cli("inspect-pe", str(path), "--unwind")
             check = run_cli("check-pe", str(path))
             run = run_cli("run-pe", str(path), "--return-from-entry")
         self.assertEqual(inspect.returncode, 0, inspect.stderr)
         self.assertIn("Unwind metadata: 1 runtime function, version 1", inspect.stdout)
+        self.assertNotIn("PUSH_NONVOL", inspect.stdout)
+        self.assertEqual(detailed.returncode, 0, detailed.stderr)
+        self.assertIn("0x1000-0x1010: prolog 4 bytes, version 1", detailed.stdout)
+        self.assertIn("+3: PUSH_NONVOL info 0", detailed.stdout)
         self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
         self.assertIn("Unwind metadata validated: 1 runtime function, version 1",
                       check.stdout)

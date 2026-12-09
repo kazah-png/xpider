@@ -19,6 +19,7 @@ python -m pip install .
 xpider demo
 xpider inspect-pe path\file.exe
 xpider inspect-pe path\file.exe --imports
+xpider inspect-pe path\file.exe --unwind
 xpider check-pe path\file.exe
 xpider run-pe path\test.exe --max-steps 100000
 xpider run-pe path\test.exe --trace

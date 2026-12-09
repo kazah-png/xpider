@@ -184,7 +184,9 @@ any specific processor's undefined behavior.
   - a chained entry must lie inside its parent, and chained info may not also
     declare a handler.
 - `inspect-pe` and `check-pe` report a summary such as `2 runtime functions,
-  version 1`; malformed metadata is reported as an error and blocks execution.
+  version 1`. `inspect-pe --unwind` adds one line per function with its
+  prolog, frame register and decoded unwind codes. Malformed metadata is
+  reported as an error and blocks execution.
 - Structure validation is descriptive only. No guest exception is delivered
   and no stack is walked: `UD2`, `INT3` and `INT n` remain terminal traps.
   `--ignore-exception-directory` skips validation for controlled fixtures.

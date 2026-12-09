@@ -14,9 +14,9 @@ All notable changes to Xpider are documented here.
 - Bounded parsing and validation of the PE exception directory: every
   RUNTIME_FUNCTION and UNWIND_INFO record is checked for range, version,
   flags, operand slots, prolog offsets, descending order and chained entries,
-  reported by `inspect-pe` and `check-pe`, and accepted for execution instead
-  of being rejected. Exception delivery and stack unwinding remain
-  unimplemented.
+  reported by `inspect-pe` (with `--unwind` for per-function detail) and
+  `check-pe`, and accepted for execution instead of being rejected. Exception
+  delivery and stack unwinding remain unimplemented.
 
 ## [0.1.0a5] - 2026-12-09
 
