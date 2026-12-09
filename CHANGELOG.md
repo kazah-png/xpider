@@ -4,6 +4,8 @@ All notable changes to Xpider are documented here.
 
 ## [Unreleased]
 
+## [0.1.0a5] - 2026-12-09
+
 ### Added
 
 - BMI1 (ANDN, BEXTR, BLSI/BLSMSK/BLSR, BZHI) and BMI2 (SHLX/SARX/SHRX,
