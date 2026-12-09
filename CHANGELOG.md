@@ -6,6 +6,9 @@ All notable changes to Serio-X are documented here.
 
 ### Added
 
+- `SHLD`/`SHRD` for 32- and 64-bit register/memory destinations with
+  immediate and CL counts, including their defined CF/OF/ZF/SF/PF rules and
+  zero-count write checks.
 - `ROL`, `ROR`, `RCL` and `RCR` for 32- and 64-bit register/memory
   destinations, with masked counts, documented carry/overflow flags and
   zero-count permission checks.

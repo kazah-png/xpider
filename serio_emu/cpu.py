@@ -2,7 +2,7 @@
 
 Supports NOP (including 0F 1F /0), HLT, MOV, LEA, ADD, ADC, SUB, SBB, INC, DEC, AND, OR, XOR, CMP, TEST, SHL, SHR, SAR,
 CMOVcc, MUL, IMUL, DIV, IDIV, BSF, BSR, BSWAP, POPCNT, TZCNT, LZCNT,
-ROL, ROR, RCL, RCR,
+ROL, ROR, RCL, RCR, SHLD, SHRD,
 CWDE/CDQE, CDQ/CQO, XCHG, LAHF, SAHF, LEAVE,
 NOT, NEG, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
 short/near JMP and conditional branches, PUSH/POP registers and immediate constants,
@@ -815,6 +815,37 @@ class CPU:
                 overflow = not minimum <= product <= maximum
                 self._write_reg(reg, product, width)
                 self.flags["cf"] = self.flags["of"] = overflow
+                return
+            if second in (0xa4, 0xa5, 0xac, 0xad):
+                # SHLD/SHRD combine the destination with part of the source.
+                # The count is masked like a shift and a zero count leaves the
+                # destination (and flags) unchanged while still checking writes.
+                _, reg, rm = self._modrm(rex)
+                raw_count = (self._fetch(1) if second in (0xa4, 0xac)
+                             else self.regs["rcx"] & 0xff)
+                count = raw_count & (0x3f if width == 64 else 0x1f)
+                value = self._read_operand(rm, width)
+                source = self._read_reg(reg, width)
+                self._check_operand_write(rm, width)
+                if count == 0:
+                    self._write_operand(rm, value, width)
+                    return
+                mask = (1 << width) - 1
+                sign = 1 << (width - 1)
+                if second in (0xa4, 0xa5):
+                    carry_bit = width - count
+                    result = ((value << count) | (source >> carry_bit)) & mask
+                else:
+                    carry_bit = count - 1
+                    result = ((value >> count) | (source << (width - count))) & mask
+                self.flags["cf"] = bool((value >> carry_bit) & 1)
+                self.flags["zf"] = result == 0
+                self.flags["sf"] = bool(result & sign)
+                self.flags["pf"] = (result & 0xff).bit_count() % 2 == 0
+                if count == 1:
+                    # OF reports whether the destination's sign bit changed.
+                    self.flags["of"] = bool(result & sign) ^ bool(value & sign)
+                self._write_operand(rm, result, width)
                 return
             if second in (0xbc, 0xbd):
                 # BSF/BSR write the bit index. A zero source sets ZF and leaves

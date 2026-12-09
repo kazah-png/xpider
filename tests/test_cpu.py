@@ -1858,6 +1858,98 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.regs["rax"], 0x12)
         self.assertEqual(cpu.flags, original_flags)
 
+    def test_shld_shrd_results_flags_and_faults(self):
+        # shld eax,ecx,4 fills the low bits from the top of the source.
+        cpu = cpu_for(bytes.fromhex("0f a4 c8 04"))
+        cpu.regs.update(rax=0x12345678, rcx=0x9ABCDEF0)
+        cpu.flags.update(cf=False, pf=True, zf=True, sf=True, of=True)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x23456789)
+        # OF is undefined for counts above one and stays unchanged.
+        self.assertEqual(cpu.flags, {"cf": True, "pf": False, "zf": False,
+                                     "sf": False, "of": True})
+
+        # A one-bit SHLD reports a sign change and the last bit shifted out.
+        cpu = cpu_for(bytes.fromhex("0f a4 c8 01"))
+        cpu.regs.update(rax=0x80000000, rcx=0)
+        cpu.flags.update(cf=False, pf=False, zf=False, sf=True, of=False)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0)
+        self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": True,
+                                     "sf": False, "of": True})
+
+        # shrd eax,ecx,4 fills the high bits from the low bits of the source
+        # (here the source's low nibble is zero).
+        cpu = cpu_for(bytes.fromhex("0f ac c8 04"))
+        cpu.regs.update(rax=0x12345678, rcx=0x9ABCDEF0)
+        cpu.flags.update(cf=False, pf=True, zf=True, sf=False, of=True)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x01234567)
+        self.assertEqual(cpu.flags, {"cf": True, "pf": False, "zf": False,
+                                     "sf": False, "of": True})
+
+        cpu = cpu_for(bytes.fromhex("0f ac c8 01"))
+        cpu.regs.update(rax=1, rcx=0)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0)
+        self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": True,
+                                     "sf": False, "of": False})
+
+        # REX.W selects the 64-bit shift and source width.
+        cpu = cpu_for(bytes.fromhex("48 0f a4 c8 08"))
+        cpu.regs.update(rax=0x0123456789ABCDEF, rcx=0xFEDCBA9876543210)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x23456789ABCDEFFE)
+        self.assertTrue(cpu.flags["cf"])
+        self.assertFalse(cpu.flags["zf"])
+        self.assertFalse(cpu.flags["sf"])
+        self.assertFalse(cpu.flags["pf"])
+
+        # The CL form masks the count and reads CL before writing a destination
+        # that may itself be RCX.
+        cpu = cpu_for(bytes.fromhex("0f a5 c8"))
+        cpu.regs.update(rax=0x12345678, rcx=4)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x23456780)
+        self.assertTrue(cpu.flags["cf"])
+
+        # Memory destinations use the same rules and honor write permissions.
+        cpu = cpu_for(bytes.fromhex("0f a4 03 04"))
+        cpu.regs.update(rax=0x9ABCDEF0, rbx=0x2020)
+        cpu.memory.write(0x2020, (0x12345678).to_bytes(4, "little"))
+        cpu.step()
+        self.assertEqual(cpu.memory.read(0x2020, 4),
+                         (0x23456789).to_bytes(4, "little"))
+
+        # A zero count leaves the destination and flags untouched but still
+        # requires a writable destination.
+        cpu = cpu_for(bytes.fromhex("0f a4 c8 00"))
+        cpu.regs["rax"] = 0x123400000012
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        original_flags = cpu.flags.copy()
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x12)
+        self.assertEqual(cpu.flags, original_flags)
+
+        cpu = cpu_for(bytes.fromhex("0f a4 03 00"))
+        cpu.regs.update(rax=1, rbx=0x1000)
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        original_flags = cpu.flags.copy()
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.flags, original_flags)
+
+        # A source fault preserves the destination and flags.
+        cpu = cpu_for(bytes.fromhex("0f ac 03 04"))
+        cpu.regs.update(rax=0x1234, rbx=0x3000)
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        original_flags = cpu.flags.copy()
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x1234)
+        self.assertEqual(cpu.flags, original_flags)
+        self.assertTrue(cpu.faulted)
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000
