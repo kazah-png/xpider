@@ -93,6 +93,9 @@ any specific processor's undefined behavior.
   double precision, VCMPPS/PD, VCOMISS/SD, integer conversions,
   CVTSS2SD/CVTSD2SS and packed integer add/sub/compare/logic/min/max/multiply
   for 128- and 256-bit operands.
+- Lane-local operations cover VPSHUFD, VSHUFPS/PD, VPUNPCK/VPACK, per-lane
+  shifts, VPSHUFB, VPALIGNR, VBLENDPS/PD/W, broadcasts and 128-bit lane
+  insert/extract.
 - VEX scalar arithmetic clears the unused destination bits, while VMOVSS/SD
   and the scalar conversions copy their upper bits from the vvvv source.
 - VZEROUPPER clears every upper half; VZEROALL clears the complete YMM

@@ -4668,6 +4668,130 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.xmm["xmm0"], qwords(11, 22))
         self.assertEqual(cpu.ymm_high[0], 0)
 
+    def test_vex_lane_local_and_256bit_operations(self):
+        def dwords(*values):
+            return sum((value & 0xFFFFFFFF) << (32 * index)
+                       for index, value in enumerate(values))
+
+        def qwords(*values):
+            return sum((value & ((1 << 64) - 1)) << (64 * index)
+                       for index, value in enumerate(values))
+
+        def bytes32(*values):
+            return int.from_bytes(bytes(value & 0xFF for value in values), "little")
+
+        def f32(value):
+            return int.from_bytes(struct.pack("<f", value), "little")
+
+        def f64(value):
+            return int.from_bytes(struct.pack("<d", value), "little")
+
+        # VPSHUFD reverses dwords within each 128-bit lane.
+        cpu = cpu_for(bytes.fromhex("c5 fd 70 c1 1b f4"))
+        cpu.xmm["xmm1"] = dwords(1, 2, 3, 4)
+        cpu.ymm_high[1] = dwords(5, 6, 7, 8)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(4, 3, 2, 1))
+        self.assertEqual(cpu.ymm_high[0], dwords(8, 7, 6, 5))
+
+        # VSHUFPS selects lanes per 128-bit lane.
+        cpu = cpu_for(bytes.fromhex("c5 f4 c6 c2 1b f4"))
+        cpu.xmm["xmm1"] = dwords(10, 11, 12, 13)
+        cpu.ymm_high[1] = dwords(14, 15, 16, 17)
+        cpu.xmm["xmm2"] = dwords(20, 21, 22, 23)
+        cpu.ymm_high[2] = dwords(24, 25, 26, 27)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(13, 12, 21, 20))
+        self.assertEqual(cpu.ymm_high[0], dwords(17, 16, 25, 24))
+
+        # VPUNPCKLQDQ interleaves low qwords of each 128-bit lane.
+        cpu = cpu_for(bytes.fromhex("c5 f5 6c c2 f4"))
+        cpu.xmm["xmm1"] = qwords(1, 2)
+        cpu.ymm_high[1] = qwords(3, 4)
+        cpu.xmm["xmm2"] = qwords(10, 20)
+        cpu.ymm_high[2] = qwords(30, 40)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], qwords(1, 10))
+        self.assertEqual(cpu.ymm_high[0], qwords(3, 30))
+
+        # VPSRLDQ shifts each 128-bit lane by whole bytes.
+        value = int.from_bytes(bytes(range(32)), "little")
+        cpu = cpu_for(bytes.fromhex("c5 fd 73 d8 04 f4"))
+        cpu.xmm["xmm0"] = value & ((1 << 128) - 1)
+        cpu.ymm_high[0] = value >> 128
+        cpu.run()
+        lane_mask = (1 << 128) - 1
+        expected_low = (value & lane_mask) >> 32
+        expected_high = ((value >> 128) & lane_mask) >> 32
+        self.assertEqual(cpu.xmm["xmm0"], expected_low)
+        self.assertEqual(cpu.ymm_high[0], expected_high)
+
+        # VPSHUFB shuffles bytes independently in each lane.
+        source = bytes32(*range(32))
+        mask = bytes32(*(list(range(15, -1, -1)) + list(range(31, 15, -1))))
+        cpu = cpu_for(bytes.fromhex("c4 e2 75 00 c2 f4"))
+        cpu.xmm["xmm1"] = source & ((1 << 128) - 1)
+        cpu.ymm_high[1] = source >> 128
+        cpu.xmm["xmm2"] = mask & ((1 << 128) - 1)
+        cpu.ymm_high[2] = mask >> 128
+        cpu.run()
+        expected = bytes32(*(list(range(15, -1, -1))
+                             + list(range(31, 15, -1))))
+        self.assertEqual(cpu.xmm["xmm0"] | (cpu.ymm_high[0] << 128), expected)
+
+        # VPALIGNR shifts within each 128-bit lane.
+        cpu = cpu_for(bytes.fromhex("c4 e3 75 0f c2 04 f4"))
+        cpu.xmm["xmm1"] = bytes32(*range(16))
+        cpu.ymm_high[1] = bytes32(*range(16, 32))
+        cpu.xmm["xmm2"] = bytes32(*range(0xA0, 0xB0))
+        cpu.ymm_high[2] = bytes32(*range(0xB0, 0xC0))
+        cpu.run()
+        lane_mask = (1 << 128) - 1
+        expected = bytes32(*(list(range(0xA4, 0xB0)) + [0, 1, 2, 3]
+                             + list(range(0xB4, 0xC0)) + [16, 17, 18, 19]))
+        self.assertEqual(cpu.xmm["xmm0"] | (cpu.ymm_high[0] << 128), expected)
+
+        # VBROADCASTSS and VBROADCASTSD replicate low lanes.
+        cpu = cpu_for(bytes.fromhex("c4 e2 7d 18 c1 f4"))
+        cpu.xmm["xmm1"] = f32(1.5)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(*([f32(1.5)] * 4)))
+        self.assertEqual(cpu.ymm_high[0], dwords(*([f32(1.5)] * 4)))
+
+        cpu = cpu_for(bytes.fromhex("c4 e2 7d 19 c1 f4"))
+        cpu.xmm["xmm1"] = f64(2.5)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], qwords(f64(2.5), f64(2.5)))
+        self.assertEqual(cpu.ymm_high[0], qwords(f64(2.5), f64(2.5)))
+
+        # VINSERTF128 replaces one lane of a 256-bit register.
+        cpu = cpu_for(bytes.fromhex("c4 e3 75 18 c2 01 f4"))
+        cpu.xmm["xmm1"] = dwords(1, 2, 3, 4)
+        cpu.ymm_high[1] = dwords(5, 6, 7, 8)
+        cpu.xmm["xmm2"] = dwords(10, 11, 12, 13)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(1, 2, 3, 4))
+        self.assertEqual(cpu.ymm_high[0], dwords(10, 11, 12, 13))
+
+        # VEXTRACTF128 extracts the selected lane and clears the YMM half.
+        cpu = cpu_for(bytes.fromhex("c4 e3 7d 19 c8 01 f4"))
+        cpu.xmm["xmm1"] = dwords(1, 2, 3, 4)
+        cpu.ymm_high[1] = dwords(5, 6, 7, 8)
+        cpu.ymm_high[0] = 0x1234
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(5, 6, 7, 8))
+        self.assertEqual(cpu.ymm_high[0], 0)
+
+        # VBLENDPS selects lanes across all eight dwords.
+        cpu = cpu_for(bytes.fromhex("c4 e3 75 0c c2 aa f4"))
+        cpu.xmm["xmm1"] = dwords(1, 2, 3, 4)
+        cpu.ymm_high[1] = dwords(5, 6, 7, 8)
+        cpu.xmm["xmm2"] = dwords(10, 20, 30, 40)
+        cpu.ymm_high[2] = dwords(50, 60, 70, 80)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(1, 20, 3, 40))
+        self.assertEqual(cpu.ymm_high[0], dwords(5, 60, 7, 80))
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000

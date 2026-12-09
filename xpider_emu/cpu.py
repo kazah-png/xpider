@@ -32,8 +32,10 @@ is fixed to round-to-nearest-even and MXCSR exceptions are not modeled. x87
 is absent.
 VEX-encoded AVX forms of the supported instructions are available for 128-
 and 256-bit operands, including vector moves, packed and scalar floating
-point, conversions and packed integer operations; VZEROUPPER and VZEROALL
-manage the upper YMM halves. AVX2, FMA and gather instructions are absent.
+point, conversions, packed integer operations, lane-local shuffles, unpack
+and pack, per-lane shifts, broadcasts and 128-bit lane insert/extract;
+VZEROUPPER and VZEROALL manage the upper YMM halves. AVX2, FMA and gather
+instructions are absent.
 CPUID returns a documented synthetic identity with a conservative feature
 set, and RDTSC reads a deterministic per-instruction counter. Neither value
 represents real hardware. No interrupts, OS services, or privilege modes.
@@ -641,6 +643,34 @@ class CPU:
         self.xmm[f"xmm{reg}"] = result
 
     @staticmethod
+    def _blend_immediate(destination: int, source: int, bits: int,
+                         immediate: int, total_bits: int = 128) -> int:
+        result = destination
+        for lane in range(total_bits // bits):
+            if immediate & (1 << lane):
+                mask = ((1 << bits) - 1) << (bits * lane)
+                result = (result & ~mask) | (source & mask)
+        return result
+
+    @staticmethod
+    def _xmm_pshufb(source: int, mask: int) -> int:
+        result = 0
+        for lane in range(16):
+            index = (mask >> (8 * lane)) & 0xFF
+            if index & 0x80:
+                continue
+            result |= ((source >> (8 * (index & 0x0F))) & 0xFF) << (8 * lane)
+        return result
+
+    @staticmethod
+    def _xmm_alignr(destination: int, source: int, immediate: int) -> int:
+        shift = (immediate & 0xFF) * 8
+        if shift >= 256:
+            return 0
+        combined = (destination << 128) | source
+        return (combined >> shift) & ((1 << 128) - 1)
+
+    @staticmethod
     def _shuffle_ps(destination: int, source: int, immediate: int) -> int:
         result = 0
         for lane in range(4):
@@ -930,15 +960,8 @@ class CPU:
             # PSHUFB: each mask byte selects a source byte or zeroes it.
             _, reg, rm = self._modrm(rex)
             mask = self._read_xmm_operand(rm, aligned=True)
-            source = self.xmm[f"xmm{reg}"]
-            result = 0
-            for lane in range(16):
-                index = (mask >> (8 * lane)) & 0xFF
-                if index & 0x80:
-                    continue
-                byte = (source >> (8 * (index & 0x0F))) & 0xFF
-                result |= byte << (8 * lane)
-            self.xmm[f"xmm{reg}"] = result
+            self.xmm[f"xmm{reg}"] = self._xmm_pshufb(
+                self.xmm[f"xmm{reg}"], mask)
             return
         if opcode == 0x17:
             # PTEST sets ZF when the AND is zero and CF when the source is a
@@ -1146,13 +1169,8 @@ class CPU:
             _, reg, rm = self._modrm(rex)
             immediate = self._fetch(1)
             source = self._read_xmm_operand(rm, aligned=True)
-            shift = (immediate & 0xFF) * 8
-            if shift >= 256:
-                result = 0
-            else:
-                combined = ((self.xmm[f"xmm{reg}"] << 128) | source)
-                result = (combined >> shift) & ((1 << 128) - 1)
-            self.xmm[f"xmm{reg}"] = result
+            self.xmm[f"xmm{reg}"] = self._xmm_alignr(
+                self.xmm[f"xmm{reg}"], source, immediate)
             return
         if opcode in (0x08, 0x09, 0x0A, 0x0B):
             # ROUNDPS/PD/SS/SD round each lane to an integer value.
@@ -1515,6 +1533,16 @@ class CPU:
         return int.from_bytes(
             self.memory.read(self._operand_address(operand), bits // 8), "little")
 
+    @staticmethod
+    def _lane128_binary(function, left: int, right: int, bits: int) -> int:
+        """Apply a 128-bit lane function across a 128- or 256-bit value."""
+        mask = (1 << 128) - 1
+        if bits == 128:
+            return function(left, right) & mask
+        low = function(left & mask, right & mask)
+        high = function((left >> 128) & mask, (right >> 128) & mask)
+        return (low & mask) | ((high & mask) << 128)
+
     def _step_vex(self, prefix_byte: int, start: int) -> None:
         """Decode a VEX prefix and dispatch the supported AVX subset."""
         if prefix_byte == 0xC5:
@@ -1699,6 +1727,86 @@ class CPU:
                     signed=opcode != 0xE4, total_bits=bits)
                 self._write_vector(reg, result, bits)
                 return
+            if prefix == 1 and opcode == 0x70:
+                # VPSHUFD shuffles dwords within each 128-bit lane.
+                _, reg, rm = self._modrm(rex)
+                immediate = self._fetch(1)
+                source = self._read_vex_operand(rm, bits, aligned=True)
+                result = self._lane128_binary(
+                    lambda dest, src: self._xmm_shuffle_dwords(src, immediate),
+                    source, source, bits)
+                self._write_vector(reg, result, bits)
+                return
+            if prefix in (0, 1) and opcode == 0xC6:
+                # VSHUFPS/VSHUFPD select lanes within each 128-bit lane.
+                _, reg, rm = self._modrm(rex)
+                immediate = self._fetch(1)
+                source = self._read_vex_operand(rm, bits, aligned=True)
+                left = self._read_vector(vvvv, bits)
+                if prefix == 0:
+                    result = self._lane128_binary(
+                        lambda dest, src: self._shuffle_ps(dest, src, immediate),
+                        left, source, bits)
+                else:
+                    result = self._lane128_binary(
+                        lambda dest, src: self._shuffle_pd(dest, src, immediate),
+                        left, source, bits)
+                self._write_vector(reg, result, bits)
+                return
+            unpack_ops = {0x60: (8, False), 0x61: (16, False),
+                          0x62: (32, False), 0x68: (8, True),
+                          0x69: (16, True), 0x6A: (32, True),
+                          0x6C: (64, False), 0x6D: (64, True)}
+            if prefix == 1 and opcode in unpack_ops:
+                lane_bits, high = unpack_ops[opcode]
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=True)
+                left = self._read_vector(vvvv, bits)
+                result = self._lane128_binary(
+                    lambda dest, src: self._xmm_unpack(dest, src, lane_bits, high),
+                    left, source, bits)
+                self._write_vector(reg, result, bits)
+                return
+            pack_ops = {0x63: (16, True), 0x67: (16, False),
+                        0x6B: (32, True)}
+            if prefix == 1 and opcode in pack_ops:
+                source_bits, signed = pack_ops[opcode]
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=True)
+                left = self._read_vector(vvvv, bits)
+                result = self._lane128_binary(
+                    lambda dest, src: self._xmm_pack(dest, src, source_bits, signed),
+                    left, source, bits)
+                self._write_vector(reg, result, bits)
+                return
+            if prefix == 1 and opcode in (0x71, 0x72, 0x73):
+                # Per-lane shift groups; the destination is ModRM.rm.
+                extension, _, rm = self._modrm(rex)
+                if opcode == 0x73 and extension in (3, 7):
+                    count = (self._fetch(1) & 0xFF) * 8
+                    source = self._read_vex_operand(rm, bits, aligned=True)
+                    if extension == 3:
+                        def shift(dest, src, count=count):
+                            return src >> count
+                    else:
+                        def shift(dest, src, count=count):
+                            return (src << count) & ((1 << 128) - 1)
+                    result = self._lane128_binary(shift, source, source, bits)
+                    self._write_vex_operand(rm, result, bits, aligned=True)
+                    return
+                kinds = {2: "right", 4: "arith", 6: "left"}
+                if extension not in kinds or (opcode == 0x73 and extension == 4):
+                    raise UnsupportedInstruction(
+                        f"unsupported VEX shift {opcode:02x} /{extension} at {start:#x}")
+                lane_bits = {0x71: 16, 0x72: 32, 0x73: 64}[opcode]
+                immediate = self._fetch(1) & 0xFF
+                source = self._read_vex_operand(rm, bits, aligned=True)
+                result = self._lane128_binary(
+                    lambda dest, src: self._xmm_lane_shift(
+                        src, lane_bits, immediate, kinds[extension]),
+                    source, source, bits)
+                self._write_vex_operand(rm, result, bits, aligned=True)
+                return
             if prefix in (2, 3) and opcode == 0x5A and bits == 128:
                 # VCVTSS2SD/VCVTSD2SS merge with the vvvv upper bits.
                 source_bits = 32 if prefix == 2 else 64
@@ -1710,6 +1818,98 @@ class CPU:
                 merged = (self.xmm[f"xmm{vvvv}"]
                           & ~((1 << target_bits) - 1)) | converted
                 self._write_vector(reg, merged, 128)
+                return
+        if map_id == 2 and prefix == 1:
+            if opcode == 0x00:
+                # VPSHUFB shuffles bytes within each 128-bit lane.
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=True)
+                left = self._read_vector(vvvv, bits)
+                result = self._lane128_binary(self._xmm_pshufb, left, source, bits)
+                self._write_vector(reg, result, bits)
+                return
+            if opcode in (0x18, 0x19, 0x1A):
+                # VBROADCASTSS/SD/F128 replicate one scalar or 128-bit value.
+                _, reg, rm = self._modrm(rex)
+                if opcode == 0x18:
+                    value = self._read_vex_scalar(rm, 32)
+                    lane_bits = 32
+                elif opcode == 0x19:
+                    if bits != 256:
+                        raise UnsupportedInstruction(
+                            f"VBROADCASTSD requires 256 bits at {start:#x}")
+                    value = self._read_vex_scalar(rm, 64)
+                    lane_bits = 64
+                else:
+                    if bits != 256 or rm[0] == "reg":
+                        raise UnsupportedInstruction(
+                            f"VBROADCASTF128 requires memory at {start:#x}")
+                    value = int.from_bytes(
+                        self.memory.read(self._operand_address(rm), 16), "little")
+                    lane_bits = 128
+                result = 0
+                for shift in range(0, bits, lane_bits):
+                    result |= value << shift
+                self._write_vector(reg, result, bits)
+                return
+        if map_id == 3 and prefix == 1:
+            if opcode == 0x0F:
+                # VPALIGNR concatenates and shifts each 128-bit lane.
+                _, reg, rm = self._modrm(rex)
+                immediate = self._fetch(1)
+                source = self._read_vex_operand(rm, bits, aligned=True)
+                left = self._read_vector(vvvv, bits)
+                result = self._lane128_binary(
+                    lambda dest, src: self._xmm_alignr(dest, src, immediate),
+                    left, source, bits)
+                self._write_vector(reg, result, bits)
+                return
+            if opcode in (0x0C, 0x0D, 0x0E):
+                # VBLENDPS/VBLENDPD/VPBLENDW select lanes by immediate.
+                _, reg, rm = self._modrm(rex)
+                immediate = self._fetch(1)
+                lane_bits = {0x0C: 32, 0x0D: 64, 0x0E: 16}[opcode]
+                source = self._read_vex_operand(rm, bits, aligned=True)
+                left = self._read_vector(vvvv, bits)
+                if opcode == 0x0E:
+                    result = self._lane128_binary(
+                        lambda dest, src: self._blend_immediate(
+                            dest, src, 16, immediate), left, source, bits)
+                else:
+                    result = self._blend_immediate(left, source, lane_bits,
+                                                   immediate, total_bits=bits)
+                self._write_vector(reg, result, bits)
+                return
+            if opcode == 0x18:
+                # VINSERTF128 replaces one 128-bit lane of a 256-bit value.
+                if bits != 256:
+                    raise UnsupportedInstruction(
+                        f"VINSERTF128 requires 256 bits at {start:#x}")
+                _, reg, rm = self._modrm(rex)
+                immediate = self._fetch(1)
+                source = self._read_vex_operand(rm, 128, aligned=False)
+                left = self._read_vector(vvvv, 256)
+                lane_mask = (1 << 128) - 1
+                if immediate & 1:
+                    result = (left & lane_mask) | ((source & lane_mask) << 128)
+                else:
+                    result = (left & ~lane_mask) | (source & lane_mask)
+                self._write_vector(reg, result, 256)
+                return
+            if opcode == 0x19:
+                # VEXTRACTF128 stores one 128-bit lane.
+                if bits != 256:
+                    raise UnsupportedInstruction(
+                        f"VEXTRACTF128 requires 256 bits at {start:#x}")
+                _, reg, rm = self._modrm(rex)
+                immediate = self._fetch(1)
+                source = self._read_vector(reg, 256)
+                value = (source >> (128 * (immediate & 1))) & ((1 << 128) - 1)
+                if rm[0] == "reg":
+                    self._write_vector(rm[1], value, 128)
+                else:
+                    self.memory.write(self._operand_address(rm),
+                                      value.to_bytes(16, "little"))
                 return
         raise UnsupportedInstruction(
             f"unsupported VEX map {map_id} prefix {prefix} opcode {opcode:#x} at {start:#x}")

@@ -7,8 +7,10 @@ All notable changes to Xpider are documented here.
 ### Added
 
 - AVX/VEX support for 128- and 256-bit moves, packed and scalar floating
-  point, comparisons, conversions, packed integer lane operations and
-  VZEROUPPER/VZEROALL, with an `/arch:AVX` compiler differential fixture.
+  point, comparisons, conversions, packed integer lane operations,
+  lane-local shuffles/unpack/pack/shifts, broadcasts, 128-bit lane
+  insert/extract and VZEROUPPER/VZEROALL, with an `/arch:AVX` compiler
+  differential fixture.
 
 ## [0.1.0a3] - 2026-12-09
 
