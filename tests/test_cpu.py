@@ -3136,6 +3136,94 @@ class CPUTests(unittest.TestCase):
             cpu.step()
         self.assertEqual(cpu.regs["rsp"], 0x2004)
 
+    def test_sse2_sign_masks_shuffles_minmax_average_and_sad(self):
+        def words(*values):
+            return sum((value & 0xFFFF) << (16 * index)
+                       for index, value in enumerate(values))
+
+        # PMOVMSKB collects the sixteen byte sign bits into r32.
+        cpu = cpu_for(bytes.fromhex("66 0f d7 c1 f4"))
+        cpu.regs["rax"] = 0xFFFFFFFFFFFFFFFF
+        cpu.xmm["xmm1"] = int.from_bytes(bytes([0x80, 0, 0x81, 0] * 4), "little")
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x5555)
+
+        # MOVMSKPS uses the dword sign bits; REX.W does not change the result
+        # width.
+        cpu = cpu_for(bytes.fromhex("0f 50 c1 f4"))
+        cpu.xmm["xmm1"] = sum((value & 0xFFFFFFFF) << (32 * index)
+                              for index, value in enumerate(
+                                  (0x80000000, 0, 0xFFFFFFFF, 0x7FFFFFFF)))
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0b101)
+
+        # MOVMSKPD uses the two qword sign bits.
+        cpu = cpu_for(bytes.fromhex("66 0f 50 c1 f4"))
+        cpu.xmm["xmm1"] = 0xFFFFFFFFFFFFFFFF8000000000000000
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0b11)
+
+        # PSHUFLW reverses the low four words and preserves the high half.
+        cpu = cpu_for(bytes.fromhex("f2 0f 70 c1 1b f4"))
+        cpu.xmm["xmm1"] = words(1, 2, 3, 4, 5, 6, 7, 8)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], words(4, 3, 2, 1, 5, 6, 7, 8))
+
+        # PSHUFHW does the same for the high half.
+        cpu = cpu_for(bytes.fromhex("f3 0f 70 c1 1b f4"))
+        cpu.xmm["xmm1"] = words(1, 2, 3, 4, 5, 6, 7, 8)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], words(1, 2, 3, 4, 8, 7, 6, 5))
+
+        # PMINUB/PMAXUB compare bytes without sign.
+        target = int.from_bytes(bytes([1, 200] + [0] * 14), "little")
+        source = int.from_bytes(bytes([2, 100] + [0] * 14), "little")
+        for code, expected in (("66 0f da c1", bytes([1, 100] + [0] * 14)),
+                               ("66 0f de c1", bytes([2, 200] + [0] * 14))):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.xmm.update({"xmm0": target, "xmm1": source})
+                cpu.step()
+                self.assertEqual(cpu.xmm["xmm0"], int.from_bytes(expected, "little"))
+
+        # PMINSW/PMAXSW compare words with sign.
+        target = words(5, -3, 0, 0, 0, 0, 0, 0)
+        source = words(2, -7, 0, 0, 0, 0, 0, 0)
+        for code, expected in (("66 0f ea c1", words(2, -7, 0, 0, 0, 0, 0, 0)),
+                               ("66 0f ee c1", words(5, -3, 0, 0, 0, 0, 0, 0))):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.xmm.update({"xmm0": target, "xmm1": source})
+                cpu.step()
+                self.assertEqual(cpu.xmm["xmm0"], expected)
+
+        # PAVGB/PAVGW round lane averages up.
+        cpu = cpu_for(bytes.fromhex("66 0f e0 c1"))
+        cpu.xmm["xmm0"] = int.from_bytes(bytes([1, 255] + [0] * 14), "little")
+        cpu.xmm["xmm1"] = int.from_bytes(bytes([2, 255] + [0] * 14), "little")
+        cpu.step()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         int.from_bytes(bytes([2, 255] + [0] * 14), "little"))
+
+        cpu = cpu_for(bytes.fromhex("66 0f e3 c1"))
+        cpu.xmm["xmm0"] = words(1, 0xFFFF, 0, 0, 0, 0, 0, 0)
+        cpu.xmm["xmm1"] = words(2, 0xFFFF, 0, 0, 0, 0, 0, 0)
+        cpu.step()
+        self.assertEqual(cpu.xmm["xmm0"], words(2, 0xFFFF, 0, 0, 0, 0, 0, 0))
+
+        # PSADBW reduces each 64-bit half into one word.
+        cpu = cpu_for(bytes.fromhex("66 0f f6 c1"))
+        cpu.xmm["xmm0"] = int.from_bytes(bytes(range(16)), "little")
+        cpu.xmm["xmm1"] = int.from_bytes(bytes(range(15, -1, -1)), "little")
+        cpu.step()
+        self.assertEqual(cpu.xmm["xmm0"], words(64, 0, 0, 0, 64, 0, 0, 0))
+
+        # Mask extraction only accepts register sources.
+        cpu = cpu_for(bytes.fromhex("66 0f d7 03"))
+        cpu.regs["rbx"] = 0x2000
+        with self.assertRaises(UnsupportedInstruction):
+            cpu.step()
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000

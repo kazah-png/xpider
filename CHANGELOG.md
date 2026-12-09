@@ -23,6 +23,8 @@ All notable changes to Serio-X are documented here.
   point arithmetic and conversion remain unimplemented.
 - `PUSH r/m64` and the `LOOP`/`LOOPE`/`LOOPNE`/`JRCXZ` count branches, with
   source-before-stack ordering and unchanged status flags.
+- SSE2 sign masks (PMOVMSKB, MOVMSKPS/MOVMSKPD), word shuffles
+  (PSHUFLW/PSHUFHW), lane min/max, rounded averages and PSADBW.
 
 ## [0.1.0a2] - 2026-12-09
 

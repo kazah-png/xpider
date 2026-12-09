@@ -545,6 +545,66 @@ class CPU:
         return result
 
     @staticmethod
+    def _xmm_sign_mask(value: int, lanes: int, bits: int) -> int:
+        """Collect the sign bit of each lane into a low-order integer mask."""
+        mask = 0
+        for lane in range(lanes):
+            if value & (1 << (bits - 1 + lane * bits)):
+                mask |= 1 << lane
+        return mask
+
+    @staticmethod
+    def _xmm_shuffle_words(value: int, immediate: int, high: bool) -> int:
+        base = 64 if high else 0
+        result = value
+        for lane in range(4):
+            index = (immediate >> (2 * lane)) & 3
+            element = (value >> (base + 16 * index)) & 0xFFFF
+            shift = base + 16 * lane
+            result = (result & ~(0xFFFF << shift)) | (element << shift)
+        return result
+
+    @staticmethod
+    def _xmm_lane_minmax(target: int, source: int, bits: int,
+                          signed: bool, maximum: bool) -> int:
+        mask = (1 << bits) - 1
+        sign = 1 << (bits - 1)
+        result = 0
+        for shift in range(0, 128, bits):
+            left = (target >> shift) & mask
+            right = (source >> shift) & mask
+            if signed:
+                left = left - (1 << bits) if left & sign else left
+                right = right - (1 << bits) if right & sign else right
+            chosen = max(left, right) if maximum else min(left, right)
+            result |= (chosen & mask) << shift
+        return result
+
+    @staticmethod
+    def _xmm_average(target: int, source: int, bits: int) -> int:
+        mask = (1 << bits) - 1
+        result = 0
+        for shift in range(0, 128, bits):
+            left = (target >> shift) & mask
+            right = (source >> shift) & mask
+            result |= (((left + right + 1) >> 1) & mask) << shift
+        return result
+
+    @staticmethod
+    def _xmm_sad_bytes(target: int, source: int) -> int:
+        """Sum absolute byte differences into words 0 and 4."""
+        result = 0
+        for half in range(2):
+            total = 0
+            for lane in range(8):
+                shift = half * 64 + lane * 8
+                left = (target >> shift) & 0xFF
+                right = (source >> shift) & 0xFF
+                total += abs(left - right)
+            result |= total << (half * 64)
+        return result
+
+    @staticmethod
     def _xmm_shuffle_dwords(value: int, immediate: int) -> int:
         result = 0
         for lane in range(4):
@@ -664,12 +724,28 @@ class CPU:
                     _, reg, rm = self._modrm(rex)
                     self._scalar_move(second, reg, rm, 64)
                     return
+                if second == 0x70:
+                    # PSHUFLW permutes the low four word lanes.
+                    _, reg, rm = self._modrm(rex)
+                    immediate = self._fetch(1)
+                    source = self._read_xmm_operand(rm, aligned=True)
+                    self.xmm[f"xmm{reg}"] = self._xmm_shuffle_words(
+                        source, immediate, high=False)
+                    return
                 raise UnsupportedInstruction(
                     f"unsupported prefixed opcode 0f {second:02x} at {start:#x}")
             if mandatory_prefix == 0xf3 and second in (0x10, 0x11):
                 # MOVSS transfers 32 bits; a memory load clears the upper 96.
                 _, reg, rm = self._modrm(rex)
                 self._scalar_move(second, reg, rm, 32)
+                return
+            if mandatory_prefix == 0xf3 and second == 0x70:
+                # PSHUFHW permutes the high four word lanes.
+                _, reg, rm = self._modrm(rex)
+                immediate = self._fetch(1)
+                source = self._read_xmm_operand(rm, aligned=True)
+                self.xmm[f"xmm{reg}"] = self._xmm_shuffle_words(
+                    source, immediate, high=True)
                 return
             if mandatory_prefix == 0x66 and second == 0x1f:
                 self._multi_byte_nop(rex, start)
@@ -763,6 +839,48 @@ class CPU:
                     else:
                         value = self.xmm[f"xmm{reg}"] & ((1 << width) - 1)
                         self._write_operand(rm, value, width)
+                    return
+                if second in (0xda, 0xde, 0xea, 0xee):
+                    # PMINUB/PMAXUB (byte, unsigned) and PMINSW/PMAXSW
+                    # (word, signed) select per-lane minima or maxima.
+                    _, reg, rm = self._modrm(rex)
+                    source = self._read_xmm_operand(rm, aligned=True)
+                    bits, signed = (8, False) if second in (0xda, 0xde) else (16, True)
+                    self.xmm[f"xmm{reg}"] = self._xmm_lane_minmax(
+                        self.xmm[f"xmm{reg}"], source, bits, signed,
+                        maximum=second in (0xde, 0xee))
+                    return
+                if second in (0xe0, 0xe3):
+                    # PAVGB/PAVGW round each lane average up.
+                    _, reg, rm = self._modrm(rex)
+                    source = self._read_xmm_operand(rm, aligned=True)
+                    self.xmm[f"xmm{reg}"] = self._xmm_average(
+                        self.xmm[f"xmm{reg}"], source, 8 if second == 0xe0 else 16)
+                    return
+                if second == 0xf6:
+                    # PSADBW sums absolute byte differences into words 0 and 4.
+                    _, reg, rm = self._modrm(rex)
+                    source = self._read_xmm_operand(rm, aligned=True)
+                    self.xmm[f"xmm{reg}"] = self._xmm_sad_bytes(
+                        self.xmm[f"xmm{reg}"], source)
+                    return
+                if second == 0xd7:
+                    # PMOVMSKB collects the sixteen byte sign bits.
+                    _, reg, rm = self._modrm(rex)
+                    if rm[0] != "reg":
+                        raise UnsupportedInstruction(
+                            f"PMOVMSKB requires a register source at {start:#x}")
+                    mask = self._xmm_sign_mask(self.xmm[f"xmm{rm[1]}"], 16, 8)
+                    self._write_reg(reg, mask, 32)
+                    return
+                if second == 0x50:
+                    # MOVMSKPD collects the two qword sign bits.
+                    _, reg, rm = self._modrm(rex)
+                    if rm[0] != "reg":
+                        raise UnsupportedInstruction(
+                            f"MOVMSKPD requires a register source at {start:#x}")
+                    mask = self._xmm_sign_mask(self.xmm[f"xmm{rm[1]}"], 2, 64)
+                    self._write_reg(reg, mask, 32)
                     return
                 if second in (0x63, 0x67, 0x6b):
                     # PACKSSWB/PACKUSWB/PACKSSDW saturate and pack lane pairs.
@@ -1333,6 +1451,15 @@ class CPU:
                 shift = 64 if second == 0x17 else 0
                 value = (self.xmm[f"xmm{reg}"] >> shift) & ((1 << 64) - 1)
                 self.memory.write(self._operand_address(rm), value.to_bytes(8, "little"))
+                return
+            if second == 0x50:
+                # MOVMSKPS collects the four dword sign bits into r32.
+                _, reg, rm = self._modrm(rex)
+                if rm[0] != "reg":
+                    raise UnsupportedInstruction(
+                        f"MOVMSKPS requires a register source at {start:#x}")
+                mask = self._xmm_sign_mask(self.xmm[f"xmm{rm[1]}"], 4, 32)
+                self._write_reg(reg, mask, 32)
                 return
             if second in (0x54, 0x55, 0x56, 0x57):
                 # ANDPS/ANDNPS/ORPS/XORPS are bitwise XMM operations that do
