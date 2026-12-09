@@ -2200,10 +2200,23 @@ class CPUTests(unittest.TestCase):
                 self.assertEqual(cpu.flags, flags)
                 self.assertTrue(cpu.halted)
 
-        # Memory-form fences and other 0F AE extensions are not accepted.
-        cpu = cpu_for(bytes.fromhex("0f ae 28"))
-        with self.assertRaises(UnsupportedInstruction):
-            cpu.step()
+        # Memory-form fences and CLFLUSH decode their address without
+        # accessing it; register forms must use the canonical rm=0 encoding.
+        for code in ("0f ae 28", "0f ae 30", "0f ae 38"):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code + " f4"))
+                cpu.regs["rax"] = 0x2000
+                cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+                registers, flags = cpu.regs.copy(), cpu.flags.copy()
+                self.assertEqual(cpu.run(), 2)
+                self.assertEqual(cpu.regs, registers)
+                self.assertEqual(cpu.flags, flags)
+
+        for code in ("0f ae c0", "0f ae e9"):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                with self.assertRaises(UnsupportedInstruction):
+                    cpu.step()
 
     def test_cmpxchg_and_xadd_register_and_memory_forms(self):
         # cmpxchg ecx,edx stores EDX when EAX equals ECX.
@@ -3358,6 +3371,32 @@ class CPUTests(unittest.TestCase):
         cpu = cpu_for(bytes.fromhex("8f c8"))
         with self.assertRaises(UnsupportedInstruction):
             cpu.step()
+
+    def test_enter_and_wait(self):
+        # ENTER with nesting level zero pushes RBP, points RBP at the new frame
+        # and allocates the requested bytes.
+        cpu = cpu_for(bytes.fromhex("c8 20 00 00 f4"))
+        cpu.regs.update(rsp=0x2100, rbp=0x1122334455667788)
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        original_flags = cpu.flags.copy()
+        cpu.run()
+        self.assertEqual(cpu.regs["rbp"], 0x20F8)
+        self.assertEqual(cpu.regs["rsp"], 0x20D8)
+        self.assertEqual(int.from_bytes(cpu.memory.read(0x20F8, 8), "little"),
+                         0x1122334455667788)
+        self.assertEqual(cpu.flags, original_flags)
+
+        # Nested ENTER frames are not implemented.
+        cpu = cpu_for(bytes.fromhex("c8 10 00 01"))
+        with self.assertRaises(UnsupportedInstruction):
+            cpu.step()
+        self.assertEqual(cpu.regs["rsp"], 0x2100)
+
+        # WAIT is a no-op because no x87 state exists.
+        cpu = cpu_for(bytes.fromhex("9b f4"))
+        cpu.regs.update(rax=0x1234)
+        self.assertEqual(cpu.run(), 2)
+        self.assertEqual(cpu.regs["rax"], 0x1234)
 
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))

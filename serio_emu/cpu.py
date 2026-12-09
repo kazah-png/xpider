@@ -5,12 +5,12 @@ CMOVcc, MUL, IMUL, DIV, IDIV, CMPXCHG, CMPXCHG8B/16B, XADD, MOVNTI,
 BSF, BSR, BSWAP, POPCNT,
 TZCNT, LZCNT, BT, BTS, BTR, BTC,
 ROL, ROR, RCL, RCR, SHLD, SHRD,
-CWDE/CDQE, CDQ/CQO, XCHG, LAHF, SAHF, LEAVE,
+CWDE/CDQE, CDQ/CQO, XCHG, LAHF, SAHF, ENTER, LEAVE,
 NOT, NEG, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
 short/near JMP and conditional branches, LOOP/LOOPE/LOOPNE/JRCXZ,
 PUSH/POP registers, PUSH/POP r/m64 and immediate constants, PUSHFQ/POPFQ,
 near CALL, and RET. UD2, INT3 and INT n raise terminal traps (INT n
-carries its vector); PAUSE and register-form fence hints are no-ops.
+carries its vector); PAUSE, WAIT and fence/CLFLUSH hints are no-ops.
 CLD/STD and the MOVS/STOS/LODS/SCAS/CMPS string instructions execute one
 element per step, honoring REP, REPE and REPNE repetition. DF is modeled
 separately and included in PUSHFQ/POPFQ.
@@ -1034,6 +1034,21 @@ class CPU:
         if opcode == 0xF4:
             self.halted = True
             return
+        if opcode == 0x9B:
+            # WAIT/FWAIT has no effect because no x87 state is modeled.
+            return
+        if opcode == 0xC8:
+            # ENTER allocates a stack frame. Nesting levels above zero copy a
+            # chain of frame pointers and are not implemented.
+            allocation = self._fetch(2)
+            level = self._fetch(1) & 0x1F
+            if level:
+                raise UnsupportedInstruction(
+                    f"ENTER nesting level {level} at {start:#x}")
+            self._push(self.regs["rbp"])
+            self.regs["rbp"] = self.regs["rsp"]
+            self.regs["rsp"] = (self.regs["rsp"] - allocation) & MASK64
+            return
         if opcode == 0x9C:
             self._push(self._read_rflags())
             return
@@ -1550,12 +1565,18 @@ class CPU:
                 self.flags["cf"] = self.flags["of"] = overflow
                 return
             if second == 0xae:
-                # Only the register-form fence hints are accepted. They are
-                # no-ops in a single-threaded deterministic interpreter.
-                operand = self._fetch(1)
-                if not rex and operand in (0xe8, 0xf0, 0xf8):
-                    return
-                raise UnsupportedInstruction(f"unsupported 0f ae /{(operand >> 3) & 7} at {start:#x}")
+                # Fence hints and CLFLUSH have no architectural effect in this
+                # single-threaded interpreter. The register forms must use the
+                # canonical rm=0 encoding; memory forms decode their address
+                # without accessing it.
+                extension, _, rm = self._modrm(rex)
+                if extension not in (5, 6, 7):
+                    raise UnsupportedInstruction(
+                        f"unsupported 0f ae /{extension} at {start:#x}")
+                if rm[0] == "reg" and rm[1] != 0:
+                    raise UnsupportedInstruction(
+                        f"unsupported 0f ae /{extension} register form at {start:#x}")
+                return
             if second in (0xa4, 0xa5, 0xac, 0xad):
                 # SHLD/SHRD combine the destination with part of the source.
                 # The count is masked like a shift and a zero count leaves the

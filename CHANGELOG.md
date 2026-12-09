@@ -24,6 +24,8 @@ All notable changes to Serio-X are documented here.
 - `PUSH`/`POP r/m64` and the `LOOP`/`LOOPE`/`LOOPNE`/`JRCXZ` count branches,
   with source-before-stack ordering, post-increment RSP-based POP addressing
   and unchanged status flags.
+- Level-0 `ENTER`, `WAIT`, and memory-form `LFENCE`/`MFENCE`/`CLFLUSH` hints
+  that decode their operand without accessing memory.
 - SSE2 sign masks (PMOVMSKB, MOVMSKPS/MOVMSKPD), word shuffles
   (PSHUFLW/PSHUFHW), lane min/max, rounded averages and PSADBW.
 - `CMPXCHG8B` (m64) and `CMPXCHG16B` (m128, REX.W) with RDX:RAX comparison,
