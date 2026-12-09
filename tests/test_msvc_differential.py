@@ -98,6 +98,30 @@ class MSVCDifferentialTests(unittest.TestCase):
         self.check_native_result(source, 7)
 
     @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_float_arithmetic_matches_native_execution(self):
+        # Volatile operands keep MULSS/ADDSS, CVTSI2SS and the integer cast at
+        # runtime; the expected result is (1.5 * 2.25 + 0.5) * 8 = 31.
+        source = (
+            "int _fltused = 1; "
+            "unsigned int entry(void) { volatile float a = 1.5f; "
+            "volatile float b = 2.25f; volatile int scale = 8; "
+            "float result = (a * b + 0.5f) * (float)scale; "
+            "return (unsigned int)result; }"
+        )
+        self.check_native_result(source, 31, ignore_exception_directory=True)
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_double_arithmetic_matches_native_execution(self):
+        # The double expression evaluates to 15.5 and truncates to 15.
+        source = (
+            "int _fltused = 1; "
+            "unsigned int entry(void) { volatile double a = 1.5; "
+            "volatile double b = 2.25; "
+            "return (unsigned int)((a * b + 0.5) * 4.0); }"
+        )
+        self.check_native_result(source, 15, ignore_exception_directory=True)
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
     def test_compiled_vectorized_copy_matches_native_execution(self):
         # This loop is auto-vectorized by recent MSVC versions, exercising
         # MOVDQA, PSHUFD, PADDD, ANDPS, PACKUSWB and accumulator compares.

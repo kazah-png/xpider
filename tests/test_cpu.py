@@ -1,3 +1,4 @@
+import struct
 import unittest
 
 from serio_emu.cpu import (BreakpointTrap, CPU, CPUError, CPUFaulted, DivideError,
@@ -3397,6 +3398,235 @@ class CPUTests(unittest.TestCase):
         cpu.regs.update(rax=0x1234)
         self.assertEqual(cpu.run(), 2)
         self.assertEqual(cpu.regs["rax"], 0x1234)
+
+    def test_sse_scalar_floating_point_arithmetic(self):
+        def f32(value):
+            return int.from_bytes(struct.pack("<f", value), "little")
+
+        def f64(value):
+            return int.from_bytes(struct.pack("<d", value), "little")
+
+        def execute(opcode, left, right, width=32, memory=False):
+            prefix = "f3" if width == 32 else "f2"
+            operand = "03" if memory else "c1"
+            code = bytes.fromhex(f"{prefix} 0f {opcode:02x} {operand} f4")
+            cpu = cpu_for(code)
+            upper = ((1 << 128) - 1) ^ ((1 << width) - 1)
+            cpu.xmm["xmm0"] = upper | left
+            if memory:
+                cpu.regs["rbx"] = 0x2000
+                cpu.memory.write(0x2000, right.to_bytes(width // 8, "little"))
+            else:
+                cpu.xmm["xmm1"] = right
+            cpu.run()
+            return cpu
+
+        cases = (
+            (0x58, f32(1.5), f32(2.25), f32(3.75)),
+            (0x5C, f32(1.0), f32(3.0), f32(-2.0)),
+            (0x59, f32(1.5), f32(4.0), f32(6.0)),
+            (0x5E, f32(1.0), f32(2.0), f32(0.5)),
+            (0x51, f32(0.0), f32(4.0), f32(2.0)),
+        )
+        for opcode, left, right, expected in cases:
+            with self.subTest(opcode=opcode):
+                cpu = execute(opcode, left, right)
+                self.assertEqual(cpu.xmm["xmm0"] & 0xFFFFFFFF, expected)
+                # The upper 96 bits of the destination are preserved.
+                self.assertEqual(cpu.xmm["xmm0"] >> 32, ((1 << 128) - 1) >> 32)
+
+        # The same operations at double precision.
+        for opcode, left, right, expected in (
+            (0x58, f64(1.5), f64(2.25), f64(3.75)),
+            (0x5C, f64(1.0), f64(3.0), f64(-2.0)),
+            (0x59, f64(1.5), f64(4.0), f64(6.0)),
+            (0x5E, f64(1.0), f64(2.0), f64(0.5)),
+            (0x51, f64(0.0), f64(9.0), f64(3.0)),
+        ):
+            with self.subTest(width=64, opcode=opcode):
+                cpu = execute(opcode, left, right, width=64)
+                self.assertEqual(cpu.xmm["xmm0"] & ((1 << 64) - 1), expected)
+
+        # Memory operands are read without 16-byte alignment requirements.
+        cpu = execute(0x58, f32(1.5), f32(2.25), memory=True)
+        self.assertEqual(cpu.xmm["xmm0"] & 0xFFFFFFFF, f32(3.75))
+
+        # IEEE special values: infinities, indefinite NaN and signed zero.
+        inf = f32(float("inf"))
+        indefinite = 0xFFC00000
+        for opcode, left, right, expected in (
+            (0x5E, f32(1.0), f32(0.0), inf),
+            (0x5E, f32(-1.0), f32(0.0), inf | 0x80000000),
+            (0x5E, f32(0.0), f32(0.0), indefinite),
+            (0x5E, inf, inf, indefinite),
+            (0x58, inf, inf | 0x80000000, indefinite),
+            (0x59, f32(0.0), inf, indefinite),
+            (0x51, f32(0.0), f32(-1.0), indefinite),
+            (0x51, f32(0.0), f32(-0.0), 0x80000000),
+            (0x5D, f32(-0.0), f32(0.0), f32(0.0)),
+            (0x5F, f32(0.0), f32(-0.0), 0x80000000),
+            (0x5D, 0x7FC00001, f32(1.0), f32(1.0)),
+            (0x5F, f32(1.0), 0x7F800001, 0x7F800001),
+        ):
+            with self.subTest(opcode=opcode, left=left, right=right):
+                cpu = execute(opcode, left, right)
+                self.assertEqual(cpu.xmm["xmm0"] & 0xFFFFFFFF, expected)
+
+        # NaNs are quieted and the first NaN wins in arithmetic.
+        self.assertEqual(execute(0x58, f32(1.0), 0x7F800001).xmm["xmm0"]
+                         & 0xFFFFFFFF, 0x7FC00001)
+        self.assertEqual(execute(0x58, 0x7FC00001, 0x7FC00002).xmm["xmm0"]
+                         & 0xFFFFFFFF, 0x7FC00001)
+        self.assertEqual(execute(0x58, 0x7FC00002, 0x7FC00001).xmm["xmm0"]
+                         & 0xFFFFFFFF, 0x7FC00002)
+
+        # Single-precision overflow rounds to infinity.
+        cpu = execute(0x59, f32(3.0e38), f32(2.0))
+        self.assertEqual(cpu.xmm["xmm0"] & 0xFFFFFFFF, 0x7F800000)
+
+    def test_sse_scalar_floating_point_compare(self):
+        def f32(value):
+            return int.from_bytes(struct.pack("<f", value), "little")
+
+        def compare(opcode, left, right, prefix=""):
+            code = bytes.fromhex(f"{prefix} 0f {opcode:02x} c1 f4".strip())
+            cpu = cpu_for(code)
+            cpu.xmm.update({"xmm0": left, "xmm1": right})
+            cpu.run()
+            return cpu.flags
+
+        self.assertEqual(compare(0x2E, f32(1.0), f32(1.0)),
+                         {"cf": False, "pf": False, "zf": True,
+                          "sf": False, "of": False})
+        self.assertEqual(compare(0x2E, f32(1.0), f32(2.0)),
+                         {"cf": True, "pf": False, "zf": False,
+                          "sf": False, "of": False})
+        self.assertEqual(compare(0x2E, f32(2.0), f32(1.0)),
+                         {"cf": False, "pf": False, "zf": False,
+                          "sf": False, "of": False})
+        self.assertEqual(compare(0x2E, f32(float("nan")), f32(1.0)),
+                         {"cf": True, "pf": True, "zf": True,
+                          "sf": False, "of": False})
+
+        # COMISD/UCOMISD use the 66 prefix and 64-bit operands.
+        value = int.from_bytes(struct.pack("<d", 2.5), "little")
+        self.assertTrue(compare(0x2F, value, value, prefix="66")["zf"])
+        self.assertTrue(compare(0x2E, value, 0x7FF8000000000000,
+                                prefix="66")["cf"])
+
+    def test_sse_scalar_floating_point_conversions(self):
+        def f32(value):
+            return int.from_bytes(struct.pack("<f", value), "little")
+
+        def f64(value):
+            return int.from_bytes(struct.pack("<d", value), "little")
+
+        def integer_to_float(code, initial, value):
+            cpu = cpu_for(bytes.fromhex(code + " f4"))
+            cpu.regs.update(rcx=value)
+            cpu.xmm["xmm0"] = initial
+            cpu.run()
+            return cpu.xmm["xmm0"]
+
+        def float_to_integer(code, value, width=32):
+            cpu = cpu_for(bytes.fromhex(code + " f4"))
+            cpu.xmm["xmm1"] = value
+            cpu.run()
+            return cpu.regs["rax"] & ((1 << width) - 1)
+
+        # CVTSI2SS rounds to nearest even and preserves the upper 96 bits.
+        upper = ((1 << 128) - 1) ^ 0xFFFFFFFF
+        result = integer_to_float("f3 0f 2a c1", upper, 16777217)
+        self.assertEqual(result, upper | 0x4B800000)
+        self.assertEqual(
+            integer_to_float("f3 0f 2a c1", 0, (-16777217) & 0xFFFFFFFF),
+            0xCB800000)
+
+        # CVTSI2SD accepts a 64-bit source with REX.W.
+        self.assertEqual(
+            integer_to_float("f2 48 0f 2a c1", 0, (1 << 53) + 1),
+            0x4340000000000000)
+        self.assertEqual(integer_to_float("f3 48 0f 2a c1", 0, (1 << 64) - 1),
+                         0xBF800000)
+
+        # CVTSS2SI rounds to nearest even; CVTTSS2SI truncates.
+        for value, expected in ((0.5, 0), (1.5, 2), (2.5, 2), (-0.5, 0)):
+            with self.subTest(value=value):
+                self.assertEqual(float_to_integer("f3 0f 2d c1", f32(value)),
+                                 expected & 0xFFFFFFFF)
+        self.assertEqual(float_to_integer("f3 0f 2d c1", f32(2 ** 31)),
+                         0x80000000)
+        self.assertEqual(float_to_integer("f3 0f 2d c1", 0x7FC00000),
+                         0x80000000)
+        self.assertEqual(float_to_integer("f3 0f 2c c1", f32(2.9)), 2)
+        self.assertEqual(float_to_integer("f3 0f 2c c1", f32(-2.9)),
+                         0xFFFFFFFE)
+
+        # The double variants use the F2 prefix and the same rounding rules.
+        self.assertEqual(float_to_integer("f2 0f 2d c1", f64(2.5)), 2)
+        self.assertEqual(float_to_integer("f2 0f 2c c1", f64(-2.9)),
+                         0xFFFFFFFE)
+        self.assertEqual(float_to_integer("f3 48 0f 2c c1", f32(-2 ** 63), 64),
+                         0x8000000000000000)
+
+        # CVTSS2SD widens exactly and canonicalizes NaN payloads.
+        upper64 = 0xFFFFFFFFFFFFFFFF0000000000000000
+        cpu = cpu_for(bytes.fromhex("f3 0f 5a c1 f4"))
+        cpu.xmm.update({"xmm0": upper64, "xmm1": f32(1.5)})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], upper64 | 0x3FF8000000000000)
+
+        for nan in (0x7F800001, 0x7FC00001):
+            cpu = cpu_for(bytes.fromhex("f3 0f 5a c1 f4"))
+            cpu.xmm["xmm1"] = nan
+            cpu.run()
+            self.assertEqual(cpu.xmm["xmm0"], 0x7FF8000020000000)
+
+        # CVTSD2SS narrows with rounding, overflows to infinity and
+        # canonicalizes NaN payloads.
+        cpu = cpu_for(bytes.fromhex("f2 0f 5a c1 f4"))
+        cpu.xmm["xmm1"] = f64(1e300)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0x7F800000)
+
+        for nan in (0x7FF8000000000001, 0x7FF0000000000001):
+            cpu = cpu_for(bytes.fromhex("f2 0f 5a c1 f4"))
+            cpu.xmm["xmm1"] = nan
+            cpu.run()
+            self.assertEqual(cpu.xmm["xmm0"], 0x7FC00000)
+
+    def test_sse_packed_float_integer_conversions(self):
+        def f32(value):
+            return int.from_bytes(struct.pack("<f", value), "little")
+
+        def lanes(*values):
+            return sum((value & 0xFFFFFFFF) << (32 * index)
+                       for index, value in enumerate(values))
+
+        # CVTDQ2PS converts four packed signed dwords to singles.
+        cpu = cpu_for(bytes.fromhex("0f 5b c1 f4"))
+        cpu.xmm["xmm1"] = lanes(1, -2, 3, -4)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         sum(f32(value) << (32 * index) for index, value in
+                             enumerate((1.0, -2.0, 3.0, -4.0))))
+
+        # CVTPS2DQ rounds each lane to nearest even and uses the indefinite
+        # value for NaN or out-of-range results.
+        cpu = cpu_for(bytes.fromhex("66 0f 5b c1 f4"))
+        cpu.xmm["xmm1"] = sum(f32(value) << (32 * index) for index, value in
+                              enumerate((1.5, 2.5, -1.5, 2 ** 31)))
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         lanes(2, 2, 0xFFFFFFFE, 0x80000000))
+
+        # CVTTPS2DQ truncates toward zero.
+        cpu = cpu_for(bytes.fromhex("f3 0f 5b c1 f4"))
+        cpu.xmm["xmm1"] = sum(f32(value) << (32 * index) for index, value in
+                              enumerate((1.9, -1.9, float("nan"), float("inf"))))
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         lanes(1, 0xFFFFFFFF, 0x80000000, 0x80000000))
 
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))

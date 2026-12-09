@@ -21,11 +21,15 @@ Only CF, PF, ZF, SF and OF are modeled; RFLAGS bits outside that set are
 neither stored nor restored, and AF is always reported as clear.
 SSE/SSE2 support covers 128-bit aligned/unaligned moves (including packed
 double forms), bitwise MOVSS/MOVSD and half-register moves, MOVD/MOVQ,
-packed pack/unpack and word multiplies, per-lane shifts, logical operations
-and packed add/subtract/compares. Floating-point arithmetic and conversion
-are not implemented.
+packed pack/unpack and word multiplies, per-lane shifts, logical operations,
+and packed integer add/subtract/compares, scalar single/double arithmetic and
+comparisons, and integer/float conversions. Rounding is fixed to
+round-to-nearest-even and MXCSR exceptions are not modeled. x87 is absent.
 No interrupts, OS services, or privilege modes.
 """
+
+import math
+import struct
 
 from .memory import Memory, MemoryFault
 
@@ -458,6 +462,224 @@ class CPU:
         return result
 
     @staticmethod
+    def _fp_is_nan(bits: int, width: int) -> bool:
+        if width == 32:
+            return (bits & 0x7F800000) == 0x7F800000 and bool(bits & 0x007FFFFF)
+        return ((bits & 0x7FF0000000000000) == 0x7FF0000000000000
+                and bool(bits & 0x000FFFFFFFFFFFFF))
+
+    @staticmethod
+    def _fp_quiet(bits: int, width: int) -> int:
+        return bits | (0x00400000 if width == 32 else 0x0008000000000000)
+
+    @staticmethod
+    def _fp_indefinite(width: int) -> int:
+        return 0xFFC00000 if width == 32 else 0xFFF8000000000000
+
+    @staticmethod
+    def _fp_from_bits(bits: int, width: int) -> float:
+        return struct.unpack("<f" if width == 32 else "<d",
+                             bits.to_bytes(width // 8, "little"))[0]
+
+    @staticmethod
+    def _fp_to_bits(value: float, width: int) -> int:
+        if width == 32:
+            try:
+                return int.from_bytes(struct.pack("<f", value), "little")
+            except OverflowError:
+                return 0x7F800000 | (0x80000000 if value < 0 else 0)
+        return int.from_bytes(struct.pack("<d", value), "little")
+
+    @staticmethod
+    def _int_to_fp_bits(value: int, width: int) -> int:
+        """Convert a signed integer to float bits with round-to-nearest-even."""
+        sign = 0
+        if value < 0:
+            sign = 1
+            value = -value
+        sign_bit = sign << (width - 1)
+        if value == 0:
+            return sign_bit
+        precision = 24 if width == 32 else 53
+        exponent_shift = 8 if width == 32 else 11
+        bias = 127 if width == 32 else 1023
+        exponent = value.bit_length() - 1
+        if exponent <= precision - 1:
+            significand = value << (precision - 1 - exponent)
+        else:
+            shift = exponent - (precision - 1)
+            significand = value >> shift
+            remainder = value & ((1 << shift) - 1)
+            half = 1 << (shift - 1)
+            if remainder > half or (remainder == half and significand & 1):
+                significand += 1
+                if significand == 1 << precision:
+                    significand >>= 1
+                    exponent += 1
+        maximum_exponent = (1 << exponent_shift) - 1
+        if exponent + bias >= maximum_exponent:
+            return sign_bit | (maximum_exponent << (width - 1 - exponent_shift))
+        mantissa_bits = precision - 1
+        return (sign_bit | ((exponent + bias) << mantissa_bits)
+                | (significand & ((1 << mantissa_bits) - 1)))
+
+    @staticmethod
+    def _fp_to_int(bits: int, fp_width: int, dest_width: int, truncate: bool) -> int:
+        """Convert float bits to a signed integer, returning the indefinite value."""
+        indefinite = 1 << (dest_width - 1)
+        if CPU._fp_is_nan(bits, fp_width):
+            return indefinite
+        value = CPU._fp_from_bits(bits, fp_width)
+        if math.isinf(value):
+            return indefinite
+        integer = math.trunc(value) if truncate else round(value)
+        if integer < -(1 << (dest_width - 1)) or integer > (1 << (dest_width - 1)) - 1:
+            return indefinite
+        return integer & ((1 << dest_width) - 1)
+
+    def _convert_packed_int_to_float(self, operand: tuple[str, int], reg: int,
+                                     source_bits: int, target_bits: int) -> None:
+        source = self._read_xmm_operand(operand, aligned=True)
+        result = 0
+        for lane in range(128 // source_bits):
+            value = (source >> (lane * source_bits)) & ((1 << source_bits) - 1)
+            value = self._as_signed(value, source_bits)
+            result |= self._int_to_fp_bits(value, target_bits) << (lane * target_bits)
+        self.xmm[f"xmm{reg}"] = result
+
+    def _convert_packed_float_to_int(self, operand: tuple[str, int], reg: int,
+                                     source_bits: int, target_bits: int,
+                                     truncate: bool) -> None:
+        source = self._read_xmm_operand(operand, aligned=True)
+        result = 0
+        for lane in range(128 // source_bits):
+            bits = (source >> (lane * source_bits)) & ((1 << source_bits) - 1)
+            value = self._fp_to_int(bits, source_bits, target_bits, truncate)
+            result |= (value & ((1 << target_bits) - 1)) << (lane * target_bits)
+        self.xmm[f"xmm{reg}"] = result
+
+    def _convert_int_to_fp(self, operand: tuple[str, int], reg: int,
+                           source_width: int, fp_width: int) -> None:
+        value = self._as_signed(self._read_operand(operand, source_width),
+                                source_width)
+        bits = self._int_to_fp_bits(value, fp_width)
+        self.xmm[f"xmm{reg}"] = self._merge_lane(self.xmm[f"xmm{reg}"],
+                                                  bits, fp_width)
+
+    def _convert_fp_to_int(self, operand: tuple[str, int], reg: int,
+                           fp_width: int, dest_width: int, truncate: bool) -> None:
+        bits = self._fp_source(operand, fp_width)
+        self._write_reg(reg, self._fp_to_int(bits, fp_width, dest_width, truncate),
+                        dest_width)
+
+    def _convert_fp_precision(self, operand: tuple[str, int], reg: int,
+                              source_width: int, target_width: int) -> None:
+        source = self._fp_source(operand, source_width)
+        if source_width == 32:
+            if self._fp_is_nan(source, 32):
+                mantissa = (source & 0x7FFFFF) << 29
+                bits = ((source & 0x80000000) << 32 | 0x7FF0000000000000
+                        | mantissa | (1 << 51))
+            else:
+                bits = self._fp_to_bits(self._fp_from_bits(source, 32), 64)
+        else:
+            if self._fp_is_nan(source, 64):
+                mantissa = ((source & 0xFFFFFFFFFFFFF) >> 29) & 0x7FFFFF
+                bits = (((source >> 32) & 0x80000000) | 0x7F800000
+                        | 0x400000 | mantissa)
+            else:
+                bits = self._fp_to_bits(self._fp_from_bits(source, 64), 32)
+        self.xmm[f"xmm{reg}"] = self._merge_lane(self.xmm[f"xmm{reg}"],
+                                                  bits, target_width)
+
+    def _fp_source(self, operand: tuple[str, int], width: int) -> int:
+        if operand[0] == "reg":
+            return self.xmm[f"xmm{operand[1]}"] & ((1 << width) - 1)
+        address = self._operand_address(operand)
+        return int.from_bytes(self.memory.read(address, width // 8), "little")
+
+    def _scalar_fp_arithmetic(self, operation: int, operand: tuple[str, int],
+                              reg: int, width: int) -> None:
+        """Apply a legacy scalar SSE floating-point operation.
+
+        Arithmetic uses host IEEE-754 doubles for intermediate results; single
+        precision is rounded once on packing, which is exact for +, -, *, /
+        and sqrt. NaN rules and the indefinite QNaN follow the behavior
+        verified against the host processor. MXCSR exceptions and rounding
+        modes are not modeled.
+        """
+        source = self._fp_source(operand, width)
+        destination = self.xmm[f"xmm{reg}"] & ((1 << width) - 1)
+        if operation == 0x51:
+            # SQRT reads only its source; the destination is pure output.
+            if self._fp_is_nan(source, width):
+                result = self._fp_quiet(source, width)
+            else:
+                value = self._fp_from_bits(source, width)
+                if value < 0.0:
+                    result = self._fp_indefinite(width)
+                else:
+                    result = self._fp_to_bits(math.sqrt(value), width)
+        elif operation in (0x5D, 0x5F):
+            # MIN/MAX return the source operand unchanged when either input is
+            # NaN, and also for signed-zero or equal-value ties.
+            if self._fp_is_nan(destination, width) or self._fp_is_nan(source, width):
+                result = source
+            else:
+                left = self._fp_from_bits(destination, width)
+                right = self._fp_from_bits(source, width)
+                magnitude_mask = (1 << (width - 1)) - 1
+                if not destination & magnitude_mask and not source & magnitude_mask:
+                    result = source
+                elif operation == 0x5D:
+                    result = destination if left < right else source
+                else:
+                    result = destination if left > right else source
+        elif self._fp_is_nan(destination, width) or self._fp_is_nan(source, width):
+            chosen = destination if self._fp_is_nan(destination, width) else source
+            result = self._fp_quiet(chosen, width)
+        else:
+            left = self._fp_from_bits(destination, width)
+            right = self._fp_from_bits(source, width)
+            invalid = False
+            if operation == 0x58:
+                value = left + right
+            elif operation == 0x59:
+                value = left * right
+            elif operation == 0x5C:
+                value = left - right
+            elif right == 0.0:
+                if left == 0.0:
+                    invalid = True
+                    value = 0.0
+                else:
+                    value = math.copysign(math.inf, left)
+                    if math.copysign(1.0, right) < 0:
+                        value = -value
+            else:
+                value = left / right
+            if invalid or math.isnan(value):
+                result = self._fp_indefinite(width)
+            else:
+                result = self._fp_to_bits(value, width)
+        self.xmm[f"xmm{reg}"] = self._merge_lane(self.xmm[f"xmm{reg}"],
+                                                  result, width)
+
+    def _fp_compare(self, operand: tuple[str, int], reg: int, width: int) -> None:
+        """Apply COMISS/UCOMISS or COMISD/UCOMISD flag semantics."""
+        source = self._fp_source(operand, width)
+        destination = self.xmm[f"xmm{reg}"] & ((1 << width) - 1)
+        if self._fp_is_nan(destination, width) or self._fp_is_nan(source, width):
+            self.flags["zf"] = self.flags["pf"] = self.flags["cf"] = True
+        else:
+            left = self._fp_from_bits(destination, width)
+            right = self._fp_from_bits(source, width)
+            self.flags["zf"] = left == right
+            self.flags["pf"] = False
+            self.flags["cf"] = left < right
+        self.flags["sf"] = self.flags["of"] = False
+
+    @staticmethod
     def _merge_lane(current: int, value: int, bits: int, high: bool = False) -> int:
         """Replace one 32- or 64-bit lane of a register, preserving the rest."""
         mask = (1 << bits) - 1
@@ -741,6 +963,25 @@ class CPU:
                     self.xmm[f"xmm{reg}"] = self._xmm_shuffle_words(
                         source, immediate, high=False)
                     return
+                if second in (0x51, 0x58, 0x59, 0x5C, 0x5D, 0x5E, 0x5F):
+                    # Scalar double-precision arithmetic.
+                    _, reg, rm = self._modrm(rex)
+                    self._scalar_fp_arithmetic(second, rm, reg, 64)
+                    return
+                if second == 0x2A:
+                    # CVTSI2SD converts a signed 32- or 64-bit integer.
+                    _, reg, rm = self._modrm(rex)
+                    self._convert_int_to_fp(rm, reg, width, 64)
+                    return
+                if second in (0x2C, 0x2D):
+                    # CVTTSD2SI truncates; CVTSD2SI rounds to nearest even.
+                    _, reg, rm = self._modrm(rex)
+                    self._convert_fp_to_int(rm, reg, 64, width, second == 0x2C)
+                    return
+                if second == 0x5A:
+                    _, reg, rm = self._modrm(rex)
+                    self._convert_fp_precision(rm, reg, 64, 32)
+                    return
                 raise UnsupportedInstruction(
                     f"unsupported prefixed opcode 0f {second:02x} at {start:#x}")
             if mandatory_prefix == 0xf3 and second in (0x10, 0x11):
@@ -755,6 +996,30 @@ class CPU:
                 source = self._read_xmm_operand(rm, aligned=True)
                 self.xmm[f"xmm{reg}"] = self._xmm_shuffle_words(
                     source, immediate, high=True)
+                return
+            if mandatory_prefix == 0xf3 and second in (0x51, 0x58, 0x59, 0x5C, 0x5D, 0x5E, 0x5F):
+                # Scalar single-precision arithmetic.
+                _, reg, rm = self._modrm(rex)
+                self._scalar_fp_arithmetic(second, rm, reg, 32)
+                return
+            if mandatory_prefix == 0xf3 and second == 0x2A:
+                # CVTSI2SS converts a signed 32- or 64-bit integer.
+                _, reg, rm = self._modrm(rex)
+                self._convert_int_to_fp(rm, reg, width, 32)
+                return
+            if mandatory_prefix == 0xf3 and second in (0x2C, 0x2D):
+                # CVTTSS2SI truncates; CVTSS2SI rounds to nearest even.
+                _, reg, rm = self._modrm(rex)
+                self._convert_fp_to_int(rm, reg, 32, width, second == 0x2C)
+                return
+            if mandatory_prefix == 0xf3 and second == 0x5A:
+                _, reg, rm = self._modrm(rex)
+                self._convert_fp_precision(rm, reg, 32, 64)
+                return
+            if mandatory_prefix == 0xf3 and second == 0x5B:
+                # CVTTPS2DQ truncates each packed single to a signed dword.
+                _, reg, rm = self._modrm(rex)
+                self._convert_packed_float_to_int(rm, reg, 32, 32, True)
                 return
             if mandatory_prefix == 0x66 and second == 0x1f:
                 self._multi_byte_nop(rex, start)
@@ -789,6 +1054,16 @@ class CPU:
                     self._write_xmm_operand(rm, self.xmm[f"xmm{reg}"], aligned=aligned)
                 return
             if mandatory_prefix == 0x66:
+                if second in (0x2E, 0x2F):
+                    # COMISD/UCOMISD set unordered/ordered comparison flags.
+                    _, reg, rm = self._modrm(rex)
+                    self._fp_compare(rm, reg, 64)
+                    return
+                if second == 0x5B:
+                    # CVTPS2DQ rounds each packed single to a signed dword.
+                    _, reg, rm = self._modrm(rex)
+                    self._convert_packed_float_to_int(rm, reg, 32, 32, False)
+                    return
                 if second in (0x10, 0x11, 0x28, 0x29):
                     # MOVUPD (unaligned) and MOVAPD (aligned) move the full
                     # 128-bit register, identical bitwise to MOVUPS/MOVAPS.
@@ -1499,6 +1774,16 @@ class CPU:
                 shift = 64 if second == 0x17 else 0
                 value = (self.xmm[f"xmm{reg}"] >> shift) & ((1 << 64) - 1)
                 self.memory.write(self._operand_address(rm), value.to_bytes(8, "little"))
+                return
+            if second == 0x5B:
+                # CVTDQ2PS converts four packed signed dwords to singles.
+                _, reg, rm = self._modrm(rex)
+                self._convert_packed_int_to_float(rm, reg, 32, 32)
+                return
+            if second in (0x2E, 0x2F):
+                # COMISS/UCOMISS set unordered/ordered comparison flags.
+                _, reg, rm = self._modrm(rex)
+                self._fp_compare(rm, reg, 32)
                 return
             if second == 0x50:
                 # MOVMSKPS collects the four dword sign bits into r32.

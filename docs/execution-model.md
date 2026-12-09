@@ -8,9 +8,10 @@ remains the authoritative list of decoded opcodes.
 ## Guest state
 
 - Sixteen 64-bit general-purpose registers and RIP.
-- XMM0–XMM15 stored as unsigned 128-bit integers. No floating-point arithmetic
-  is implemented; the SSE/SSE2 subset is integer and bitwise, plus bitwise
-  scalar and half-register moves.
+- XMM0–XMM15 stored as unsigned 128-bit integers. The SSE/SSE2 subset includes
+  integer and bitwise operations, scalar single/double arithmetic and
+  comparisons, and integer/float conversions. Those operations interpret the
+  relevant lanes as IEEE-754 bits.
 - Five status flags: CF, PF, ZF, SF and OF. AF is not modeled and is always
   reported as clear.
 - DF is modeled separately because it only affects string instructions. It is
@@ -52,6 +53,23 @@ runtime always makes a deterministic choice and documents it:
 These choices make tests reproducible across hosts. They are not a claim about
 any specific processor's undefined behavior.
 
+## Floating point
+
+- Scalar `ADD`, `SUB`, `MUL`, `DIV`, `SQRT`, `MIN` and `MAX` are available for
+  single and double precision.
+- `COMISS`/`UCOMISS` and `COMISD`/`UCOMISD` set ZF, PF and CF; an unordered
+  comparison sets all three.
+- Conversions cover `CVTSI2SS/SD`, `CVTSS2SI`/`CVTSD2SI` (round to nearest
+  even), `CVTTSS2SI`/`CVTTSD2SI` (truncate), `CVTSS2SD`/`CVTSD2SS`, and the
+  packed `CVTDQ2PS`/`CVTPS2DQ`/`CVTTPS2DQ` forms.
+- Single precision is rounded once from the exact double intermediate, which is
+  correctly rounded for these operations. The rounding mode is fixed; MXCSR
+  exception flags, masks and denormal control are not modeled.
+- NaNs follow the behavior verified against the host processor: arithmetic
+  quietens and keeps the first NaN, MIN/MAX return the source operand
+  unchanged, and invalid operations produce the indefinite QNaN. Precision
+  conversions handle NaN payloads bitwise. x87 is absent.
+
 ## Memory access
 
 - Each read or write must fit entirely inside one mapped region, even when two
@@ -88,7 +106,7 @@ any specific processor's undefined behavior.
 ## Explicit non-goals
 
 The interpreter is not a security sandbox and does not implement interrupts,
-privileged modes, a thread or process model, paging, floating-point arithmetic,
+privileged modes, a thread or process model, paging, x87 or MXCSR state,
 general Xbox services, GPU, audio or input. Images with exception-directory
 metadata are rejected unless a caller explicitly opts into ignoring that
 metadata, and ignoring it does not add unwinding.
