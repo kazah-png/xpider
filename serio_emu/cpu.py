@@ -1,7 +1,7 @@
 """A deliberately small x86-64 interpreter, not an Xbox One emulator.
 
 Supports NOP (including 0F 1F /0), HLT, MOV, LEA, ADD, ADC, SUB, SBB, INC, DEC, AND, OR, XOR, CMP, TEST, SHL, SHR, SAR,
-CMOVcc, MUL, IMUL, DIV, IDIV, CMPXCHG, CMPXCHG8B/16B, XADD,
+CMOVcc, MUL, IMUL, DIV, IDIV, CMPXCHG, CMPXCHG8B/16B, XADD, MOVNTI,
 BSF, BSR, BSWAP, POPCNT,
 TZCNT, LZCNT, BT, BTS, BTR, BTC,
 ROL, ROR, RCL, RCR, SHLD, SHRD,
@@ -9,11 +9,11 @@ CWDE/CDQE, CDQ/CQO, XCHG, LAHF, SAHF, LEAVE,
 NOT, NEG, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
 short/near JMP and conditional branches, LOOP/LOOPE/LOOPNE/JRCXZ,
 PUSH/POP registers, PUSH r/m64 and immediate constants, PUSHFQ/POPFQ,
-near CALL, and RET. UD2 and INT3 raise terminal traps; PAUSE
-and register-form fence hints are no-ops. CLD/STD and the MOVS/STOS/LODS/
-SCAS/CMPS string instructions execute one element per step, honoring REP,
-REPE and REPNE repetition. DF is modeled separately and included in
-PUSHFQ/POPFQ.
+near CALL, and RET. UD2, INT3 and INT n raise terminal traps (INT n
+carries its vector); PAUSE and register-form fence hints are no-ops.
+CLD/STD and the MOVS/STOS/LODS/SCAS/CMPS string instructions execute one
+element per step, honoring REP, REPE and REPNE repetition. DF is modeled
+separately and included in PUSHFQ/POPFQ.
 Byte ALU forms (ADD, OR, ADC, SBB, AND, SUB, XOR, CMP and TEST) are
 supported for register and memory operands; 32/64-bit forms use the usual
 long-mode widths.
@@ -56,6 +56,14 @@ class InvalidOpcodeTrap(InstructionTrap):
 
 class BreakpointTrap(InstructionTrap):
     """The INT3 instruction requested a breakpoint trap (#BP)."""
+
+
+class SoftwareInterruptTrap(InstructionTrap):
+    """An INT n instruction requested software interrupt vector n."""
+
+    def __init__(self, vector: int, message: str) -> None:
+        super().__init__(message)
+        self.vector = vector
 
 
 class StepLimitExceeded(CPUError):
@@ -1017,6 +1025,12 @@ class CPU:
             return
         if opcode == 0xCC:
             raise BreakpointTrap(f"INT3 requested #BP at {start:#x}")
+        if opcode == 0xCD:
+            vector = self._fetch(1)
+            if vector == 3:
+                raise BreakpointTrap(f"INT 3 requested #BP at {start:#x}")
+            raise SoftwareInterruptTrap(
+                vector, f"INT {vector:#x} requested at {start:#x}")
         if opcode == 0xF4:
             self.halted = True
             return
@@ -1461,6 +1475,16 @@ class CPU:
                         f"MOVMSKPS requires a register source at {start:#x}")
                 mask = self._xmm_sign_mask(self.xmm[f"xmm{rm[1]}"], 4, 32)
                 self._write_reg(reg, mask, 32)
+                return
+            if second == 0xc3:
+                # MOVNTI stores a general-purpose register with a non-temporal
+                # hint. Cache effects are not modeled, but the memory access
+                # and its permissions are.
+                _, reg, rm = self._modrm(rex)
+                if rm[0] == "reg":
+                    raise UnsupportedInstruction(
+                        f"MOVNTI requires memory at {start:#x}")
+                self._write_operand(rm, self._read_reg(reg, width), width)
                 return
             if second in (0x54, 0x55, 0x56, 0x57):
                 # ANDPS/ANDNPS/ORPS/XORPS are bitwise XMM operations that do

@@ -1,8 +1,8 @@
 import unittest
 
 from serio_emu.cpu import (BreakpointTrap, CPU, CPUError, CPUFaulted, DivideError,
-                           InvalidOpcodeTrap, StepLimitExceeded,
-                           UnsupportedInstruction)
+                           InvalidOpcodeTrap, SoftwareInterruptTrap,
+                           StepLimitExceeded, UnsupportedInstruction)
 from serio_emu.memory import Memory, MemoryFault, MemoryLimitError
 
 
@@ -3280,6 +3280,46 @@ class CPUTests(unittest.TestCase):
         with self.assertRaises(MemoryFault):
             cpu.step()
         self.assertEqual(cpu.flags, original_flags)
+
+    def test_software_interrupts_and_movnti(self):
+        # INT n raises a terminal trap carrying the requested vector.
+        cpu = cpu_for(bytes.fromhex("cd 80"))
+        with self.assertRaises(SoftwareInterruptTrap) as raised:
+            cpu.step()
+        self.assertEqual(raised.exception.vector, 0x80)
+        self.assertTrue(cpu.faulted)
+
+        # INT 3 shares the breakpoint trap with the single-byte encoding.
+        cpu = cpu_for(bytes.fromhex("cd 03"))
+        with self.assertRaises(BreakpointTrap):
+            cpu.step()
+
+        # MOVNTI stores 32 and 64 bits without touching the flags.
+        cpu = cpu_for(bytes.fromhex("0f c3 07 f4"))
+        cpu.regs["rdi"] = 0x2000
+        cpu.regs["rax"] = 0x1122334455667788
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        original_flags = cpu.flags.copy()
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2000, 4), bytes.fromhex("88 77 66 55"))
+        self.assertEqual(cpu.flags, original_flags)
+
+        cpu = cpu_for(bytes.fromhex("48 0f c3 07 f4"))
+        cpu.regs["rdi"] = 0x2000
+        cpu.regs["rax"] = 0x1122334455667788
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2000, 8),
+                         (0x1122334455667788).to_bytes(8, "little"))
+
+        # The destination must be memory and writable.
+        cpu = cpu_for(bytes.fromhex("0f c3 c0"))
+        with self.assertRaises(UnsupportedInstruction):
+            cpu.step()
+
+        cpu = cpu_for(bytes.fromhex("0f c3 07"))
+        cpu.regs["rdi"] = 0x1000
+        with self.assertRaises(MemoryFault):
+            cpu.step()
 
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))

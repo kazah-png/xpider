@@ -27,6 +27,8 @@ All notable changes to Serio-X are documented here.
   (PSHUFLW/PSHUFHW), lane min/max, rounded averages and PSADBW.
 - `CMPXCHG8B` (m64) and `CMPXCHG16B` (m128, REX.W) with RDX:RAX comparison,
   RCX:RBX replacement, ZF-only defined flags and locked write checks.
+- `MOVNTI` non-temporal integer stores and `INT n` software-interrupt traps
+  that carry the requested vector without delivering it.
 
 ## [0.1.0a2] - 2026-12-09
 
