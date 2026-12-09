@@ -4,6 +4,16 @@ All notable changes to Serio-X are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `CLD`/`STD` and the `MOVS`, `STOS`, `LODS`, `SCAS` and `CMPS` string
+  instructions in byte, dword and qword forms, with REP/REPE/REPNE
+  repetition executed one element per step so step limits bound the work.
+  DF is now included in PUSHFQ/POPFQ.
+- SSE2 integer support for MOVAPS/MOVUPS, MOVD/MOVQ, PSRLDQ/PSLLDQ,
+  PAND/PANDN/POR, packed add/subtract, PCMPEQ compares and PSHUFD, together
+  with a compiler-built struct-copy differential fixture.
+
 ## [0.1.0a2] - 2026-12-09
 
 ### Added

@@ -15,7 +15,7 @@ from serio_emu.pe_runner import create_pe_cpu
 
 
 class MSVCDifferentialTests(unittest.TestCase):
-    def check_native_result(self, program, expected):
+    def check_native_result(self, program, expected, *, ignore_exception_directory=False):
         with tempfile.TemporaryDirectory(prefix="serio-differential-") as directory:
             work = Path(directory)
             source = work / "fixture.c"
@@ -33,8 +33,9 @@ class MSVCDifferentialTests(unittest.TestCase):
                  "/NODEFAULTLIB", "/FIXED:NO", "/DYNAMICBASE", "/OPT:NOREF", "/MACHINE:X64", f"/OUT:{exe}", str(obj)],
                 cwd=work, check=True, capture_output=True, timeout=30,
             )
-            cpu = create_pe_cpu(parse_pe(exe.read_bytes()), return_from_entry=True)
-            cpu.run(max_steps=100)
+            cpu = create_pe_cpu(parse_pe(exe.read_bytes()), return_from_entry=True,
+                                ignore_exception_directory=ignore_exception_directory)
+            cpu.run(max_steps=2000)
             native = subprocess.run([str(exe)], cwd=work, capture_output=True, timeout=10)
         self.assertEqual(native.returncode, expected)
         self.assertEqual(cpu.regs["rax"], native.returncode)
@@ -95,6 +96,20 @@ class MSVCDifferentialTests(unittest.TestCase):
         source = ("unsigned int entry(void) { volatile unsigned int left = 12; "
                   "volatile unsigned int right = 7; return left < right ? left : right; }")
         self.check_native_result(source, 7)
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_struct_copy_matches_native_execution(self):
+        # A volatile source forces a real 64-byte struct copy, which recent
+        # MSVC versions implement with MOVAPS and PSRLDQ rather than a loop.
+        source = (
+            "struct big { unsigned char data[64]; }; "
+            "unsigned int entry(void) { volatile struct big source; "
+            "for (unsigned i = 0; i < 64; ++i) source.data[i] = (unsigned char)i; "
+            "struct big target; target = source; "
+            "return (unsigned int)target.data[0] + (unsigned int)target.data[63]; }"
+        )
+        self.check_native_result(source, 63, ignore_exception_directory=True)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,13 +8,18 @@ CWDE/CDQE, CDQ/CQO, XCHG, LAHF, SAHF, LEAVE,
 NOT, NEG, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
 short/near JMP and conditional branches, PUSH/POP registers and immediate constants,
 PUSHFQ/POPFQ, near CALL, and RET. UD2 and INT3 raise terminal traps; PAUSE
-and register-form fence hints are no-ops.
+and register-form fence hints are no-ops. CLD/STD and the MOVS/STOS/LODS/
+SCAS/CMPS string instructions execute one element per step, honoring REP,
+REPE and REPNE repetition. DF is modeled separately and included in
+PUSHFQ/POPFQ.
 Byte ALU forms (ADD, OR, ADC, SBB, AND, SUB, XOR, CMP and TEST) are
 supported for register and memory operands; 32/64-bit forms use the usual
 long-mode widths.
 Only CF, PF, ZF, SF and OF are modeled; RFLAGS bits outside that set are
 neither stored nor restored, and AF is always reported as clear.
-SSE2 support is limited to MOVDQA, MOVDQU and PXOR on XMM registers.
+SSE2 support is limited to 128-bit aligned/unaligned moves, MOVD/MOVQ,
+packed byte/dword shifts, logical operations, packed add/subtract and
+equality compares, plus PSHUFD. Floating-point SIMD is not implemented.
 No interrupts, OS services, or privilege modes.
 """
 
@@ -71,6 +76,9 @@ class CPU:
         self.xmm = {f"xmm{i}": 0 for i in range(16)}
         self.rip = rip
         self.flags = {"cf": False, "pf": False, "zf": False, "sf": False, "of": False}
+        # DF is kept outside the modeled arithmetic flags because no
+        # arithmetic instruction reads it, but PUSHFQ/POPFQ expose it.
+        self.df = False
         self.halted = False
         self._fault: Exception | None = None
 
@@ -254,6 +262,63 @@ class CPU:
         else:
             self.memory.write(address, value.to_bytes(width // 8, "little"))
 
+    STRING_OPCODES = (0xa4, 0xa5, 0xa6, 0xa7, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf)
+
+    def _string_op(self, opcode: int, rex: int, prefix: int, start: int) -> None:
+        """Execute one string element, rewinding RIP to honor REP.
+
+        One element per step keeps work bounded by the caller's step limit.
+        A REP/REPE/REPNE prefix rewinds RIP to the first prefix byte while
+        repetitions remain; RCX is decremented once per element.
+        """
+        count = self.regs["rcx"]
+        if prefix and count == 0:
+            return
+        if opcode in (0xa4, 0xaa, 0xac, 0xae, 0xa6):
+            size = 1
+        else:
+            size = 8 if rex & 8 else 4
+        bits = size * 8
+        delta = -size if self.df else size
+
+        if opcode in (0xa4, 0xa5):  # MOVS
+            data = self.memory.read(self.regs["rsi"], size)
+            self.memory.write(self.regs["rdi"], data)
+            self.regs["rsi"] = (self.regs["rsi"] + delta) & MASK64
+            self.regs["rdi"] = (self.regs["rdi"] + delta) & MASK64
+        elif opcode in (0xaa, 0xab):  # STOS
+            value = self._read_reg(0, bits)
+            self.memory.write(self.regs["rdi"], value.to_bytes(size, "little"))
+            self.regs["rdi"] = (self.regs["rdi"] + delta) & MASK64
+        elif opcode in (0xac, 0xad):  # LODS
+            value = int.from_bytes(self.memory.read(self.regs["rsi"], size), "little")
+            if bits == 8:
+                self._write_byte_reg(0, value, rex)
+            else:
+                self._write_reg(0, value, bits)
+            self.regs["rsi"] = (self.regs["rsi"] + delta) & MASK64
+        elif opcode in (0xae, 0xaf):  # SCAS
+            value = int.from_bytes(self.memory.read(self.regs["rdi"], size), "little")
+            self._arithmetic("cmp", self._read_reg(0, bits), value, bits)
+            self.regs["rdi"] = (self.regs["rdi"] + delta) & MASK64
+        else:  # CMPS compares [RSI] with [RDI].
+            source = int.from_bytes(self.memory.read(self.regs["rsi"], size), "little")
+            target = int.from_bytes(self.memory.read(self.regs["rdi"], size), "little")
+            self._arithmetic("cmp", source, target, bits)
+            self.regs["rsi"] = (self.regs["rsi"] + delta) & MASK64
+            self.regs["rdi"] = (self.regs["rdi"] + delta) & MASK64
+
+        if not prefix:
+            return
+        remaining = (count - 1) & MASK64
+        self.regs["rcx"] = remaining
+        if remaining and opcode in (0xa6, 0xa7, 0xae, 0xaf):
+            matched = self.flags["zf"]
+            if (prefix == 0xf3 and not matched) or (prefix == 0xf2 and matched):
+                return
+        if remaining:
+            self.rip = start
+
     def _modrm(self, rex: int) -> tuple[int, int, tuple[str, int]]:
         value = self._fetch(1)
         mod = value >> 6
@@ -355,6 +420,39 @@ class CPU:
             raise MemoryFault(f"unaligned 128-bit SIMD memory operand at {address:#x}")
         return address
 
+    @staticmethod
+    def _xmm_lane_combine(target: int, source: int, bits: int, operation: str) -> int:
+        """Combine two 128-bit values lane by lane with wrapping arithmetic."""
+        mask = (1 << bits) - 1
+        result = 0
+        for shift in range(0, 128, bits):
+            left = (target >> shift) & mask
+            right = (source >> shift) & mask
+            if operation == "add":
+                value = (left + right) & mask
+            elif operation == "sub":
+                value = (left - right) & mask
+            elif operation == "eq":
+                value = mask if left == right else 0
+            elif operation == "and":
+                value = left & right
+            elif operation == "andn":
+                value = (~left) & right & mask
+            elif operation == "or":
+                value = left | right
+            else:
+                value = left ^ right
+            result |= value << shift
+        return result
+
+    @staticmethod
+    def _xmm_shuffle_dwords(value: int, immediate: int) -> int:
+        result = 0
+        for lane in range(4):
+            source_lane = (immediate >> (2 * lane)) & 3
+            result |= ((value >> (32 * source_lane)) & 0xffffffff) << (32 * lane)
+        return result
+
     def _read_xmm_operand(self, operand: tuple[str, int], *, aligned: bool) -> int:
         if operand[0] == "reg":
             return self.xmm[f"xmm{operand[1]}"]
@@ -382,12 +480,15 @@ class CPU:
     def _read_rflags(self) -> int:
         """Compose the modeled RFLAGS value pushed by PUSHFQ.
 
-        Only the modeled status flags and the reserved bit 1 are represented;
-        every unmodeled bit, including DF and IF, reads as zero.
+        Only the modeled status flags, DF and the reserved bit 1 are
+        represented; every other bit, including IF, reads as zero.
         """
-        return RFLAGS_RESERVED_ONE | sum(
+        value = RFLAGS_RESERVED_ONE | sum(
             int(self.flags[name]) << bit for name, bit in MODELED_RFLAGS
         )
+        if self.df:
+            value |= 1 << 10
+        return value
 
     def _write_rflags(self, value: int) -> None:
         """Load the modeled status flags from a POPFQ operand.
@@ -397,6 +498,7 @@ class CPU:
         """
         for name, bit in MODELED_RFLAGS:
             self.flags[name] = bool(value & (1 << bit))
+        self.df = bool(value & (1 << 10))
 
     def _condition(self, code: int, start: int) -> bool:
         """Evaluate a Jcc condition using the flags modeled by this CPU."""
@@ -432,7 +534,7 @@ class CPU:
         start = self.rip
         opcode = self._fetch(1)
         mandatory_prefix = 0
-        if opcode in (0x66, 0xF3):
+        if opcode in (0x66, 0xF2, 0xF3):
             mandatory_prefix = opcode
             opcode = self._fetch(1)
         rex = 0
@@ -445,9 +547,22 @@ class CPU:
                 # PAUSE (F3 90) and the operand-size NOP (66 90) are hints
                 # with no architectural register, memory or flag effect.
                 return
+            if opcode in self.STRING_OPCODES:
+                if mandatory_prefix == 0x66:
+                    raise UnsupportedInstruction(
+                        f"16-bit string forms are not implemented at {start:#x}")
+                if mandatory_prefix == 0xf2 and opcode not in (0xa6, 0xa7, 0xae, 0xaf):
+                    raise UnsupportedInstruction(
+                        f"REPNE is undefined for opcode {opcode:02x} at {start:#x}")
+                self._string_op(opcode, rex, mandatory_prefix, start)
+                return
             if opcode != 0x0f:
                 raise UnsupportedInstruction(f"unsupported prefixed opcode {opcode:#x} at {start:#x}")
             second = self._fetch(1)
+            if mandatory_prefix == 0xf2:
+                # No F2-prefixed 0F instruction is implemented yet.
+                raise UnsupportedInstruction(
+                    f"unsupported prefixed opcode 0f {second:02x} at {start:#x}")
             if mandatory_prefix == 0x66 and second == 0x1f:
                 self._multi_byte_nop(rex, start)
                 return
@@ -480,11 +595,55 @@ class CPU:
                 else:
                     self._write_xmm_operand(rm, self.xmm[f"xmm{reg}"], aligned=aligned)
                 return
-            if mandatory_prefix == 0x66 and second == 0xef:
-                _, reg, rm = self._modrm(rex)
-                source = self._read_xmm_operand(rm, aligned=True)
-                self.xmm[f"xmm{reg}"] ^= source
-                return
+            if mandatory_prefix == 0x66:
+                # Legacy SSE2 integer operations require aligned memory
+                # operands; they do not affect the scalar status flags.
+                lane_ops = {0xdb: ("and", 128), 0xdf: ("andn", 128),
+                            0xeb: ("or", 128), 0xef: ("xor", 128),
+                            0xfc: ("add", 8), 0xfd: ("add", 16),
+                            0xfe: ("add", 32), 0xd4: ("add", 64),
+                            0xf8: ("sub", 8), 0xf9: ("sub", 16),
+                            0xfa: ("sub", 32), 0xfb: ("sub", 64),
+                            0x74: ("eq", 8), 0x75: ("eq", 16),
+                            0x76: ("eq", 32)}
+                if second in lane_ops:
+                    _, reg, rm = self._modrm(rex)
+                    operation, bits = lane_ops[second]
+                    source = self._read_xmm_operand(rm, aligned=True)
+                    self.xmm[f"xmm{reg}"] = self._xmm_lane_combine(
+                        self.xmm[f"xmm{reg}"], source, bits, operation)
+                    return
+                if second == 0x70:
+                    # PSHUFD selects four dword lanes from the source.
+                    _, reg, rm = self._modrm(rex)
+                    immediate = self._fetch(1)
+                    source = self._read_xmm_operand(rm, aligned=True)
+                    self.xmm[f"xmm{reg}"] = self._xmm_shuffle_dwords(source, immediate)
+                    return
+                if second in (0x6e, 0x7e):
+                    # MOVD/MOVQ transfer one integer between a GPR or memory
+                    # location and the low end of an XMM register.
+                    _, reg, rm = self._modrm(rex)
+                    if second == 0x6e:
+                        self.xmm[f"xmm{reg}"] = self._read_operand(rm, width)
+                    else:
+                        value = self.xmm[f"xmm{reg}"] & ((1 << width) - 1)
+                        self._write_operand(rm, value, width)
+                    return
+                if second == 0x73:
+                    # PSRLDQ (/3) and PSLLDQ (/7) shift whole 128-bit values.
+                    extension, _, rm = self._modrm(rex)
+                    if extension not in (3, 7):
+                        raise UnsupportedInstruction(
+                            f"unsupported 66 0f 73 /{extension} at {start:#x}")
+                    count = (self._fetch(1) & 0xff) * 8
+                    value = self._read_xmm_operand(rm, aligned=True)
+                    if extension == 3:
+                        result = value >> count
+                    else:
+                        result = (value << count) & ((1 << 128) - 1)
+                    self._write_xmm_operand(rm, result, aligned=True)
+                    return
             raise UnsupportedInstruction(f"unsupported prefixed opcode 0f {second:02x} at {start:#x}")
         if opcode == 0x98:
             # CWDE (default) and CDQE (REX.W) sign-extend into the accumulator.
@@ -538,6 +697,15 @@ class CPU:
                 self._check_operand_write(rm, width)
                 self._write_operand(rm, reg_value, width)
                 self._write_reg(reg, rm_value, width)
+            return
+        if opcode in self.STRING_OPCODES:
+            self._string_op(opcode, rex, 0, start)
+            return
+        if opcode == 0xFC:
+            self.df = False
+            return
+        if opcode == 0xFD:
+            self.df = True
             return
         if opcode == 0xCC:
             raise BreakpointTrap(f"INT3 requested #BP at {start:#x}")
@@ -931,6 +1099,16 @@ class CPU:
             return
         if opcode == 0x0f:
             second = self._fetch(1)
+            if second in (0x28, 0x29, 0x10, 0x11):
+                # MOVAPS uses aligned operands; MOVUPS allows unaligned ones.
+                # Both move an entire 128-bit XMM register.
+                _, reg, rm = self._modrm(rex)
+                aligned = second in (0x28, 0x29)
+                if second in (0x28, 0x10):
+                    self.xmm[f"xmm{reg}"] = self._read_xmm_operand(rm, aligned=aligned)
+                else:
+                    self._write_xmm_operand(rm, self.xmm[f"xmm{reg}"], aligned=aligned)
+                return
             if second == 0x0b:
                 # UD2 is a deliberate invalid-opcode trap, not an encoding
                 # this runtime failed to decode.

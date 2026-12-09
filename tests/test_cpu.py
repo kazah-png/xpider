@@ -1511,8 +1511,10 @@ class CPUTests(unittest.TestCase):
         cpu.run()
         self.assertEqual(cpu.flags, {"cf": False, "pf": False, "zf": False,
                                      "sf": True, "of": True})
+        self.assertTrue(cpu.df)
+        # DF is now part of the modeled RFLAGS and round-trips through PUSHFQ.
         self.assertEqual(
-            int.from_bytes(cpu.memory.read(0x2080, 8), "little"), 0x882
+            int.from_bytes(cpu.memory.read(0x2080, 8), "little"), 0xC82
         )
 
         # A faulting stack write must not move RSP.
@@ -2387,6 +2389,347 @@ class CPUTests(unittest.TestCase):
         with self.assertRaises(MemoryFault):
             cpu.step()
         self.assertEqual(cpu.flags, original_flags)
+
+    def test_cld_std_and_direction_flag_visibility(self):
+        cpu = cpu_for(bytes.fromhex("fd 9c f4"))
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        cpu.run()
+        self.assertTrue(cpu.df)
+        self.assertEqual(
+            int.from_bytes(cpu.memory.read(0x20F8, 8), "little"), 0xCC7
+        )
+
+        cpu = cpu_for(bytes.fromhex("fd fc f4"))
+        cpu.run()
+        self.assertFalse(cpu.df)
+
+        # LAHF/SAHF do not carry DF.
+        cpu = cpu_for(bytes.fromhex("fd 9e 9f f4"))
+        cpu.run()
+        self.assertTrue(cpu.df)
+
+        # POPFQ updates DF from bit 10.
+        cpu = cpu_for(bytes.fromhex("9d f4"))
+        cpu.regs["rsp"] = 0x2080
+        cpu.memory.write(0x2080, (1 << 10).to_bytes(8, "little"))
+        cpu.run()
+        self.assertTrue(cpu.df)
+
+    def test_string_move_store_and_load_forms(self):
+        # movsb copies one byte and advances both pointers.
+        cpu = cpu_for(bytes.fromhex("a4 f4"))
+        cpu.regs.update(rsi=0x2000, rdi=0x2010)
+        cpu.memory.write(0x2000, b"AB")
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2010, 1), b"A")
+        self.assertEqual(cpu.regs["rsi"], 0x2001)
+        self.assertEqual(cpu.regs["rdi"], 0x2011)
+
+        # REX.W selects the eight-byte MOVS form.
+        cpu = cpu_for(bytes.fromhex("48 a5 f4"))
+        cpu.regs.update(rsi=0x2000, rdi=0x2020)
+        cpu.memory.write(0x2000, (0x1122334455667788).to_bytes(8, "little"))
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2020, 8),
+                         (0x1122334455667788).to_bytes(8, "little"))
+        self.assertEqual((cpu.regs["rsi"], cpu.regs["rdi"]), (0x2008, 0x2028))
+
+        # stosd writes EAX and advances RDI; stosb writes AL only.
+        cpu = cpu_for(bytes.fromhex("ab f4"))
+        cpu.regs.update(rax=0x1122334455667788, rdi=0x2020)
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2020, 4), bytes.fromhex("88 77 66 55"))
+        self.assertEqual(cpu.regs["rdi"], 0x2024)
+
+        cpu = cpu_for(bytes.fromhex("aa f4"))
+        cpu.regs.update(rax=0x1122334455667788, rdi=0x2020)
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2020, 1), b"\x88")
+
+        # lodsb preserves RAX's upper bytes, while lodsd zero-extends EAX.
+        cpu = cpu_for(bytes.fromhex("ac f4"))
+        cpu.regs.update(rax=0x1122334455667788, rsi=0x2000)
+        cpu.memory.write(0x2000, b"\x99")
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x1122334455667799)
+        self.assertEqual(cpu.regs["rsi"], 0x2001)
+
+        cpu = cpu_for(bytes.fromhex("ad f4"))
+        cpu.regs.update(rax=0x1122334455667788, rsi=0x2000)
+        cpu.memory.write(0x2000, (0x99AABBCC).to_bytes(4, "little"))
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x99AABBCC)
+        self.assertEqual(cpu.regs["rsi"], 0x2004)
+
+    def test_string_scan_and_compare_flags(self):
+        # scasb compares AL with [RDI] and advances RDI.
+        cpu = cpu_for(bytes.fromhex("ae f4"))
+        cpu.regs.update(rax=0x41, rdi=0x2000)
+        cpu.memory.write(0x2000, b"AB")
+        cpu.run()
+        self.assertTrue(cpu.flags["zf"])
+        self.assertFalse(cpu.flags["cf"])
+        self.assertEqual(cpu.regs["rdi"], 0x2001)
+
+        cpu = cpu_for(bytes.fromhex("ae f4"))
+        cpu.regs.update(rax=0x41, rdi=0x2000)
+        cpu.memory.write(0x2000, b"B")
+        cpu.run()
+        self.assertFalse(cpu.flags["zf"])
+        self.assertTrue(cpu.flags["cf"])
+        self.assertTrue(cpu.flags["sf"])
+        self.assertTrue(cpu.flags["pf"])
+        self.assertFalse(cpu.flags["of"])
+
+        # cmpsb compares [RSI] with [RDI] and advances both pointers.
+        cpu = cpu_for(bytes.fromhex("a6 f4"))
+        cpu.regs.update(rsi=0x2000, rdi=0x2010)
+        cpu.memory.write(0x2000, b"\x01")
+        cpu.memory.write(0x2010, b"\x02")
+        cpu.run()
+        self.assertTrue(cpu.flags["cf"])
+        self.assertFalse(cpu.flags["zf"])
+        self.assertEqual((cpu.regs["rsi"], cpu.regs["rdi"]), (0x2001, 0x2011))
+
+        # REX.W compares eight-byte elements.
+        cpu = cpu_for(bytes.fromhex("48 a7 f4"))
+        cpu.regs.update(rsi=0x2000, rdi=0x2020)
+        cpu.memory.write(0x2000, (5).to_bytes(8, "little"))
+        cpu.memory.write(0x2020, (5).to_bytes(8, "little"))
+        cpu.run()
+        self.assertTrue(cpu.flags["zf"])
+        self.assertEqual((cpu.regs["rsi"], cpu.regs["rdi"]), (0x2008, 0x2028))
+
+    def test_rep_string_operations_and_bounds(self):
+        # rep movsb repeats one element per step until RCX reaches zero.
+        cpu = cpu_for(bytes.fromhex("f3 a4 f4"))
+        cpu.regs.update(rsi=0x2000, rdi=0x2010, rcx=3)
+        cpu.memory.write(0x2000, b"abcd")
+        self.assertEqual(cpu.run(), 4)
+        self.assertEqual(cpu.memory.read(0x2010, 4), b"abc\x00")
+        self.assertEqual(cpu.regs["rcx"], 0)
+        self.assertEqual((cpu.regs["rsi"], cpu.regs["rdi"]), (0x2003, 0x2013))
+
+        # rep stosb fills with AL.
+        cpu = cpu_for(bytes.fromhex("f3 aa f4"))
+        cpu.regs.update(rax=0x41, rdi=0x2020, rcx=4)
+        self.assertEqual(cpu.run(), 5)
+        self.assertEqual(cpu.memory.read(0x2020, 4), b"AAAA")
+        self.assertEqual(cpu.regs["rcx"], 0)
+
+        # repne scasb stops after the matching byte.
+        cpu = cpu_for(bytes.fromhex("f2 ae f4"))
+        cpu.regs.update(rax=0, rdi=0x2000, rcx=0x100)
+        cpu.memory.write(0x2000, b"abc\x00def")
+        self.assertEqual(cpu.run(), 5)
+        self.assertTrue(cpu.flags["zf"])
+        self.assertEqual(cpu.regs["rcx"], 0xFC)
+        self.assertEqual(cpu.regs["rdi"], 0x2004)
+
+        # repe cmpsb stops at the first mismatch.
+        cpu = cpu_for(bytes.fromhex("f3 a6 f4"))
+        cpu.regs.update(rsi=0x2000, rdi=0x2010, rcx=4)
+        cpu.memory.write(0x2000, b"abcd")
+        cpu.memory.write(0x2010, b"abXd")
+        self.assertEqual(cpu.run(), 4)
+        self.assertFalse(cpu.flags["zf"])
+        self.assertEqual(cpu.regs["rcx"], 1)
+        self.assertEqual((cpu.regs["rsi"], cpu.regs["rdi"]), (0x2003, 0x2013))
+
+        # A zero REP count performs no memory access at all.
+        cpu = cpu_for(bytes.fromhex("f3 a4 f4"))
+        cpu.regs.update(rsi=0x5000, rdi=0x6000, rcx=0)
+        self.assertEqual(cpu.run(), 2)
+        self.assertFalse(cpu.faulted)
+
+        # One element per step keeps a large repetition bounded by max_steps.
+        cpu = cpu_for(bytes.fromhex("f3 a4"))
+        cpu.regs.update(rsi=0x2000, rdi=0x2040, rcx=1000)
+        with self.assertRaises(StepLimitExceeded):
+            cpu.run(5)
+        self.assertEqual(cpu.regs["rcx"], 995)
+
+    def test_string_direction_faults_and_prefix_validation(self):
+        # STD reverses the pointer update direction.
+        cpu = cpu_for(bytes.fromhex("fd f3 a4 f4"))
+        cpu.regs.update(rsi=0x2002, rdi=0x2012, rcx=3)
+        cpu.memory.write(0x2000, b"xyz")
+        self.assertEqual(cpu.run(), 5)
+        self.assertEqual(cpu.memory.read(0x2010, 3), b"xyz")
+        self.assertEqual((cpu.regs["rsi"], cpu.regs["rdi"]), (0x1FFF, 0x200F))
+
+        # A faulting source is read before the destination write or pointer
+        # updates, so those stay unchanged.
+        cpu = cpu_for(bytes.fromhex("a4"))
+        cpu.regs.update(rsi=0x5000, rdi=0x2000, rcx=1)
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.regs["rdi"], 0x2000)
+        self.assertTrue(cpu.faulted)
+
+        # Word-sized string forms and undefined REPNE combinations are rejected.
+        for code in ("66 a5", "f2 a4"):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                with self.assertRaises(UnsupportedInstruction):
+                    cpu.step()
+
+    def test_sse2_aligned_and_unaligned_moves(self):
+        value = bytes(range(16))
+        cpu = cpu_for(bytes.fromhex("0f 28 03 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2000, value)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], int.from_bytes(value, "little"))
+
+        cpu = cpu_for(bytes.fromhex("0f 29 03 f4"))
+        cpu.regs["rbx"] = 0x2020
+        cpu.xmm["xmm0"] = int.from_bytes(value, "little")
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2020, 16), value)
+
+        # Aligned forms reject an unaligned address without changing state.
+        for code in ("0f 28 43 01", "0f 29 43 01"):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.regs["rbx"] = 0x2000
+                cpu.xmm["xmm0"] = 42
+                with self.assertRaisesRegex(MemoryFault, "unaligned"):
+                    cpu.step()
+                self.assertEqual(cpu.xmm["xmm0"], 42)
+
+        # MOVUPS accepts unaligned addresses in both directions.
+        cpu = cpu_for(bytes.fromhex("0f 10 43 01 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.memory.write(0x2001, value)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], int.from_bytes(value, "little"))
+
+        cpu = cpu_for(bytes.fromhex("0f 11 43 11 f4"))
+        cpu.regs["rbx"] = 0x2000
+        cpu.xmm["xmm0"] = int.from_bytes(value, "little")
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2011, 16), value)
+
+    def test_sse2_movd_movq_and_byte_shifts(self):
+        # MOVD zero-extends a 32-bit source into the XMM register.
+        cpu = cpu_for(bytes.fromhex("66 0f 6e c1 f4"))
+        cpu.regs["rcx"] = 0x1122334455667788
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0x55667788)
+
+        # REX.W moves a full 64-bit value.
+        cpu = cpu_for(bytes.fromhex("66 48 0f 6e c1 f4"))
+        cpu.regs["rcx"] = 0x1122334455667788
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0x1122334455667788)
+
+        # The store form only writes the low 32 or 64 bits and zero-extends
+        # the general-purpose register destination.
+        cpu = cpu_for(bytes.fromhex("66 0f 7e c8 f4"))
+        cpu.xmm["xmm1"] = 0x1122334455667788
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x55667788)
+
+        cpu = cpu_for(bytes.fromhex("66 48 0f 7e c8 f4"))
+        cpu.xmm["xmm1"] = 0x1122334455667788
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x1122334455667788)
+
+        # Memory forms need no 16-byte alignment.
+        cpu = cpu_for(bytes.fromhex("66 0f 6e 03 f4"))
+        cpu.regs["rbx"] = 0x2001
+        cpu.memory.write(0x2001, (0xDEADBEEF).to_bytes(4, "little"))
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0xDEADBEEF)
+
+        cpu = cpu_for(bytes.fromhex("66 0f 7e 0b f4"))
+        cpu.regs["rbx"] = 0x2001
+        cpu.xmm["xmm1"] = 0x1122334455667788
+        cpu.run()
+        self.assertEqual(cpu.memory.read(0x2001, 4), bytes.fromhex("88 77 66 55"))
+
+        # PSRLDQ/PSLLDQ shift the whole 128-bit register by whole bytes.
+        value = int.from_bytes(bytes(range(16)), "little")
+        cpu = cpu_for(bytes.fromhex("66 0f 73 db 04 f4"))
+        cpu.xmm["xmm3"] = value
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm3"], value >> 32)
+
+        cpu = cpu_for(bytes.fromhex("66 0f 73 fb 02 f4"))
+        cpu.xmm["xmm3"] = value
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm3"], (value << 16) & ((1 << 128) - 1))
+
+        cpu = cpu_for(bytes.fromhex("66 0f 73 db 10 f4"))
+        cpu.xmm["xmm3"] = value
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm3"], 0)
+
+        cpu = cpu_for(bytes.fromhex("66 0f 73 c3 04"))
+        with self.assertRaises(UnsupportedInstruction):
+            cpu.step()
+
+    def test_sse2_packed_integer_operations(self):
+        def lanes(*dwords):
+            return sum((value & 0xFFFFFFFF) << (32 * index)
+                       for index, value in enumerate(dwords))
+
+        target = lanes(1, 2, 3, 4)
+        source = lanes(10, 20, 30, 40)
+        cases = (
+            ("66 0f fe c1", "add", lanes(11, 22, 33, 44)),
+            ("66 0f fa c1", "sub", lanes(-9, -18, -27, -36)),
+        )
+        for code, _name, expected in cases:
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.xmm.update({"xmm0": target, "xmm1": source})
+                cpu.step()
+                self.assertEqual(cpu.xmm["xmm0"], expected)
+
+        # Byte lanes wrap independently.
+        cpu = cpu_for(bytes.fromhex("66 0f fc c1"))
+        cpu.xmm["xmm0"] = int.from_bytes(bytes([0xFF] * 16), "little")
+        cpu.xmm["xmm1"] = int.from_bytes(bytes([1] * 16), "little")
+        cpu.step()
+        self.assertEqual(cpu.xmm["xmm0"], 0)
+
+        # Logical operations work on the full register.
+        def repeat(dword):
+            return sum(dword << (32 * index) for index in range(4))
+
+        for code, expected in (
+            ("66 0f db c1", repeat(0x0F0F0000)),
+            ("66 0f df c1", repeat(0xF0F00000)),
+            ("66 0f eb c1", repeat(0xFFFF0F0F)),
+        ):
+            with self.subTest(code=code):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.xmm["xmm0"] = repeat(0x0F0F0F0F)
+                cpu.xmm["xmm1"] = repeat(0xFFFF0000)
+                cpu.step()
+                self.assertEqual(cpu.xmm["xmm0"], expected)
+
+        # PCMPEQD produces an all-ones mask per matching dword lane.
+        cpu = cpu_for(bytes.fromhex("66 0f 76 c1"))
+        cpu.xmm["xmm0"] = lanes(1, 2, 3, 4)
+        cpu.xmm["xmm1"] = lanes(1, 9, 3, 8)
+        cpu.step()
+        self.assertEqual(cpu.xmm["xmm0"], lanes(0xFFFFFFFF, 0, 0xFFFFFFFF, 0))
+
+        # PSHUFD reverses the four dword lanes with immediate 0x1B.
+        cpu = cpu_for(bytes.fromhex("66 0f 70 c1 1b"))
+        cpu.xmm["xmm1"] = lanes(0x03020100, 0x07060504, 0x0B0A0908, 0x0F0E0D0C)
+        cpu.step()
+        self.assertEqual(cpu.xmm["xmm0"], lanes(0x0F0E0D0C, 0x0B0A0908,
+                                                 0x07060504, 0x03020100))
+
+        # A memory operand must be 16-byte aligned for integer SSE2 ops.
+        cpu = cpu_for(bytes.fromhex("66 0f db 43 01"))
+        cpu.regs["rbx"] = 0x2000
+        with self.assertRaisesRegex(MemoryFault, "unaligned"):
+            cpu.step()
 
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
