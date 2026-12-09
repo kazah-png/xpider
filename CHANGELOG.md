@@ -21,6 +21,8 @@ All notable changes to Serio-X are documented here.
 - Bitwise MOVSS/MOVSD, MOVUPD/MOVAPD and the MOVLPS/MOVHPS/MOVHLPS/MOVLHPS
   and MOVLPD/MOVHPD half-register moves. These transfer bits only; floating
   point arithmetic and conversion remain unimplemented.
+- `PUSH r/m64` and the `LOOP`/`LOOPE`/`LOOPNE`/`JRCXZ` count branches, with
+  source-before-stack ordering and unchanged status flags.
 
 ## [0.1.0a2] - 2026-12-09
 

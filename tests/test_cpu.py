@@ -3034,6 +3034,108 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.xmm["xmm0"],
                          (full & ((1 << 64) - 1)) | (0x0123456789ABCDEF << 64))
 
+    def test_loop_family_and_jrcxz(self):
+        # loop to itself decrements RCX until it reaches zero.
+        cpu = cpu_for(bytes.fromhex("e2 fe f4"))
+        cpu.regs["rcx"] = 3
+        self.assertEqual(cpu.run(), 4)
+        self.assertEqual(cpu.regs["rcx"], 0)
+        # The final fall-through executes the HLT at 0x1002.
+        self.assertEqual(cpu.rip, 0x1003)
+
+        # A single remaining iteration does not branch.
+        cpu = cpu_for(bytes.fromhex("e2 02 f4 90 90"))
+        cpu.regs["rcx"] = 1
+        self.assertEqual(cpu.step(), None)
+        self.assertEqual(cpu.regs["rcx"], 0)
+        self.assertEqual(cpu.rip, 0x1002)
+
+        # LOOPE requires ZF and a nonzero count after decrementing.
+        cpu = cpu_for(bytes.fromhex("e1 02 f4 90 90"))
+        cpu.regs["rcx"] = 2
+        cpu.flags["zf"] = True
+        cpu.step()
+        self.assertEqual(cpu.rip, 0x1004)
+
+        cpu = cpu_for(bytes.fromhex("e1 02 f4 90 90"))
+        cpu.regs["rcx"] = 2
+        cpu.flags["zf"] = False
+        cpu.step()
+        self.assertEqual(cpu.rip, 0x1002)
+
+        # LOOPNE is the complement.
+        cpu = cpu_for(bytes.fromhex("e0 02 f4 90 90"))
+        cpu.regs["rcx"] = 2
+        cpu.flags["zf"] = False
+        cpu.step()
+        self.assertEqual(cpu.rip, 0x1004)
+
+        cpu = cpu_for(bytes.fromhex("e0 02 f4 90 90"))
+        cpu.regs["rcx"] = 2
+        cpu.flags["zf"] = True
+        cpu.step()
+        self.assertEqual(cpu.rip, 0x1002)
+
+        # JRCXZ branches when RCX is already zero and does not decrement it.
+        cpu = cpu_for(bytes.fromhex("e3 02 f4 90 90"))
+        cpu.regs["rcx"] = 0
+        cpu.step()
+        self.assertEqual(cpu.rip, 0x1004)
+        self.assertEqual(cpu.regs["rcx"], 0)
+
+        cpu = cpu_for(bytes.fromhex("e3 02 f4 90 90"))
+        cpu.regs["rcx"] = 1
+        cpu.step()
+        self.assertEqual(cpu.rip, 0x1002)
+
+        # LOOP never changes the status flags.
+        cpu = cpu_for(bytes.fromhex("e2 fe"))
+        cpu.regs["rcx"] = 2
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        original_flags = cpu.flags.copy()
+        cpu.step()
+        self.assertEqual(cpu.flags, original_flags)
+
+    def test_push_memory_and_register_operands(self):
+        cpu = cpu_for(bytes.fromhex("ff 30 f4"))
+        cpu.regs["rax"] = 0x2000
+        cpu.memory.write(0x2000, (0x1122334455667788).to_bytes(8, "little"))
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        original_flags = cpu.flags.copy()
+        cpu.run()
+        self.assertEqual(cpu.regs["rsp"], 0x20F8)
+        self.assertEqual(int.from_bytes(cpu.memory.read(0x20F8, 8), "little"),
+                         0x1122334455667788)
+        self.assertEqual(cpu.flags, original_flags)
+
+        # A register operand uses the 64-bit value; REX.B selects r8.
+        cpu = cpu_for(bytes.fromhex("41 ff f0 f4"))
+        cpu.regs["r8"] = 0x123456789ABCDEF0
+        cpu.run()
+        self.assertEqual(int.from_bytes(cpu.memory.read(0x20F8, 8), "little"),
+                         0x123456789ABCDEF0)
+
+        # A source based on RSP is read before the stack pointer moves.
+        cpu = cpu_for(bytes.fromhex("ff 34 24 f4"))
+        cpu.regs["rsp"] = 0x20F8
+        cpu.memory.write(0x20F8, (0xAA).to_bytes(8, "little"))
+        cpu.run()
+        self.assertEqual(cpu.regs["rsp"], 0x20F0)
+        self.assertEqual(int.from_bytes(cpu.memory.read(0x20F0, 8), "little"), 0xAA)
+
+        # A faulting source or stack write leaves RSP unchanged.
+        cpu = cpu_for(bytes.fromhex("ff 33"))
+        cpu.regs["rbx"] = 0x3000
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.regs["rsp"], 0x2100)
+
+        cpu = cpu_for(bytes.fromhex("ff f0"))
+        cpu.regs["rsp"] = 0x2004
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(cpu.regs["rsp"], 0x2004)
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000

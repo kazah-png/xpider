@@ -6,8 +6,9 @@ TZCNT, LZCNT, BT, BTS, BTR, BTC,
 ROL, ROR, RCL, RCR, SHLD, SHRD,
 CWDE/CDQE, CDQ/CQO, XCHG, LAHF, SAHF, LEAVE,
 NOT, NEG, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
-short/near JMP and conditional branches, PUSH/POP registers and immediate constants,
-PUSHFQ/POPFQ, near CALL, and RET. UD2 and INT3 raise terminal traps; PAUSE
+short/near JMP and conditional branches, LOOP/LOOPE/LOOPNE/JRCXZ,
+PUSH/POP registers, PUSH r/m64 and immediate constants, PUSHFQ/POPFQ,
+near CALL, and RET. UD2 and INT3 raise terminal traps; PAUSE
 and register-form fence hints are no-ops. CLD/STD and the MOVS/STOS/LODS/
 SCAS/CMPS string instructions execute one element per step, honoring REP,
 REPE and REPNE repetition. DF is modeled separately and included in
@@ -1270,6 +1271,11 @@ class CPU:
                 self.flags["cf"] = carry
                 self._write_operand(rm, result, width)
                 return
+            if extension == 6:
+                # PUSH r/m64 reads the operand before updating RSP, so a
+                # stack-based source still sees the old stack pointer.
+                self._push(self._read_operand(rm, 64))
+                return
             if extension not in (2, 4):
                 raise UnsupportedInstruction(f"unsupported ff /{extension} at {start:#x}")
             # In 64-bit mode, near indirect calls and jumps use 64-bit targets,
@@ -1516,6 +1522,23 @@ class CPU:
                     self.rip = (self.rip + displacement) & MASK64
                 return
             raise UnsupportedInstruction(f"unsupported opcode 0f {second:02x} at {start:#x}")
+        if opcode in (0xE0, 0xE1, 0xE2, 0xE3):
+            # LOOP/LOOPE/LOOPNE decrement RCX and branch while it is nonzero;
+            # JRCXZ branches when RCX is already zero. Flags are unchanged.
+            displacement = self._fetch(1, signed=True)
+            if opcode == 0xE3:
+                if self.regs["rcx"] == 0:
+                    self.rip = (self.rip + displacement) & MASK64
+                return
+            self.regs["rcx"] = (self.regs["rcx"] - 1) & MASK64
+            taken = self.regs["rcx"] != 0
+            if opcode == 0xE1:
+                taken = taken and self.flags["zf"]
+            elif opcode == 0xE0:
+                taken = taken and not self.flags["zf"]
+            if taken:
+                self.rip = (self.rip + displacement) & MASK64
+            return
         if opcode in (0xEB, 0xE9, 0xE8):
             displacement = self._fetch(4 if opcode in (0xE9, 0xE8) else 1, signed=True)
             if opcode == 0xE8:
