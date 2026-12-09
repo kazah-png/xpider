@@ -1,8 +1,9 @@
 """Run controlled PE fixtures in the limited interpreter, not an OS."""
 
-from pe_loader import PEImage
+from pe_loader import PEFormatError, PEImage
 from .host_services import HostServiceCPU
 from .memory import Memory
+from .unwind import unwind_functions
 
 
 STACK_BASE = 0x7FFF00000000
@@ -28,10 +29,11 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     ordinal); values are trusted callbacks. When return_from_entry is enabled,
     a synthetic caller supplies a return address and Windows x64 home space;
     RET from the entry point reaches a one-byte HLT sentinel. This does not
-    implement operating-system process startup or exit. Explicitly setting
-    ignore_exception_directory permits ordinary execution of controlled test
-    images without parsing unwind metadata; exception handling and unwinding
-    remain unsupported and execution errors still stop the interpreter.
+    implement operating-system process startup or exit. An exception directory
+    is accepted once its unwind metadata validates; the runtime still does not
+    deliver exceptions, and execution errors remain terminal.
+    ignore_exception_directory skips that validation for controlled test
+    images.
     """
     if not image.entry_point_rva:
         raise PEExecutionError("PE has no entry point")
@@ -43,9 +45,21 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         load_base = image.image_base
     if not isinstance(load_base, int) or isinstance(load_base, bool) or load_base < 0 or load_base + image.size_of_image > 1 << 64:
         raise PEExecutionError("invalid image load base")
-    allowed_directories = (1, 3, 5, 6, 12) if ignore_exception_directory else (1, 5, 6, 12)
-    if any((rva or size) and i not in allowed_directories
-           for i, (rva, size) in enumerate(image.data_directories)):
+    # Debug data and bound imports are ignored; the exception directory is
+    # accepted when its unwind metadata validates. Unwind info is descriptive
+    # only: guest exceptions are never delivered and stacks are never walked.
+    for index, (rva, size) in enumerate(image.data_directories):
+        if not (rva or size) or index in (1, 5, 6, 12):
+            continue
+        if index == 3:
+            if ignore_exception_directory:
+                continue
+            try:
+                unwind_functions(image)
+            except PEFormatError as exc:
+                raise PEExecutionError(
+                    f"invalid exception directory: {exc}") from exc
+            continue
         raise PEExecutionError("PE directories are not supported for execution")
     if not any(s.executable and s.virtual_address <= image.entry_point_rva
                < s.virtual_address + s.mapped_size for s in image.sections):

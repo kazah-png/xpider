@@ -129,6 +129,29 @@ class CLITests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("RAX: 42", result.stdout)
 
+    def test_valid_unwind_metadata_is_reported_and_runs(self):
+        data = make_pe()
+        data[0x200:0x206] = bytes.fromhex("b8 2a 00 00 00 f4")
+        # One function whose unwind info sits in .text; both are file-backed.
+        struct.pack_into("<II", data, 0x98 + 112 + 3 * 8, 0x1100, 12)
+        struct.pack_into("<III", data, 0x300, 0x1000, 0x1010, 0x1120)
+        struct.pack_into("<BBBB", data, 0x320, 1, 4, 1, 0)
+        struct.pack_into("<H", data, 0x324, 3)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "unwind-valid.exe"
+            path.write_bytes(data)
+            inspect = run_cli("inspect-pe", str(path))
+            check = run_cli("check-pe", str(path))
+            run = run_cli("run-pe", str(path), "--return-from-entry")
+        self.assertEqual(inspect.returncode, 0, inspect.stderr)
+        self.assertIn("Unwind metadata: 1 runtime function, version 1", inspect.stdout)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        self.assertIn("Unwind metadata validated: 1 runtime function, version 1",
+                      check.stdout)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("RAX: 42", run.stdout)
+        self.assertIn("exception delivery is unsupported", run.stderr)
+
     def test_exception_metadata_requires_explicit_opt_in(self):
         data = make_pe()
         data[0x200:0x206] = bytes.fromhex("b8 2a 00 00 00 f4")

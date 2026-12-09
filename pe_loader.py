@@ -101,6 +101,10 @@ class PEImage:
             raise PEFormatError(f"truncated file-backed data at RVA {rva:#x}")
         return span[:size]
 
+    def read_rva(self, rva, size):
+        """Return file-backed bytes at an RVA, bounded by its section."""
+        return self._read_rva(rva, size)
+
     def _import_name(self, rva):
         span = self._file_span(rva)
         raw = bytes(span[:MAX_IMPORT_NAME + 1])

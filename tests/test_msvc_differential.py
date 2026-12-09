@@ -235,6 +235,19 @@ class MSVCDifferentialTests(unittest.TestCase):
                                  extra_flags=("/arch:AVX2",), max_steps=20000)
 
     @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_unwind_metadata_is_validated(self):
+        # A stack frame makes MSVC emit .pdata/.xdata. The runner validates the
+        # unwind metadata instead of rejecting the image, and the program still
+        # runs without exception delivery.
+        source = (
+            "static int heavy(int s) { volatile int f[64]; "
+            "for (int i = 0; i < 64; i++) f[i] = s + i; "
+            "int t = 0; for (int i = 0; i < 64; i++) t += f[i] ^ i; return t; } "
+            "unsigned int entry(void) { return (unsigned int)(heavy(3) & 0xffff); }"
+        )
+        self.check_native_result(source, 1088, max_steps=20000)
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
     def test_compiled_sixteen_bit_array_matches_native_execution(self):
         # Word-sized arrays make MSVC emit 66-prefixed MOV/TEST/CMP forms; the
         # sum of 0x41..0x4F is 0x438.

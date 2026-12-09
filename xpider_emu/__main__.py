@@ -11,6 +11,7 @@ from .memory import Memory, MemoryFault
 from .pe_runner import create_pe_cpu
 from .preflight import preflight
 from .tracing import MAX_TRACE_STEPS, run_with_trace
+from .unwind import describe_unwind, unwind_directory
 
 
 DEFAULT_MAX_STEPS = 100_000
@@ -41,8 +42,9 @@ def read_pe(path: Path):
 
 def inspect_pe(path: Path, show_imports: bool = False) -> int:
     image = read_pe(path)
-    # Parse before producing output so malformed import tables fail cleanly.
+    # Parse before producing output so malformed tables fail cleanly.
     imports = image.imports() if show_imports else ()
+    unwind = describe_unwind(image) if unwind_directory(image)[0] else ""
     print("PE32+ AMD64 valid for the supported inspection subset")
     print(f"Image base: 0x{image.image_base:x}")
     print(f"Entry point: 0x{image.entry_point:x} (RVA 0x{image.entry_point_rva:x})")
@@ -52,6 +54,8 @@ def inspect_pe(path: Path, show_imports: bool = False) -> int:
         print(f"  {safe_name(section.name)}: RVA 0x{section.virtual_address:x}, "
               f"virtual {section.virtual_size} bytes, file {section.raw_size} bytes, "
               f"executable {'yes' if section.executable else 'no'}")
+    if unwind:
+        print(f"Unwind metadata: {unwind}")
     if show_imports:
         print(f"Import modules: {len(imports)}")
         for module in imports:
@@ -72,7 +76,8 @@ def check_pe(path: Path, load_base: int | None = None, *,
              return_from_entry: bool = False, experimental_kernelx: bool = False,
              ignore_exception_directory: bool = False) -> int:
     services = kernelx_services() if experimental_kernelx else None
-    report = preflight(read_pe(path), services, load_base=load_base,
+    image = read_pe(path)
+    report = preflight(image, services, load_base=load_base,
                        return_from_entry=return_from_entry,
                        ignore_exception_directory=ignore_exception_directory)
     if report.issues:
@@ -82,7 +87,9 @@ def check_pe(path: Path, load_base: int | None = None, *,
     else:
         print("No known loader issues found by the partial check.")
     if ignore_exception_directory:
-        print("Warning: exception metadata is ignored; guest exception handling is unsupported.")
+        print("Warning: exception metadata is not validated; guest exception handling is unsupported.")
+    elif unwind_directory(image)[0]:
+        print(f"Unwind metadata validated: {describe_unwind(image)}")
     print("This check does not verify instruction coverage or Xbox compatibility.")
     return 1 if report.issues else 0
 
@@ -105,11 +112,16 @@ def run_pe(path: Path, max_steps: int, load_base: int | None = None,
            experimental_kernelx: bool = False, ignore_exception_directory: bool = False) -> int:
     validate_run_limit(max_steps, trace)
     services = kernelx_services() if experimental_kernelx else None
-    cpu = create_pe_cpu(read_pe(path), services, load_base=load_base,
+    image = read_pe(path)
+    cpu = create_pe_cpu(image, services, load_base=load_base,
                         return_from_entry=return_from_entry,
                         ignore_exception_directory=ignore_exception_directory)
     if ignore_exception_directory:
-        print("Warning: exception metadata is ignored; guest exception handling is unsupported.", file=sys.stderr)
+        print("Warning: exception metadata is not validated; guest exception "
+              "handling is unsupported.", file=sys.stderr)
+    elif unwind_directory(image)[0]:
+        print(f"Note: unwind metadata validated ({describe_unwind(image)}); "
+              "exception delivery is unsupported.", file=sys.stderr)
     steps = run_with_trace(cpu, max_steps, sys.stderr) if trace else cpu.run(max_steps=max_steps)
     print("Test PE executed until HLT")
     print(f"Instructions: {steps}")

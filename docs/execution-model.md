@@ -164,6 +164,27 @@ any specific processor's undefined behavior.
 - Shift counts come from the low five or six bits of vvvv, or from the low
   five or six bits of the RORX imm8, matching the operand size.
 
+## Exception directory and unwind metadata
+
+- Images may carry an exception directory (`.pdata`). The loader parses and
+  validates every RUNTIME_FUNCTION and its UNWIND_INFO instead of rejecting
+  the directory outright:
+  - the directory size must be a multiple of 12 bytes and lie inside the image,
+  - each function range must be non-empty, start in an executable section and
+    stay inside it,
+  - the header must use version 1 or 2, set only defined flags, and declare no
+    codes unless it has a prolog,
+  - every unwind operation must be defined for its info value, fit its operand
+    slots, keep its offsets inside the prolog (an offset equal to the prolog
+    length is accepted, as MSVC emits) and stay in descending order,
+  - a chained entry must lie inside its parent, and chained info may not also
+    declare a handler.
+- `inspect-pe` and `check-pe` report a summary such as `2 runtime functions,
+  version 1`; malformed metadata is reported as an error and blocks execution.
+- Structure validation is descriptive only. No guest exception is delivered
+  and no stack is walked: `UD2`, `INT3` and `INT n` remain terminal traps.
+  `--ignore-exception-directory` skips validation for controlled fixtures.
+
 ## Synthetic identification and time
 
 - CPUID leaf 0 reports the `Xpider` vendor and a maximum basic leaf of 1.
@@ -203,6 +224,6 @@ hardware and must not be used to infer compatibility with commercial titles.
 
 The interpreter is not a security sandbox and does not implement interrupts,
 privileged modes, a thread or process model, paging, x87 or MXCSR state,
-general Xbox services, GPU, audio or input. Images with exception-directory
-metadata are rejected unless a caller explicitly opts into ignoring that
-metadata, and ignoring it does not add unwinding.
+general Xbox services, GPU, audio or input. Exception-directory metadata is
+validated but never used to deliver exceptions, and no stack unwinding is
+implemented.

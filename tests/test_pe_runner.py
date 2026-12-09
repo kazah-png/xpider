@@ -60,11 +60,12 @@ class PERunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(PEExecutionError, "directories"):
             create_pe_cpu(parse_pe(data))
 
-    def test_exception_metadata_requires_explicit_opt_in(self):
+    def test_exception_metadata_is_validated_or_skipped(self):
         data = executable_fixture()
+        # A placeholder directory fails validation instead of being ignored.
         struct.pack_into("<II", data, 0x98 + 112 + 3 * 8, 0x1140, 12)
         image = parse_pe(data)
-        with self.assertRaisesRegex(PEExecutionError, "directories"):
+        with self.assertRaisesRegex(PEExecutionError, "invalid exception directory"):
             create_pe_cpu(image)
         cpu = create_pe_cpu(image, ignore_exception_directory=True)
         cpu.run()

@@ -40,11 +40,11 @@ With Microsoft x64 `cl.exe` and `link.exe` available on `PATH`, `python -m examp
 
 `python -m examples.msvc_kernelx_demo` additionally uses `lib.exe` to build a temporary import library and compile a PE importing `kernelx.dll!GetConsoleType`. An optional test also runs a separate compiler-built fixture natively on Windows and compares its exit status with the emulated result. Generated binaries remain in temporary directories.
 
-`python -m examples.msvc_cmdline_demo` builds a separate fixture that imports `GetCommandLineW`, reads explicitly supplied UTF-16 guest data and returns a value derived from it. This controlled example opts into ignoring exception-directory metadata; exception dispatch and unwinding remain unsupported.
+`python -m examples.msvc_cmdline_demo` builds a separate fixture that imports `GetCommandLineW`, reads explicitly supplied UTF-16 guest data and returns a value derived from it. This controlled example opts out of exception-directory validation; exception dispatch and unwinding remain unsupported.
 
 `check-pe` reports known loader restrictions and unresolved imports without executing the file. It is a partial diagnostic: a clean result does not check the instructions the program uses or establish Xbox compatibility. `run-pe` accepts at most 1,000,000 instructions; `run-pe --trace` writes the instruction address, RAX and RSP before each step to standard error and is capped at 10,000 trace lines.
 
-For controlled tests only, `--ignore-exception-directory` allows execution without processing PE exception metadata. It does not implement exception handling or stack unwinding, and both commands print a warning when the option is enabled. The directory is rejected by default.
+The exception directory (`.pdata`/`UNWIND_INFO`) is parsed and validated by default: images whose unwind metadata is well formed run normally, and `inspect-pe` and `check-pe` report a summary. Malformed metadata is reported as an error. `--ignore-exception-directory` skips that validation for controlled fixtures. Neither path implements exception dispatch or stack unwinding.
 
 `run-pe` is intended for test programs that end with `HLT` and use only implemented instructions. It maps the image at its preferred base, respects section permissions, creates a stack and limits the number of instructions. `--return-from-entry` sets up a synthetic caller and stops on return from the entry point; it is not real process startup or exit. `--load-base` requests a different base for an image with a supported relocation table; only AMD64 `DIR64` fixups and `ABSOLUTE` padding are supported. Debug-directory metadata is ignored. Imports must be explicitly resolved; the default command-line mode registers no services and cannot run general-purpose applications.
 
@@ -70,6 +70,7 @@ A trusted callback can raise `GuestExit(code)` from the same module to halt a te
 - `xpider_emu/pe_runner.py`: mapping and CPU setup for supported test PE files.
 - `xpider_emu/host_services.py`: explicit calls to synthetic test services.
 - `xpider_emu/preflight.py`: non-executing reports of known loader restrictions and unresolved imports.
+- `xpider_emu/unwind.py`: bounded parsing and validation of `.pdata` RUNTIME_FUNCTION and UNWIND_INFO records. It describes metadata only; exceptions are never delivered.
 - `xpider_emu/startup_data.py`: explicitly supplied synthetic command-line and environment buffers, not a Windows or Xbox process structure.
 - `xpider_emu/experimental_kernelx.py`: one opt-in, reference-derived Xbox ERA service experiment.
 - `pe_loader.py`: basic parsing and mapping of AMD64 PE32+ headers and sections, limited import parsing, and `DIR64` base relocation support.

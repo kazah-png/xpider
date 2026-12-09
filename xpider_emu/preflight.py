@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from pe_loader import PEFormatError, PEImage, ImportModule
 from .pe_runner import ENTRY_RETURN_ADDRESS, SERVICE_BASE, SERVICE_SIZE, STACK_BASE, STACK_SIZE
+from .unwind import describe_unwind
 
 
 DIRECTORY_NAMES = (
@@ -53,10 +54,19 @@ def preflight(image: PEImage, services=None, *, load_base=None,
     if not isinstance(ignore_exception_directory, bool):
         add("exception_directory", "ignore_exception_directory must be a boolean")
     for index, (rva, size) in enumerate(image.data_directories):
-        if ((rva or size) and index not in SUPPORTED_DIRECTORIES
-                and not (index == 3 and ignore_exception_directory is True)):
-            name = DIRECTORY_NAMES[index] if index < len(DIRECTORY_NAMES) else "unknown"
-            add("unsupported_directory", f"unsupported PE directory {index} ({name})")
+        if not (rva or size) or index in SUPPORTED_DIRECTORIES:
+            continue
+        if index == 3:
+            if ignore_exception_directory is True:
+                continue
+            # The metadata is validated but never used to deliver exceptions.
+            try:
+                describe_unwind(image)
+            except PEFormatError as exc:
+                add("exception_directory", str(exc))
+            continue
+        name = DIRECTORY_NAMES[index] if index < len(DIRECTORY_NAMES) else "unknown"
+        add("unsupported_directory", f"unsupported PE directory {index} ({name})")
 
     if not image.entry_point_rva:
         add("entry_point", "PE has no entry point")
