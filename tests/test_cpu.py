@@ -1778,6 +1778,86 @@ class CPUTests(unittest.TestCase):
                 self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": False,
                                              "sf": True, "of": True})
 
+    def test_rotate_group_results_and_defined_flags(self):
+        # Rotates only define CF (and OF for a count of one).
+        base_flags = {"cf": False, "pf": True, "zf": False, "sf": True, "of": False}
+        cases = (
+            # rol eax,4 and ror eax,4 keep OF because the count exceeds one.
+            ("c1 c0 04", 0x12345678, False, 0x23456781, True, False),
+            ("c1 c8 04", 0x12345678, False, 0x81234567, True, False),
+            # A count of one defines OF from the rotated-in bit.
+            ("d1 c0", 0x80000000, False, 1, True, True),
+            ("d1 c8", 1, False, 0x80000000, True, True),
+            ("d1 c8", 2, False, 1, False, False),
+            # RCL/RCR rotate through the incoming carry in a width+1 window.
+            ("c1 d0 01", 0x80000000, False, 0, True, True),
+            ("c1 d0 01", 0, True, 1, False, False),
+            ("c1 d8 01", 1, False, 0, True, False),
+            ("c1 d8 01", 0, True, 0x80000000, False, True),
+        )
+        for code, value, carry_in, result, carry_out, overflow in cases:
+            with self.subTest(code=code, value=value, carry=carry_in):
+                cpu = cpu_for(bytes.fromhex(code))
+                cpu.regs["rax"] = 0x1122334400000000 | value
+                cpu.flags.update(base_flags)
+                cpu.flags["cf"] = carry_in
+                cpu.step()
+                self.assertEqual(cpu.regs["rax"], result)
+                self.assertEqual(cpu.flags, {"cf": carry_out, "pf": True,
+                                             "zf": False, "sf": True,
+                                             "of": overflow})
+
+        # A 64-bit rotate through carry uses the full 65-bit window.
+        cpu = cpu_for(bytes.fromhex("48 c1 d0 01"))
+        cpu.regs["rax"] = 0x8000000000000000
+        cpu.flags.update(cf=True, of=False)
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 1)
+        self.assertTrue(cpu.flags["cf"])
+        self.assertTrue(cpu.flags["of"])
+
+        # The CL form masks the count and reads it before writing the result.
+        cpu = cpu_for(bytes.fromhex("d3 c1"))
+        cpu.regs["rcx"] = 0x21
+        cpu.step()
+        self.assertEqual(cpu.regs["rcx"], 0x42)
+        self.assertFalse(cpu.flags["cf"])
+
+        # Memory rotates update the destination and still enforce permissions
+        # when the masked count is zero.
+        cpu = cpu_for(bytes.fromhex("c1 0b 04"))
+        cpu.regs["rbx"] = 0x2020
+        cpu.memory.write(0x2020, (0x12345678).to_bytes(4, "little"))
+        cpu.flags.update(cf=False, pf=True, zf=False, sf=True, of=False)
+        cpu.step()
+        self.assertEqual(cpu.memory.read(0x2020, 4),
+                         (0x81234567).to_bytes(4, "little"))
+        self.assertEqual(cpu.flags, {"cf": True, "pf": True, "zf": False,
+                                     "sf": True, "of": False})
+
+        for code in ("c1 23 00", "c1 23 04"):
+            with self.subTest(code=code):
+                raw = bytes.fromhex(code)
+                cpu = cpu_for(raw)
+                cpu.regs["rbx"] = 0x1000
+                cpu.flags.update(cf=True, pf=False, zf=True, sf=False, of=True)
+                original_flags = cpu.flags.copy()
+                before = cpu.memory.read(0x1000, len(raw))
+                with self.assertRaises(MemoryFault):
+                    cpu.step()
+                self.assertEqual(cpu.memory.read(0x1000, len(raw)), before)
+                self.assertEqual(cpu.flags, original_flags)
+
+        # A masked zero count leaves a 32-bit register zero-extended and flags
+        # untouched.
+        cpu = cpu_for(bytes.fromhex("c1 c0 20"))
+        cpu.regs["rax"] = 0x123400000012
+        cpu.flags.update(cf=True, pf=True, zf=True, sf=True, of=True)
+        original_flags = cpu.flags.copy()
+        cpu.step()
+        self.assertEqual(cpu.regs["rax"], 0x12)
+        self.assertEqual(cpu.flags, original_flags)
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000

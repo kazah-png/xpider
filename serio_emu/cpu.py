@@ -2,6 +2,7 @@
 
 Supports NOP (including 0F 1F /0), HLT, MOV, LEA, ADD, ADC, SUB, SBB, INC, DEC, AND, OR, XOR, CMP, TEST, SHL, SHR, SAR,
 CMOVcc, MUL, IMUL, DIV, IDIV, BSF, BSR, BSWAP, POPCNT, TZCNT, LZCNT,
+ROL, ROR, RCL, RCR,
 CWDE/CDQE, CDQ/CQO, XCHG, LAHF, SAHF, LEAVE,
 NOT, NEG, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
 short/near JMP and conditional branches, PUSH/POP registers and immediate constants,
@@ -151,6 +152,48 @@ class CPU:
         self.flags["zf"] = result == 0
         self.flags["sf"] = bool(result & sign)
         self.flags["pf"] = (result & 0xff).bit_count() % 2 == 0
+        return result
+
+    def _rotate(self, kind: int, value: int, count: int, width: int) -> int:
+        """Apply a nonzero masked rotate and update its defined flags.
+
+        Rotates leave ZF, SF and PF unchanged; only CF (and OF for a count of
+        one) is updated. RCL/RCR rotate through CF in a width+1 bit window.
+        """
+        mask = (1 << width) - 1
+        sign = 1 << (width - 1)
+        if kind in (0, 1):
+            count %= width
+            if kind == 0:  # ROL
+                result = ((value << count) | (value >> (width - count))) & mask
+                carry = bool(result & 1)
+                if count == 1:
+                    self.flags["of"] = bool(result & sign) ^ carry
+            else:  # ROR
+                result = ((value >> count) | (value << (width - count))) & mask
+                carry = bool(result & sign)
+                if count == 1:
+                    self.flags["of"] = bool(result & sign) ^ bool(result & (sign >> 1))
+            self.flags["cf"] = carry
+            return result
+
+        total = width + 1
+        count %= total
+        combined = (int(self.flags["cf"]) << width) | value
+        if kind == 2:  # RCL
+            combined = ((combined << count) | (combined >> (total - count))) & (
+                (1 << total) - 1)
+            result = combined & mask
+            self.flags["cf"] = bool(combined & (1 << width))
+            if count == 1:
+                self.flags["of"] = bool(result & sign) ^ self.flags["cf"]
+        else:  # RCR
+            combined = ((combined >> count) | (combined << (total - count))) & (
+                (1 << total) - 1)
+            result = combined & mask
+            self.flags["cf"] = bool(combined & (1 << width))
+            if count == 1:
+                self.flags["of"] = bool(result & sign) ^ bool(result & (sign >> 1))
         return result
 
     def _modrm(self, rex: int) -> tuple[int, int, tuple[str, int]]:
@@ -590,16 +633,21 @@ class CPU:
             return
         if opcode in (0xC1, 0xD1, 0xD3):
             extension, _, rm = self._modrm(rex)
-            if extension not in (4, 5, 7):
+            if extension not in (0, 1, 2, 3, 4, 5, 7):
                 raise UnsupportedInstruction(f"unsupported {opcode:02x} /{extension} at {start:#x}")
             raw_count = (self._fetch(1) if opcode == 0xC1 else
                          1 if opcode == 0xD1 else self.regs["rcx"] & 0xff)
             count = raw_count & (0x3f if width == 64 else 0x1f)
-            # Memory shifts still access the destination even if count is zero.
-            # A zero-count r32 operation also zero-extends its destination.
+            # Memory shifts and rotates still access the destination even if
+            # count is zero. A zero-count r32 operation also zero-extends it.
             value = self._read_operand(rm, width)
             self._check_operand_write(rm, width)
-            result = self._shift(extension, value, count, width) if count else value
+            if count and extension <= 3:
+                result = self._rotate(extension, value, count, width)
+            elif count:
+                result = self._shift(extension, value, count, width)
+            else:
+                result = value
             self._write_operand(rm, result, width)
             return
         if opcode == 0xF6:

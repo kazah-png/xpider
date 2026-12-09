@@ -6,6 +6,9 @@ All notable changes to Serio-X are documented here.
 
 ### Added
 
+- `ROL`, `ROR`, `RCL` and `RCR` for 32- and 64-bit register/memory
+  destinations, with masked counts, documented carry/overflow flags and
+  zero-count permission checks.
 - Byte `MOV r8, imm8` short forms (`B0`-`B7`), including AH..BH and
   SPL..DIL selection with and without REX, completing the comparison fixture
   emitted by recent MSVC versions.
