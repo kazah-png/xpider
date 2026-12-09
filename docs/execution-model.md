@@ -96,6 +96,9 @@ any specific processor's undefined behavior.
 - Lane-local operations cover VPSHUFD, VSHUFPS/PD, VPUNPCK/VPACK, per-lane
   shifts, VPSHUFB, VPALIGNR, VBLENDPS/PD/W, broadcasts and 128-bit lane
   insert/extract.
+- VEX 0F 38/3A additions include VPMOVSX/ZX, VPABS, VPMIN/MAX, VPMULDQ,
+  VPMULLD, VPCMPEQQ/GTQ, VPACKUSDW, VROUNDPS/PD/SS/SD, VPEXTR/VPINSR,
+  VPERMIL and VPERM2F128, plus the is4 variable blends.
 - VEX scalar arithmetic clears the unused destination bits, while VMOVSS/SD
   and the scalar conversions copy their upper bits from the vvvv source.
 - VZEROUPPER clears every upper half; VZEROALL clears the complete YMM

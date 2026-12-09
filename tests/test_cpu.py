@@ -4792,6 +4792,198 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.xmm["xmm0"], dwords(1, 20, 3, 40))
         self.assertEqual(cpu.ymm_high[0], dwords(5, 60, 7, 80))
 
+    def test_vex_integer_0f38_operations(self):
+        def dwords(*values):
+            return sum((value & 0xFFFFFFFF) << (32 * index)
+                       for index, value in enumerate(values))
+
+        def qwords(*values):
+            return sum((value & ((1 << 64) - 1)) << (64 * index)
+                       for index, value in enumerate(values))
+
+        def words8(*values):
+            return sum((value & 0xFFFF) << (16 * index)
+                       for index, value in enumerate(values))
+
+        # VPMOVSXBW widens the low 16 bytes of the source into 16 words.
+        cpu = cpu_for(bytes.fromhex("c4 e2 7d 20 c1 f4"))
+        cpu.xmm["xmm1"] = int.from_bytes(
+            bytes([0xFF, 0x02, 0x80, 0x7F] + [0] * 12), "little")
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         words8(0xFFFF, 2, 0xFF80, 0x7F,
+                                0, 0, 0, 0))
+        self.assertEqual(cpu.ymm_high[0], 0)
+
+        # VPABSD takes magnitudes across eight dword lanes.
+        cpu = cpu_for(bytes.fromhex("c4 e2 7d 1e c1 f4"))
+        cpu.xmm["xmm1"] = dwords(-1, 2, -3, 4)
+        cpu.ymm_high[1] = dwords(5, -6, 7, -8)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(1, 2, 3, 4))
+        self.assertEqual(cpu.ymm_high[0], dwords(5, 6, 7, 8))
+
+        # VPMINSD selects signed minima across eight lanes.
+        cpu = cpu_for(bytes.fromhex("c4 e2 75 39 c2 f4"))
+        cpu.xmm["xmm1"] = dwords(5, -3, 0, 9)
+        cpu.ymm_high[1] = dwords(1, 2, 3, 4)
+        cpu.xmm["xmm2"] = dwords(2, -7, 1, 8)
+        cpu.ymm_high[2] = dwords(0, 3, 2, 5)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(2, -7, 0, 8))
+        self.assertEqual(cpu.ymm_high[0], dwords(0, 2, 2, 4))
+
+        # VPMULLD multiplies dword lanes and keeps the low halves.
+        cpu = cpu_for(bytes.fromhex("c4 e2 75 40 c2 f4"))
+        cpu.xmm["xmm1"] = dwords(2, 3, 4, 5)
+        cpu.ymm_high[1] = dwords(6, 7, 8, 9)
+        cpu.xmm["xmm2"] = dwords(4, 5, 6, 7)
+        cpu.ymm_high[2] = dwords(8, 9, 10, 11)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(8, 15, 24, 35))
+        self.assertEqual(cpu.ymm_high[0], dwords(48, 63, 80, 99))
+
+        # VPCMPEQQ masks equal qword lanes.
+        cpu = cpu_for(bytes.fromhex("c4 e2 75 29 c2 f4"))
+        cpu.xmm["xmm1"] = qwords(1, 2)
+        cpu.ymm_high[1] = qwords(3, 4)
+        cpu.xmm["xmm2"] = qwords(1, 9)
+        cpu.ymm_high[2] = qwords(3, 8)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], qwords(0xFFFFFFFFFFFFFFFF, 0))
+        self.assertEqual(cpu.ymm_high[0], qwords(0xFFFFFFFFFFFFFFFF, 0))
+
+        # VPMULDQ multiplies signed even dwords into qword lanes.
+        cpu = cpu_for(bytes.fromhex("c4 e2 75 28 c2 f4"))
+        cpu.xmm["xmm1"] = dwords(-2, 99, 3, 99)
+        cpu.ymm_high[1] = dwords(4, 99, 5, 99)
+        cpu.xmm["xmm2"] = dwords(5, 99, -4, 99)
+        cpu.ymm_high[2] = dwords(6, 99, 7, 99)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], qwords(-10, -12))
+        self.assertEqual(cpu.ymm_high[0], qwords(24, 35))
+
+        # VPACKUSDW saturates each 128-bit lane independently.
+        cpu = cpu_for(bytes.fromhex("c4 e2 75 2b c2 f4"))
+        cpu.xmm["xmm1"] = dwords(-1, 70000, 5, 6)
+        cpu.ymm_high[1] = dwords(7, 8, 9, 10)
+        cpu.xmm["xmm2"] = dwords(0, 1, 2, 3)
+        cpu.ymm_high[2] = dwords(4, 5, 6, 7)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         words8(0, 0xFFFF, 5, 6, 0, 1, 2, 3))
+        self.assertEqual(cpu.ymm_high[0],
+                         words8(7, 8, 9, 10, 4, 5, 6, 7))
+
+        # VPCMPGTQ compares signed qword lanes.
+        cpu = cpu_for(bytes.fromhex("c4 e2 75 37 c2 f4"))
+        cpu.xmm["xmm1"] = qwords(5, -1)
+        cpu.ymm_high[1] = qwords(0, -5)
+        cpu.xmm["xmm2"] = qwords(2, 0)
+        cpu.ymm_high[2] = qwords(1, -6)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         qwords(0xFFFFFFFFFFFFFFFF, 0))
+        self.assertEqual(cpu.ymm_high[0], qwords(0, 0xFFFFFFFFFFFFFFFF))
+
+        # VPTEST sets ZF and CF for zero intersections and subsets.
+        cpu = cpu_for(bytes.fromhex("c4 e2 79 17 c1 f4"))
+        cpu.xmm.update({"xmm0": 0x8000000000000000, "xmm1": 0})
+        cpu.run()
+        self.assertTrue(cpu.flags["zf"])
+        self.assertTrue(cpu.flags["cf"])
+
+        cpu = cpu_for(bytes.fromhex("c4 e2 79 17 c1 f4"))
+        cpu.xmm.update({"xmm0": 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF,
+                        "xmm1": 1})
+        cpu.run()
+        self.assertFalse(cpu.flags["zf"])
+        self.assertTrue(cpu.flags["cf"])
+
+    def test_vex_round_extract_insert_and_permutes(self):
+        def dwords(*values):
+            return sum((value & 0xFFFFFFFF) << (32 * index)
+                       for index, value in enumerate(values))
+
+        def f32(value):
+            return int.from_bytes(struct.pack("<f", value), "little")
+
+        # VROUNDPS ymm0, ymm1, 1 rounds each single toward negative infinity.
+        cpu = cpu_for(bytes.fromhex("c4 e3 7d 08 c1 01 f4"))
+        cpu.xmm["xmm1"] = dwords(f32(1.5), f32(2.4), f32(-1.5), f32(2.5))
+        cpu.ymm_high[1] = dwords(f32(-0.5), f32(0.4), f32(9.5), f32(-9.5))
+        cpu.run()
+        expected = [1.0, 2.0, -2.0, 2.0, -1.0, 0.0, 9.0, -10.0]
+        self.assertEqual(cpu.xmm["xmm0"],
+                         dwords(*[f32(value) for value in expected[:4]]))
+        self.assertEqual(cpu.ymm_high[0],
+                         dwords(*[f32(value) for value in expected[4:]]))
+
+        # VROUNDSS merges the rounded low lane with the vvvv source.
+        cpu = cpu_for(bytes.fromhex("c4 e3 69 0a c1 01 f4"))
+        cpu.xmm.update({"xmm1": f32(-1.5),
+                        "xmm2": 0xAAAAAAAAAAAAAAAAAAAAAAAA00000000})
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         0xAAAAAAAAAAAAAAAAAAAAAAAA00000000 | f32(-2.0))
+
+        # VPEXTRD reads one dword lane into a GPR.
+        cpu = cpu_for(bytes.fromhex("c4 e3 79 16 c8 01 f4"))
+        cpu.regs["rax"] = 0xFFFFFFFFFFFFFFFF
+        cpu.xmm["xmm1"] = dwords(0x11223344, 0x55667788, 0, 0)
+        cpu.run()
+        self.assertEqual(cpu.regs["rax"], 0x55667788)
+
+        # VPINSRD inserts into the vvvv source and clears the YMM half.
+        cpu = cpu_for(bytes.fromhex("c4 e3 69 22 c1 02 f4"))
+        cpu.regs["rcx"] = 0xDEADBEEF
+        cpu.xmm["xmm2"] = 0xAAAAAAAAAAAAAAAA0000000000000000
+        cpu.ymm_high[0] = 0x1234
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         0xAAAAAAAADEADBEEF0000000000000000)
+        self.assertEqual(cpu.ymm_high[0], 0)
+
+        # VPERMILPS with an immediate reverses dword lanes per 128 bits.
+        cpu = cpu_for(bytes.fromhex("c4 e3 7d 04 c1 1b f4"))
+        cpu.xmm["xmm1"] = dwords(1, 2, 3, 4)
+        cpu.ymm_high[1] = dwords(5, 6, 7, 8)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(4, 3, 2, 1))
+        self.assertEqual(cpu.ymm_high[0], dwords(8, 7, 6, 5))
+
+        # VPERM2F128 combines selected 128-bit lanes of both sources.
+        cpu = cpu_for(bytes.fromhex("c4 e3 75 06 c2 20 f4"))
+        cpu.xmm["xmm1"] = dwords(1, 2, 3, 4)
+        cpu.ymm_high[1] = dwords(5, 6, 7, 8)
+        cpu.xmm["xmm2"] = dwords(10, 11, 12, 13)
+        cpu.ymm_high[2] = dwords(14, 15, 16, 17)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(1, 2, 3, 4))
+        self.assertEqual(cpu.ymm_high[0], dwords(10, 11, 12, 13))
+
+        # VBLENDVPS uses the is4 mask register's lane sign bits.
+        cpu = cpu_for(bytes.fromhex("c4 e3 75 4a c2 30 f4"))
+        cpu.xmm["xmm1"] = dwords(1, 2, 3, 4)
+        cpu.ymm_high[1] = dwords(5, 6, 7, 8)
+        cpu.xmm["xmm2"] = dwords(10, 20, 30, 40)
+        cpu.ymm_high[2] = dwords(50, 60, 70, 80)
+        cpu.xmm["xmm3"] = dwords(0, 0x80000000, 0, 0x80000000)
+        cpu.ymm_high[3] = dwords(0, 0x80000000, 0, 0x80000000)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(1, 20, 3, 40))
+        self.assertEqual(cpu.ymm_high[0], dwords(5, 60, 7, 80))
+
+        # VPERMILPS with a variable mask selects per-lane dwords.
+        cpu = cpu_for(bytes.fromhex("c4 e2 75 0c c2 f4"))
+        cpu.xmm["xmm1"] = dwords(1, 2, 3, 4)
+        cpu.ymm_high[1] = dwords(5, 6, 7, 8)
+        cpu.xmm["xmm2"] = dwords(0, 1, 2, 3)
+        cpu.ymm_high[2] = dwords(3, 2, 1, 0)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(1, 2, 3, 4))
+        self.assertEqual(cpu.ymm_high[0], dwords(8, 7, 6, 5))
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000

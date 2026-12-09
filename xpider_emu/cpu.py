@@ -33,9 +33,10 @@ is absent.
 VEX-encoded AVX forms of the supported instructions are available for 128-
 and 256-bit operands, including vector moves, packed and scalar floating
 point, conversions, packed integer operations, lane-local shuffles, unpack
-and pack, per-lane shifts, broadcasts and 128-bit lane insert/extract;
-VZEROUPPER and VZEROALL manage the upper YMM halves. AVX2, FMA and gather
-instructions are absent.
+and pack, per-lane shifts, broadcasts, 128-bit lane insert/extract, the VEX
+0F 38/3A integer widening/min/max/multiply/compare subset, roundings,
+permutes and variable blends; VZEROUPPER and VZEROALL manage the upper YMM
+halves. AVX2, FMA and gather instructions are absent.
 CPUID returns a documented synthetic identity with a conservative feature
 set, and RDTSC reads a deterministic per-instruction counter. Neither value
 represents real hardware. No interrupts, OS services, or privilege modes.
@@ -1828,6 +1829,129 @@ class CPU:
                 result = self._lane128_binary(self._xmm_pshufb, left, source, bits)
                 self._write_vector(reg, result, bits)
                 return
+            if opcode == 0x17:
+                if bits != 128:
+                    raise UnsupportedInstruction(
+                        f"VPTEST requires 128 bits at {start:#x}")
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, 128, aligned=True)
+                destination = self.xmm[f"xmm{reg}"]
+                self.flags["zf"] = (destination & source) == 0
+                self.flags["cf"] = (source & ~destination) == 0
+                self.flags["pf"] = self.flags["sf"] = self.flags["of"] = False
+                return
+            if opcode in (0x1C, 0x1D, 0x1E):
+                # VPABSB/W/D take signed lane magnitudes.
+                lane_bits = {0x1C: 8, 0x1D: 16, 0x1E: 32}[opcode]
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=True)
+                mask = (1 << lane_bits) - 1
+                sign = 1 << (lane_bits - 1)
+                result = 0
+                for shift in range(0, bits, lane_bits):
+                    value = (source >> shift) & mask
+                    if value & sign:
+                        value = (-value) & mask
+                    result |= value << shift
+                self._write_vector(reg, result, bits)
+                return
+            if 0x20 <= opcode <= 0x25 or 0x30 <= opcode <= 0x35:
+                # VPMOVSX/VPMOVZX widen the low source lanes.
+                sizes = {0x20: (8, 16), 0x21: (8, 32), 0x22: (8, 64),
+                         0x23: (16, 32), 0x24: (16, 64), 0x25: (32, 64),
+                         0x30: (8, 16), 0x31: (8, 32), 0x32: (8, 64),
+                         0x33: (16, 32), 0x34: (16, 64), 0x35: (32, 64)}
+                source_bits, target_bits = sizes[opcode]
+                lanes = bits // target_bits
+                _, reg, rm = self._modrm(rex)
+                size = lanes * source_bits // 8
+                if rm[0] == "reg":
+                    source = self.xmm[f"xmm{rm[1]}"]
+                else:
+                    source = int.from_bytes(
+                        self.memory.read(self._operand_address(rm), size), "little")
+                signed = opcode <= 0x25
+                source_mask = (1 << source_bits) - 1
+                target_mask = (1 << target_bits) - 1
+                result = 0
+                for lane in range(lanes):
+                    value = (source >> (lane * source_bits)) & source_mask
+                    if signed:
+                        value = self._as_signed(value, source_bits)
+                    result |= (value & target_mask) << (lane * target_bits)
+                self._write_vector(reg, result, bits)
+                return
+            if opcode == 0x28:
+                # VPMULDQ multiplies signed dwords 0, 2, 4 and 6.
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=True)
+                left = self._read_vector(vvvv, bits)
+                result = 0
+                for lane in range(bits // 64):
+                    index = 2 * lane
+                    a = self._as_signed((left >> (32 * index)) & 0xFFFFFFFF, 32)
+                    b = self._as_signed((source >> (32 * index)) & 0xFFFFFFFF, 32)
+                    result |= ((a * b) & ((1 << 64) - 1)) << (64 * lane)
+                self._write_vector(reg, result, bits)
+                return
+            if opcode == 0x29:
+                # VPCMPEQQ produces qword equality masks.
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=True)
+                left = self._read_vector(vvvv, bits)
+                result = 0
+                mask64 = (1 << 64) - 1
+                for lane in range(bits // 64):
+                    equal = ((left >> (64 * lane)) & mask64) == (
+                        (source >> (64 * lane)) & mask64)
+                    result |= (mask64 if equal else 0) << (64 * lane)
+                self._write_vector(reg, result, bits)
+                return
+            if opcode == 0x2B:
+                # VPACKUSDW saturates per 128-bit lane.
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=True)
+                left = self._read_vector(vvvv, bits)
+                result = self._lane128_binary(
+                    lambda dest, src: self._xmm_pack(dest, src, 32, False),
+                    left, source, bits)
+                self._write_vector(reg, result, bits)
+                return
+            if opcode == 0x37:
+                # VPCMPGTQ compares signed qword lanes.
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=True)
+                left = self._read_vector(vvvv, bits)
+                result = 0
+                mask64 = (1 << 64) - 1
+                for lane in range(bits // 64):
+                    a = self._as_signed((left >> (64 * lane)) & mask64, 64)
+                    b = self._as_signed((source >> (64 * lane)) & mask64, 64)
+                    result |= (mask64 if a > b else 0) << (64 * lane)
+                self._write_vector(reg, result, bits)
+                return
+            if 0x38 <= opcode <= 0x3F:
+                bits_lane, signed = {0x38: (8, True), 0x39: (32, True),
+                                     0x3A: (16, False), 0x3B: (32, False),
+                                     0x3C: (8, True), 0x3D: (32, True),
+                                     0x3E: (16, False), 0x3F: (32, False)}[opcode]
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=True)
+                left = self._read_vector(vvvv, bits)
+                result = self._xmm_lane_minmax(
+                    left, source, bits_lane, signed, maximum=opcode >= 0x3C,
+                    total_bits=bits)
+                self._write_vector(reg, result, bits)
+                return
+            if opcode == 0x40:
+                # VPMULLD multiplies dword lanes, keeping the low halves.
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=True)
+                left = self._read_vector(vvvv, bits)
+                result = self._xmm_lane_combine(left, source, 32, "mul",
+                                                total_bits=bits)
+                self._write_vector(reg, result, bits)
+                return
             if opcode in (0x18, 0x19, 0x1A):
                 # VBROADCASTSS/SD/F128 replicate one scalar or 128-bit value.
                 _, reg, rm = self._modrm(rex)
@@ -1852,7 +1976,158 @@ class CPU:
                     result |= value << shift
                 self._write_vector(reg, result, bits)
                 return
+        if map_id == 2 and prefix == 1:
+            if opcode in (0x0C, 0x0D):
+                # VPERMILPS/VPERMILPD use a per-lane index vector.
+                lane_bits = 32 if opcode == 0x0C else 64
+                _, reg, rm = self._modrm(rex)
+                mask = self._read_vex_operand(rm, bits, aligned=True)
+                left = self._read_vector(vvvv, bits)
+
+                def permil(dest, mask_lanes, lane_bits=lane_bits):
+                    result = 0
+                    lane_mask = (1 << lane_bits) - 1
+                    for lane in range(128 // lane_bits):
+                        index = (mask_lanes >> (lane * lane_bits)) & (
+                            3 if lane_bits == 32 else 1)
+                        result |= ((dest >> (index * lane_bits)) & lane_mask) << (
+                            lane * lane_bits)
+                    return result
+
+                result = self._lane128_binary(permil, left, mask, bits)
+                self._write_vector(reg, result, bits)
+                return
         if map_id == 3 and prefix == 1:
+            if opcode in (0x4A, 0x4B, 0x4C):
+                # VBLENDVPS/VBLENDVPD/VPBLENDVB read the mask from is4.
+                _, reg, rm = self._modrm(rex)
+                is4 = self._fetch(1)
+                mask_reg = (is4 >> 4) & 0xF
+                lane_bits = {0x4A: 32, 0x4B: 64, 0x4C: 8}[opcode]
+                source = self._read_vex_operand(rm, bits, aligned=True)
+                left = self._read_vector(vvvv, bits)
+                mask = self._read_vector(mask_reg, bits)
+                result = left
+                lane_mask = (1 << lane_bits) - 1
+                for lane in range(bits // lane_bits):
+                    if mask & (1 << (lane_bits - 1 + lane * lane_bits)):
+                        shift = lane * lane_bits
+                        result = (result & ~(lane_mask << shift)) | (
+                            ((source >> shift) & lane_mask) << shift)
+                self._write_vector(reg, result, bits)
+                return
+            if opcode in (0x08, 0x09, 0x0A, 0x0B):
+                # VROUNDPS/PD/SS/SD round lanes; scalar forms merge vvvv.
+                width = 32 if opcode in (0x08, 0x0A) else 64
+                scalar = opcode in (0x0A, 0x0B)
+                if scalar and bits != 128:
+                    raise UnsupportedInstruction(
+                        f"unsupported 256-bit VROUND at {start:#x}")
+                _, reg, rm = self._modrm(rex)
+                immediate = self._fetch(1)
+                mode = immediate & 3
+                if immediate & 8:
+                    mode = 0
+                if scalar:
+                    source = self._read_vex_scalar(rm, width)
+                    rounded = self._round_fp_bits(source, width, mode)
+                    merged = (self.xmm[f"xmm{vvvv}"]
+                              & ~((1 << width) - 1)) | rounded
+                    self._write_vector(reg, merged, 128)
+                else:
+                    source = self._read_vex_operand(rm, bits, aligned=True)
+                    result = 0
+                    lane_mask = (1 << width) - 1
+                    for shift in range(0, bits, width):
+                        result |= self._round_fp_bits(
+                            (source >> shift) & lane_mask, width, mode) << shift
+                    self._write_vector(reg, result, bits)
+                return
+            if opcode in (0x14, 0x15, 0x16, 0x17):
+                # VPEXTRB/W/D and VEXTRACTPS read one lane.
+                _, reg, rm = self._modrm(rex)
+                lane = self._fetch(1)
+                if opcode == 0x14:
+                    lane_bits, lanes = 8, 16
+                elif opcode == 0x15:
+                    lane_bits, lanes = 16, 8
+                elif opcode == 0x16:
+                    lane_bits, lanes = (64, 2) if rex & 8 else (32, 4)
+                else:
+                    lane_bits, lanes = 32, 4
+                value = (self.xmm[f"xmm{reg}"] >> (
+                    lane_bits * (lane & (lanes - 1)))) & ((1 << lane_bits) - 1)
+                if rm[0] == "reg":
+                    self._write_reg(rm[1], value, 64 if lane_bits == 64 else 32)
+                else:
+                    self.memory.write(self._operand_address(rm),
+                                      value.to_bytes(lane_bits // 8, "little"))
+                return
+            if opcode in (0x20, 0x22):
+                # VPINSRB/D insert into the vvvv destination.
+                if bits != 128:
+                    raise UnsupportedInstruction(
+                        f"unsupported 256-bit VPINSR at {start:#x}")
+                _, reg, rm = self._modrm(rex)
+                lane = self._fetch(1)
+                if opcode == 0x20:
+                    lane_bits, lanes = 8, 16
+                else:
+                    lane_bits, lanes = (64, 2) if rex & 8 else (32, 4)
+                value = self._read_operand(rm, lane_bits)
+                shift = lane_bits * (lane & (lanes - 1))
+                mask = ((1 << lane_bits) - 1) << shift
+                result = (self.xmm[f"xmm{vvvv}"] & ~mask) | (value << shift)
+                self._write_vector(reg, result, 128)
+                return
+            if opcode in (0x04, 0x05):
+                # VPERMILPS/PD with an immediate index mask.
+                _, reg, rm = self._modrm(rex)
+                immediate = self._fetch(1)
+                source = self._read_vex_operand(rm, bits, aligned=True)
+                if opcode == 0x04:
+                    def permute(src, immediate=immediate):
+                        result = 0
+                        for lane in range(4):
+                            index = (immediate >> (2 * lane)) & 3
+                            result |= ((src >> (32 * index)) & 0xFFFFFFFF) << (
+                                32 * lane)
+                        return result
+                else:
+                    def permute(src, immediate=immediate):
+                        low = src & ((1 << 64) - 1)
+                        high = (src >> 64) & ((1 << 64) - 1)
+                        first = high if immediate & 1 else low
+                        second = high if immediate & 2 else low
+                        return first | (second << 64)
+                result = self._lane128_binary(
+                    lambda dest, src: permute(src), source, source, bits)
+                self._write_vector(reg, result, bits)
+                return
+            if opcode == 0x06:
+                # VPERM2F128 composes a 256-bit value from two lane pairs.
+                if bits != 256:
+                    raise UnsupportedInstruction(
+                        f"VPERM2F128 requires 256 bits at {start:#x}")
+                _, reg, rm = self._modrm(rex)
+                immediate = self._fetch(1)
+                source = self._read_vex_operand(rm, 256, aligned=True)
+                left = self._read_vector(vvvv, 256)
+                lane_mask = (1 << 128) - 1
+
+                def select(control):
+                    if control == 0:
+                        return left & lane_mask
+                    if control == 1:
+                        return (left >> 128) & lane_mask
+                    if control == 2:
+                        return source & lane_mask
+                    return (source >> 128) & lane_mask
+
+                low = select(immediate & 3)
+                high = select((immediate >> 4) & 3)
+                self._write_vector(reg, low | (high << 128), 256)
+                return
             if opcode == 0x0F:
                 # VPALIGNR concatenates and shifts each 128-bit lane.
                 _, reg, rm = self._modrm(rex)
