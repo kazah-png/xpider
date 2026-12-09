@@ -103,8 +103,10 @@ any specific processor's undefined behavior.
   and the scalar conversions copy their upper bits from the vvvv source.
 - VZEROUPPER clears every upper half; VZEROALL clears the complete YMM
   registers.
-- AVX2, FMA, gather and the VEX 0F 38/3A maps are not implemented, and CPUID
-  does not advertise AVX.
+- An AVX2 subset adds VPBROADCASTB/W/D/Q, VPERMD/VPERMPS, VPSLLVD/VPSRLVD/
+  VPSRAVD, VPBLENDD, VPERM2I128 and VINSERTI128/VEXTRACTI128.
+- AVX2 gather/mask-move forms and FMA are not implemented, and CPUID does
+  not advertise AVX or AVX2.
 
 ## Synthetic identification and time
 

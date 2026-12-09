@@ -4984,6 +4984,88 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.xmm["xmm0"], dwords(1, 2, 3, 4))
         self.assertEqual(cpu.ymm_high[0], dwords(8, 7, 6, 5))
 
+    def test_avx2_broadcast_permute_shift_and_lane_ops(self):
+        def dwords(*values):
+            return sum((value & 0xFFFFFFFF) << (32 * index)
+                       for index, value in enumerate(values))
+
+        def qwords(*values):
+            return sum((value & ((1 << 64) - 1)) << (64 * index)
+                       for index, value in enumerate(values))
+
+        # VPBROADCASTD replicates the low dword across eight lanes.
+        cpu = cpu_for(bytes.fromhex("c4 e2 7d 58 c1 f4"))
+        cpu.xmm["xmm1"] = 0x1122334455667788
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(*([0x55667788] * 4)))
+        self.assertEqual(cpu.ymm_high[0], dwords(*([0x55667788] * 4)))
+
+        # VPBROADCASTQ replicates the low qword.
+        cpu = cpu_for(bytes.fromhex("c4 e2 7d 59 c1 f4"))
+        cpu.xmm["xmm1"] = 0x1122334455667788
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], qwords(0x1122334455667788,
+                                                   0x1122334455667788))
+        self.assertEqual(cpu.ymm_high[0], qwords(0x1122334455667788,
+                                                 0x1122334455667788))
+
+        # VPERMD permutes dwords using per-lane indices.
+        cpu = cpu_for(bytes.fromhex("c4 e2 75 36 c2 f4"))
+        cpu.xmm["xmm1"] = dwords(7, 6, 5, 4)
+        cpu.ymm_high[1] = dwords(3, 2, 1, 0)
+        cpu.xmm["xmm2"] = dwords(1, 2, 3, 4)
+        cpu.ymm_high[2] = dwords(5, 6, 7, 8)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(8, 7, 6, 5))
+        self.assertEqual(cpu.ymm_high[0], dwords(4, 3, 2, 1))
+
+        # VPSLLVD shifts each dword by its own count.
+        cpu = cpu_for(bytes.fromhex("c4 e2 75 47 c2 f4"))
+        cpu.xmm["xmm1"] = dwords(1, 2, 3, 4)
+        cpu.ymm_high[1] = dwords(0, 1, 2, 3)
+        cpu.xmm["xmm2"] = dwords(1, 1, 1, 1)
+        cpu.ymm_high[2] = dwords(2, 2, 2, 2)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(2, 4, 8, 16))
+        self.assertEqual(cpu.ymm_high[0], dwords(2, 4, 8, 16))
+
+        # VPERM2I128 composes lanes from both sources.
+        cpu = cpu_for(bytes.fromhex("c4 e3 75 46 c2 20 f4"))
+        cpu.xmm["xmm1"] = dwords(1, 2, 3, 4)
+        cpu.ymm_high[1] = dwords(5, 6, 7, 8)
+        cpu.xmm["xmm2"] = dwords(10, 11, 12, 13)
+        cpu.ymm_high[2] = dwords(14, 15, 16, 17)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(1, 2, 3, 4))
+        self.assertEqual(cpu.ymm_high[0], dwords(10, 11, 12, 13))
+
+        # VINSERTI128/VEXTRACTI128 transfer one 128-bit lane.
+        cpu = cpu_for(bytes.fromhex("c4 e3 75 38 c2 01 f4"))
+        cpu.xmm["xmm1"] = dwords(1, 2, 3, 4)
+        cpu.ymm_high[1] = dwords(5, 6, 7, 8)
+        cpu.xmm["xmm2"] = dwords(10, 11, 12, 13)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(1, 2, 3, 4))
+        self.assertEqual(cpu.ymm_high[0], dwords(10, 11, 12, 13))
+
+        cpu = cpu_for(bytes.fromhex("c4 e3 7d 39 c8 01 f4"))
+        cpu.xmm["xmm1"] = dwords(1, 2, 3, 4)
+        cpu.ymm_high[1] = dwords(5, 6, 7, 8)
+        cpu.ymm_high[0] = 0x1234
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(5, 6, 7, 8))
+        self.assertEqual(cpu.ymm_high[0], 0)
+
+        # VPBLENDD selects dword lanes across all eight lanes.
+        cpu = cpu_for(bytes.fromhex("c4 e3 75 02 c2 aa f4"))
+        cpu.xmm["xmm1"] = dwords(1, 2, 3, 4)
+        cpu.ymm_high[1] = dwords(5, 6, 7, 8)
+        cpu.xmm["xmm2"] = dwords(10, 20, 30, 40)
+        cpu.ymm_high[2] = dwords(50, 60, 70, 80)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], dwords(1, 20, 3, 40))
+        self.assertEqual(cpu.ymm_high[0], dwords(5, 60, 7, 80))
+
     def test_leave_restores_frame_without_reading_the_old_stack_pointer(self):
         cpu = cpu_for(bytes.fromhex("c9 f4"))
         cpu.regs["rbp"] = 0x2000

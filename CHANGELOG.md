@@ -12,6 +12,9 @@ All notable changes to Xpider are documented here.
   insert/extract, VEX 0F 38/3A integer widening/min/max/multiply/compare
   forms, rounding, permutes and variable blends, with `/arch:AVX` compiler
   fixtures and native comparison probes.
+- AVX2 subset: VPBROADCASTB/W/D/Q, VPERMD/VPERMPS, VPSLLVD/VPSRLVD/VPSRAVD,
+  VPBLENDD, VPERM2I128, VINSERTI128/VEXTRACTI128, plus an `/arch:AVX2`
+  compiler differential fixture.
 
 ## [0.1.0a3] - 2026-12-09
 

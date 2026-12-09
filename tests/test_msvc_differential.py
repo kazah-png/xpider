@@ -176,6 +176,18 @@ class MSVCDifferentialTests(unittest.TestCase):
         self.check_native_result(source, 18, ignore_exception_directory=True,
                                  extra_flags=("/arch:AVX",))
 
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_avx2_integer_loop_matches_native_execution(self):
+        # The loop multiplies int arrays; the result is c[0] + c[7] = 16.
+        source = (
+            "unsigned int entry(void) { volatile int a[8] = {1,2,3,4,5,6,7,8}; "
+            "volatile int b[8] = {8,7,6,5,4,3,2,1}; int c[8]; "
+            "for (int i = 0; i < 8; i++) c[i] = a[i] * b[i]; "
+            "return (unsigned int)(c[0] + c[7]); }"
+        )
+        self.check_native_result(source, 16, ignore_exception_directory=True,
+                                 extra_flags=("/arch:AVX2",))
+
 
 if __name__ == "__main__":
     unittest.main()
