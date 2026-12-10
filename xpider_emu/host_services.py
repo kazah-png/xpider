@@ -91,12 +91,29 @@ class HostServiceCPU(CPU):
     access. A trusted callback can raise GuestExit to halt the guest and record
     its exit code without returning to the guest caller. Floating-point and
     stack arguments remain unsupported.
+
+    An optional one-shot exit hook runs after the guest halts normally, which
+    lets the PE runner invoke process-detach callbacks outside the instruction
+    budget of the main program. It is not called when a step limit or a fault
+    ends the run.
     """
 
     def __init__(self, memory, rip: int = 0) -> None:
         super().__init__(memory, rip)
         self._services: dict[int, HostCallback | GuestMemoryService] = {}
         self.exit_code: int | None = None
+        # Optional one-shot callable executed after the guest halts normally.
+        # It returns the number of extra steps it ran; the runner uses it for
+        # TLS process-detach callbacks.
+        self.exit_hook: Callable[[], int] | None = None
+
+    def run(self, max_steps: int = 100_000) -> int:
+        steps = super().run(max_steps=max_steps)
+        hook = self.exit_hook
+        if hook is not None:
+            self.exit_hook = None
+            steps += hook()
+        return steps
 
     def register_service(self, address: int, callback: HostCallback | GuestMemoryService) -> None:
         if not isinstance(address, int) or isinstance(address, bool) or not 0 <= address <= MASK64:

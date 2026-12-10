@@ -2,6 +2,7 @@ import struct
 import unittest
 
 from pe_loader import PEFormatError, parse_pe
+from xpider_emu.cpu import StepLimitExceeded
 from xpider_emu.pe_runner import (PEExecutionError, TEB_BASE, TLS_BLOCK_BASE,
                                   TLS_SLOTS_BASE, create_pe_cpu)
 from xpider_emu.tls import describe_tls, parse_tls, tls_directory
@@ -37,7 +38,7 @@ def build_image(*, directory=(RDATA_RVA, 40), callbacks=None,
             callbacks = tuple(TEXT_RVA + 0x40 + index * 0x40
                               for index in range(len(callback_code)))
     if callbacks is None:
-        callbacks = (TEXT_RVA,)
+        callbacks = ()
 
     array = b"".join(struct.pack("<Q", IMAGE_BASE + value) for value in callbacks)
     array += struct.pack("<Q", 0)
@@ -103,7 +104,7 @@ class TLSParserTests(unittest.TestCase):
         self.assertEqual(describe_tls(image), "8-byte template, 2 callbacks")
 
     def test_zero_fill_is_reported(self):
-        image = parse_pe(build_image(zero_fill=64))
+        image = parse_pe(build_image(zero_fill=64, callbacks=(TEXT_RVA,)))
         self.assertEqual(describe_tls(image),
                          "8-byte template, 64 bytes of zero fill, 1 callback")
 
@@ -200,6 +201,37 @@ class TLSParserTests(unittest.TestCase):
                             return_from_entry=True)
         cpu.run(max_steps=50)
         self.assertEqual(cpu.regs["rax"], 2)
+
+    def test_detach_callbacks_run_after_the_guest_halts(self):
+        # Callback: store the reason, then bump the counter. Entry bumps the
+        # counter and halts, so attach + entry + detach add up to three.
+        callback = bytes.fromhex("48 89 15 c1 20 00 00"    # mov [0x3108], rdx
+                                 "ff 05 b3 20 00 00"       # inc dword [0x3100]
+                                 "c3")
+        entry = bytes.fromhex("ff 05 fa 20 00 00"          # inc dword [0x3100]
+                              "f4")
+        cpu = create_pe_cpu(parse_pe(build_image(code=entry,
+                                                 callback_code=[callback])))
+        steps = cpu.run(max_steps=50)
+        self.assertEqual(int.from_bytes(
+            cpu.memory.read(IMAGE_BASE + DATA_RVA + 0x100, 4), "little"), 3)
+        # The last reason code observed is DLL_PROCESS_DETACH.
+        self.assertEqual(int.from_bytes(
+            cpu.memory.read(IMAGE_BASE + DATA_RVA + 0x108, 8), "little"), 0)
+        self.assertTrue(cpu.halted)
+        self.assertGreater(steps, 3)
+
+    def test_detach_callbacks_are_skipped_on_a_step_limit(self):
+        callback = bytes.fromhex("ff 05 ba 20 00 00"       # inc dword [0x3100]
+                                 "c3")
+        entry = bytes.fromhex("eb fe")                     # jmp $
+        cpu = create_pe_cpu(parse_pe(build_image(code=entry,
+                                                 callback_code=[callback])))
+        with self.assertRaises(StepLimitExceeded):
+            cpu.run(max_steps=20)
+        self.assertEqual(int.from_bytes(
+            cpu.memory.read(IMAGE_BASE + DATA_RVA + 0x100, 4), "little"), 1)
+        self.assertIsNotNone(cpu.exit_hook)
 
     def test_invalid_metadata_blocks_execution(self):
         image = parse_pe(build_image(index=IMAGE_BASE + TEXT_RVA))

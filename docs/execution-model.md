@@ -225,12 +225,15 @@ any specific processor's undefined behavior.
   through `ThreadLocalStoragePointer` (TEB+0x58). The access pattern compilers
   emit for `__declspec(thread)` therefore works: `gs:[0x58]` -> slot[0] ->
   template bytes.
-- TLS callbacks are validated and then invoked before the entry point through
-  a generated loader stub. Each call receives `(image base,
-  DLL_PROCESS_ATTACH, 0)`; the stub reserves Windows x64 home space, keeps the
-  stack 16-byte aligned for the calls and jumps to the entry point with the
-  synthetic frame intact. No other reason codes are delivered because there is
-  a single synthetic thread and no detach path.
+- TLS callbacks are validated and then invoked through generated loader
+  stubs. They run with `(image base, DLL_PROCESS_ATTACH, 0)` before the entry
+  point, and again with `(image base, DLL_PROCESS_DETACH, 0)` once the guest
+  halts normally. The stubs reserve Windows x64 home space, keep the stack
+  16-byte aligned for the calls, and the attach stub jumps to the entry point
+  with the synthetic frame intact. Registers are restored after the detach run
+  so `run()` reports the program's own final state; a step limit or a fault
+  skips the detach callbacks. Thread attach/detach reason codes are never
+  delivered because there is a single synthetic thread.
 - Malformed TLS metadata is an error and blocks execution.
 
 ## Synthetic identification and time

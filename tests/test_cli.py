@@ -155,7 +155,7 @@ class CLITests(unittest.TestCase):
         from tests.test_tls import build_image
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "tls.exe"
-            path.write_bytes(build_image())
+            path.write_bytes(build_image(callbacks=(0x1000,)))
             inspect = run_cli("inspect-pe", str(path))
             check = run_cli("check-pe", str(path))
         self.assertEqual(inspect.returncode, 0, inspect.stderr)

@@ -25,6 +25,8 @@ LDR_STRING_OFFSET = 0x200
 TLS_BLOCK_BASE = 0x7FFD80010000
 LOADER_STUB_BASE = 0x7FFC00000000
 DLL_PROCESS_ATTACH = 1
+DLL_PROCESS_DETACH = 0
+MAX_DETACH_STEPS = 100_000
 
 
 def _install_thread_environment(memory: Memory, image_base: int) -> None:
@@ -111,24 +113,30 @@ def _install_tls(memory: Memory, image: PEImage, load_base: int,
                  (0).to_bytes(4, "little"))
 
 
-def _build_callback_stub(image_base: int, entry: int,
-                         callbacks: tuple[int, ...]) -> bytes:
-    """Return a loader stub that calls each TLS callback, then jumps to entry.
+def _build_callback_stub(image_base: int, entry: int | None,
+                         callbacks: tuple[int, ...],
+                         reason: int = DLL_PROCESS_ATTACH) -> bytes:
+    """Return a loader stub that calls each TLS callback, then continues.
 
     The stub reserves Windows x64 home space and keeps RSP 16-byte aligned for
-    the callback calls, so the entry point still sees the synthetic frame it
-    expects. Every callback receives (image base, DLL_PROCESS_ATTACH, 0).
+    the callback calls, so the callee and the following code see the expected
+    alignment. Each callback receives (image base, reason, 0). With an entry
+    address the stub jumps there; without one it halts, which is how the
+    process-detach stub ends.
     """
     code = bytearray(b"\x48\x83\xec\x28")            # sub rsp, 0x28
     for callback in callbacks:
         code += b"\x48\xb9" + image_base.to_bytes(8, "little")   # mov rcx, base
-        code += b"\xba" + DLL_PROCESS_ATTACH.to_bytes(4, "little")  # mov edx, 1
+        code += b"\xba" + reason.to_bytes(4, "little")             # mov edx, reason
         code += b"\x45\x33\xc0"                                    # xor r8d, r8d
         code += b"\x48\xb8" + callback.to_bytes(8, "little")       # mov rax, cb
         code += b"\xff\xd0"                                        # call rax
     code += b"\x48\x83\xc4\x28"                                   # add rsp, 0x28
-    code += b"\x48\xb8" + entry.to_bytes(8, "little")             # mov rax, entry
-    code += b"\xff\xe0"                                            # jmp rax
+    if entry is None:
+        code += b"\xf4"                                            # hlt
+    else:
+        code += b"\x48\xb8" + entry.to_bytes(8, "little")         # mov rax, entry
+        code += b"\xff\xe0"                                        # jmp rax
     return bytes(code)
 
 
@@ -257,6 +265,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     _install_thread_environment(memory, load_base)
     _install_loader_list(memory, image, load_base)
     start = load_base + image.entry_point_rva
+    detach_address = None
     if tls is not None:
         try:
             _install_tls(memory, image, load_base, tls)
@@ -264,14 +273,19 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
             raise PEExecutionError(
                 "synthetic TLS block overlaps another region") from exc
         if tls.callbacks:
-            # A generated loader stub calls the TLS callbacks with
-            # DLL_PROCESS_ATTACH before control reaches the entry point.
-            stub = _build_callback_stub(load_base, start, tls.callbacks)
+            # Generated loader stubs run the callbacks with DLL_PROCESS_ATTACH
+            # before the entry point and with DLL_PROCESS_DETACH once the guest
+            # halts normally.
+            attach = _build_callback_stub(load_base, start, tls.callbacks)
+            detach = _build_callback_stub(load_base, None, tls.callbacks,
+                                          reason=DLL_PROCESS_DETACH)
             try:
-                memory.map(LOADER_STUB_BASE, len(stub), "rx", stub)
+                memory.map(LOADER_STUB_BASE, len(attach) + len(detach), "rx",
+                           attach + detach)
             except ValueError as exc:
                 raise PEExecutionError(
                     "loader stub overlaps another region") from exc
+            detach_address = LOADER_STUB_BASE + len(attach)
             start = LOADER_STUB_BASE
     if return_from_entry:
         # Synthetic caller: at function entry RSP is 8 mod 16. The return
@@ -285,6 +299,22 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     cpu.regs["rsp"] = stack_pointer
     # Windows x64 keeps the thread environment block at the GS base.
     cpu.gs_base = TEB_BASE
+    if detach_address is not None:
+        def run_detach() -> int:
+            # The detach callbacks run after the guest's final state is
+            # recorded; restore the registers so run() reports the program's
+            # result rather than the cleanup's.
+            saved_regs = dict(cpu.regs)
+            saved_rip = cpu.rip
+            cpu.halted = False
+            cpu.rip = detach_address
+            cpu.regs["rsp"] = stack_pointer
+            steps = cpu.run(max_steps=MAX_DETACH_STEPS)
+            cpu.regs.update(saved_regs)
+            cpu.rip = saved_rip
+            return steps
+
+        cpu.exit_hook = run_detach
     for address, callback in callbacks:
         cpu.register_service(address, callback)
     return cpu

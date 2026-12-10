@@ -12,9 +12,10 @@ All notable changes to Xpider are documented here.
   writable section, terminated callback array pointing into code) and the
   runner copies the template into a synthetic per-thread block, writes the TLS
   index and publishes the block through the TEB, so compiled
-  `__declspec(thread)` access works. TLS callbacks are invoked before the entry
-  point through a generated loader stub with `(image base, DLL_PROCESS_ATTACH,
-  0)`, preserving the synthetic stack frame.
+  `__declspec(thread)` access works. TLS callbacks run through generated
+  loader stubs: `(image base, DLL_PROCESS_ATTACH, 0)` before the entry point
+  and `(image base, DLL_PROCESS_DETACH, 0)` after the guest halts normally,
+  restoring registers afterwards so the reported result is the program's.
 
 - `PEB.Ldr` exposes a one-entry loader list for the main image (DllBase,
   EntryPoint, SizeOfImage and UTF-16 module names) with circular load, memory
