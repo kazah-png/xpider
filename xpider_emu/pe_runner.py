@@ -18,7 +18,11 @@ PEB_BASE = TEB_BASE + TEB_SIZE
 PEB_SIZE = 0x1000
 TLS_SLOTS_BASE = PEB_BASE + PEB_SIZE
 TLS_SLOTS_SIZE = 0x1000
-TLS_BLOCK_BASE = TLS_SLOTS_BASE + TLS_SLOTS_SIZE
+LDR_BASE = TLS_SLOTS_BASE + TLS_SLOTS_SIZE
+LDR_SIZE = 0x1000
+LDR_ENTRY_OFFSET = 0x100
+LDR_STRING_OFFSET = 0x200
+TLS_BLOCK_BASE = 0x7FFD80010000
 LOADER_STUB_BASE = 0x7FFC00000000
 DLL_PROCESS_ATTACH = 1
 
@@ -44,6 +48,44 @@ def _install_thread_environment(memory: Memory, image_base: int) -> None:
     put(PEB_BASE + 0x10, image_base)                # ImageBaseAddress
     put(PEB_BASE + 0x18, 0)                         # Ldr is not modeled
     put(PEB_BASE + 0x20, 0)                         # ProcessParameters, same
+
+
+def _install_loader_list(memory: Memory, image: PEImage,
+                         load_base: int) -> None:
+    """Publish a one-entry PEB.Ldr list describing the main image.
+
+    The three circular lists each contain the executable, so code that walks
+    them finds the image base, entry point, image size and module names. No
+    other module exists and nothing is resolved.
+    """
+    def put(address: int, value: int, size: int = 8) -> None:
+        memory.write(address, value.to_bytes(size, "little"))
+
+    entry = LDR_BASE + LDR_ENTRY_OFFSET
+    strings = LDR_BASE + LDR_STRING_OFFSET
+    full_name = "Xpider\\fixture.exe".encode("utf-16-le") + b"\0\0"
+    base_name = "fixture.exe".encode("utf-16-le") + b"\0\0"
+    memory.write(strings, full_name + base_name)
+
+    # PEB_LDR_DATA: length, Initialized, SsHandle and three list heads.
+    put(LDR_BASE + 0x00, 0x58, 4)
+    memory.write(LDR_BASE + 0x04, b"\x01")
+    for head, links in ((0x10, 0x00), (0x20, 0x10), (0x30, 0x20)):
+        put(LDR_BASE + head, entry + links)
+        put(LDR_BASE + head + 8, entry + links)
+        put(entry + links, LDR_BASE + head)
+        put(entry + links + 8, LDR_BASE + head)
+
+    put(entry + 0x30, load_base)                       # DllBase
+    put(entry + 0x38, load_base + image.entry_point_rva)  # EntryPoint
+    put(entry + 0x40, image.size_of_image, 4)          # SizeOfImage
+    put(entry + 0x48, len(full_name) - 2, 2)           # FullDllName.Length
+    put(entry + 0x4A, len(full_name), 2)               # FullDllName.MaximumLength
+    put(entry + 0x50, strings)                         # FullDllName.Buffer
+    put(entry + 0x58, len(base_name) - 2, 2)           # BaseDllName.Length
+    put(entry + 0x5A, len(base_name), 2)               # BaseDllName.MaximumLength
+    put(entry + 0x60, strings + len(full_name))        # BaseDllName.Buffer
+    put(PEB_BASE + 0x18, LDR_BASE)                     # PEB.Ldr
 
 
 def _install_tls(memory: Memory, image: PEImage, load_base: int,
@@ -208,10 +250,12 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         memory.map(STACK_BASE, STACK_SIZE, "rw")
         memory.map(TEB_BASE, TEB_SIZE, "rw")
         memory.map(PEB_BASE, PEB_SIZE, "rw")
+        memory.map(LDR_BASE, LDR_SIZE, "rw")
     except ValueError as exc:
         raise PEExecutionError(
-            "experimental stack or thread block overlaps the image") from exc
+            "experimental stack or process block overlaps the image") from exc
     _install_thread_environment(memory, load_base)
+    _install_loader_list(memory, image, load_base)
     start = load_base + image.entry_point_rva
     if tls is not None:
         try:

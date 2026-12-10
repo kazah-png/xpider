@@ -202,12 +202,17 @@ any specific processor's undefined behavior.
   base at the TEB, so `gs:[offset]` accesses resolve instead of faulting.
 - The TEB carries the fields test code reads: `ExceptionList` (-1),
   `StackBase`, `StackLimit`, `Self`, `ClientId` and the PEB pointer. The PEB
-  carries `BeingDebugged` (0) and `ImageBaseAddress`; `Ldr` and
-  `ProcessParameters` stay zero because no loader list or command-line block
-  is synthesized.
+  carries `BeingDebugged` (0) and `ImageBaseAddress`; `Ldr` points at the
+  module list described below and `ProcessParameters` stays zero because no
+  command-line block is synthesized.
+- `PEB.Ldr` points at a `PEB_LDR_DATA` whose three module lists each contain a
+  single `LDR_DATA_TABLE_ENTRY` describing the image: `DllBase`, `EntryPoint`,
+  `SizeOfImage`, `FullDllName` (`Xpider\fixture.exe`) and `BaseDllName`
+  (`fixture.exe`), at their documented offsets. The lists are circular and
+  contain no other modules; nothing is resolved through them.
 - These structures are placeholders for controlled fixtures. No real thread,
-  process, TLS array, loader list or debugger state exists, and the values are
-  meaningless outside this runtime.
+  process, TLS array, module database or debugger state exists, and the values
+  are meaningless outside this runtime.
 
 ## TLS directory
 

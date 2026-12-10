@@ -14,6 +14,9 @@ All notable changes to Xpider are documented here.
   point through a generated loader stub with `(image base, DLL_PROCESS_ATTACH,
   0)`, preserving the synthetic stack frame.
 
+- `PEB.Ldr` exposes a one-entry loader list for the main image (DllBase,
+  EntryPoint, SizeOfImage and UTF-16 module names) with circular load, memory
+  and initialization order lists, so code that walks modules finds the image.
 - `FS`/`GS` segment bases for memory operands and a synthetic TEB/PEB pair
   installed by the PE runner: the GS base points at a one-page TEB with the
   self pointer, stack limits, client IDs and the PEB pointer, and the PEB

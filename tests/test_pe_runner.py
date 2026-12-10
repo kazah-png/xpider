@@ -7,8 +7,9 @@ from pe_loader import parse_pe
 from xpider_emu.cpu import StepLimitExceeded
 from xpider_emu.host_services import GuestExit, GuestMemoryService
 from xpider_emu.memory import MemoryFault
-from xpider_emu.pe_runner import (ENTRY_RETURN_ADDRESS, PEB_BASE, STACK_BASE, STACK_SIZE,
-                                  TEB_BASE, create_pe_cpu, PEExecutionError)
+from xpider_emu.pe_runner import (ENTRY_RETURN_ADDRESS, LDR_BASE, LDR_ENTRY_OFFSET,
+                                  PEB_BASE, STACK_BASE, STACK_SIZE, TEB_BASE,
+                                  create_pe_cpu, PEExecutionError)
 from tests.test_cli import run_cli
 from tests.test_pe_loader import make_pe
 from tests.test_pe_imports import make_import_pe
@@ -50,6 +51,38 @@ class PERunnerTests(unittest.TestCase):
         self.assertEqual(cpu.memory.read(PEB_BASE + 2, 1), b"\0")
         self.assertEqual(cpu.memory.read(PEB_BASE + 0x10, 8),
                          (0x140000000).to_bytes(8, "little"))
+
+    def test_loader_list_exposes_the_main_module(self):
+        cpu = create_pe_cpu(parse_pe(executable_fixture()), return_from_entry=True)
+        ldr = int.from_bytes(cpu.memory.read(PEB_BASE + 0x18, 8), "little")
+        self.assertEqual(ldr, LDR_BASE)
+        head = ldr + 0x20                      # InMemoryOrderModuleList
+        flink = int.from_bytes(cpu.memory.read(head, 8), "little")
+        entry = flink - 0x10                   # &entry->InMemoryOrderLinks
+        self.assertEqual(entry, LDR_BASE + LDR_ENTRY_OFFSET)
+        self.assertEqual(int.from_bytes(cpu.memory.read(entry + 0x30, 8), "little"),
+                         0x140000000)          # DllBase
+        self.assertEqual(int.from_bytes(cpu.memory.read(entry + 0x38, 8), "little"),
+                         0x140001000)          # EntryPoint
+        self.assertEqual(int.from_bytes(cpu.memory.read(entry + 0x40, 4), "little"),
+                         0x2000)               # SizeOfImage
+        # The list is circular and both names are UTF-16 strings.
+        self.assertEqual(int.from_bytes(cpu.memory.read(flink + 8, 8), "little"), head)
+        length = int.from_bytes(cpu.memory.read(entry + 0x58, 2), "little")
+        buffer = int.from_bytes(cpu.memory.read(entry + 0x60, 8), "little")
+        self.assertEqual(cpu.memory.read(buffer, length).decode("utf-16-le"),
+                         "fixture.exe")
+
+        # Guest code walks PEB -> Ldr -> list -> DllBase.
+        code = bytes.fromhex("65 48 8b 04 25 60 00 00 00"   # mov rax, gs:[0x60]
+                             "48 8b 40 18"                  # mov rax, [rax+0x18]
+                             "48 8b 40 20"                  # mov rax, [rax+0x20]
+                             "48 8b 40 20"                  # mov rax, [rax+0x20]
+                             "c3")
+        cpu = create_pe_cpu(parse_pe(executable_fixture(code)),
+                            return_from_entry=True)
+        cpu.run(max_steps=20)
+        self.assertEqual(cpu.regs["rax"], 0x140000000)
 
     def test_rejects_unsupported_runtime_and_nonexecutable_entry(self):
         data = executable_fixture()
