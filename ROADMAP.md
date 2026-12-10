@@ -16,6 +16,18 @@ Linux.
 Compatibility claims are limited to the small self-authored and synthetic
 fixtures in this repository.
 
+The estimated distance to a functional Xbox Series X emulator is tracked in
+[docs/progress.md](docs/progress.md) (currently 11.7%, a weighted planning
+estimate rather than a compatibility measure). Related matching-decompilation
+work is indexed by [decomp.dev](https://decomp.dev/); that is a different
+activity and has no Xbox Series X entry.
+
+The estimated distance to a functional Xbox Series X emulator is tracked in
+[docs/progress.md](docs/progress.md) (currently 11.7%, a weighted planning
+estimate rather than a compatibility measure). Related matching-decompilation
+work is indexed by [decomp.dev](https://decomp.dev/); that is a different
+activity and has no Xbox Series X entry.
+
 ## Near-term reliability work
 
 - Grow instruction support only when accompanied by byte-level tests, compiler

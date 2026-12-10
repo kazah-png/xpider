@@ -1,0 +1,111 @@
+"""Estimate how far Xpider is from a functional Xbox Series X emulator.
+
+The estimate is a weighted sum over the subsystems a working emulator needs.
+Weights are judgement calls about relative effort and completions are
+self-assessed against what this runtime can do today. The result is a planning
+aid, not a compatibility measure: no commercial title runs, and the project is
+not an Xbox One or Xbox Series X emulator.
+
+Usage:
+    xpider progress
+    xpider progress --markdown
+    xpider progress --json
+"""
+
+import argparse
+import json
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Track:
+    """One subsystem, with its share of the work and its completion."""
+
+    name: str
+    weight: int
+    completion: int
+    note: str
+
+
+TRACKS = (
+    Track("x86-64 execution (scalar, SSE/AVX subsets)", 12, 30,
+          "broad interpreter, no x87, no exception delivery, no threads"),
+    Track("Recompiler / performance engine", 12, 0,
+          "no JIT, no block cache, no cycle or TSC modelling beyond a counter"),
+    Track("GPU (RDNA2 command processing and shaders)", 25, 0,
+          "no graphics device, command buffer, shader compiler or output"),
+    Track("Audio", 3, 0, "no audio device or codecs"),
+    Track("Kernel and OS services", 15, 2,
+          "one reference-derived KernelX experiment; no scheduler, memory manager or IO"),
+    Track("Loader, PE runtime metadata and process model", 6, 55,
+          "PE mapping, imports, TLS, unwind records, TEB/PEB and module list"),
+    Track("Storage and content formats", 6, 0, "no XVD, packaging or virtual disk support"),
+    Track("Input and peripherals", 3, 0, "no controllers, keyboard or audio endpoints"),
+    Track("Boot, hypervisor and platform security", 8, 0,
+          "explicitly out of scope for this research project"),
+    Track("Tooling, tests and documentation", 10, 45,
+          "inspector, preflight, tracing, differential fixtures and CI"),
+)
+
+
+def total_percent(tracks=TRACKS) -> float:
+    """Return the weighted completion percentage over all tracks."""
+    weight = sum(track.weight for track in tracks)
+    if weight != 100:
+        raise ValueError(f"track weights must sum to 100, not {weight}")
+    for track in tracks:
+        if not 0 <= track.completion <= 100:
+            raise ValueError(f"invalid completion for {track.name!r}")
+    return sum(track.weight * track.completion for track in tracks) / 100
+
+
+def render_table(tracks=TRACKS) -> str:
+    """Return a plain-text table and the total line."""
+    lines = [f"{'Track':50s} {'Weight':>6s} {'Done':>5s} {'Points':>7s}"]
+    for track in tracks:
+        points = track.weight * track.completion / 100
+        lines.append(f"{track.name:50s} {track.weight:5d}% {track.completion:4d}% "
+                     f"{points:7.1f}")
+    lines.append(f"Total estimated progress: {total_percent(tracks):.1f}% "
+                 "(no commercial title runs yet)")
+    return "\n".join(lines)
+
+
+def render_markdown(tracks=TRACKS) -> str:
+    """Return the table used in docs/progress.md."""
+    lines = ["| Subsystem | Weight | Done | Points | Notes |",
+             "| --- | ---: | ---: | ---: | --- |"]
+    for track in tracks:
+        points = track.weight * track.completion / 100
+        lines.append(f"| {track.name} | {track.weight}% | {track.completion}% | "
+                     f"{points:.1f} | {track.note} |")
+    total = total_percent(tracks)
+    lines.append("")
+    lines.append(f"Total estimated progress: {total:.1f}% "
+                 "(no commercial title runs yet)")
+    return "\n".join(lines)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--markdown", action="store_true",
+                       help="emit the table used in docs/progress.md")
+    group.add_argument("--json", action="store_true", help="emit machine-readable data")
+    args = parser.parse_args(argv)
+    if args.json:
+        print(json.dumps({
+            "total_percent": round(total_percent(), 1),
+            "tracks": [{"name": track.name, "weight": track.weight,
+                        "completion": track.completion, "note": track.note}
+                       for track in TRACKS],
+        }, indent=2))
+    elif args.markdown:
+        print(render_markdown())
+    else:
+        print(render_table())
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

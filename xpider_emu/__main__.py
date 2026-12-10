@@ -10,6 +10,7 @@ from .experimental_kernelx import kernelx_services
 from .memory import Memory, MemoryFault
 from .pe_runner import create_pe_cpu
 from .preflight import preflight
+from .progress import main as progress_main
 from .tracing import MAX_TRACE_STEPS, run_with_trace
 from .tls import describe_tls, parse_tls
 from .unwind import (describe_unwind, summarize_unwind, unwind_directory,
@@ -193,6 +194,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("demo", help="run the included synthetic program")
+    progress = commands.add_parser(
+        "progress", help="estimate what remains toward a Series X emulator")
+    progress.add_argument("--markdown", action="store_true",
+                          help="emit the table used in docs/progress.md")
+    progress.add_argument("--json", action="store_true",
+                          help="emit machine-readable data")
     inspect = commands.add_parser("inspect-pe", help="inspect an AMD64 PE32+ file")
     inspect.add_argument("path", type=Path, help="path to the PE file")
     inspect.add_argument("--imports", action="store_true", help="list imported symbols")
@@ -220,6 +227,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "demo":
             return run_demo()
+        if args.command == "progress":
+            flags = ["--markdown"] if args.markdown else (["--json"] if args.json else [])
+            return progress_main(flags)
         if args.command == "run-pe":
             max_steps = args.max_steps
             if max_steps is None:

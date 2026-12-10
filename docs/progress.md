@@ -1,0 +1,63 @@
+# Estimated progress toward a functional Xbox Series X emulator
+
+**This is a planning estimate, not a compatibility measure.** Xpider runs
+synthetic programs and small compiler-built fixtures. No commercial Xbox One
+or Xbox Series X title runs, and the project is not an emulator of either
+console. The number below exists so that work can be prioritised, not so that
+it can be compared with other projects.
+
+## How the estimate is built
+
+Every subsystem a working emulator needs gets:
+
+- a **weight**: its share of the total effort, in percent, and
+- a **completion**: how much of that subsystem this repository implements.
+
+The estimate is the weighted sum, `Σ weight × completion / 100`. Weights are
+judgement calls and completions are self-assessed, so treat the result as
+accurate to roughly ±5 points. A subsystem at 0% is not "someday"; it is
+missing code that a title would execute immediately.
+
+| Subsystem | Weight | Done | Points | Notes |
+| --- | ---: | ---: | ---: | --- |
+| x86-64 execution (scalar, SSE/AVX subsets) | 12% | 30% | 3.6 | broad interpreter, no x87, no exception delivery, no threads |
+| Recompiler / performance engine | 12% | 0% | 0.0 | no JIT, no block cache, no cycle or TSC modelling beyond a counter |
+| GPU (RDNA2 command processing and shaders) | 25% | 0% | 0.0 | no graphics device, command buffer, shader compiler or output |
+| Audio | 3% | 0% | 0.0 | no audio device or codecs |
+| Kernel and OS services | 15% | 2% | 0.3 | one reference-derived KernelX experiment; no scheduler, memory manager or IO |
+| Loader, PE runtime metadata and process model | 6% | 55% | 3.3 | PE mapping, imports, TLS, unwind records, TEB/PEB and module list |
+| Storage and content formats | 6% | 0% | 0.0 | no XVD, packaging or virtual disk support |
+| Input and peripherals | 3% | 0% | 0.0 | no controllers, keyboard or audio endpoints |
+| Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
+| Tooling, tests and documentation | 10% | 45% | 4.5 | inspector, preflight, tracing, differential fixtures and CI |
+
+Total estimated progress: 11.7% (no commercial title runs yet)
+
+## Keeping it honest
+
+- The weights live in [`xpider_emu/progress.py`](../xpider_emu/progress.py),
+  which is the single source of truth; `scripts/progress.py` is a thin wrapper.
+  Regenerate this table with `xpider progress --markdown`.
+- `tests/test_progress.py` fails if the weights stop summing to 100, if the
+  table in this file drifts from the computed total, or if the README badge
+  disagrees with it.
+- Raising a completion figure requires code and tests, not optimism. A
+  subsystem still counts as incomplete while a title would fault on it.
+- The estimate never replaces the statement that this project cannot run
+  Xbox One or Xbox Series X games.
+
+## Related work: decomp.dev
+
+[decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:
+efforts to write source code that compiles back to the original binary. It is
+a different activity from emulation, and its percentages count reconstructed
+code, not emulator completeness, so the two numbers are not comparable.
+
+- [Halo: Combat Evolved (original Xbox)](https://decomp.dev/punpckhdq/halo)
+- [Xbox 360 Kernel](https://decomp.dev/AleBello7276/xkrnl-decomp)
+- [Project index](https://decomp.dev/projects)
+
+There is no Xbox Series X decompilation entry, and decomp.dev is winding down:
+project pages and history stay online, but the index and new project
+submissions are closed. Xpider links those pages as related research only and
+does not consume their data, host any game code, or claim any of their results.

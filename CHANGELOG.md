@@ -4,6 +4,15 @@ All notable changes to Xpider are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- [docs/progress.md](docs/progress.md), [scripts/progress.py](scripts/progress.py)
+  and a README badge record a weighted estimate of what remains toward a
+  functional Xbox Series X emulator (currently 11.7%). Tests keep the
+  script, the document and the badge consistent, and the document explains
+  why decomp.dev percentages measure a different thing.
+
+
 ## [0.1.0a6] - 2026-12-10
 
 ### Added
