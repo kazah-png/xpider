@@ -4,6 +4,8 @@ All notable changes to Xpider are documented here.
 
 ## [Unreleased]
 
+## [0.1.0a6] - 2026-12-10
+
 ### Added
 
 - The TLS directory is parsed and validated (template range, index slot in a
