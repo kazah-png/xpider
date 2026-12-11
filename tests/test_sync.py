@@ -1,0 +1,198 @@
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+from pe_loader import parse_pe
+from tests.test_cli import run_cli
+from tests.test_tls import build_image
+from xpider_emu.pe_runner import create_pe_cpu
+from xpider_emu.sync import (MAX_EVENTS, WAIT_OBJECT_0, WAIT_TIMEOUT, Blocked,
+                             EventTable)
+
+
+IMAGE_BASE = 0x140000000
+FLAG_RVA = 0x3100
+WORKER_RVA = 0x1100
+IAT_RVAS = {"CreateEventW": 0x20B0, "CreateThread": 0x20B8,
+            "SetEvent": 0x20C0, "WaitForSingleObject": 0x20C8}
+ILT_RVA = 0x2080
+DLL_RVA = 0x20E0
+NAME_RVAS = {"CreateEventW": 0x2100, "CreateThread": 0x2120,
+             "SetEvent": 0x2140, "WaitForSingleObject": 0x2160}
+
+def assemble_entry(worker_va: int):
+    """Assemble the fixture entry, computing RIP-relative fixups."""
+    code = bytearray()
+    patches = []
+
+    def emit(data: str) -> None:
+        code.extend(bytes.fromhex(data))
+
+    def call(name: str) -> None:
+        start = len(code)
+        emit("ff 15")
+        disp_at = len(code)
+        code.extend(bytes(4))
+        patches.append((disp_at, start + 6, IAT_RVAS[name]))
+
+    def load_flag(prefix: str, tail: str = "") -> None:
+        start = len(code)
+        emit(prefix)
+        disp_at = len(code)
+        code.extend(bytes(4))
+        code.extend(bytes.fromhex(tail))
+        patches.append((disp_at, start + len(bytes.fromhex(prefix)) + 4
+                        + len(bytes.fromhex(tail)), FLAG_RVA))
+
+    emit("48 83 ec 28")
+    emit("31 c9 31 d2 45 31 c0 45 31 c9")
+    call("CreateEventW")
+    emit("48 89 c3")
+    emit("31 c9 31 d2")
+    emit(f"49 b8 {worker_va.to_bytes(8, 'little').hex()}")
+    emit("49 89 d9")
+    call("CreateThread")
+    emit("48 89 d9")
+    emit("ba ff ff ff ff")
+    call("WaitForSingleObject")
+    load_flag("8b 05")
+    emit("f4")
+    return code, patches
+
+
+def assemble_worker():
+    code = bytearray()
+    patches = []
+
+    def emit(data: str) -> None:
+        code.extend(bytes.fromhex(data))
+
+    def call(name: str) -> None:
+        start = len(code)
+        emit("ff 15")
+        disp_at = len(code)
+        code.extend(bytes(4))
+        patches.append((disp_at, start + 6, IAT_RVAS[name]))
+
+    emit("48 83 ec 28")
+    call("SetEvent")
+    start = len(code)
+    emit("c7 05")
+    disp_at = len(code)
+    code.extend(bytes(4))
+    code.extend(bytes.fromhex("01 00 00 00"))
+    patches.append((disp_at, start + 10, FLAG_RVA))
+    emit("48 83 c4 28")
+    emit("c3")
+    return code, patches
+
+
+def apply_patches(code, patches, base_rva):
+    for disp_at, next_offset, target in patches:
+        displacement = target - (base_rva + next_offset)
+        code[disp_at:disp_at + 4] = displacement.to_bytes(4, "little", signed=True)
+
+
+def make_sync_pe():
+    """Build a fixture that waits on an event set by a worker thread."""
+    text = bytearray(bytes([0x90]) * 0x200)
+    entry, entry_patches = assemble_entry(IMAGE_BASE + WORKER_RVA)
+    apply_patches(entry, entry_patches, 0x1000)
+    text[0:len(entry)] = entry
+    worker, worker_patches = assemble_worker()
+    apply_patches(worker, worker_patches, WORKER_RVA)
+    offset = WORKER_RVA - 0x1000
+    text[offset:offset + len(worker)] = worker
+
+    data = build_image(code=bytes(text), callbacks=(), directory=(0, 0))
+    names = list(IAT_RVAS)
+    struct.pack_into("<II", data, 0x98 + 112 + 8, 0x2040, 40)
+    struct.pack_into("<IIIII", data, 0x440, ILT_RVA, 0, 0, DLL_RVA,
+                     IAT_RVAS[names[0]])
+    for index, name in enumerate(names):
+        struct.pack_into("<Q", data, 0x480 + index * 8, NAME_RVAS[name])
+        struct.pack_into("<Q", data, 0x4B0 + index * 8, NAME_RVAS[name])
+        target = NAME_RVAS[name]
+        offset = 0x400 + (target - 0x2000)
+        struct.pack_into("<H", data, offset, 0)
+        data[offset + 2:offset + 2 + len(name) + 1] = name.encode("ascii") + b"\0"
+    data[0x4E0:0x4ED] = b"kernel32.dll\0"
+    return data
+
+
+class EventTableTests(unittest.TestCase):
+    class FakeScheduler:
+        def __init__(self):
+            self.index = 0
+            self.woken = []
+            self.blocked = False
+            self.switches = 0
+
+        def block_current(self):
+            self.blocked = True
+
+        def switch(self):
+            self.switches += 1
+            return False
+
+        def wake(self, index):
+            self.woken.append(index)
+
+    def test_manual_and_auto_reset_semantics(self):
+        table = EventTable(self.FakeScheduler())
+        manual = table.create(manual_reset=True, signaled=False)
+        auto = table.create(manual_reset=False, signaled=True)
+        self.assertEqual(table.wait(auto, 0), WAIT_OBJECT_0)
+        self.assertEqual(table.wait(auto, 0), WAIT_TIMEOUT)     # consumed
+        self.assertEqual(table.wait(manual, 0), WAIT_TIMEOUT)
+        self.assertEqual(table.set(manual), 1)
+        self.assertEqual(table.wait(manual, 0), WAIT_OBJECT_0)
+        self.assertEqual(table.wait(manual, 0), WAIT_OBJECT_0)  # stays set
+        self.assertEqual(table.reset(manual), 1)
+        self.assertEqual(table.wait(manual, 0), WAIT_TIMEOUT)
+
+    def test_blocking_wait_registers_the_thread(self):
+        scheduler = self.FakeScheduler()
+        table = EventTable(scheduler)
+        handle = table.create()
+        with self.assertRaises(Blocked):
+            table.wait(handle, 100)
+        event = table.get(handle)
+        self.assertEqual(event.waiters, {0})
+        table.set(handle)
+        self.assertEqual(scheduler.woken, [0])
+        self.assertEqual(event.waiters, set())
+
+    def test_invalid_handles_and_limits(self):
+        table = EventTable(self.FakeScheduler())
+        self.assertEqual(table.wait(99, 0), WAIT_TIMEOUT)
+        self.assertEqual(table.set(99), 0)
+        self.assertEqual(table.reset(99), 0)
+        handles = [table.create() for _ in range(MAX_EVENTS)]
+        self.assertTrue(all(handles))
+        self.assertEqual(table.create(), 0)
+
+
+class SyncRunnerTests(unittest.TestCase):
+    def test_waiter_is_woken_by_the_worker_thread(self):
+        cpu = create_pe_cpu(parse_pe(make_sync_pe()), return_from_entry=True,
+                            win32_threads=True, win32_sync=True)
+        cpu.run(max_steps=20000)
+        self.assertEqual(int.from_bytes(
+            cpu.memory.read(IMAGE_BASE + FLAG_RVA, 4), "little"), 1)
+        self.assertEqual([thread.halted for thread in cpu.scheduler.threads],
+                         [True, True])
+
+    def test_cli_flag_enables_the_event_services(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sync.exe"
+            path.write_bytes(make_sync_pe())
+            enabled = run_cli("run-pe", str(path), "--win32-threads", "--win32-sync")
+            disabled = run_cli("run-pe", str(path))
+        self.assertEqual(enabled.returncode, 0, enabled.stderr)
+        self.assertNotEqual(disabled.returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

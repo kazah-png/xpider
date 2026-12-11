@@ -30,6 +30,7 @@ class ThreadState:
         self.rip = 0
         self.gs_base = 0
         self.halted = False
+        self.blocked = False
 
     def capture(self, cpu) -> None:
         self.regs = dict(cpu.regs)
@@ -39,6 +40,7 @@ class ThreadState:
         self.rip = cpu.rip
         self.gs_base = cpu.gs_base
         self.halted = cpu.halted
+        self.blocked = getattr(cpu, "blocked", False)
 
     def restore(self, cpu) -> None:
         cpu.regs.update(self.regs)
@@ -48,6 +50,7 @@ class ThreadState:
         cpu.rip = self.rip
         cpu.gs_base = self.gs_base
         cpu.halted = self.halted
+        cpu.blocked = self.blocked
 
 
 class Scheduler:
@@ -87,6 +90,7 @@ class Scheduler:
         thread.rip = start
         thread.gs_base = teb
         thread.halted = False
+        thread.blocked = False
         if return_address:
             self.memory.write(thread.regs["rsp"],
                               return_address.to_bytes(8, "little"))
@@ -120,11 +124,27 @@ class Scheduler:
         for offset in range(1, len(self.threads)):
             index = (self.index + offset) % len(self.threads)
             candidate = self.threads[index]
-            if not candidate.halted:
+            if not candidate.halted and not candidate.blocked:
                 self.index = index
                 candidate.restore(self.cpu)
                 return True
-        return not current.halted
+        return not current.halted and not current.blocked
+
+    def block_current(self) -> None:
+        """Mark the running thread blocked before a switch."""
+        self.cpu.blocked = True
+        self.threads[self.index].blocked = True
+
+    def all_blocked(self) -> bool:
+        """Whether every thread is blocked rather than running or finished."""
+        return (bool(self.threads)
+                and all(thread.blocked for thread in self.threads)
+                and not any(thread.halted for thread in self.threads))
+
+    def wake(self, index: int) -> None:
+        """Mark a blocked thread runnable again."""
+        if 0 <= index < len(self.threads):
+            self.threads[index].blocked = False
 
 
 def make_create_thread(scheduler: Scheduler, peb_base: int, return_address: int):

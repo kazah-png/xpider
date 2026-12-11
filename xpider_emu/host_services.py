@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from .cpu import CPU, CPUError, MASK64, StepLimitExceeded
 from .memory import Memory, MemoryFault
+from .sync import Blocked
 from .threads import QUANTUM_STEPS
 
 
@@ -114,6 +115,9 @@ class HostServiceCPU(CPU):
         # Optional cooperative scheduler; when set, run() switches threads
         # every QUANTUM_STEPS instructions.
         self.scheduler = None
+        # Set when a service suspends this thread; the scheduler treats
+        # the thread as not runnable until it is woken.
+        self.blocked = False
 
     def run(self, max_steps: int = 100_000) -> int:
         steps = 0
@@ -130,6 +134,8 @@ class HostServiceCPU(CPU):
                 steps += quantum
                 if scheduler is not None and scheduler.switch():
                     continue
+                if scheduler is not None and scheduler.all_blocked():
+                    raise CPUError("every guest thread is blocked")
                 raise StepLimitExceeded(
                     f"execution exceeded {max_steps} instructions")
             except (CPUError, MemoryFault) as exc:
@@ -139,6 +145,8 @@ class HostServiceCPU(CPU):
                 continue
             if scheduler is not None and scheduler.switch():
                 continue
+            if scheduler is not None and scheduler.all_blocked():
+                raise CPUError("every guest thread is blocked")
             break
         hook = self.exit_hook
         if hook is not None:
@@ -186,6 +194,11 @@ class HostServiceCPU(CPU):
         except GuestExit as exc:
             self.exit_code = exc.exit_code
             self.halted = True
+            return
+        except Blocked:
+            # The service already flagged the thread and switched away; this
+            # CPU now holds another thread, so leave its state untouched. The
+            # blocked thread re-runs the same call when it is woken.
             return
         except Exception as exc:
             raise HostServiceError(f"host service at {self.rip:#x} failed: {exc}") from exc

@@ -6,6 +6,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- `--win32-sync` adds synthetic `CreateEventW`, `SetEvent`, `ResetEvent`
+  and `WaitForSingleObject`. A wait that cannot proceed blocks the
+  calling thread and switches away at once; the woken thread re-runs the
+  call, auto-reset events are consumed by a waiter, and a run where every
+  thread is blocked reports a deadlock instead of spinning to the step
+  limit.
+
 - Cooperative synthetic threads: `--win32-threads` enables
   `kernel32!CreateThread`, each thread gets its own 256 KiB stack and TEB
   (GS base swapped on every switch), and a 2000-instruction quantum

@@ -289,10 +289,18 @@ any specific processor's undefined behavior.
 - A thread ends by returning to a sentinel that executes `HLT`, or by halting
   itself. The run finishes when every thread has halted; the exit hook and the
   final register state still describe the main thread.
-- There is no parallelism, priority, synchronisation primitive or preemption
-  inside an instruction. A thread that spins while another thread never
-  yields will only make progress at quantum boundaries, and a thread that
-  blocks forever stops the run at the step limit.
+- With `--win32-sync`, `kernel32!CreateEventW`, `SetEvent`, `ResetEvent` and
+  `WaitForSingleObject` model kernel events. A wait that cannot proceed marks
+  the calling thread blocked and switches away immediately; the woken thread
+  re-runs the same call, so the object state is always checked live. Auto-reset
+  events clear when a waiter consumes them, manual-reset events stay set.
+  Timeouts are not modelled: zero polls and any positive value waits until the
+  object is signalled, and `WAIT_TIMEOUT` is only returned for a zero-timeout
+  poll or an unknown handle.
+- There is no parallelism, priority or preemption inside an instruction. A
+  thread that spins without yielding only makes progress at quantum
+  boundaries, and a run where every thread is blocked stops with a deadlock
+  error.
 
 ## Synthetic services
 
