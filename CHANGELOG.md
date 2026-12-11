@@ -38,6 +38,9 @@ All notable changes to Xpider are documented here.
   self pointer, stack limits, client IDs and the PEB pointer, and the PEB
   carries the image base. Test code can read them with `gs:[...]` accesses;
   no real thread or process exists.
+- The fault unwinder now restores saved non-volatile registers and follows
+  `UWOP_SET_FPREG` frames using the frame register, so stack traces work for
+  functions compiled with a frame pointer.
 - `run-pe` prints an approximate call stack when a step faults, walking the
   return addresses with the validated unwind records (prolog codes at or
   below the faulting instruction; frame-pointer frames are not followed).

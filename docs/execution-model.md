@@ -190,11 +190,13 @@ any specific processor's undefined behavior.
 - Structure validation is descriptive only. No guest exception is delivered
   and no handler runs: `UD2`, `INT3` and `INT n` remain terminal traps.
   `--ignore-exception-directory` skips validation for controlled fixtures.
-- When a step faults, `run-pe` uses the same records to print an approximate
-  call stack: it applies the prolog codes at or below the faulting instruction
-  to locate each return address, reports the containing function range, and
-  stops when an address leaves the image or the stack cannot be read. Frames
-  that use a frame pointer (`UWOP_SET_FPREG`) are not followed.
+- When a step faults, `run-pe` unwinds with the same records: it undoes the
+  prolog codes at or below the faulting instruction, restores saved
+  non-volatile registers from the stack, follows frame-pointer frames
+  (`UWOP_SET_FPREG`) using the frame register value, reports the containing
+  function range for each frame, and stops when an address leaves the image,
+  the stack cannot be read, or a frame needs state the model does not track
+  (`UWOP_PUSH_MACHFRAME`, or a frame register that was not supplied).
 
 ## Synthetic thread and process environment
 

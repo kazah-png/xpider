@@ -282,6 +282,12 @@ def function_containing(functions: tuple[RuntimeFunction, ...], rva: int):
     return None
 
 
+# Register numbers used by UWOP_PUSH_NONVOL and UWOP_SAVE_NONVOL info nibbles.
+REGISTER_NAMES = ("rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
+                  "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15")
+_MASK64 = (1 << 64) - 1
+
+
 def _allocation_size(code: UnwindCode) -> int:
     """Return the stack bytes a UWOP_ALLOC_* code reserves."""
     if code.operation == 2:                      # UWOP_ALLOC_SMALL
@@ -291,35 +297,71 @@ def _allocation_size(code: UnwindCode) -> int:
     return code.operands[0] | (code.operands[1] << 16)
 
 
-def _frame_adjust(info: UnwindInfo, prolog_offset: int) -> int:
-    """Return how far the return address sits above the current RSP."""
-    adjust = 0
+def _saved_offset(code: UnwindCode) -> int:
+    """Return the byte offset of a UWOP_SAVE_NONVOL[_FAR] code."""
+    if code.operation == 4:
+        return code.operands[0] * 8
+    return code.operands[0] | (code.operands[1] << 16)
+
+
+def _unwind_frame(info: UnwindInfo, prolog_offset: int, rsp: int,
+                  registers: dict, read_qword):
+    """Undo one prolog and return ``(caller_rsp, caller_registers)``.
+
+    Returns None when a frame needs state this model does not track, such as a
+    machine frame or a frame register whose value is unknown.
+    """
+    regs = dict(registers)
+    stack = rsp
     for code in info.codes:
         if code.operation == 6 or code.offset > prolog_offset:
             continue
-        if code.operation == 0:                  # UWOP_PUSH_NONVOL
-            adjust += 8
-        elif code.operation in (1, 2):           # UWOP_ALLOC_*
-            adjust += _allocation_size(code)
-        # SAVE_* codes do not move the return address; SET_FPREG makes the
-        # frame pointer authoritative and is not followed here.
-    return adjust
+        operation = code.operation
+        if operation == 0:                       # UWOP_PUSH_NONVOL
+            value = read_qword(stack)
+            if value is None:
+                return None
+            regs[REGISTER_NAMES[code.info]] = value
+            stack += 8
+        elif operation in (1, 2):                # UWOP_ALLOC_*
+            stack += _allocation_size(code)
+        elif operation == 3:                     # UWOP_SET_FPREG
+            if not info.frame_register:
+                return None
+            name = REGISTER_NAMES[info.frame_register]
+            if name not in regs:
+                return None
+            stack = regs[name] - info.frame_offset * 16
+        elif operation in (4, 5):                # UWOP_SAVE_NONVOL[_FAR]
+            value = read_qword(stack + _saved_offset(code))
+            if value is None:
+                return None
+            regs[REGISTER_NAMES[code.info]] = value
+        elif operation == 10:                    # UWOP_PUSH_MACHFRAME
+            return None
+        stack &= _MASK64
+    return stack, regs
 
 
 def unwind_frames(functions: tuple[RuntimeFunction, ...], *, load_base: int,
-                  image_size: int, rip: int, rsp: int, read_qword, limit: int = 16):
+                  image_size: int, rip: int, rsp: int, read_qword,
+                  registers=None, limit: int = 16):
     """Walk return addresses using the parsed unwind records.
 
-    This is a simplified unwinder: it applies every prolog code whose offset is
-    at or below the current instruction, ignores frame-pointer (SET_FPREG)
-    frames and stops when an address leaves the image or the stack cannot be
-    read. It never executes guest exception dispatch. ``read_qword`` returns
-    8 bytes as an integer, or None when the read fails.
+    Each frame undoes its prolog: pushes and allocations move the stack, saved
+    non-volatile registers are read back from the stack, and ``UWOP_SET_FPREG``
+    frames follow the frame register. Codes above the current instruction are
+    ignored, so a fault inside the prolog unwinds only what has run. The walk
+    stops when an address leaves the image, the stack cannot be read, or a
+    frame needs state this model does not track (a machine frame, or a frame
+    register that was not supplied). It never executes exception dispatch.
+    ``read_qword`` returns 8 bytes as an integer, or None when the read fails.
     """
     frames = []
     address = rip
     lookup = rip
     stack = rsp
+    regs = dict(registers or {})
     while len(frames) < limit:
         rva = lookup - load_base
         function = (function_containing(functions, rva)
@@ -327,9 +369,16 @@ def unwind_frames(functions: tuple[RuntimeFunction, ...], *, load_base: int,
         if function is None:
             frames.append(Frame(address, None, None))
             break
-        adjust = (_frame_adjust(function.info, rva - function.begin_address)
-                  if function.info is not None else 0)
-        return_address = read_qword(stack + adjust)
+        if function.info is None:
+            frames.append(Frame(address, function, None))
+            break
+        state = _unwind_frame(function.info, rva - function.begin_address,
+                              stack, regs, read_qword)
+        if state is None:
+            frames.append(Frame(address, function, None))
+            break
+        caller_stack, regs = state
+        return_address = read_qword(caller_stack)
         if return_address is None:
             frames.append(Frame(address, function, None))
             break
@@ -338,7 +387,7 @@ def unwind_frames(functions: tuple[RuntimeFunction, ...], *, load_base: int,
             break
         address = return_address
         lookup = return_address - 1
-        stack = stack + adjust + 8
+        stack = caller_stack + 8
     return tuple(frames)
 
 

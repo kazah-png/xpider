@@ -185,7 +185,8 @@ def print_fault_backtrace(image, load_base: int, cpu) -> None:
     frames = unwind_frames(functions, load_base=load_base,
                            image_size=image.size_of_image,
                            rip=cpu.last_instruction_address,
-                           rsp=cpu.regs["rsp"], read_qword=read_qword)
+                           rsp=cpu.regs["rsp"], read_qword=read_qword,
+                           registers=dict(cpu.regs))
     print("Call stack (unwind metadata, approximated):", file=sys.stderr)
     for index, frame in enumerate(frames):
         print(f"  #{index} 0x{frame.address:x} in {frame.range}", file=sys.stderr)

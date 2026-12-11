@@ -234,6 +234,41 @@ class UnwindParserTests(unittest.TestCase):
                          ["0x1050-0x1060", "0x1000-0x1010",
                           "outside known functions"])
 
+    def test_unwind_frames_follow_a_frame_pointer(self):
+        text = bytearray(bytes([0x90]) * 0x100)
+        text[0:5] = bytes.fromhex("e8 4b 00 00 00")      # call 0x1050
+        text[5] = 0xC3                                  # ret
+        # push rbp; mov rbp, rsp; sub rsp, 0x20; ud2
+        text[0x50:0x5A] = bytes.fromhex("55 48 89 e5 48 83 ec 20 0f 0b")
+        info = (struct.pack("<BBBB", 1, 8, 3, 0x05)     # prolog 8, frame rbp
+                + struct.pack("<HHH", 8 | (0x32 << 8),   # alloc_small 32
+                              4 | (0x03 << 8),          # set_fpreg
+                              1 | (0x50 << 8)))         # push rbp
+        image = parse_pe(build_image(
+            [(TEXT_RVA, TEXT_RVA + 0x10, struct.pack("<BBBB", 1, 0, 0, 0)),
+             (TEXT_RVA + 0x50, TEXT_RVA + 0x60, info)],
+            text=bytes(text)))
+        cpu = create_pe_cpu(image, return_from_entry=True)
+        with self.assertRaises(CPUError):
+            cpu.run(max_steps=100)
+        functions = unwind_functions(image)
+
+        def walk(registers):
+            return unwind_frames(
+                functions, load_base=0x140000000,
+                image_size=image.size_of_image,
+                rip=cpu.last_instruction_address, rsp=cpu.regs["rsp"],
+                read_qword=lambda address: int.from_bytes(
+                    cpu.memory.read(address, 8), "little"),
+                registers=registers)
+
+        self.assertEqual([frame.range for frame in walk(dict(cpu.regs))],
+                         ["0x1050-0x1060", "0x1000-0x1010",
+                          "outside known functions"])
+        # Without the frame register the walk stops at the faulting frame.
+        self.assertEqual([frame.range for frame in walk(None)],
+                         ["0x1050-0x1060"])
+
     def test_runner_accepts_valid_metadata_and_rejects_invalid(self):
         info = unwind_info((3, 0x00))
         cpu = create_pe_cpu(parse_pe(build_image(
