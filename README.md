@@ -81,7 +81,7 @@ A trusted callback can raise `GuestExit(code)` from the same module to halt a te
 - `xpider_emu/startup_data.py`: explicitly supplied synthetic command-line and environment buffers, not a Windows or Xbox process structure.
 - `xpider_emu/experimental_kernelx.py`: one opt-in, reference-derived Xbox ERA service experiment.
 - `pe_loader.py`: basic parsing and mapping of AMD64 PE32+ headers and sections, limited import parsing, and `DIR64` base relocation support.
-- `tests/`: automated tests using synthetic programs and files; no games or console files are included.
+- `tests/`: automated tests using synthetic programs and files; no games or console files are included. Differential fixtures compiled with MSVC in C and C++ are compared against native execution.
 
 ## Scope and next steps
 

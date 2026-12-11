@@ -14,34 +14,42 @@ from pe_loader import parse_pe
 from xpider_emu.pe_runner import create_pe_cpu
 
 
+def check_native_result(program, expected, *, ignore_exception_directory=False,
+                        extra_flags=(), max_steps=2000, source_name="fixture.c"):
+    """Build the fixture, run it natively and in Xpider, and compare."""
+    with tempfile.TemporaryDirectory(prefix="xpider-differential-") as directory:
+        work = Path(directory)
+        source = work / source_name
+        obj = work / "fixture.obj"
+        exe = work / "fixture.exe"
+        # Preserve a pointer fixup so Windows can relocate the fixture
+        # when its preferred address is unavailable.
+        source.write_text(program + "\nvoid * volatile relocation_anchor = (void *)&entry;\n", encoding="ascii")
+        subprocess.run(
+            ["cl.exe", "/nologo", "/c", "/O2", "/GS-", "/Zl",
+             *extra_flags, f"/Fo{obj}", str(source)],
+            cwd=work, check=True, capture_output=True, timeout=30,
+        )
+        subprocess.run(
+            ["link.exe", "/nologo", "/ENTRY:entry", "/SUBSYSTEM:CONSOLE",
+             "/NODEFAULTLIB", "/FIXED:NO", "/DYNAMICBASE", "/OPT:NOREF", "/MACHINE:X64", f"/OUT:{exe}", str(obj)],
+            cwd=work, check=True, capture_output=True, timeout=30,
+        )
+        cpu = create_pe_cpu(parse_pe(exe.read_bytes()), return_from_entry=True,
+                            ignore_exception_directory=ignore_exception_directory)
+        cpu.run(max_steps=max_steps)
+        native = subprocess.run([str(exe)], cwd=work, capture_output=True, timeout=10)
+        if native.returncode != expected:
+            raise AssertionError(
+                f"native exit status {native.returncode:#x} != {expected:#x}")
+        if cpu.regs["rax"] != native.returncode:
+            raise AssertionError(
+                f"emulated RAX {cpu.regs['rax']:#x} != native {native.returncode:#x}")
+
+
 class MSVCDifferentialTests(unittest.TestCase):
-    def check_native_result(self, program, expected, *,
-                            ignore_exception_directory=False, extra_flags=(),
-                            max_steps=2000):
-        with tempfile.TemporaryDirectory(prefix="xpider-differential-") as directory:
-            work = Path(directory)
-            source = work / "fixture.c"
-            obj = work / "fixture.obj"
-            exe = work / "fixture.exe"
-            # Preserve a pointer fixup so Windows can relocate the fixture
-            # when its preferred address is unavailable.
-            source.write_text(program + "\nvoid * volatile relocation_anchor = (void *)&entry;\n", encoding="ascii")
-            subprocess.run(
-                ["cl.exe", "/nologo", "/c", "/O2", "/GS-", "/Zl",
-                 *extra_flags, f"/Fo{obj}", str(source)],
-                cwd=work, check=True, capture_output=True, timeout=30,
-            )
-            subprocess.run(
-                ["link.exe", "/nologo", "/ENTRY:entry", "/SUBSYSTEM:CONSOLE",
-                 "/NODEFAULTLIB", "/FIXED:NO", "/DYNAMICBASE", "/OPT:NOREF", "/MACHINE:X64", f"/OUT:{exe}", str(obj)],
-                cwd=work, check=True, capture_output=True, timeout=30,
-            )
-            cpu = create_pe_cpu(parse_pe(exe.read_bytes()), return_from_entry=True,
-                                ignore_exception_directory=ignore_exception_directory)
-            cpu.run(max_steps=max_steps)
-            native = subprocess.run([str(exe)], cwd=work, capture_output=True, timeout=10)
-        self.assertEqual(native.returncode, expected)
-        self.assertEqual(cpu.regs["rax"], native.returncode)
+    def check_native_result(self, program, expected, **kwargs):
+        check_native_result(program, expected, **kwargs)
 
     @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
     def test_native_exit_status_matches_emulated_entry_result(self):

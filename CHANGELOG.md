@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Differential workloads compiled with MSVC and compared with native
+  execution: 4x4 float matrix maths, hash mixing, insertion sort, a
+  function-pointer state machine, bit tricks, a polynomial float loop and a
+  C++ fixture with vtables, virtual calls, templates and constructors. The
+  differential harness is now a reusable module-level helper.
+
 - The guest is now entered with `RSP` at `8 mod 16` even without a
   synthetic caller, matching how a loader calls the entry point; the
   fixtures that call services reserve `0x28` bytes so their calls are
