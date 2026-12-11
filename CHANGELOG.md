@@ -4,6 +4,16 @@ All notable changes to Xpider are documented here.
 
 ## [Unreleased]
 
+## [Unreleased]
+
+### Added
+
+- Mutexes and semaphores for the thread model: `CreateMutexW` with
+  ownership and recursion, `CreateSemaphoreW`/`ReleaseSemaphore` with a
+  maximum, and `WaitForMultipleObjects` with any/all semantics over up to
+  16 handles. Non-owner releases fail and blocked waiters wake through the
+  same re-check loop as events.
+
 ## [0.1.0a8] - 2026-12-11
 
 ### Added

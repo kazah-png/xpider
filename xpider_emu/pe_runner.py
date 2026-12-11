@@ -437,7 +437,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                 make_create_thread(scheduler, PEB_BASE, THREAD_EXIT_ADDRESS))
         if win32_sync:
             event_table = EventTable(scheduler)
-            for key, callback in event_services(event_table).items():
+            for key, callback in event_services(event_table, memory).items():
                 address = sync_addresses.get(key[1])
                 if address is not None:
                     cpu.replace_service(address, callback)

@@ -24,14 +24,14 @@ missing code that a title would execute immediately.
 | Recompiler / performance engine | 12% | 0% | 0.0 | no JIT, no block cache, no cycle or TSC modelling beyond a counter |
 | GPU (RDNA2 command processing and shaders) | 25% | 1% | 0.2 | synthetic 2D device, command buffer and fences; no RDNA2, shaders or API |
 | Audio | 3% | 0% | 0.0 | no audio device or codecs |
-| Kernel and OS services | 15% | 3% | 0.5 | one KernelX experiment, threads and TLS; no memory manager or IO |
+| Kernel and OS services | 15% | 4% | 0.6 | KernelX experiment, threads, sync objects and files; no memory manager |
 | Loader, PE runtime metadata and process model | 6% | 60% | 3.6 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
 | Input and peripherals | 3% | 0% | 0.0 | no controllers, keyboard or audio endpoints |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 45% | 4.5 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 13.1% (no commercial title runs yet)
+Total estimated progress: 13.2% (no commercial title runs yet)
 
 ## Keeping it honest
 

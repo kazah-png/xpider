@@ -7,8 +7,8 @@ from pe_loader import parse_pe
 from tests.test_cli import run_cli
 from tests.test_tls import build_image
 from xpider_emu.pe_runner import create_pe_cpu
-from xpider_emu.sync import (MAX_EVENTS, WAIT_OBJECT_0, WAIT_TIMEOUT, Blocked,
-                             EventTable)
+from xpider_emu.sync import (MAX_OBJECTS, WAIT_OBJECT_0, WAIT_TIMEOUT, Blocked,
+                             EventTable, Mutex, Semaphore)
 
 
 IMAGE_BASE = 0x140000000
@@ -169,9 +169,65 @@ class EventTableTests(unittest.TestCase):
         self.assertEqual(table.wait(99, 0), WAIT_TIMEOUT)
         self.assertEqual(table.set(99), 0)
         self.assertEqual(table.reset(99), 0)
-        handles = [table.create() for _ in range(MAX_EVENTS)]
+        handles = [table.create() for _ in range(MAX_OBJECTS)]
         self.assertTrue(all(handles))
         self.assertEqual(table.create(), 0)
+
+
+    def test_mutex_is_owned_and_recursive(self):
+        table = EventTable(self.FakeScheduler())
+        handle = table.create_mutex()
+        self.assertEqual(table.wait(handle, 0), WAIT_OBJECT_0)
+        self.assertEqual(table.wait(handle, 0), WAIT_OBJECT_0)   # recursion
+        self.assertEqual(table.release_mutex(handle), 1)
+        self.assertEqual(table.release_mutex(handle), 1)
+        self.assertEqual(table.release_mutex(handle), 0)         # not owned
+        self.assertEqual(table.wait(handle, 0), WAIT_OBJECT_0)
+
+    def test_mutex_blocks_another_thread(self):
+        scheduler = self.FakeScheduler()
+        table = EventTable(scheduler)
+        handle = table.create_mutex()
+        table.wait(handle, 0)                     # thread 0 owns it
+        scheduler.index = 1
+        self.assertEqual(table.wait(handle, 0), WAIT_TIMEOUT)
+        with self.assertRaises(Blocked):
+            table.wait(handle, 100)
+        self.assertEqual(table.get(handle).waiters, {1})
+        scheduler.index = 0
+        self.assertEqual(table.release_mutex(handle), 1)
+        self.assertEqual(scheduler.woken, [1])
+        scheduler.index = 1
+        self.assertEqual(table.wait(handle, 0), WAIT_OBJECT_0)
+
+    def test_semaphore_counts_and_maximum(self):
+        table = EventTable(self.FakeScheduler())
+        handle = table.create_semaphore(2, 3)
+        self.assertEqual(table.wait(handle, 0), WAIT_OBJECT_0)
+        self.assertEqual(table.wait(handle, 0), WAIT_OBJECT_0)
+        self.assertEqual(table.wait(handle, 0), WAIT_TIMEOUT)
+        self.assertEqual(table.release_semaphore(handle, 4), None)   # above max
+        self.assertEqual(table.release_semaphore(handle, -1), None)
+        self.assertEqual(table.release_semaphore(handle, 1), 0)      # previous
+        self.assertEqual(table.wait(handle, 0), WAIT_OBJECT_0)
+        self.assertEqual(table.create_semaphore(5, 2), 0)            # bad range
+
+    def test_wait_multiple_first_and_all(self):
+        table = EventTable(self.FakeScheduler())
+        first = table.create(manual_reset=True, signaled=True)
+        second = table.create()
+        self.assertEqual(table.wait_multiple([first, second], False, 0),
+                         WAIT_OBJECT_0)
+        self.assertEqual(table.wait_multiple([second, first], False, 0),
+                         WAIT_OBJECT_0 + 1)
+        self.assertEqual(table.wait_multiple([first, second], True, 0),
+                         WAIT_TIMEOUT)
+        self.assertEqual(table.set(first), 1)
+        self.assertEqual(table.set(second), 1)
+        self.assertEqual(table.wait_multiple([first, second], True, 0),
+                         WAIT_OBJECT_0)
+        self.assertEqual(table.wait_multiple([], False, 0), 0xFFFFFFFF)
+        self.assertEqual(table.wait_multiple([first, 99], False, 0), 0xFFFFFFFF)
 
 
 class SyncRunnerTests(unittest.TestCase):

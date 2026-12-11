@@ -1,10 +1,10 @@
-"""Synthetic kernel event objects for the cooperative thread model.
+"""Synthetic kernel wait objects for the cooperative thread model.
 
-Waiting does not spin: a service that cannot proceed marks the calling thread
-blocked and the scheduler moves on. The thread re-runs the same call when it is
-woken, so the object state is always checked against the live value. Timeouts
-are not modelled: a zero timeout polls and any positive timeout waits until the
-object is signalled.
+Events, mutexes and semaphores share one handle table. Waiting does not spin:
+a service that cannot proceed flags the calling thread blocked, hands the
+interpreter to another thread and re-runs the same call when woken, so object
+state is always checked live. Timeouts are not modelled: zero polls and any
+positive value waits until the object is satisfiable.
 """
 
 from dataclasses import dataclass, field
@@ -12,7 +12,9 @@ from dataclasses import dataclass, field
 
 WAIT_OBJECT_0 = 0
 WAIT_TIMEOUT = 0x102
-MAX_EVENTS = 16
+WAIT_FAILED = 0xFFFFFFFF
+MAX_OBJECTS = 24
+MAX_HANDLES_PER_WAIT = 16
 
 
 class Blocked(Exception):
@@ -20,71 +22,197 @@ class Blocked(Exception):
 
 
 @dataclass
-class Event:
-    manual_reset: bool
-    signaled: bool
+class WaitObject:
+    """Common base: tracks the threads waiting on this object."""
+
     waiters: set[int] = field(default_factory=set)
+
+    def can_acquire(self, index: int) -> bool:
+        raise NotImplementedError
+
+    def acquire(self, index: int) -> None:
+        raise NotImplementedError
+
+
+@dataclass
+class Event(WaitObject):
+    manual_reset: bool = False
+    signaled: bool = False
+
+    def can_acquire(self, index: int) -> bool:
+        return self.signaled
+
+    def acquire(self, index: int) -> None:
+        if not self.manual_reset:
+            self.signaled = False
+
+
+@dataclass
+class Mutex(WaitObject):
+    owner: int | None = None
+    recursion: int = 0
+
+    def can_acquire(self, index: int) -> bool:
+        return self.owner is None or self.owner == index
+
+    def acquire(self, index: int) -> None:
+        if self.owner == index:
+            self.recursion += 1
+        else:
+            self.owner = index
+            self.recursion = 1
+
+    def release(self, index: int) -> bool:
+        if self.owner != index:
+            return False
+        self.recursion -= 1
+        if self.recursion <= 0:
+            self.owner = None
+            self.recursion = 0
+        return True
+
+
+@dataclass
+class Semaphore(WaitObject):
+    count: int = 0
+    maximum: int = 0
+
+    def can_acquire(self, index: int) -> bool:
+        return self.count > 0
+
+    def acquire(self, index: int) -> None:
+        self.count -= 1
 
 
 class EventTable:
-    """Handles for synthetic events, one table per runtime."""
+    """Handles for synthetic wait objects, one table per runtime."""
 
     def __init__(self, scheduler) -> None:
         self.scheduler = scheduler
-        self._events: dict[int, Event] = {}
+        self._objects: dict[int, WaitObject] = {}
         self._next_handle = 1
 
-    def create(self, manual_reset: bool = False, signaled: bool = False) -> int:
-        if len(self._events) >= MAX_EVENTS:
+    def _add(self, obj: WaitObject) -> int:
+        if len(self._objects) >= MAX_OBJECTS:
             return 0
         handle = self._next_handle
         self._next_handle += 1
-        self._events[handle] = Event(bool(manual_reset), bool(signaled))
+        self._objects[handle] = obj
         return handle
 
-    def get(self, handle: int) -> Event | None:
-        return self._events.get(handle)
+    def create(self, manual_reset: bool = False, signaled: bool = False) -> int:
+        return self._add(Event(manual_reset=bool(manual_reset),
+                             signaled=bool(signaled)))
+
+    def create_mutex(self, initial_owner: bool = False) -> int:
+        mutex = Mutex()
+        if initial_owner:
+            mutex.acquire(self.scheduler.index)
+        return self._add(mutex)
+
+    def create_semaphore(self, initial: int = 0, maximum: int = 1) -> int:
+        if not 0 <= initial <= maximum:
+            return 0
+        return self._add(Semaphore(count=initial, maximum=maximum))
+
+    def get(self, handle: int):
+        return self._objects.get(handle)
+
+    def _wake(self, obj: WaitObject) -> None:
+        for index in sorted(obj.waiters):
+            self.scheduler.wake(index)
+        obj.waiters.clear()
 
     def set(self, handle: int) -> int:
-        event = self._events.get(handle)
-        if event is None:
+        obj = self._objects.get(handle)
+        if not isinstance(obj, Event):
             return 0
-        event.signaled = True
-        for index in sorted(event.waiters):
-            self.scheduler.wake(index)
-        event.waiters.clear()
+        obj.signaled = True
+        self._wake(obj)
         return 1
 
     def reset(self, handle: int) -> int:
-        event = self._events.get(handle)
-        if event is None:
+        obj = self._objects.get(handle)
+        if not isinstance(obj, Event):
             return 0
-        event.signaled = False
+        obj.signaled = False
         return 1
 
-    def wait(self, handle: int, timeout: int = 0) -> int:
-        """Poll once, or suspend the caller when it has to block."""
-        event = self._events.get(handle)
-        if event is None:
-            return WAIT_TIMEOUT
-        if event.signaled:
-            if not event.manual_reset:
-                event.signaled = False
-            return WAIT_OBJECT_0
-        if timeout == 0:
-            return WAIT_TIMEOUT
-        event.waiters.add(self.scheduler.index)
-        # Flag the thread and hand the interpreter to another one straight
-        # away; the service dispatch leaves the (now switched) state alone.
+    def release_mutex(self, handle: int) -> int:
+        obj = self._objects.get(handle)
+        if not isinstance(obj, Mutex):
+            return 0
+        if not obj.release(self.scheduler.index):
+            return 0
+        self._wake(obj)
+        return 1
+
+    def release_semaphore(self, handle: int, count: int) -> int | None:
+        obj = self._objects.get(handle)
+        if not isinstance(obj, Semaphore) or count < 0:
+            return None
+        if obj.count + count > obj.maximum:
+            return None
+        previous = obj.count
+        obj.count += count
+        self._wake(obj)
+        return previous
+
+    def _block(self, objects) -> None:
+        for obj in self._objects.values():
+            obj.waiters.discard(self.scheduler.index)
+        for obj in objects:
+            obj.waiters.add(self.scheduler.index)
         self.scheduler.block_current()
         self.scheduler.switch()
         raise Blocked()
 
+    def wait(self, handle: int, timeout: int = 0) -> int:
+        """Poll once, or suspend the caller when it has to block."""
+        obj = self._objects.get(handle)
+        if obj is None:
+            return WAIT_TIMEOUT
+        index = self.scheduler.index
+        if obj.can_acquire(index):
+            obj.acquire(index)
+            return WAIT_OBJECT_0
+        if timeout == 0:
+            return WAIT_TIMEOUT
+        self._block((obj,))
+        return WAIT_TIMEOUT
 
-def event_services(table: EventTable):
-    """Return the ``(dll, symbol)`` mapping for the synthetic event API."""
+    def wait_multiple(self, handles, wait_all: bool = False, timeout: int = 0) -> int:
+        """Wait on several handles; returns the satisfied object's index."""
+        objects = [self._objects.get(handle) for handle in handles]
+        if not objects or any(obj is None for obj in objects):
+            return WAIT_FAILED
+        index = self.scheduler.index
+        if wait_all:
+            if all(obj.can_acquire(index) for obj in objects):
+                for obj in objects:
+                    obj.acquire(index)
+                return WAIT_OBJECT_0
+        else:
+            for position, obj in enumerate(objects):
+                if obj.can_acquire(index):
+                    obj.acquire(index)
+                    return WAIT_OBJECT_0 + position
+        if timeout == 0:
+            return WAIT_TIMEOUT
+        self._block(objects)
+        return WAIT_TIMEOUT
+
+
+def event_services(table: EventTable, memory=None):
+    """Return the ``(dll, symbol)`` mapping for the synthetic wait API."""
     def create_event(_attributes=0, manual_reset=0, initial_state=0, _name=0, *_rest):
         return table.create(bool(manual_reset), bool(initial_state))
+
+    def create_mutex(_attributes=0, initial_owner=0, _name=0, *_rest):
+        return table.create_mutex(bool(initial_owner))
+
+    def create_semaphore(_attributes=0, initial=0, maximum=0, _name=0, *_rest):
+        return table.create_semaphore(initial, maximum)
 
     def set_event(handle=0, *_rest):
         return table.set(handle)
@@ -92,26 +220,55 @@ def event_services(table: EventTable):
     def reset_event(handle=0, *_rest):
         return table.reset(handle)
 
+    def release_mutex(handle=0, *_rest):
+        return table.release_mutex(handle)
+
+    def release_semaphore(handle=0, count=0, previous_pointer=0, *_rest):
+        previous = table.release_semaphore(handle, count)
+        if previous is None:
+            return 0
+        if memory is not None and previous_pointer:
+            memory.write(previous_pointer, previous.to_bytes(4, "little"))
+        return 1
+
     def wait_for_single_object(handle=0, timeout=0, *_rest):
         return table.wait(handle, timeout)
 
+    def wait_for_multiple_objects(count=0, handles_pointer=0, wait_all=0,
+                                  timeout=0, *_rest):
+        if memory is None or not 0 < count <= MAX_HANDLES_PER_WAIT:
+            return WAIT_FAILED
+        try:
+            raw = memory.read(handles_pointer, count * 4)
+        except Exception:
+            return WAIT_FAILED
+        handles = [int.from_bytes(raw[index:index + 4], "little")
+                   for index in range(0, len(raw), 4)]
+        return table.wait_multiple(handles, bool(wait_all), timeout)
+
     return {
         ("kernel32.dll", "CreateEventW"): create_event,
+        ("kernel32.dll", "CreateMutexW"): create_mutex,
+        ("kernel32.dll", "CreateSemaphoreW"): create_semaphore,
         ("kernel32.dll", "SetEvent"): set_event,
         ("kernel32.dll", "ResetEvent"): reset_event,
+        ("kernel32.dll", "ReleaseMutex"): release_mutex,
+        ("kernel32.dll", "ReleaseSemaphore"): release_semaphore,
         ("kernel32.dll", "WaitForSingleObject"): wait_for_single_object,
+        ("kernel32.dll", "WaitForMultipleObjects"): wait_for_multiple_objects,
     }
 
 
-def sync_services(scheduler):
-    """Build an event table plus its services for a scheduler."""
-    return event_services(EventTable(scheduler))
-
-
-SYNC_SYMBOLS = ("CreateEventW", "SetEvent", "ResetEvent",
-                "WaitForSingleObject")
+SYNC_SYMBOLS = ("CreateEventW", "CreateMutexW", "CreateSemaphoreW", "SetEvent",
+                "ResetEvent", "ReleaseMutex", "ReleaseSemaphore",
+                "WaitForSingleObject", "WaitForMultipleObjects")
 
 
 def sync_service_placeholders():
     """Return placeholder callbacks so preflight can resolve the imports."""
     return {("kernel32.dll", name): (lambda *_args: 0) for name in SYNC_SYMBOLS}
+
+
+def sync_services(scheduler, memory=None):
+    """Build an object table plus its services for a scheduler."""
+    return event_services(EventTable(scheduler), memory)

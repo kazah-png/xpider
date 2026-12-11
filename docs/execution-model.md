@@ -289,8 +289,13 @@ any specific processor's undefined behavior.
 - A thread ends by returning to a sentinel that executes `HLT`, or by halting
   itself. The run finishes when every thread has halted; the exit hook and the
   final register state still describe the main thread.
-- With `--win32-sync`, `kernel32!CreateEventW`, `SetEvent`, `ResetEvent` and
-  `WaitForSingleObject` model kernel events. A wait that cannot proceed marks
+- With `--win32-sync`, `kernel32!CreateEventW`, `CreateMutexW`,
+  `CreateSemaphoreW`, `SetEvent`, `ResetEvent`, `ReleaseMutex`,
+  `ReleaseSemaphore`, `WaitForSingleObject` and `WaitForMultipleObjects` model
+  kernel wait objects. Mutexes are owned and recursive: a second thread blocks
+  until the owner releases, and a non-owner release fails. Semaphores count
+  down on acquire and cannot exceed their maximum. Multi-waits accept up to 16
+  handles with "any" or "all" semantics and return the satisfied index. A wait that cannot proceed marks
   the calling thread blocked and switches away immediately; the woken thread
   re-runs the same call, so the object state is always checked live. Auto-reset
   events clear when a waiter consumes them, manual-reset events stay set.
