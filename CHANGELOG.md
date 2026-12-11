@@ -8,6 +8,9 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- `--win32-all` enables every synthetic Windows service set at once, and the
+  README now documents each opt-in flag with its limits in one table.
+
 - A deterministic synthetic clock behind `--win32-clock`:
   `GetTickCount64`, `QueryPerformanceCounter`/`Frequency` and `Sleep`
   derive from the instruction counter (one instruction per microsecond),

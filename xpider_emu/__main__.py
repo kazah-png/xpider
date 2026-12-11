@@ -134,6 +134,16 @@ def check_pe(path: Path, load_base: int | None = None, *,
 
 
 
+def expand_win32(args) -> None:
+    """Let --win32-all turn on every synthetic Windows service set."""
+    if getattr(args, "win32_all", False):
+        args.win32_tls = True
+        args.win32_threads = True
+        args.win32_sync = True
+        args.win32_memory = True
+        args.win32_clock = True
+
+
 def validate_run_limit(max_steps: int, trace: bool) -> None:
     """Reject CLI execution quotas before reading or mapping a guest file."""
     if not isinstance(max_steps, int) or isinstance(max_steps, bool) or max_steps <= 0:
@@ -266,6 +276,8 @@ def main(argv: list[str] | None = None) -> int:
                        help="experimental PE load address (decimal or 0x-prefixed hex)")
     check.add_argument("--return-from-entry", action="store_true", help="check synthetic entry return setup")
     check.add_argument("--experimental-kernelx", action="store_true", help="enable experimental GetConsoleType service")
+    check.add_argument("--win32-all", action="store_true",
+                       help="enable every synthetic Windows service set")
     check.add_argument("--win32-threads", action="store_true",
                        help="enable cooperative synthetic threads and CreateThread")
     check.add_argument("--win32-sync", action="store_true",
@@ -291,6 +303,8 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--trace", action="store_true", help="print pre-step register state to stderr")
     run.add_argument("--return-from-entry", action="store_true", help="stop when entry point returns to a synthetic caller")
     run.add_argument("--experimental-kernelx", action="store_true", help="enable experimental GetConsoleType service")
+    run.add_argument("--win32-all", action="store_true",
+                       help="enable every synthetic Windows service set")
     run.add_argument("--win32-threads", action="store_true",
                      help="enable cooperative synthetic threads and CreateThread")
     run.add_argument("--win32-sync", action="store_true",
@@ -315,6 +329,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "progress":
             flags = ["--markdown"] if args.markdown else (["--json"] if args.json else [])
             return progress_main(flags)
+        if args.command in ("run-pe", "check-pe"):
+            expand_win32(args)
         if args.command == "run-pe":
             max_steps = args.max_steps
             if max_steps is None:

@@ -1,7 +1,10 @@
 import struct
+import tempfile
 import unittest
+from pathlib import Path
 
 from pe_loader import parse_pe
+from tests.test_cli import run_cli
 from tests.test_tls import build_image
 from xpider_emu.clock import QUERY_FREQUENCY, clock_services
 from xpider_emu.cpu import CPU
@@ -125,6 +128,15 @@ def make_clock_pe():
 
 
 class ClockRunnerTests(unittest.TestCase):
+    def test_win32_all_enables_the_service_sets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "clock.exe"
+            path.write_bytes(make_clock_pe())
+            enabled = run_cli("check-pe", str(path), "--win32-all")
+            disabled = run_cli("check-pe", str(path))
+        self.assertEqual(enabled.returncode, 0, enabled.stdout + enabled.stderr)
+        self.assertNotEqual(disabled.returncode, 0)
+
     def test_guest_reads_a_monotonic_clock(self):
         cpu = create_pe_cpu(parse_pe(make_clock_pe()), return_from_entry=True,
                             win32_clock=True)
