@@ -302,6 +302,11 @@ any specific processor's undefined behavior.
   Timeouts are not modelled: zero polls and any positive value waits until the
   object is signalled, and `WAIT_TIMEOUT` is only returned for a zero-timeout
   poll or an unknown handle.
+- The handle returned by `CreateThread` is a manual-reset event that the
+  scheduler signals when that thread halts, so `WaitForSingleObject` on a
+  thread handle waits for the thread to finish and then keeps returning
+  `WAIT_OBJECT_0`. `CloseHandle` only closes file handles; other objects stay
+  allocated until the run ends.
 - There is no parallelism, priority or preemption inside an instruction. A
   thread that spins without yielding only makes progress at quantum
   boundaries, and a run where every thread is blocked stops with a deadlock

@@ -8,6 +8,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- `CreateThread` now returns a waitable handle: the scheduler signals a
+  manual-reset event when that thread halts, so `WaitForSingleObject` on a
+  thread handle blocks until the thread finishes. `CloseHandle` still only
+  closes file handles.
+
 - Mutexes and semaphores for the thread model: `CreateMutexW` with
   ownership and recursion, `CreateSemaphoreW`/`ReleaseSemaphore` with a
   maximum, and `WaitForMultipleObjects` with any/all semantics over up to

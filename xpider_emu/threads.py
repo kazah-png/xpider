@@ -63,6 +63,7 @@ class Scheduler:
         self.index = 0
         self._next_stack = THREAD_STACK_BASE
         self._next_teb = THREAD_TEB_BASE
+        self._halt_notifiers: dict[int, object] = {}
         self.adopt_current()
 
     def adopt_current(self) -> None:
@@ -119,6 +120,10 @@ class Scheduler:
         """Move to the next runnable thread; return False when all finished."""
         current = self.threads[self.index]
         current.capture(self.cpu)
+        if current.halted:
+            notifier = self._halt_notifiers.pop(self.index, None)
+            if notifier is not None:
+                notifier()
         if len(self.threads) == 1:
             return not current.halted
         for offset in range(1, len(self.threads)):
@@ -129,6 +134,10 @@ class Scheduler:
                 candidate.restore(self.cpu)
                 return True
         return not current.halted and not current.blocked
+
+    def set_halt_notifier(self, index: int, callback) -> None:
+        """Run ``callback`` once when the thread at ``index`` halts."""
+        self._halt_notifiers[index] = callback
 
     def block_current(self) -> None:
         """Mark the running thread blocked before a switch."""
@@ -147,7 +156,8 @@ class Scheduler:
             self.threads[index].blocked = False
 
 
-def make_create_thread(scheduler: Scheduler, peb_base: int, return_address: int):
+def make_create_thread(scheduler: Scheduler, peb_base: int, return_address: int,
+                       events=None):
     """Return a CreateThread-shaped callback for the service registry.
 
     Only the start address and the parameter are used; attributes, stack size
@@ -156,8 +166,16 @@ def make_create_thread(scheduler: Scheduler, peb_base: int, return_address: int)
     """
     def create_thread(_attributes=0, _stack_size=0, start=0, parameter=0, *_rest):
         handle = scheduler.create_thread(start, parameter, return_address)
-        if handle:
-            scheduler.describe_thread_environment(handle, peb_base)
+        if not handle:
+            return 0
+        scheduler.describe_thread_environment(handle, peb_base)
+        if events is not None:
+            exit_handle = events.create(manual_reset=True)
+            if exit_handle:
+                scheduler.set_halt_notifier(
+                    handle - 1,
+                    lambda event_handle=exit_handle: events.set(event_handle))
+                return exit_handle
         return handle
     return create_thread
 

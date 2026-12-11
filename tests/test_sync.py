@@ -230,6 +230,73 @@ class EventTableTests(unittest.TestCase):
         self.assertEqual(table.wait_multiple([first, 99], False, 0), 0xFFFFFFFF)
 
 
+WAIT_IAT = {"CreateThread": 0x20A0, "WaitForSingleObject": 0x20A8}
+WAIT_NAMES = {"CreateThread": 0x2100, "WaitForSingleObject": 0x2120}
+
+
+def assemble_thread_wait():
+    """Entry creates a worker, waits on its handle, then reads the flag."""
+    code = bytearray()
+    patches = []
+
+    def emit(data):
+        code.extend(bytes.fromhex(data))
+
+    def call(name):
+        start = len(code)
+        emit("ff 15")
+        at = len(code)
+        code.extend(bytes(4))
+        patches.append((at, start + 6, WAIT_IAT[name]))
+
+    def address(prefix, value):
+        emit(prefix + " " + value.to_bytes(8, "little").hex())
+
+    def load_flag(prefix, tail=""):
+        start = len(code)
+        emit(prefix)
+        at = len(code)
+        code.extend(bytes(4))
+        code.extend(bytes.fromhex(tail))
+        patches.append((at, start + len(bytes.fromhex(prefix)) + 4
+                        + len(bytes.fromhex(tail)), FLAG_RVA))
+
+    emit("48 83 ec 28")
+    emit("31 c9 31 d2")
+    address("49 b8", IMAGE_BASE + WORKER_RVA)
+    emit("45 31 c9")
+    call("CreateThread")
+    emit("48 89 c1")                 # mov rcx, rax (thread handle)
+    emit("ba ff ff ff ff")           # mov edx, -1
+    call("WaitForSingleObject")
+    load_flag("8b 05")               # mov eax, [flag]
+    emit("f4")
+    code.extend(bytes(WORKER_RVA - 0x1000 - len(code)))
+    emit("48 83 ec 28")
+    load_flag("c7 05", "01 00 00 00")   # mov dword [flag], 1
+    emit("48 83 c4 28")
+    emit("c3")
+    return code, patches
+
+
+def make_thread_wait_pe():
+    code, patches = assemble_thread_wait()
+    for at, next_offset, target in patches:
+        code[at:at + 4] = (target - (0x1000 + next_offset)).to_bytes(
+            4, "little", signed=True)
+    data = build_image(code=bytes(code), callbacks=(), directory=(0, 0))
+    struct.pack_into("<II", data, 0x98 + 112 + 8, 0x2040, 40)
+    struct.pack_into("<IIIII", data, 0x440, 0x2080, 0, 0, DLL_RVA, 0x20A0)
+    for index, symbol in enumerate(WAIT_IAT):
+        struct.pack_into("<Q", data, 0x480 + index * 8, WAIT_NAMES[symbol])
+        struct.pack_into("<Q", data, 0x4A0 + index * 8, WAIT_NAMES[symbol])
+        offset = 0x400 + (WAIT_NAMES[symbol] - 0x2000)
+        struct.pack_into("<H", data, offset, 0)
+        data[offset + 2:offset + 2 + len(symbol) + 1] = symbol.encode("ascii") + bytes(1)
+    data[0x4E0:0x4ED] = b"kernel32.dll" + bytes(1)
+    return data
+
+
 class SyncRunnerTests(unittest.TestCase):
     def test_waiter_is_woken_by_the_worker_thread(self):
         cpu = create_pe_cpu(parse_pe(make_sync_pe()), return_from_entry=True,
@@ -237,6 +304,16 @@ class SyncRunnerTests(unittest.TestCase):
         cpu.run(max_steps=20000)
         self.assertEqual(int.from_bytes(
             cpu.memory.read(IMAGE_BASE + FLAG_RVA, 4), "little"), 1)
+        self.assertEqual([thread.halted for thread in cpu.scheduler.threads],
+                         [True, True])
+
+    def test_thread_handle_can_be_waited_on(self):
+        cpu = create_pe_cpu(parse_pe(make_thread_wait_pe()), return_from_entry=True,
+                            win32_threads=True, win32_sync=True)
+        cpu.run(max_steps=20000)
+        self.assertEqual(int.from_bytes(
+            cpu.memory.read(IMAGE_BASE + FLAG_RVA, 4), "little"), 1)
+        self.assertEqual(cpu.regs["rax"], 1)
         self.assertEqual([thread.halted for thread in cpu.scheduler.threads],
                          [True, True])
 

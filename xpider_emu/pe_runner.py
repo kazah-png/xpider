@@ -430,13 +430,15 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     if win32_threads or win32_sync:
         scheduler = Scheduler(memory, cpu)
         cpu.scheduler = scheduler
+        if win32_sync:
+            event_table = EventTable(scheduler)
         if win32_threads and create_thread_address is not None:
             memory.map(THREAD_EXIT_ADDRESS, 1, "x", bytes([0xF4]))
             cpu.replace_service(
                 create_thread_address,
-                make_create_thread(scheduler, PEB_BASE, THREAD_EXIT_ADDRESS))
+                make_create_thread(scheduler, PEB_BASE, THREAD_EXIT_ADDRESS,
+                                   event_table))
         if win32_sync:
-            event_table = EventTable(scheduler)
             for key, callback in event_services(event_table, memory).items():
                 address = sync_addresses.get(key[1])
                 if address is not None:
