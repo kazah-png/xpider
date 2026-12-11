@@ -197,10 +197,12 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     process startup or other PE runtime metadata are provided. PE debug
     directory metadata is ignored rather than parsed or executed. The
     optional mapping keys are (case-insensitive DLL name, symbol name or
-    ordinal); values are trusted callbacks. When return_from_entry is enabled,
-    a synthetic caller supplies a return address and Windows x64 home space;
-    RET from the entry point reaches a one-byte HLT sentinel. This does not
-    implement operating-system process startup or exit. An exception directory
+    ordinal); values are trusted callbacks. The entry point starts with RSP
+    at 8 mod 16 in both modes, as a loader would call it. When
+    return_from_entry is enabled, a synthetic caller also supplies a return
+    address and Windows x64 home space, and RET from the entry point reaches a
+    one-byte HLT sentinel. This does not implement operating-system process
+    startup or exit. An exception directory
     is accepted once its unwind metadata validates; the runtime still does not
     deliver exceptions, and execution errors remain terminal.
     ignore_exception_directory skips that validation for controlled test
@@ -350,7 +352,10 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         stack_pointer = STACK_BASE + STACK_SIZE - 40
         memory.write(stack_pointer, ENTRY_RETURN_ADDRESS.to_bytes(8, "little"))
     else:
-        stack_pointer = STACK_BASE + STACK_SIZE
+        # Even without a synthetic caller the guest is entered the way a
+        # loader does it: RSP is 8 mod 16 at the entry point, so a caller that
+        # reserves 0x28 bytes before a call is aligned for Windows x64.
+        stack_pointer = STACK_BASE + STACK_SIZE - 8
     cpu = HostServiceCPU(memory, rip=start)
     cpu.regs["rsp"] = stack_pointer
     # Windows x64 keeps the thread environment block at the GS base.

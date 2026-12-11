@@ -33,9 +33,10 @@ def make_example_pe() -> bytes:
     struct.pack_into("<IIII", data, section + 8, 0x300, 0x1000, 0x200, 0x200)
     struct.pack_into("<I", data, section + 36, 0x60000020)
 
-    # sub rsp,32; mov rcx,rsp; mov edx,5; call [rip+0x8e];
-    # add rsp,32; hlt. RCX points to the writable caller home area.
-    code = bytes.fromhex("48 83 ec 20 48 89 e1 ba 05 00 00 00 ff 15 8e 00 00 00 48 83 c4 20 f4")
+    # sub rsp,40; mov rcx,rsp; mov edx,5; call [rip+0x8e]; add rsp,40; hlt.
+    # The 40 bytes reserve the 32-byte home area and keep RSP 16-aligned for
+    # the call, because the entry point starts with RSP = 8 mod 16.
+    code = bytes.fromhex("48 83 ec 28 48 89 e1 ba 05 00 00 00 ff 15 8e 00 00 00 48 83 c4 28 f4")
     data[0x200:0x200 + len(code)] = code
     struct.pack_into("<IIIII", data, 0x240, 0x1080, 0, 0, 0x10C0, 0x10A0)
     struct.pack_into("<QQ", data, 0x280, 0x10D0, 0)
@@ -59,7 +60,7 @@ def main() -> int:
     cpu = create_pe_cpu(image, services)
     initial_rsp = cpu.regs["rsp"]
     steps = cpu.run(max_steps=100)
-    guest_output = cpu.memory.read(initial_rsp - 32, 5)
+    guest_output = cpu.memory.read(initial_rsp - 40, 5)
     if cpu.regs["rax"] != 5 or guest_output != b"hello" or cpu.regs["rsp"] != initial_rsp:
         raise RuntimeError("synthetic PE example produced an unexpected result")
     print("Synthetic PE import example completed")

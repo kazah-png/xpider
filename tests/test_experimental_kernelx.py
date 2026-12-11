@@ -20,7 +20,7 @@ def make_console_type_pe():
     data[0x2c0:0x2cc] = b"kernelx.dll\0"
     data[0x2d2:0x2e1] = b"GetConsoleType\0"
     # Allocate the x64 home area; call via IAT; restore the stack and halt.
-    code = bytes.fromhex("48 83 ec 20 ff 15 96 00 00 00 48 83 c4 20 f4")
+    code = bytes.fromhex("48 83 ec 28 ff 15 96 00 00 00 48 83 c4 28 f4")
     data[0x200:0x200 + len(code)] = code
     return data
 
@@ -29,8 +29,8 @@ def make_command_line_pe():
     data = make_console_type_pe()
     data[0x2d2:0x2e2] = b"GetCommandLineW\0"
     # Call twice through IAT and compare the returned pointers for stability.
-    code = bytes.fromhex("48 83 ec 20 ff 15 96 00 00 00 48 89 c3 "
-                         "ff 15 8d 00 00 00 48 39 d8 48 83 c4 20 f4")
+    code = bytes.fromhex("48 83 ec 28 ff 15 96 00 00 00 48 89 c3 "
+                         "ff 15 8d 00 00 00 48 39 d8 48 83 c4 28 f4")
     data[0x200:0x200 + len(code)] = code
     return data
 
@@ -45,8 +45,8 @@ def make_last_error_pe():
     struct.pack_into("<H", data, 0x2e8, 0)
     data[0x2ea:0x2f7] = b"SetLastError\0"
     # Reserve the x64 home area, set the error, then retrieve it via the IAT.
-    code = bytes.fromhex("48 83 ec 20 b9 ef be ad de ff 15 99 00 00 00 "
-                         "ff 15 8b 00 00 00 48 83 c4 20 f4")
+    code = bytes.fromhex("48 83 ec 28 b9 ef be ad de ff 15 99 00 00 00 "
+                         "ff 15 8b 00 00 00 48 83 c4 28 f4")
     data[0x200:0x200 + len(code)] = code
     return data
 
@@ -63,8 +63,8 @@ def make_identity_pe():
     thread_name = b"GetCurrentThreadId\0"
     data[0x2f2:0x2f2 + len(thread_name)] = thread_name
     # Call both IAT slots, add their results, restore the caller's home space.
-    code = bytes.fromhex("48 83 ec 20 ff 15 96 00 00 00 89 c3 "
-                         "ff 15 96 00 00 00 01 d8 48 83 c4 20 f4")
+    code = bytes.fromhex("48 83 ec 28 ff 15 96 00 00 00 89 c3 "
+                         "ff 15 96 00 00 00 01 d8 48 83 c4 28 f4")
     data[0x200:0x200 + len(code)] = code
     return data
 

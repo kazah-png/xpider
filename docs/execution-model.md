@@ -246,6 +246,12 @@ any specific processor's undefined behavior.
   delivered because there is a single synthetic thread.
 - Malformed TLS metadata is an error and blocks execution.
 
+- The entry point is entered the way a loader calls it: `RSP` is 8 modulo 16
+  at the first instruction, so a function that reserves `0x28` bytes
+  before a call is aligned for the Windows x64 convention. With
+  `--return-from-entry` a synthetic return address and 32 bytes of home space
+  sit above `RSP`; without it the guest is expected to end in `HLT`.
+
 ## Synthetic services
 
 - Imports are resolved only from the explicit registry passed to

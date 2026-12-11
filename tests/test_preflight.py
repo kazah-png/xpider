@@ -83,7 +83,7 @@ class PreflightTests(unittest.TestCase):
     def test_execute_only_iat_is_reported_even_when_imports_resolve(self):
         data = make_import_pe()
         # Reserve shadow space and call the first IAT entry indirectly.
-        code = bytes.fromhex("48 83 ec 20 ff 15 96 00 00 00 f4")
+        code = bytes.fromhex("48 83 ec 28 ff 15 96 00 00 00 f4")
         data[0x200:0x200 + len(code)] = code
         struct.pack_into("<I", data, 0x188 + 36, 0x20000020)
         image = parse_pe(data)

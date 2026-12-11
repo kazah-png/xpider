@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The guest is now entered with `RSP` at `8 mod 16` even without a
+  synthetic caller, matching how a loader calls the entry point; the
+  fixtures that call services reserve `0x28` bytes so their calls are
+  ABI-aligned.
+
 - Opt-in synthetic `TlsAlloc`, `TlsFree`, `TlsSetValue` and `TlsGetValue`
   services (`--win32-tls`) backed by a runtime-side table with 64 indexes,
   separate from the module TLS block, with an imported-service fixture and

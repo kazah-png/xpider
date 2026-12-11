@@ -228,7 +228,7 @@ class PERunnerTests(unittest.TestCase):
         struct.pack_into("<II", data, 0x98 + 112 + 12 * 8, 0x10a0, 24)
         # Reserve the Windows x64 home area, pass 40 and 2, call IAT slot,
         # then restore the stack. The section (including the IAT) is RX.
-        code = bytes.fromhex("48 83 ec 20 b9 28 00 00 00 ba 02 00 00 00 ff 15 8c 00 00 00 48 83 c4 20 f4")
+        code = bytes.fromhex("48 83 ec 28 b9 28 00 00 00 ba 02 00 00 00 ff 15 8c 00 00 00 48 83 c4 28 f4")
         data[0x200:0x200 + len(code)] = code
         services = {("TEST.DLL", "Ping"): lambda a, b, c, d: a + b,
                     ("test.dll", 17): lambda a, b, c, d: 0}
@@ -247,7 +247,7 @@ class PERunnerTests(unittest.TestCase):
     def test_imported_service_can_end_guest_execution(self):
         data = make_import_pe()
         # Reserve the home area, pass 42, then invoke the first IAT entry.
-        code = bytes.fromhex("48 83 ec 20 b9 2a 00 00 00 ff 15 91 00 00 00 0f 0b")
+        code = bytes.fromhex("48 83 ec 28 b9 2a 00 00 00 ff 15 91 00 00 00 0f 0b")
         data[0x200:0x200 + len(code)] = code
 
         def terminate(code, unused1, unused2, unused3):
@@ -264,7 +264,7 @@ class PERunnerTests(unittest.TestCase):
         data = make_import_pe()
         struct.pack_into("<II", data, 0x98 + 112 + 12 * 8, 0x10a0, 24)
         # Reserve call space and pass its address as the first argument.
-        code = bytes.fromhex("48 83 ec 20 48 89 e1 ff 15 93 00 00 00 48 83 c4 20 f4")
+        code = bytes.fromhex("48 83 ec 28 48 89 e1 ff 15 93 00 00 00 48 83 c4 28 f4")
         data[0x200:0x200 + len(code)] = code
 
         def write_test_value(guest, address, _b, _c, _d):
@@ -278,7 +278,7 @@ class PERunnerTests(unittest.TestCase):
         cpu.run()
         self.assertEqual(cpu.regs["rax"], 42)
         self.assertEqual(cpu.regs["rsp"], original_rsp)
-        self.assertEqual(cpu.memory.read(original_rsp - 0x20, 5), b"hello")
+        self.assertEqual(cpu.memory.read(original_rsp - 0x28, 5), b"hello")
 
     def test_cli_runs_synthetic_pe(self):
         with tempfile.TemporaryDirectory() as directory:

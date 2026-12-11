@@ -102,9 +102,8 @@ class TlsServiceRunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "tls-services.exe"
             path.write_bytes(make_tls_import_pe())
-            enabled = run_cli("run-pe", str(path), "--win32-tls",
-                              "--return-from-entry")
-            disabled = run_cli("run-pe", str(path), "--return-from-entry")
+            enabled = run_cli("run-pe", str(path), "--win32-tls")
+            disabled = run_cli("run-pe", str(path))
             checked = run_cli("check-pe", str(path), "--win32-tls")
         self.assertEqual(enabled.returncode, 0, enabled.stderr)
         self.assertIn("RAX: 42", enabled.stdout)
