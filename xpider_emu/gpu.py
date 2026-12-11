@@ -21,6 +21,8 @@ CMD_NOP = 0
 CMD_CLEAR = 1
 CMD_FILL_RECT = 2
 CMD_FENCE = 3
+CMD_SET_VIEWPORT = 4
+CMD_DRAW_TRIANGLE = 5
 CMD_END = 0xFFFFFFFF
 MAX_COMMAND_WORDS = 4096
 
@@ -32,6 +34,7 @@ class GpuDevice:
         self.memory = memory
         self.fence = 0
         self.buffers = 0
+        self.viewport = (0, 0, FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT)
 
     def _write_pixel(self, x: int, y: int, color: int) -> None:
         if not (0 <= x < FRAMEBUFFER_WIDTH and 0 <= y < FRAMEBUFFER_HEIGHT):
@@ -47,6 +50,10 @@ class GpuDevice:
     def fill_rect(self, x: int, y: int, width: int, height: int, color: int) -> None:
         if width <= 0 or height <= 0:
             return
+        clipped = self._clip_rect(x, y, width, height)
+        if clipped is None:
+            return
+        x, y, width, height = clipped
         row = bytearray(FRAMEBUFFER_WIDTH * PIXEL_BYTES)
         pixel = (color & 0xFFFFFFFF).to_bytes(PIXEL_BYTES, "little")
         left = max(0, x)
@@ -58,6 +65,56 @@ class GpuDevice:
                               + line * FRAMEBUFFER_WIDTH * PIXEL_BYTES,
                               bytes(row[left * PIXEL_BYTES:
                                          right * PIXEL_BYTES]))
+
+    def set_viewport(self, x: int, y: int, width: int, height: int) -> None:
+        """Clip later draws to a viewport inside the framebuffer."""
+        left = max(0, min(FRAMEBUFFER_WIDTH, x))
+        top = max(0, min(FRAMEBUFFER_HEIGHT, y))
+        right = max(left, min(FRAMEBUFFER_WIDTH, x + max(0, width)))
+        bottom = max(top, min(FRAMEBUFFER_HEIGHT, y + max(0, height)))
+        self.viewport = (left, top, right - left, bottom - top)
+
+    def _clip_rect(self, x: int, y: int, width: int, height: int):
+        vx, vy, vw, vh = self.viewport
+        left = max(vx, x)
+        top = max(vy, y)
+        right = min(vx + vw, x + width)
+        bottom = min(vy + vh, y + height)
+        if right <= left or bottom <= top:
+            return None
+        return left, top, right - left, bottom - top
+
+    def draw_triangle(self, x0: int, y0: int, x1: int, y1: int,
+                      x2: int, y2: int, color: int) -> None:
+        """Rasterise a solid triangle with integer edge functions.
+
+        Pixel centres are sampled at (x + 0.5, y + 0.5) using doubled
+        coordinates, so coverage is exact and deterministic. Degenerate
+        triangles draw nothing and everything is clipped to the viewport.
+        """
+        area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)
+        if area == 0:
+            return
+        if area < 0:
+            x1, y1, x2, y2 = x2, y2, x1, y1
+            area = -area
+        vx, vy, vw, vh = self.viewport
+        left = max(vx, min(x0, x1, x2))
+        right = min(vx + vw - 1, max(x0, x1, x2))
+        top = max(vy, min(y0, y1, y2))
+        bottom = min(vy + vh - 1, max(y0, y1, y2))
+        ax, ay = x0 * 2, y0 * 2
+        bx, by = x1 * 2, y1 * 2
+        cx, cy = x2 * 2, y2 * 2
+        for y in range(top, bottom + 1):
+            py = y * 2 + 1
+            for x in range(left, right + 1):
+                px = x * 2 + 1
+                w0 = (bx - ax) * (py - ay) - (by - ay) * (px - ax)
+                w1 = (cx - bx) * (py - by) - (cy - by) * (px - bx)
+                w2 = (ax - cx) * (py - cy) - (ay - cy) * (px - cx)
+                if w0 >= 0 and w1 >= 0 and w2 >= 0:
+                    self._write_pixel(x, y, color)
 
     def pixel(self, x: int, y: int) -> int:
         offset = VRAM_BASE + (y * FRAMEBUFFER_WIDTH + x) * PIXEL_BYTES
@@ -93,6 +150,18 @@ class GpuDevice:
                     return 0
                 self.fill_rect(*commands[position + 1:position + 6])
                 position += 6
+                continue
+            if opcode == CMD_SET_VIEWPORT:
+                if position + 4 >= len(commands):
+                    return 0
+                self.set_viewport(*commands[position + 1:position + 5])
+                position += 5
+                continue
+            if opcode == CMD_DRAW_TRIANGLE:
+                if position + 7 >= len(commands):
+                    return 0
+                self.draw_triangle(*commands[position + 1:position + 8])
+                position += 8
                 continue
             if opcode == CMD_FENCE:
                 if position + 1 >= len(commands):

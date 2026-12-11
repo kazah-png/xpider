@@ -8,6 +8,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The synthetic GPU gains render state and a rasteriser:
+  `SET_VIEWPORT` clips later draws, `DRAW_TRIANGLE` fills a solid
+  triangle with exact integer edge functions (winding-independent,
+  inclusive edges, degenerate triangles draw nothing) and CLEAR covers
+  the whole target like the D3D clear.
+
 - `CreateThread` now returns a waitable handle: the scheduler signals a
   manual-reset event when that thread halts, so `WaitForSingleObject` on a
   thread handle blocks until the thread finishes. `CloseHandle` still only

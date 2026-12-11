@@ -6,7 +6,8 @@ from pathlib import Path
 from pe_loader import parse_pe
 from tests.test_cli import run_cli
 from tests.test_pe_loader import make_pe
-from xpider_emu.gpu import (CMD_CLEAR, CMD_END, CMD_FENCE, CMD_FILL_RECT, CMD_NOP,
+from xpider_emu.gpu import (CMD_CLEAR, CMD_DRAW_TRIANGLE, CMD_END, CMD_FENCE,
+                            CMD_FILL_RECT, CMD_NOP, CMD_SET_VIEWPORT,
                             FRAMEBUFFER_HEIGHT, FRAMEBUFFER_WIDTH, VRAM_BASE,
                             GpuDevice, gpu_services)
 from xpider_emu.memory import Memory
@@ -90,6 +91,66 @@ class GpuDeviceTests(unittest.TestCase):
         write_commands(memory, [CMD_FENCE, 3, CMD_END])
         self.assertEqual(device.submit(BUFFER, 3, 5, events), 1)
         self.assertEqual(events.signaled, [5])
+
+
+    def test_viewport_clips_draws(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        # CLEAR covers the whole target, as the D3D clear does.
+        device.set_viewport(0, 0, 4, 4)
+        device.clear(0xFFFFFFFF)
+        self.assertEqual(device.pixel(4, 0), 0xFFFFFFFF)
+        # Everything else clips to the viewport.
+        device.clear(0)
+        device.fill_rect(0, 0, FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT, 0x11223344)
+        self.assertEqual(device.pixel(3, 3), 0x11223344)
+        self.assertEqual(device.pixel(4, 0), 0)
+        device.clear(0)
+        device.set_viewport(2, 2, 2, 2)
+        device.fill_rect(0, 0, FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT, 0x11223344)
+        self.assertEqual(device.pixel(2, 2), 0x11223344)
+        self.assertEqual(device.pixel(3, 3), 0x11223344)
+        self.assertEqual(device.pixel(1, 1), 0)
+        device.draw_triangle(0, 0, 60, 0, 0, 60, 0xFFFFFFFF)
+        self.assertEqual(device.pixel(3, 3), 0xFFFFFFFF)
+        self.assertEqual(device.pixel(5, 5), 0)
+
+    def test_triangle_rasterisation_covers_interior_pixels(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        device.clear(0)
+        device.draw_triangle(0, 0, 8, 0, 0, 8, 0xFFFFFFFF)
+        self.assertEqual(device.pixel(0, 0), 0xFFFFFFFF)
+        self.assertEqual(device.pixel(1, 1), 0xFFFFFFFF)
+        self.assertEqual(device.pixel(0, 6), 0xFFFFFFFF)
+        self.assertEqual(device.pixel(4, 4), 0)          # hypotenuse is x + y = 8
+        self.assertEqual(device.pixel(7, 7), 0)
+        covered = sum(1 for y in range(FRAMEBUFFER_HEIGHT)
+                      for x in range(FRAMEBUFFER_WIDTH)
+                      if device.pixel(x, y) == 0xFFFFFFFF)
+        self.assertGreaterEqual(covered, 36)             # interior plus the edge
+        self.assertLessEqual(covered, 50)
+        # Winding order does not matter and degenerate triangles draw nothing.
+        device.clear(0)
+        device.draw_triangle(0, 8, 8, 0, 0, 0, 1)
+        self.assertEqual(device.pixel(1, 1), 1)
+        self.assertEqual(device.pixel(4, 4), 0)
+        device.clear(0)
+        device.draw_triangle(1, 1, 2, 2, 3, 3, 1)
+        self.assertEqual(sum(1 for y in range(FRAMEBUFFER_HEIGHT)
+                             for x in range(FRAMEBUFFER_WIDTH)
+                             if device.pixel(x, y)), 0)
+
+    def test_state_commands_run_from_a_buffer(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        write_commands(memory, [CMD_SET_VIEWPORT, 0, 0, 2, 2,
+                                CMD_DRAW_TRIANGLE, 0, 0, 4, 0, 0, 4, 3,
+                                CMD_END])
+        self.assertEqual(device.submit(BUFFER, 13), 1)
+        self.assertEqual(device.viewport, (0, 0, 2, 2))
+        self.assertEqual(device.pixel(0, 0), 3)
+        self.assertEqual(device.pixel(2, 2), 0)
 
 
 class GpuServiceTests(unittest.TestCase):

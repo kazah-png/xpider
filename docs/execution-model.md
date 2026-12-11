@@ -346,9 +346,15 @@ any specific processor's undefined behavior.
   first 16 KiB are a 64x64 RGBA framebuffer; the rest is scratch space.
 - `gpu.dll!SubmitCommands(buffer, words, event_handle)` runs this project's own
   command encoding: `0` NOP, `1` CLEAR(color), `2` FILL_RECT(x, y, w, h,
-  color), `3` FENCE(value) and `0xFFFFFFFF` END. Rectangles are clipped to the
-  framebuffer, an unknown or truncated buffer is rejected without side effects,
-  and a successful submission can signal an event so a waiter wakes.
+  color), `3` FENCE(value), `4` SET_VIEWPORT(x, y, w, h), `5`
+  DRAW_TRIANGLE(x0, y0, x1, y1, x2, y2, color) and `0xFFFFFFFF` END.
+- CLEAR covers the whole target, as a D3D clear does; every other draw clips to
+  the viewport, which itself clips to the framebuffer. Triangles are
+  rasterised with integer edge functions sampled at pixel centres, so coverage
+  is exact and deterministic: winding order does not matter, edges are
+  inclusive and degenerate triangles draw nothing. An unknown or truncated
+  buffer is rejected without side effects, and a successful submission can
+  signal an event so a waiter wakes.
 - `gpu.dll!GetFenceValue()` returns the last fence value, and the guest reads
   pixels straight out of video memory.
 - This is **not** RDNA2 and not a graphics API. There is no shader compiler, no
