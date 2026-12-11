@@ -302,6 +302,19 @@ any specific processor's undefined behavior.
   boundaries, and a run where every thread is blocked stops with a deadlock
   error.
 
+## Virtual file system
+
+- With `--vfs-dir DIR` the runner loads the regular files of an explicitly
+  chosen directory into guest-visible read-only files; `create_pe_cpu` accepts
+  the same contents as a mapping. The runtime never reads a path on its own and
+  never writes anything back.
+- `kernel32!CreateFileW` resolves a guest path to its base name,
+  `ReadFile` copies at most the buffer the guest supplies, `SetFilePointer`
+  supports begin/current/end, and `GetFileSize`/`CloseHandle` behave like their
+  Windows counterparts. Missing files return `INVALID_HANDLE`.
+- Limits: 32 files, 16 MiB each and 64 MiB in total. There are no directories,
+  no writes, no deletion and no sharing or locking semantics.
+
 ## Synthetic services
 
 - Imports are resolved only from the explicit registry passed to

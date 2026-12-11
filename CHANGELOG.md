@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- A read-only virtual file system: `--vfs-dir` loads the regular files of
+  an explicitly chosen directory, `CreateFileW`/`ReadFile`/`SetFilePointer`/
+  `GetFileSize`/`CloseHandle` operate on bounded in-memory contents, and the
+  runtime never reads a path by itself or writes anything back.
+
 - `--gpu` maps synthetic video memory and a deterministic command
   processor: a 64x64 RGBA framebuffer, `SubmitCommands` with NOP/CLEAR/
   FILL_RECT/FENCE/END commands, `GetFenceValue`, and event signalling on

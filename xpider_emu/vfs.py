@@ -1,0 +1,177 @@
+"""A tiny virtual file system for controlled guests.
+
+Only the caller-supplied contents exist: the runtime never reads a host path on
+its own, never writes anywhere, and never exposes the host file system. Handles
+are small integers, reads are bounded by the buffer the guest supplies, and the
+API mirrors the shape of the Windows calls so test fixtures look familiar.
+"""
+
+from collections.abc import Mapping
+
+
+MAX_FILES = 32
+MAX_FILE_BYTES = 16 * 1024 * 1024
+MAX_TOTAL_BYTES = 64 * 1024 * 1024
+MAX_PATH_CODE_UNITS = 32767
+INVALID_HANDLE = 0xFFFFFFFFFFFFFFFF
+
+
+def normalize_name(name: str) -> str:
+    """Reduce a guest path to a case-insensitive base name."""
+    name = name.replace("/", "\\")
+    if name.startswith("\\\\?\\"):
+        name = name[4:]
+    return name.rsplit("\\", 1)[-1].casefold()
+
+
+class VirtualFiles:
+    """Read-only files provided by the caller, opened through handles."""
+
+    def __init__(self, files: Mapping[str, bytes] | None = None) -> None:
+        self._contents: dict[str, bytes] = {}
+        total = 0
+        for name, data in (files or {}).items():
+            if not isinstance(name, str) or not name:
+                raise ValueError("file names must be nonempty strings")
+            if not isinstance(data, (bytes, bytearray, memoryview)):
+                raise TypeError("file contents must be bytes-like")
+            data = bytes(data)
+            if len(data) > MAX_FILE_BYTES:
+                raise ValueError("file exceeds the per-file size limit")
+            total += len(data)
+            if total > MAX_TOTAL_BYTES:
+                raise ValueError("files exceed the total size limit")
+            if len(self._contents) >= MAX_FILES:
+                raise ValueError("too many files")
+            self._contents[normalize_name(name)] = data
+        self._handles: dict[int, list] = {}
+        self._next_handle = 1
+
+    def open(self, name: str) -> int:
+        data = self._contents.get(normalize_name(name))
+        if data is None:
+            return INVALID_HANDLE
+        handle = self._next_handle
+        self._next_handle += 1
+        self._handles[handle] = [data, 0]
+        return handle
+
+    def read(self, handle: int, size: int) -> bytes | None:
+        entry = self._handles.get(handle)
+        if entry is None or size < 0:
+            return None
+        data, position = entry
+        chunk = data[position:position + size]
+        entry[1] = position + len(chunk)
+        return chunk
+
+    def seek(self, handle: int, offset: int, method: int = 0) -> int | None:
+        entry = self._handles.get(handle)
+        if entry is None:
+            return None
+        data, position = entry
+        base = {0: 0, 1: position, 2: len(data)}.get(method)
+        if base is None:
+            return None
+        new_position = base + offset
+        if not 0 <= new_position <= len(data):
+            return None
+        entry[1] = new_position
+        return new_position
+
+    def size(self, handle: int) -> int | None:
+        entry = self._handles.get(handle)
+        return len(entry[0]) if entry is not None else None
+
+    def close(self, handle: int) -> int:
+        return 1 if self._handles.pop(handle, None) is not None else 0
+
+
+def _read_utf16(memory, address: int, limit: int = MAX_PATH_CODE_UNITS) -> str | None:
+    """Read a NUL-terminated UTF-16LE string from guest memory."""
+    raw = bytearray()
+    for offset in range(0, limit * 2, 2):
+        try:
+            chunk = memory.read(address + offset, 2)
+        except Exception:
+            return None
+        if chunk == b"\0\0":
+            break
+        raw += chunk
+    else:
+        return None
+    try:
+        return raw.decode("utf-16-le")
+    except UnicodeDecodeError:
+        return None
+
+
+def file_services(table: VirtualFiles, memory):
+    """Return the ``(dll, symbol)`` mapping for the virtual file API."""
+    def create_file(name_pointer=0, _access=0, _share=0, _attributes=0, *_rest):
+        name = _read_utf16(memory, name_pointer)
+        return INVALID_HANDLE if name is None else table.open(name)
+
+    def read_file(handle=0, buffer=0, size=0, read_pointer=0, *_rest):
+        data = table.read(handle, size)
+        if data is None:
+            return 0
+        memory.write(buffer, data)
+        if read_pointer:
+            memory.write(read_pointer, len(data).to_bytes(4, "little"))
+        return 1
+
+    def set_file_pointer(handle=0, offset=0, _high=0, method=0, *_rest):
+        position = table.seek(handle, offset, method)
+        return 0xFFFFFFFF if position is None else position
+
+    def get_file_size(handle=0, high_pointer=0, *_rest):
+        size = table.size(handle)
+        if size is None:
+            return 0xFFFFFFFF
+        if high_pointer:
+            memory.write(high_pointer, (size >> 32).to_bytes(4, "little"))
+        return size & 0xFFFFFFFF
+
+    def close_handle(handle=0, *_rest):
+        return table.close(handle)
+
+    return {
+        ("kernel32.dll", "CreateFileW"): create_file,
+        ("kernel32.dll", "ReadFile"): read_file,
+        ("kernel32.dll", "SetFilePointer"): set_file_pointer,
+        ("kernel32.dll", "GetFileSize"): get_file_size,
+        ("kernel32.dll", "CloseHandle"): close_handle,
+    }
+
+
+FILE_SYMBOLS = ("CreateFileW", "ReadFile", "SetFilePointer", "GetFileSize",
+                "CloseHandle")
+
+
+def file_service_placeholders():
+    """Return placeholder callbacks so preflight can resolve the imports."""
+    return {("kernel32.dll", name): (lambda *_args: 0) for name in FILE_SYMBOLS}
+
+
+def load_directory(directory, limit: int = MAX_TOTAL_BYTES) -> dict[str, bytes]:
+    """Read an explicitly chosen directory into guest-visible files.
+
+    Only regular files are loaded, the total size is bounded and nothing is
+    written back. Callers are responsible for using data they may run.
+    """
+    from pathlib import Path
+    directory = Path(directory)
+    if not directory.is_dir():
+        raise ValueError("virtual file directory does not exist")
+    files: dict[str, bytes] = {}
+    total = 0
+    for path in sorted(directory.iterdir()):
+        if not path.is_file():
+            continue
+        data = path.read_bytes()
+        total += len(data)
+        if total > limit:
+            raise ValueError("virtual file directory exceeds the size limit")
+        files[path.name] = data
+    return files

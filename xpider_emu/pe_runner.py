@@ -7,6 +7,8 @@ from .host_services import HostServiceCPU
 from .memory import Memory
 from .seh import SEH_BASE, SEH_SIZE, dispatch_fault
 from .startup_data import encode_utf16, map_startup_data
+from .vfs import (FILE_SYMBOLS, VirtualFiles, file_service_placeholders,
+                  file_services)
 from .sync import SYNC_SYMBOLS, EventTable, event_services, sync_service_placeholders
 from .threads import (THREAD_EXIT_ADDRESS, Scheduler, make_create_thread,
                       thread_services)
@@ -199,7 +201,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                   command_line: str | None = None,
                   win32_threads: bool = False,
                   win32_sync: bool = False,
-                  gpu: bool = False) -> HostServiceCPU:
+                  gpu: bool = False,
+                  files=None) -> HostServiceCPU:
     """Map a PE using explicitly registered services and optional relocation.
 
     This is deliberately restricted to test programs: no operating system,
@@ -281,12 +284,16 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     if gpu:
         for key, callback in gpu_service_placeholders().items():
             registry.setdefault(key, callback)
+    if files is not None:
+        for key, callback in file_service_placeholders().items():
+            registry.setdefault(key, callback)
     patches = {}
     callbacks = []
     occupied = set()
     create_thread_address = None
     sync_addresses = {}
     gpu_addresses = {}
+    file_addresses = {}
     for module in imports:
         for symbol in module.symbols:
             key = (module.name.casefold(), symbol.name if symbol.name is not None else symbol.ordinal)
@@ -311,6 +318,9 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
             if (module.name.casefold() == "gpu.dll"
                     and symbol.name in GPU_SYMBOLS):
                 gpu_addresses[symbol.name] = address
+            if (module.name.casefold() == "kernel32.dll"
+                    and symbol.name in FILE_SYMBOLS):
+                file_addresses[symbol.name] = address
     if callbacks and load_base < SERVICE_BASE + SERVICE_SIZE and SERVICE_BASE < load_base + image.size_of_image:
         raise PEExecutionError("service region overlaps the image")
 
@@ -436,6 +446,13 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         cpu.gpu = device
         for key, callback in gpu_services(device, event_table).items():
             address = gpu_addresses.get(key[1])
+            if address is not None:
+                cpu.replace_service(address, callback)
+    if files is not None:
+        table = VirtualFiles(files)
+        cpu.files = table
+        for key, callback in file_services(table, memory).items():
+            address = file_addresses.get(key[1])
             if address is not None:
                 cpu.replace_service(address, callback)
     return cpu
