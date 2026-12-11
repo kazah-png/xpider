@@ -246,6 +246,21 @@ any specific processor's undefined behavior.
   delivered because there is a single synthetic thread.
 - Malformed TLS metadata is an error and blocks execution.
 
+## Synthetic services
+
+- Imports are resolved only from the explicit registry passed to
+  `create_pe_cpu`; the runtime never guesses a symbol and the default
+  command-line mode registers nothing.
+- `--experimental-kernelx` registers one reference-derived KernelX experiment
+  (`GetConsoleType`), and `--win32-tls` registers synthetic `TlsAlloc`,
+  `TlsFree`, `TlsSetValue` and `TlsGetValue` implementations.
+- The TLS services keep their values in a runtime-side table with 64 indexes,
+  so `TlsAlloc` returns `0` upwards and `TLS_OUT_OF_INDEXES` when exhausted.
+  They are separate from the module TLS block published through
+  `ThreadLocalStoragePointer`: the services model dynamically allocated slots,
+  the block models `__declspec(thread)` data. There is a single synthetic
+  thread, so the values are per process as well as per thread here.
+
 ## Synthetic identification and time
 
 - CPUID leaf 0 reports the `Xpider` vendor and a maximum basic leaf of 1.

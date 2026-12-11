@@ -4,6 +4,13 @@ All notable changes to Xpider are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Opt-in synthetic `TlsAlloc`, `TlsFree`, `TlsSetValue` and `TlsGetValue`
+  services (`--win32-tls`) backed by a runtime-side table with 64 indexes,
+  separate from the module TLS block, with an imported-service fixture and
+  CLI coverage. Nothing is registered by default.
+
 ## [0.1.0a7] - 2026-12-11
 
 ### Added
