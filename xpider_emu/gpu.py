@@ -23,8 +23,11 @@ CMD_FILL_RECT = 2
 CMD_FENCE = 3
 CMD_SET_VIEWPORT = 4
 CMD_DRAW_TRIANGLE = 5
+CMD_DRAW_INDEXED = 6
 CMD_END = 0xFFFFFFFF
 MAX_COMMAND_WORDS = 4096
+MAX_VERTICES = 4096
+MAX_INDICES = 4096
 
 
 class GpuDevice:
@@ -116,6 +119,46 @@ class GpuDevice:
                 if w0 >= 0 and w1 >= 0 and w2 >= 0:
                     self._write_pixel(x, y, color)
 
+    def draw_indexed(self, vertex_offset: int, index_offset: int,
+                     index_count: int, color: int) -> bool:
+        """Draw triangles from vertex and index buffers inside video memory.
+
+        Offsets are relative to `VRAM_BASE` so a command word carries them.
+        Vertices are two little-endian int32s and indices one uint32. The
+        buffers are read once, out-of-range indices or unreadable memory reject
+        the whole batch, and every triangle goes through the rasteriser.
+        Returns False when the batch is invalid so the caller can drop it.
+        """
+        if not 0 < index_count <= MAX_INDICES or index_count % 3:
+            return False
+        if not (0 <= vertex_offset < VRAM_SIZE and 0 <= index_offset < VRAM_SIZE):
+            return False
+        vertex_address = VRAM_BASE + vertex_offset
+        index_address = VRAM_BASE + index_offset
+        try:
+            raw_indices = self.memory.read(index_address, index_count * 4)
+        except MemoryFault:
+            return False
+        indices = [int.from_bytes(raw_indices[offset:offset + 4], "little")
+                   for offset in range(0, len(raw_indices), 4)]
+        highest = max(indices)
+        if highest >= MAX_VERTICES:
+            return False
+        try:
+            raw_vertices = self.memory.read(vertex_address, (highest + 1) * 8)
+        except MemoryFault:
+            return False
+        vertices = [(int.from_bytes(raw_vertices[offset:offset + 4], "little",
+                                    signed=True),
+                     int.from_bytes(raw_vertices[offset + 4:offset + 8], "little",
+                                    signed=True))
+                    for offset in range(0, len(raw_vertices), 8)]
+        for position in range(0, index_count, 3):
+            first, second, third = indices[position:position + 3]
+            self.draw_triangle(*vertices[first], *vertices[second],
+                               *vertices[third], color)
+        return True
+
     def pixel(self, x: int, y: int) -> int:
         offset = VRAM_BASE + (y * FRAMEBUFFER_WIDTH + x) * PIXEL_BYTES
         return int.from_bytes(self.memory.read(offset, PIXEL_BYTES), "little")
@@ -162,6 +205,13 @@ class GpuDevice:
                     return 0
                 self.draw_triangle(*commands[position + 1:position + 8])
                 position += 8
+                continue
+            if opcode == CMD_DRAW_INDEXED:
+                if position + 4 >= len(commands):
+                    return 0
+                if not self.draw_indexed(*commands[position + 1:position + 5]):
+                    return 0
+                position += 5
                 continue
             if opcode == CMD_FENCE:
                 if position + 1 >= len(commands):

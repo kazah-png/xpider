@@ -4,6 +4,15 @@ All notable changes to Xpider are documented here.
 
 ## [Unreleased]
 
+## [Unreleased]
+
+### Added
+
+- `DRAW_INDEXED` in the synthetic GPU: vertex and index buffers in video
+  memory addressed by offsets from `VRAM_BASE`, with the index count and
+  every index validated before anything is drawn. Invalid batches drop
+  the whole submission.
+
 ## [0.1.0a9] - 2026-12-11
 
 ### Added

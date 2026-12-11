@@ -6,7 +6,8 @@ from pathlib import Path
 from pe_loader import parse_pe
 from tests.test_cli import run_cli
 from tests.test_pe_loader import make_pe
-from xpider_emu.gpu import (CMD_CLEAR, CMD_DRAW_TRIANGLE, CMD_END, CMD_FENCE,
+from xpider_emu.gpu import (CMD_CLEAR, CMD_DRAW_INDEXED, CMD_DRAW_TRIANGLE,
+                            CMD_END, CMD_FENCE,
                             CMD_FILL_RECT, CMD_NOP, CMD_SET_VIEWPORT,
                             FRAMEBUFFER_HEIGHT, FRAMEBUFFER_WIDTH, VRAM_BASE,
                             GpuDevice, gpu_services)
@@ -151,6 +152,57 @@ class GpuDeviceTests(unittest.TestCase):
         self.assertEqual(device.viewport, (0, 0, 2, 2))
         self.assertEqual(device.pixel(0, 0), 3)
         self.assertEqual(device.pixel(2, 2), 0)
+
+
+    def write_quad(self, memory, vertices_offset, indices_offset):
+        memory.write(VRAM_BASE + vertices_offset, b"".join(
+            struct.pack("<ii", *point)
+            for point in ((0, 0), (8, 0), (8, 8), (0, 8))))
+        memory.write(VRAM_BASE + indices_offset, b"".join(
+            struct.pack("<I", index) for index in (0, 1, 2, 0, 2, 3)))
+
+    def test_indexed_draw_renders_a_quad(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        vertices = 0x5000   # past the 16 KiB framebuffer
+        indices = 0x6000
+        self.write_quad(memory, vertices, indices)
+        device.clear(0)
+        self.assertTrue(device.draw_indexed(vertices, indices, 6, 0xFFFFFFFF))
+        covered = sum(1 for y in range(FRAMEBUFFER_HEIGHT)
+                      for x in range(FRAMEBUFFER_WIDTH)
+                      if device.pixel(x, y) == 0xFFFFFFFF)
+        self.assertEqual(covered, 64)
+        self.assertEqual(device.pixel(4, 4), 0xFFFFFFFF)
+        self.assertEqual(device.pixel(8, 8), 0)
+
+    def test_invalid_indexed_batches_are_rejected(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        vertices = 0x5000   # past the 16 KiB framebuffer
+        indices = 0x6000
+        self.write_quad(memory, vertices, indices)
+        self.assertFalse(device.draw_indexed(vertices, indices, 7, 1))
+        memory.write(VRAM_BASE + indices, struct.pack("<I", 9999))
+        self.assertFalse(device.draw_indexed(vertices, indices, 3, 1))
+        self.assertFalse(device.draw_indexed(0x40000, indices, 3, 1))
+        self.assertFalse(device.draw_indexed(vertices, 0x40000, 3, 1))
+
+    def test_indexed_draw_command(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        vertices = 0x5000   # past the 16 KiB framebuffer
+        indices = 0x6000
+        self.write_quad(memory, vertices, indices)
+        device.clear(0)
+        write_commands(memory, [CMD_DRAW_INDEXED, vertices, indices, 6,
+                                0x0F0F0F0F, CMD_END])
+        self.assertEqual(device.submit(BUFFER, 6), 1)
+        self.assertEqual(device.pixel(0, 0), 0x0F0F0F0F)
+        self.assertEqual(device.pixel(7, 7), 0x0F0F0F0F)
+        self.assertEqual(device.pixel(8, 8), 0)
+        write_commands(memory, [CMD_DRAW_INDEXED, vertices, indices, 7, 1, CMD_END])
+        self.assertEqual(device.submit(BUFFER, 6), 0)
 
 
 class GpuServiceTests(unittest.TestCase):

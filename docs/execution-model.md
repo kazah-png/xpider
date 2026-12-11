@@ -347,7 +347,14 @@ any specific processor's undefined behavior.
 - `gpu.dll!SubmitCommands(buffer, words, event_handle)` runs this project's own
   command encoding: `0` NOP, `1` CLEAR(color), `2` FILL_RECT(x, y, w, h,
   color), `3` FENCE(value), `4` SET_VIEWPORT(x, y, w, h), `5`
-  DRAW_TRIANGLE(x0, y0, x1, y1, x2, y2, color) and `0xFFFFFFFF` END.
+  DRAW_TRIANGLE(x0, y0, x1, y1, x2, y2, color), `6` DRAW_INDEXED(vertex
+  offset, index offset, index count, color) and `0xFFFFFFFF` END.
+- Indexed draws read vertex and index buffers from video memory using offsets
+  from `VRAM_BASE` (so one command word carries each address). Vertices are
+  pairs of little-endian int32 and indices are uint32; the index count must be
+  a positive multiple of three, at most 4096, and every index must address a
+  vertex below 4096. A bad count, an out-of-range index or an unreadable buffer
+  rejects the whole batch and drops the submission.
 - CLEAR covers the whole target, as a D3D clear does; every other draw clips to
   the viewport, which itself clips to the framebuffer. Triangles are
   rasterised with integer edge functions sampled at pixel centres, so coverage
