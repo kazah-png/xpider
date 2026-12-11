@@ -349,11 +349,16 @@ any specific processor's undefined behavior.
   color), `3` FENCE(value), `4` SET_VIEWPORT(x, y, w, h), `5`
   DRAW_TRIANGLE(x0, y0, x1, y1, x2, y2, color), `6` DRAW_INDEXED(vertex
   offset, index offset, index count, color), `7` SET_TEXTURE(offset, width,
-  height), `8` DRAW_TEXTURED_QUAD(x, y, width, height) and `0xFFFFFFFF` END.
+  height), `8` DRAW_TEXTURED_QUAD(x, y, width, height), `9` SET_BLEND(mode),
+  `10` SET_FILTER(mode) and `0xFFFFFFFF` END.
 - Textures are RGBA8888 pixel arrays inside video memory, at most 256x256.
-  Drawing samples them with nearest-neighbour addressing: a texel with zero
-  alpha leaves the destination untouched and every other texel is copied
-  as-is, because there is no blending or filtering.
+  Drawing samples them with the current filter: nearest-neighbour by default,
+  or bilinear with integer 1/256 weights so the result is exact and
+  deterministic. A texel with zero alpha leaves the destination untouched.
+- Blending is copy by default or alpha-over after `SET_BLEND(1)`: straight
+  (non-premultiplied) channels are mixed with integer rounding and the
+  destination alpha is forced opaque. There is no other blend mode, no
+  clamping beyond 8 bits and no gamma correction.
 - Indexed draws read vertex and index buffers from video memory using offsets
   from `VRAM_BASE` (so one command word carries each address). Vertices are
   pairs of little-endian int32 and indices are uint32; the index count must be

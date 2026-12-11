@@ -8,7 +8,8 @@ from tests.test_cli import run_cli
 from tests.test_pe_loader import make_pe
 from xpider_emu.gpu import (CMD_CLEAR, CMD_DRAW_INDEXED, CMD_DRAW_TEXTURED_QUAD,
                             CMD_DRAW_TRIANGLE,
-                            CMD_END, CMD_FENCE, CMD_SET_TEXTURE,
+                            CMD_END, CMD_FENCE, CMD_SET_BLEND, CMD_SET_FILTER, CMD_SET_TEXTURE,
+                            BLEND_ALPHA, FILTER_BILINEAR,
                             CMD_FILL_RECT, CMD_NOP, CMD_SET_VIEWPORT,
                             FRAMEBUFFER_HEIGHT, FRAMEBUFFER_WIDTH, VRAM_BASE,
                             GpuDevice, gpu_services)
@@ -245,6 +246,50 @@ class GpuDeviceTests(unittest.TestCase):
         self.assertEqual(device.submit(BUFFER, 10), 1)
         write_commands(memory, [CMD_SET_TEXTURE, 0xFFFFF, 2, 2, CMD_END])
         self.assertEqual(device.submit(BUFFER, 5), 0)
+
+    def test_bilinear_filter_blends_adjacent_texels(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        texture = 0x7000
+        memory.write(VRAM_BASE + texture,
+                     struct.pack("<II", 0xFF0000FF, 0xFFFF0000))
+        self.assertTrue(device.set_texture(texture, 2, 1))
+        self.assertTrue(device.set_filter(FILTER_BILINEAR))
+        device.clear(0)
+        self.assertTrue(device.draw_textured_quad(0, 0, 4, 1))
+        self.assertEqual(device.pixel(0, 0), 0xFF0000FF)     # red
+        self.assertEqual(device.pixel(1, 0), 0xFF3F00BF)     # 75% red, 25% blue
+        self.assertEqual(device.pixel(2, 0), 0xFFBF003F)     # 25% red, 75% blue
+        self.assertEqual(device.pixel(3, 0), 0xFFFF0000)     # blue
+
+    def test_alpha_blending_mixes_with_the_destination(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        texture = 0x7000
+        memory.write(VRAM_BASE + texture, struct.pack("<I", 0x800000FF))
+        self.assertTrue(device.set_texture(texture, 1, 1))
+        device.clear(0xFFFF0000)                              # opaque blue
+        self.assertTrue(device.set_blend(BLEND_ALPHA))
+        device.draw_textured_quad(0, 0, 1, 1)
+        self.assertEqual(device.pixel(0, 0), 0xFF7F0080)
+        # Copy mode writes the texel unchanged, alpha included.
+        self.assertTrue(device.set_blend(0))
+        device.clear(0)
+        device.draw_textured_quad(0, 0, 1, 1)
+        self.assertEqual(device.pixel(0, 0), 0x800000FF)
+        self.assertFalse(device.set_blend(7))
+        self.assertFalse(device.set_filter(7))
+
+    def test_blend_and_filter_commands(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        write_commands(memory, [CMD_SET_BLEND, BLEND_ALPHA,
+                                CMD_SET_FILTER, FILTER_BILINEAR, CMD_END])
+        self.assertEqual(device.submit(BUFFER, 5), 1)
+        self.assertEqual(device.blend, BLEND_ALPHA)
+        self.assertEqual(device.filter, FILTER_BILINEAR)
+        write_commands(memory, [CMD_SET_BLEND, 5, CMD_END])
+        self.assertEqual(device.submit(BUFFER, 3), 0)
 
 class GpuServiceTests(unittest.TestCase):
     def test_services_drive_the_device(self):

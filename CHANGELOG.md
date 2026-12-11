@@ -8,6 +8,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Alpha blending and bilinear filtering in the synthetic GPU:
+  `SET_BLEND(1)` selects straight-channel alpha-over with integer
+  rounding, `SET_FILTER(1)` selects bilinear sampling with 1/256 integer
+  weights, and copy mode stays the default.
+
 - Textures in the synthetic GPU: `SET_TEXTURE` binds an RGBA8888 pixel
   array inside video memory (up to 256x256) and `DRAW_TEXTURED_QUAD`
   samples it with nearest-neighbour addressing; zero-alpha texels leave

@@ -17,7 +17,7 @@ Compatibility claims are limited to the small self-authored and synthetic
 fixtures in this repository.
 
 The estimated distance to a functional Xbox Series X emulator is tracked in
-[docs/progress.md](docs/progress.md) (currently 14.0%, a weighted planning
+[docs/progress.md](docs/progress.md) (currently 14.2%, a weighted planning
 estimate rather than a compatibility measure). Related matching-decompilation
 work is indexed by [decomp.dev](https://decomp.dev/); that is a different
 activity and has no Xbox Series X entry.

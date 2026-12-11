@@ -26,7 +26,13 @@ CMD_DRAW_TRIANGLE = 5
 CMD_DRAW_INDEXED = 6
 CMD_SET_TEXTURE = 7
 CMD_DRAW_TEXTURED_QUAD = 8
+CMD_SET_BLEND = 9
+CMD_SET_FILTER = 10
 CMD_END = 0xFFFFFFFF
+BLEND_COPY = 0
+BLEND_ALPHA = 1
+FILTER_NEAREST = 0
+FILTER_BILINEAR = 1
 MAX_COMMAND_WORDS = 4096
 MAX_VERTICES = 4096
 MAX_INDICES = 4096
@@ -42,6 +48,8 @@ class GpuDevice:
         self.buffers = 0
         self.viewport = (0, 0, FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT)
         self.texture = None          # (offset from VRAM_BASE, width, height)
+        self.blend = BLEND_COPY
+        self.filter = FILTER_NEAREST
 
     def _write_pixel(self, x: int, y: int, color: int) -> None:
         if not (0 <= x < FRAMEBUFFER_WIDTH and 0 <= y < FRAMEBUFFER_HEIGHT):
@@ -133,11 +141,69 @@ class GpuDevice:
         self.texture = (offset, width, height)
         return True
 
-    def draw_textured_quad(self, x: int, y: int, width: int, height: int) -> bool:
-        """Draw the bound texture with nearest-neighbour sampling.
+    def set_blend(self, mode: int) -> bool:
+        """Select copy or alpha-over blending for textured draws."""
+        if mode not in (BLEND_COPY, BLEND_ALPHA):
+            return False
+        self.blend = mode
+        return True
 
-        Texels with a zero alpha leave the destination untouched; anything else
-        is copied as-is, so there is no blending. Draws clip to the viewport.
+    def set_filter(self, mode: int) -> bool:
+        """Select nearest or bilinear texture filtering."""
+        if mode not in (FILTER_NEAREST, FILTER_BILINEAR):
+            return False
+        self.filter = mode
+        return True
+
+    def _texel(self, offset: int, width: int, u: int, v: int) -> int:
+        address = VRAM_BASE + offset + (v * width + u) * PIXEL_BYTES
+        return int.from_bytes(self.memory.read(address, PIXEL_BYTES), "little")
+
+    @staticmethod
+    def _sample_axis(position: int, destination: int, texture: int):
+        """Map a destination pixel centre to texel indices and a fraction.
+
+        Coordinates stay in 1/256 texel units so bilinear weights remain
+        integer and deterministic, and are clamped to the texture.
+        """
+        coordinate = ((2 * position + 1) * texture * 256) // (2 * destination) - 128
+        coordinate = max(0, min((texture - 1) * 256, coordinate))
+        base = coordinate >> 8
+        return base, min(base + 1, texture - 1), coordinate & 0xFF
+
+    @staticmethod
+    def _blend_channel(source: int, destination: int, alpha: int) -> int:
+        return (source * alpha + destination * (255 - alpha) + 127) // 255
+
+    def _sample_texture(self, offset: int, width: int, height: int,
+                        u0: int, u1: int, fu: int,
+                        v0: int, v1: int, fv: int) -> int:
+        if self.filter == FILTER_NEAREST:
+            u = min(width - 1, (u0 * 256 + fu + 128) >> 8) if fu else u0
+            v = min(height - 1, (v0 * 256 + fv + 128) >> 8) if fv else v0
+            return self._texel(offset, width, u, v)
+        top_left = self._texel(offset, width, u0, v0)
+        top_right = self._texel(offset, width, u1, v0)
+        bottom_left = self._texel(offset, width, u0, v1)
+        bottom_right = self._texel(offset, width, u1, v1)
+        weights = ((256 - fu) * (256 - fv), fu * (256 - fv),
+                   (256 - fu) * fv, fu * fv)
+        samples = (top_left, top_right, bottom_left, bottom_right)
+        result = 0
+        for index in range(PIXEL_BYTES):
+            shift = index * 8
+            channel = sum(weight * ((sample >> shift) & 0xFF)
+                          for weight, sample in zip(weights, samples)) >> 16
+            result |= channel << shift
+        return result
+
+    def draw_textured_quad(self, x: int, y: int, width: int, height: int) -> bool:
+        """Draw the bound texture with the current filter and blend mode.
+
+        Texels with zero alpha leave the destination untouched. Copy mode
+        overwrites the destination; alpha-over mixes straight
+        (non-premultiplied) channels with integer rounding. Draws clip to the
+        viewport.
         """
         if self.texture is None or width <= 0 or height <= 0:
             return False
@@ -147,16 +213,26 @@ class GpuDevice:
             return True
         left, top, clipped_width, clipped_height = clipped
         for dy in range(top, top + clipped_height):
-            v = min(texture_height - 1, ((dy - y) * texture_height) // height)
-            row = offset + v * texture_width * PIXEL_BYTES
+            v0, v1, fv = self._sample_axis(dy - y, height, texture_height)
             for dx in range(left, left + clipped_width):
-                u = min(texture_width - 1, ((dx - x) * texture_width) // width)
-                texel = int.from_bytes(
-                    self.memory.read(VRAM_BASE + row + u * PIXEL_BYTES,
-                                     PIXEL_BYTES), "little")
-                if texel & 0xFF000000 == 0:
+                u0, u1, fu = self._sample_axis(dx - x, width, texture_width)
+                texel = self._sample_texture(offset, texture_width, texture_height,
+                                             u0, u1, fu, v0, v1, fv)
+                alpha = (texel >> 24) & 0xFF
+                if alpha == 0:
                     continue
-                self._write_pixel(dx, dy, texel)
+                if self.blend == BLEND_COPY:
+                    self._write_pixel(dx, dy, texel)
+                    continue
+                destination = self.pixel(dx, dy)
+                result = 0
+                for index in range(PIXEL_BYTES):
+                    shift = index * 8
+                    channel = self._blend_channel((texel >> shift) & 0xFF,
+                                                  (destination >> shift) & 0xFF,
+                                                  alpha)
+                    result |= channel << shift
+                self._write_pixel(dx, dy, result | (0xFF << 24))
         return True
 
     def draw_indexed(self, vertex_offset: int, index_offset: int,
@@ -266,6 +342,20 @@ class GpuDevice:
                 if not self.draw_textured_quad(*commands[position + 1:position + 5]):
                     return 0
                 position += 5
+                continue
+            if opcode == CMD_SET_BLEND:
+                if position + 1 >= len(commands):
+                    return 0
+                if not self.set_blend(commands[position + 1]):
+                    return 0
+                position += 2
+                continue
+            if opcode == CMD_SET_FILTER:
+                if position + 1 >= len(commands):
+                    return 0
+                if not self.set_filter(commands[position + 1]):
+                    return 0
+                position += 2
                 continue
             if opcode == CMD_FENCE:
                 if position + 1 >= len(commands):
