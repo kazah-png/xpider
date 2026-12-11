@@ -312,6 +312,20 @@ any specific processor's undefined behavior.
   boundaries, and a run where every thread is blocked stops with a deadlock
   error.
 
+## Synthetic clock
+
+- With `--win32-clock`, time comes from the instruction counter: one executed
+  instruction is one microsecond. `GetTickCount64` returns `tsc / 1000`,
+  `QueryPerformanceCounter` writes `tsc` and `QueryPerformanceFrequency`
+  reports 1 MHz, so every timestamp is reproducible.
+- `Sleep(n)` blocks the calling thread until the clock has advanced `n`
+  milliseconds. Because the clock only moves while instructions execute, a
+  thread sleeps only when another thread can run: with no other runnable
+  thread `Sleep` returns immediately instead of deadlocking.
+- Nothing reads the host clock, and slept time depends on how much work the
+  other threads do, not on wall time. It is a scheduling model, not a
+  real-time clock.
+
 ## Guest heap
 
 - With `--win32-memory`, `kernel32!VirtualAlloc` reserves and commits guest

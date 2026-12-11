@@ -13,6 +13,7 @@ from .preflight import preflight
 from .progress import main as progress_main
 from .tracing import MAX_TRACE_STEPS, run_with_trace
 from .tls import describe_tls, parse_tls
+from .clock import clock_service_placeholders
 from .gpu import gpu_service_placeholders
 from .heap import memory_service_placeholders
 from .sync import sync_service_placeholders
@@ -109,9 +110,11 @@ def check_pe(path: Path, load_base: int | None = None, *,
              ignore_exception_directory: bool = False,
              win32_tls: bool = False, win32_threads: bool = False,
              win32_sync: bool = False, gpu: bool = False,
-             vfs_dir: Path | None = None, win32_memory: bool = False) -> int:
+             vfs_dir: Path | None = None, win32_memory: bool = False,
+             win32_clock: bool = False) -> int:
     services = resolve_services(experimental_kernelx, win32_tls, win32_threads,
-                                win32_sync, gpu, vfs_dir is not None, win32_memory)
+                                win32_sync, gpu, vfs_dir is not None, win32_memory,
+                                win32_clock)
     image = read_pe(path)
     report = preflight(image, services, load_base=load_base,
                        return_from_entry=return_from_entry,
@@ -146,7 +149,8 @@ def validate_run_limit(max_steps: int, trace: bool) -> None:
 def resolve_services(experimental_kernelx: bool, win32_tls: bool,
                      win32_threads: bool = False,
                      win32_sync: bool = False, gpu: bool = False,
-                     files: bool = False, win32_memory: bool = False):
+                     files: bool = False, win32_memory: bool = False,
+                     win32_clock: bool = False):
     """Merge the explicitly requested synthetic service sets."""
     services = {}
     if experimental_kernelx:
@@ -163,6 +167,8 @@ def resolve_services(experimental_kernelx: bool, win32_tls: bool,
         services.update(file_service_placeholders())
     if win32_memory:
         services.update(memory_service_placeholders())
+    if win32_clock:
+        services.update(clock_service_placeholders())
     return services or None
 
 
@@ -173,18 +179,19 @@ def run_pe(path: Path, max_steps: int, load_base: int | None = None,
            command_line: str | None = None, win32_tls: bool = False,
            win32_threads: bool = False, win32_sync: bool = False,
            gpu: bool = False, vfs_dir: Path | None = None,
-           win32_memory: bool = False) -> int:
+           win32_memory: bool = False, win32_clock: bool = False) -> int:
     validate_run_limit(max_steps, trace)
     files = load_directory(vfs_dir) if vfs_dir is not None else None
     services = resolve_services(experimental_kernelx, win32_tls, win32_threads,
-                                win32_sync, gpu, files is not None, win32_memory)
+                                win32_sync, gpu, files is not None, win32_memory,
+                                win32_clock)
     image = read_pe(path)
     cpu = create_pe_cpu(image, services, load_base=load_base,
                         return_from_entry=return_from_entry,
                         ignore_exception_directory=ignore_exception_directory,
                         command_line=command_line, win32_threads=win32_threads,
                         win32_sync=win32_sync, gpu=gpu, files=files,
-                        win32_memory=win32_memory)
+                        win32_memory=win32_memory, win32_clock=win32_clock)
     if ignore_exception_directory:
         print("Warning: exception metadata is not validated; guest exception "
               "handling is unsupported.", file=sys.stderr)
@@ -263,6 +270,8 @@ def main(argv: list[str] | None = None) -> int:
                        help="enable cooperative synthetic threads and CreateThread")
     check.add_argument("--win32-sync", action="store_true",
                        help="enable synthetic events and WaitForSingleObject")
+    check.add_argument("--win32-clock", action="store_true",
+                       help="enable deterministic GetTickCount64/QPC/Sleep")
     check.add_argument("--win32-memory", action="store_true",
                        help="enable a synthetic VirtualAlloc/VirtualFree guest heap")
     check.add_argument("--vfs-dir", type=Path, metavar="DIR",
@@ -286,6 +295,8 @@ def main(argv: list[str] | None = None) -> int:
                      help="enable cooperative synthetic threads and CreateThread")
     run.add_argument("--win32-sync", action="store_true",
                      help="enable synthetic events and WaitForSingleObject")
+    run.add_argument("--win32-clock", action="store_true",
+                       help="enable deterministic GetTickCount64/QPC/Sleep")
     run.add_argument("--win32-memory", action="store_true",
                        help="enable a synthetic VirtualAlloc/VirtualFree guest heap")
     run.add_argument("--vfs-dir", type=Path, metavar="DIR",
@@ -318,7 +329,8 @@ def main(argv: list[str] | None = None) -> int:
                           win32_sync=args.win32_sync,
                           gpu=args.gpu,
                           vfs_dir=args.vfs_dir,
-                          win32_memory=args.win32_memory)
+                          win32_memory=args.win32_memory,
+                          win32_clock=args.win32_clock)
         if args.command == "check-pe":
             return check_pe(args.path, args.load_base, return_from_entry=args.return_from_entry,
                             experimental_kernelx=args.experimental_kernelx,
@@ -328,7 +340,8 @@ def main(argv: list[str] | None = None) -> int:
                             win32_sync=args.win32_sync,
                             gpu=args.gpu,
                             vfs_dir=args.vfs_dir,
-                            win32_memory=args.win32_memory)
+                            win32_memory=args.win32_memory,
+                          win32_clock=args.win32_clock)
         return inspect_pe(args.path, args.imports, args.unwind)
     except (OSError, ValueError, PEFormatError, CPUError, MemoryFault) as exc:
         print(f"Error: {exc}", file=sys.stderr)

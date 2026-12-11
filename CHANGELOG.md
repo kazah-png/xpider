@@ -8,6 +8,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- A deterministic synthetic clock behind `--win32-clock`:
+  `GetTickCount64`, `QueryPerformanceCounter`/`Frequency` and `Sleep`
+  derive from the instruction counter (one instruction per microsecond),
+  never read the host clock, and a lone thread never sleeps forever.
+
 - A bounded guest heap behind `--win32-memory`: `VirtualAlloc` and
   `VirtualFree` allocate from a 16 MiB reserve with 64 KiB granularity,
   reuse and merge freed ranges, and never exceed 256 live regions.

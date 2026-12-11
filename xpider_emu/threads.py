@@ -11,6 +11,8 @@ from .memory import Memory
 
 
 QUANTUM_STEPS = 2000
+# Synthetic clock: one instruction is one microsecond.
+TICKS_PER_MILLISECOND = 1000
 THREAD_STACK_SIZE = 0x40000
 THREAD_STACK_BASE = 0x7FFB00000000
 THREAD_TEB_BASE = 0x7FFB10000000
@@ -31,6 +33,7 @@ class ThreadState:
         self.gs_base = 0
         self.halted = False
         self.blocked = False
+        self.sleeping_until: int | None = None
 
     def capture(self, cpu) -> None:
         self.regs = dict(cpu.regs)
@@ -143,6 +146,34 @@ class Scheduler:
         """Mark the running thread blocked before a switch."""
         self.cpu.blocked = True
         self.threads[self.index].blocked = True
+
+    def other_runnable(self) -> bool:
+        """Whether any other thread could run right now."""
+        return any(not thread.halted and not thread.blocked
+                   for index, thread in enumerate(self.threads)
+                   if index != self.index)
+
+    def sleep_current(self, milliseconds: int) -> bool:
+        """Block the current thread until the synthetic clock advances.
+
+        Returns False when no other thread could run, in which case sleeping
+        would deadlock and the caller should simply continue.
+        """
+        if not self.other_runnable():
+            return False
+        thread = self.threads[self.index]
+        span = max(1, milliseconds) * TICKS_PER_MILLISECOND
+        thread.sleeping_until = self.cpu.tsc + span
+        self.block_current()
+        self.switch()
+        return True
+
+    def wake_sleepers(self, now: int) -> None:
+        """Make sleeping threads runnable once their deadline has passed."""
+        for thread in self.threads:
+            if (thread.sleeping_until is not None and not thread.halted
+                    and now >= thread.sleeping_until):
+                thread.blocked = False
 
     def all_blocked(self) -> bool:
         """Whether every thread is blocked rather than running or finished."""

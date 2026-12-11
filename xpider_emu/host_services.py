@@ -132,6 +132,8 @@ class HostServiceCPU(CPU):
                 steps += super().run(max_steps=quantum)
             except StepLimitExceeded:
                 steps += quantum
+                if scheduler is not None:
+                    scheduler.wake_sleepers(self.tsc)
                 if scheduler is not None and scheduler.switch():
                     continue
                 if scheduler is not None and scheduler.all_blocked():
@@ -143,6 +145,8 @@ class HostServiceCPU(CPU):
                 if hook is None or not hook(exc):
                     raise
                 continue
+            if scheduler is not None:
+                scheduler.wake_sleepers(self.tsc)
             if scheduler is not None and scheduler.switch():
                 continue
             if scheduler is not None and scheduler.all_blocked():
