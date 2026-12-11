@@ -4,6 +4,8 @@ All notable changes to Xpider are documented here.
 
 ## [Unreleased]
 
+## [0.1.0a7] - 2026-12-11
+
 ### Added
 
 - [docs/progress.md](docs/progress.md), [scripts/progress.py](scripts/progress.py)
