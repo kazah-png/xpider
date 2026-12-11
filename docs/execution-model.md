@@ -348,7 +348,12 @@ any specific processor's undefined behavior.
   command encoding: `0` NOP, `1` CLEAR(color), `2` FILL_RECT(x, y, w, h,
   color), `3` FENCE(value), `4` SET_VIEWPORT(x, y, w, h), `5`
   DRAW_TRIANGLE(x0, y0, x1, y1, x2, y2, color), `6` DRAW_INDEXED(vertex
-  offset, index offset, index count, color) and `0xFFFFFFFF` END.
+  offset, index offset, index count, color), `7` SET_TEXTURE(offset, width,
+  height), `8` DRAW_TEXTURED_QUAD(x, y, width, height) and `0xFFFFFFFF` END.
+- Textures are RGBA8888 pixel arrays inside video memory, at most 256x256.
+  Drawing samples them with nearest-neighbour addressing: a texel with zero
+  alpha leaves the destination untouched and every other texel is copied
+  as-is, because there is no blending or filtering.
 - Indexed draws read vertex and index buffers from video memory using offsets
   from `VRAM_BASE` (so one command word carries each address). Vertices are
   pairs of little-endian int32 and indices are uint32; the index count must be

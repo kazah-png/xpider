@@ -6,8 +6,9 @@ from pathlib import Path
 from pe_loader import parse_pe
 from tests.test_cli import run_cli
 from tests.test_pe_loader import make_pe
-from xpider_emu.gpu import (CMD_CLEAR, CMD_DRAW_INDEXED, CMD_DRAW_TRIANGLE,
-                            CMD_END, CMD_FENCE,
+from xpider_emu.gpu import (CMD_CLEAR, CMD_DRAW_INDEXED, CMD_DRAW_TEXTURED_QUAD,
+                            CMD_DRAW_TRIANGLE,
+                            CMD_END, CMD_FENCE, CMD_SET_TEXTURE,
                             CMD_FILL_RECT, CMD_NOP, CMD_SET_VIEWPORT,
                             FRAMEBUFFER_HEIGHT, FRAMEBUFFER_WIDTH, VRAM_BASE,
                             GpuDevice, gpu_services)
@@ -204,6 +205,46 @@ class GpuDeviceTests(unittest.TestCase):
         write_commands(memory, [CMD_DRAW_INDEXED, vertices, indices, 7, 1, CMD_END])
         self.assertEqual(device.submit(BUFFER, 6), 0)
 
+
+    def test_textured_quad_samples_nearest_texels(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        texture = 0x7000
+        colors = (0xFF0000FF, 0xFF00FF00, 0xFFFF0000, 0xFFFFFFFF)
+        memory.write(VRAM_BASE + texture, b"".join(
+            struct.pack("<I", color) for color in colors))
+        self.assertTrue(device.set_texture(texture, 2, 2))
+        device.clear(0)
+        self.assertTrue(device.draw_textured_quad(0, 0, 4, 4))
+        self.assertEqual(device.pixel(0, 0), colors[0])
+        self.assertEqual(device.pixel(3, 0), colors[1])
+        self.assertEqual(device.pixel(0, 3), colors[2])
+        self.assertEqual(device.pixel(3, 3), colors[3])
+        self.assertEqual(device.pixel(4, 0), 0)
+
+    def test_transparent_texels_leave_the_destination(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        texture = 0x7000
+        memory.write(VRAM_BASE + texture, struct.pack("<II", 0x00000000, 0xFF112233))
+        self.assertTrue(device.set_texture(texture, 2, 1))
+        device.clear(0xFFFFFFFF)
+        self.assertTrue(device.draw_textured_quad(0, 0, 2, 1))
+        self.assertEqual(device.pixel(0, 0), 0xFFFFFFFF)   # transparent texel
+        self.assertEqual(device.pixel(1, 0), 0xFF112233)
+
+    def test_invalid_textures_are_rejected(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        self.assertFalse(device.set_texture(0, 0, 1))
+        self.assertFalse(device.set_texture(0, 1, 257))
+        self.assertFalse(device.set_texture(VRAM_BASE + 0x7000, 4, 4))
+        self.assertFalse(device.draw_textured_quad(0, 0, 4, 4))   # nothing bound
+        write_commands(memory, [CMD_SET_TEXTURE, 0, 1, 1,
+                                CMD_DRAW_TEXTURED_QUAD, 0, 0, 1, 1, CMD_END])
+        self.assertEqual(device.submit(BUFFER, 10), 1)
+        write_commands(memory, [CMD_SET_TEXTURE, 0xFFFFF, 2, 2, CMD_END])
+        self.assertEqual(device.submit(BUFFER, 5), 0)
 
 class GpuServiceTests(unittest.TestCase):
     def test_services_drive_the_device(self):

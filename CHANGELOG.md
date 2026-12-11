@@ -8,6 +8,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Textures in the synthetic GPU: `SET_TEXTURE` binds an RGBA8888 pixel
+  array inside video memory (up to 256x256) and `DRAW_TEXTURED_QUAD`
+  samples it with nearest-neighbour addressing; zero-alpha texels leave
+  the destination untouched and there is no blending or filtering.
+
 - `DRAW_INDEXED` in the synthetic GPU: vertex and index buffers in video
   memory addressed by offsets from `VRAM_BASE`, with the index count and
   every index validated before anything is drawn. Invalid batches drop

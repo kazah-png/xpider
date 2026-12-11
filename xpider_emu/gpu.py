@@ -24,10 +24,13 @@ CMD_FENCE = 3
 CMD_SET_VIEWPORT = 4
 CMD_DRAW_TRIANGLE = 5
 CMD_DRAW_INDEXED = 6
+CMD_SET_TEXTURE = 7
+CMD_DRAW_TEXTURED_QUAD = 8
 CMD_END = 0xFFFFFFFF
 MAX_COMMAND_WORDS = 4096
 MAX_VERTICES = 4096
 MAX_INDICES = 4096
+MAX_TEXTURE_SIZE = 256
 
 
 class GpuDevice:
@@ -38,6 +41,7 @@ class GpuDevice:
         self.fence = 0
         self.buffers = 0
         self.viewport = (0, 0, FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT)
+        self.texture = None          # (offset from VRAM_BASE, width, height)
 
     def _write_pixel(self, x: int, y: int, color: int) -> None:
         if not (0 <= x < FRAMEBUFFER_WIDTH and 0 <= y < FRAMEBUFFER_HEIGHT):
@@ -118,6 +122,42 @@ class GpuDevice:
                 w2 = (ax - cx) * (py - cy) - (ay - cy) * (px - cx)
                 if w0 >= 0 and w1 >= 0 and w2 >= 0:
                     self._write_pixel(x, y, color)
+
+    def set_texture(self, offset: int, width: int, height: int) -> bool:
+        """Bind an RGBA8888 texture stored at ``offset`` from ``VRAM_BASE``."""
+        if not (0 < width <= MAX_TEXTURE_SIZE and 0 < height <= MAX_TEXTURE_SIZE):
+            return False
+        size = width * height * PIXEL_BYTES
+        if not 0 <= offset <= VRAM_SIZE - size:
+            return False
+        self.texture = (offset, width, height)
+        return True
+
+    def draw_textured_quad(self, x: int, y: int, width: int, height: int) -> bool:
+        """Draw the bound texture with nearest-neighbour sampling.
+
+        Texels with a zero alpha leave the destination untouched; anything else
+        is copied as-is, so there is no blending. Draws clip to the viewport.
+        """
+        if self.texture is None or width <= 0 or height <= 0:
+            return False
+        offset, texture_width, texture_height = self.texture
+        clipped = self._clip_rect(x, y, width, height)
+        if clipped is None:
+            return True
+        left, top, clipped_width, clipped_height = clipped
+        for dy in range(top, top + clipped_height):
+            v = min(texture_height - 1, ((dy - y) * texture_height) // height)
+            row = offset + v * texture_width * PIXEL_BYTES
+            for dx in range(left, left + clipped_width):
+                u = min(texture_width - 1, ((dx - x) * texture_width) // width)
+                texel = int.from_bytes(
+                    self.memory.read(VRAM_BASE + row + u * PIXEL_BYTES,
+                                     PIXEL_BYTES), "little")
+                if texel & 0xFF000000 == 0:
+                    continue
+                self._write_pixel(dx, dy, texel)
+        return True
 
     def draw_indexed(self, vertex_offset: int, index_offset: int,
                      index_count: int, color: int) -> bool:
@@ -210,6 +250,20 @@ class GpuDevice:
                 if position + 4 >= len(commands):
                     return 0
                 if not self.draw_indexed(*commands[position + 1:position + 5]):
+                    return 0
+                position += 5
+                continue
+            if opcode == CMD_SET_TEXTURE:
+                if position + 3 >= len(commands):
+                    return 0
+                if not self.set_texture(*commands[position + 1:position + 4]):
+                    return 0
+                position += 4
+                continue
+            if opcode == CMD_DRAW_TEXTURED_QUAD:
+                if position + 4 >= len(commands):
+                    return 0
+                if not self.draw_textured_quad(*commands[position + 1:position + 5]):
                     return 0
                 position += 5
                 continue
