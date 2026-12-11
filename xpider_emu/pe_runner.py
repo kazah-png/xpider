@@ -5,6 +5,8 @@ from .host_services import HostServiceCPU
 from .memory import Memory
 from .seh import SEH_BASE, SEH_SIZE, dispatch_fault
 from .startup_data import encode_utf16, map_startup_data
+from .threads import (THREAD_EXIT_ADDRESS, Scheduler, make_create_thread,
+                      thread_services)
 from .tls import TLSDirectory, parse_tls
 from .unwind import unwind_directory, unwind_functions
 
@@ -191,7 +193,8 @@ class PEExecutionError(ValueError):
 def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                   return_from_entry: bool = False,
                   ignore_exception_directory: bool = False,
-                  command_line: str | None = None) -> HostServiceCPU:
+                  command_line: str | None = None,
+                  win32_threads: bool = False) -> HostServiceCPU:
     """Map a PE using explicitly registered services and optional relocation.
 
     This is deliberately restricted to test programs: no operating system,
@@ -264,9 +267,13 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     imports = image.imports()
     registry = {(module.casefold(), symbol): callback
                 for (module, symbol), callback in (services or {}).items()}
+    if win32_threads:
+        for key, callback in thread_services().items():
+            registry.setdefault(key, callback)
     patches = {}
     callbacks = []
     occupied = set()
+    create_thread_address = None
     for module in imports:
         for symbol in module.symbols:
             key = (module.name.casefold(), symbol.name if symbol.name is not None else symbol.ordinal)
@@ -283,6 +290,9 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                 raise PEExecutionError("too many imports")
             patches[symbol.iat_rva] = address.to_bytes(8, "little")
             callbacks.append((address, registry[key]))
+            if (symbol.name == "CreateThread"
+                    and module.name.casefold() == "kernel32.dll"):
+                create_thread_address = address
     if callbacks and load_base < SERVICE_BASE + SERVICE_SIZE and SERVICE_BASE < load_base + image.size_of_image:
         raise PEExecutionError("service region overlaps the image")
 
@@ -386,4 +396,12 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         cpu.exit_hook = run_detach
     for address, callback in callbacks:
         cpu.register_service(address, callback)
+    if win32_threads:
+        scheduler = Scheduler(memory, cpu)
+        cpu.scheduler = scheduler
+        if create_thread_address is not None:
+            memory.map(THREAD_EXIT_ADDRESS, 1, "x", bytes([0xF4]))
+            cpu.replace_service(
+                create_thread_address,
+                make_create_thread(scheduler, PEB_BASE, THREAD_EXIT_ADDRESS))
     return cpu

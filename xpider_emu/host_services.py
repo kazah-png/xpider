@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from .cpu import CPU, CPUError, MASK64, StepLimitExceeded
 from .memory import Memory, MemoryFault
+from .threads import QUANTUM_STEPS
 
 
 HostCallback = Callable[[int, int, int, int], int]
@@ -110,6 +111,9 @@ class HostServiceCPU(CPU):
         # execution (for example after a structured exception handler), which
         # makes run() continue instead of propagating the error.
         self.fault_hook: Callable[[BaseException], bool] | None = None
+        # Optional cooperative scheduler; when set, run() switches threads
+        # every QUANTUM_STEPS instructions.
+        self.scheduler = None
 
     def run(self, max_steps: int = 100_000) -> int:
         steps = 0
@@ -118,14 +122,22 @@ class HostServiceCPU(CPU):
             if remaining <= 0:
                 raise StepLimitExceeded(
                     f"execution exceeded {max_steps} instructions")
+            scheduler = self.scheduler
+            quantum = min(remaining, QUANTUM_STEPS) if scheduler else remaining
             try:
-                steps += super().run(max_steps=remaining)
+                steps += super().run(max_steps=quantum)
             except StepLimitExceeded:
-                raise
+                steps += quantum
+                if scheduler is not None and scheduler.switch():
+                    continue
+                raise StepLimitExceeded(
+                    f"execution exceeded {max_steps} instructions")
             except (CPUError, MemoryFault) as exc:
                 hook = self.fault_hook
                 if hook is None or not hook(exc):
                     raise
+                continue
+            if scheduler is not None and scheduler.switch():
                 continue
             break
         hook = self.exit_hook
@@ -133,6 +145,15 @@ class HostServiceCPU(CPU):
             self.exit_hook = None
             steps += hook()
         return steps
+
+    def replace_service(self, address: int,
+                        callback: HostCallback | GuestMemoryService) -> None:
+        """Point an already registered service address at a new callback."""
+        if address not in self._services:
+            raise ValueError("host service address is not registered")
+        if not callable(callback):
+            raise TypeError("host service must be callable")
+        self._services[address] = callback
 
     def register_service(self, address: int, callback: HostCallback | GuestMemoryService) -> None:
         if not isinstance(address, int) or isinstance(address, bool) or not 0 <= address <= MASK64:

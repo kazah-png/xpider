@@ -28,15 +28,15 @@ class Track:
 
 
 TRACKS = (
-    Track("x86-64 execution (scalar, SSE/AVX subsets)", 12, 32,
-          "broad interpreter, structured handlers for traps, no threads or JIT"),
+    Track("x86-64 execution (scalar, SSE/AVX subsets)", 12, 34,
+          "broad interpreter, structured handlers, cooperative threads, no JIT"),
     Track("Recompiler / performance engine", 12, 0,
           "no JIT, no block cache, no cycle or TSC modelling beyond a counter"),
     Track("GPU (RDNA2 command processing and shaders)", 25, 0,
           "no graphics device, command buffer, shader compiler or output"),
     Track("Audio", 3, 0, "no audio device or codecs"),
-    Track("Kernel and OS services", 15, 2,
-          "one reference-derived KernelX experiment; no scheduler, memory manager or IO"),
+    Track("Kernel and OS services", 15, 3,
+          "one KernelX experiment, threads and TLS; no memory manager or IO"),
     Track("Loader, PE runtime metadata and process model", 6, 60,
           "PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters"),
     Track("Storage and content formats", 6, 0, "no XVD, packaging or virtual disk support"),

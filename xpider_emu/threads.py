@@ -1,0 +1,152 @@
+"""Cooperative round-robin scheduling for synthetic guest threads.
+
+The runtime has one interpreter and no preemption inside an instruction. A
+thread runs for a fixed quantum of instructions and then the scheduler swaps
+its register state for the next runnable thread. There is no priority, no
+synchronisation primitive and no real parallelism: two threads never execute
+at the same instant, but shared memory interleaves deterministically.
+"""
+
+from .memory import Memory
+
+
+QUANTUM_STEPS = 2000
+THREAD_STACK_SIZE = 0x40000
+THREAD_STACK_BASE = 0x7FFB00000000
+THREAD_TEB_BASE = 0x7FFB10000000
+THREAD_TEB_SIZE = 0x2000
+THREAD_EXIT_ADDRESS = 0x7FFB20000000
+MAX_THREADS = 8
+
+
+class ThreadState:
+    """The architectural state of one synthetic thread."""
+
+    def __init__(self) -> None:
+        self.regs: dict[str, int] = {}
+        self.flags: dict[str, bool] = {}
+        self.xmm: dict[str, int] = {}
+        self.ymm_high: dict[int, int] = {}
+        self.rip = 0
+        self.gs_base = 0
+        self.halted = False
+
+    def capture(self, cpu) -> None:
+        self.regs = dict(cpu.regs)
+        self.flags = dict(cpu.flags)
+        self.xmm = dict(cpu.xmm)
+        self.ymm_high = dict(cpu.ymm_high)
+        self.rip = cpu.rip
+        self.gs_base = cpu.gs_base
+        self.halted = cpu.halted
+
+    def restore(self, cpu) -> None:
+        cpu.regs.update(self.regs)
+        cpu.flags.update(self.flags)
+        cpu.xmm.update(self.xmm)
+        cpu.ymm_high.update(self.ymm_high)
+        cpu.rip = self.rip
+        cpu.gs_base = self.gs_base
+        cpu.halted = self.halted
+
+
+class Scheduler:
+    """Round-robin scheduler over threads that share one interpreter."""
+
+    def __init__(self, memory: Memory, cpu) -> None:
+        self.memory = memory
+        self.cpu = cpu
+        self.threads: list[ThreadState] = []
+        self.index = 0
+        self._next_stack = THREAD_STACK_BASE
+        self._next_teb = THREAD_TEB_BASE
+        self.adopt_current()
+
+    def adopt_current(self) -> None:
+        """Record the running CPU as the first thread."""
+        thread = ThreadState()
+        thread.capture(self.cpu)
+        self.threads.append(thread)
+
+    def create_thread(self, start: int, parameter: int = 0,
+                      return_address: int = 0) -> int:
+        """Start ``start(parameter)`` on its own stack; return a handle or 0."""
+        if not start or len(self.threads) >= MAX_THREADS:
+            return 0
+        stack = self._next_stack
+        self._next_stack += THREAD_STACK_SIZE
+        teb = self._next_teb
+        self._next_teb += THREAD_TEB_SIZE
+        self.memory.map(stack, THREAD_STACK_SIZE, "rw")
+        self.memory.map(teb, THREAD_TEB_SIZE, "rw")
+
+        thread = ThreadState()
+        thread.capture(self.cpu)          # inherit the current register file
+        thread.regs["rcx"] = parameter & ((1 << 64) - 1)
+        thread.regs["rsp"] = stack + THREAD_STACK_SIZE - 8
+        thread.rip = start
+        thread.gs_base = teb
+        thread.halted = False
+        if return_address:
+            self.memory.write(thread.regs["rsp"],
+                              return_address.to_bytes(8, "little"))
+        self.threads.append(thread)
+        return len(self.threads)
+
+    def describe_thread_environment(self, handle: int, peb_base: int) -> None:
+        """Fill the thread's TEB with the fields handlers expect."""
+        index = (handle - 1) & 0xFF
+        if index <= 0 or index >= len(self.threads):
+            return
+        thread = self.threads[index]
+        teb = thread.gs_base
+
+        def put(offset: int, value: int, size: int = 8) -> None:
+            self.memory.write(teb + offset, value.to_bytes(size, "little"))
+
+        put(0x00, (1 << 64) - 1)                       # ExceptionList
+        put(0x08, thread.regs["rsp"] + 8)              # StackBase
+        put(0x10, thread.regs["rsp"] + 8 - THREAD_STACK_SIZE)  # StackLimit
+        put(0x30, teb)                                 # Self
+        put(0x58, 0)                                   # ThreadLocalStoragePointer
+        put(0x60, peb_base)                            # ProcessEnvironmentBlock
+
+    def switch(self) -> bool:
+        """Move to the next runnable thread; return False when all finished."""
+        current = self.threads[self.index]
+        current.capture(self.cpu)
+        if len(self.threads) == 1:
+            return not current.halted
+        for offset in range(1, len(self.threads)):
+            index = (self.index + offset) % len(self.threads)
+            candidate = self.threads[index]
+            if not candidate.halted:
+                self.index = index
+                candidate.restore(self.cpu)
+                return True
+        return not current.halted
+
+
+def make_create_thread(scheduler: Scheduler, peb_base: int, return_address: int):
+    """Return a CreateThread-shaped callback for the service registry.
+
+    Only the start address and the parameter are used; attributes, stack size
+    and the returned thread id are ignored, and the handle is the thread index
+    plus one so zero keeps meaning failure.
+    """
+    def create_thread(_attributes=0, _stack_size=0, start=0, parameter=0, *_rest):
+        handle = scheduler.create_thread(start, parameter, return_address)
+        if handle:
+            scheduler.describe_thread_environment(handle, peb_base)
+        return handle
+    return create_thread
+
+
+def thread_services():
+    """Return a placeholder CreateThread mapping for import resolution.
+
+    The runner replaces it with a callback bound to the scheduler, but passing
+    this mapping lets a preflight check accept the import without executing
+    anything.
+    """
+    return {("kernel32.dll", "CreateThread"): lambda *_args: 0}

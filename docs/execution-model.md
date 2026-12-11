@@ -277,6 +277,23 @@ any specific processor's undefined behavior.
   context contents and exception delivery from other threads are not
   modelled, and the runtime still never raises exceptions of its own.
 
+## Synthetic threads
+
+- With `--win32-threads`, `kernel32!CreateThread` starts a second guest thread
+  on its own 256 KiB stack, with its own TEB (self pointer, stack limits, PEB
+  pointer) swapped into the GS base. Up to eight threads exist at once.
+- One interpreter serves every thread. A thread runs for a fixed quantum of
+  2000 instructions and then the scheduler captures its registers, flags, XMM
+  state and RIP and restores the next runnable thread, so shared-memory
+  interleaving is deterministic and reproducible.
+- A thread ends by returning to a sentinel that executes `HLT`, or by halting
+  itself. The run finishes when every thread has halted; the exit hook and the
+  final register state still describe the main thread.
+- There is no parallelism, priority, synchronisation primitive or preemption
+  inside an instruction. A thread that spins while another thread never
+  yields will only make progress at quantum boundaries, and a thread that
+  blocks forever stops the run at the step limit.
+
 ## Synthetic services
 
 - Imports are resolved only from the explicit registry passed to

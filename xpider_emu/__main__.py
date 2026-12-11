@@ -13,6 +13,7 @@ from .preflight import preflight
 from .progress import main as progress_main
 from .tracing import MAX_TRACE_STEPS, run_with_trace
 from .tls import describe_tls, parse_tls
+from .threads import thread_services
 from .win32_tls import tls_services as win32_tls_services
 from .unwind import (describe_unwind, summarize_unwind, unwind_directory,
                      unwind_frames, unwind_functions)
@@ -102,8 +103,8 @@ def safe_name(name: str) -> str:
 def check_pe(path: Path, load_base: int | None = None, *,
              return_from_entry: bool = False, experimental_kernelx: bool = False,
              ignore_exception_directory: bool = False,
-             win32_tls: bool = False) -> int:
-    services = resolve_services(experimental_kernelx, win32_tls)
+             win32_tls: bool = False, win32_threads: bool = False) -> int:
+    services = resolve_services(experimental_kernelx, win32_tls, win32_threads)
     image = read_pe(path)
     report = preflight(image, services, load_base=load_base,
                        return_from_entry=return_from_entry,
@@ -135,13 +136,16 @@ def validate_run_limit(max_steps: int, trace: bool) -> None:
         raise ValueError(f"trace limit exceeds {MAX_TRACE_STEPS}")
 
 
-def resolve_services(experimental_kernelx: bool, win32_tls: bool):
+def resolve_services(experimental_kernelx: bool, win32_tls: bool,
+                     win32_threads: bool = False):
     """Merge the explicitly requested synthetic service sets."""
     services = {}
     if experimental_kernelx:
         services.update(kernelx_services())
     if win32_tls:
         services.update(win32_tls_services())
+    if win32_threads:
+        services.update(thread_services())
     return services or None
 
 
@@ -149,14 +153,15 @@ def run_pe(path: Path, max_steps: int, load_base: int | None = None,
            trace: bool = False, *, return_from_entry: bool = False,
            experimental_kernelx: bool = False,
            ignore_exception_directory: bool = False,
-           command_line: str | None = None, win32_tls: bool = False) -> int:
+           command_line: str | None = None, win32_tls: bool = False,
+           win32_threads: bool = False) -> int:
     validate_run_limit(max_steps, trace)
-    services = resolve_services(experimental_kernelx, win32_tls)
+    services = resolve_services(experimental_kernelx, win32_tls, win32_threads)
     image = read_pe(path)
     cpu = create_pe_cpu(image, services, load_base=load_base,
                         return_from_entry=return_from_entry,
                         ignore_exception_directory=ignore_exception_directory,
-                        command_line=command_line)
+                        command_line=command_line, win32_threads=win32_threads)
     if ignore_exception_directory:
         print("Warning: exception metadata is not validated; guest exception "
               "handling is unsupported.", file=sys.stderr)
@@ -231,6 +236,8 @@ def main(argv: list[str] | None = None) -> int:
                        help="experimental PE load address (decimal or 0x-prefixed hex)")
     check.add_argument("--return-from-entry", action="store_true", help="check synthetic entry return setup")
     check.add_argument("--experimental-kernelx", action="store_true", help="enable experimental GetConsoleType service")
+    check.add_argument("--win32-threads", action="store_true",
+                       help="enable cooperative synthetic threads and CreateThread")
     check.add_argument("--win32-tls", action="store_true",
                        help="enable synthetic TlsAlloc/TlsFree/TlsSetValue/TlsGetValue services")
     check.add_argument("--ignore-exception-directory", action="store_true", help="ignore exception metadata for controlled tests")
@@ -244,6 +251,8 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--trace", action="store_true", help="print pre-step register state to stderr")
     run.add_argument("--return-from-entry", action="store_true", help="stop when entry point returns to a synthetic caller")
     run.add_argument("--experimental-kernelx", action="store_true", help="enable experimental GetConsoleType service")
+    run.add_argument("--win32-threads", action="store_true",
+                       help="enable cooperative synthetic threads and CreateThread")
     run.add_argument("--win32-tls", action="store_true",
                      help="enable synthetic TlsAlloc/TlsFree/TlsSetValue/TlsGetValue services")
     run.add_argument("--ignore-exception-directory", action="store_true", help="ignore exception metadata for controlled tests")
@@ -265,12 +274,14 @@ def main(argv: list[str] | None = None) -> int:
                           experimental_kernelx=args.experimental_kernelx,
                           ignore_exception_directory=args.ignore_exception_directory,
                           command_line=args.command_line,
-                          win32_tls=args.win32_tls)
+                          win32_tls=args.win32_tls,
+                          win32_threads=args.win32_threads)
         if args.command == "check-pe":
             return check_pe(args.path, args.load_base, return_from_entry=args.return_from_entry,
                             experimental_kernelx=args.experimental_kernelx,
                             ignore_exception_directory=args.ignore_exception_directory,
-                            win32_tls=args.win32_tls)
+                            win32_tls=args.win32_tls,
+                            win32_threads=args.win32_threads)
         return inspect_pe(args.path, args.imports, args.unwind)
     except (OSError, ValueError, PEFormatError, CPUError, MemoryFault) as exc:
         print(f"Error: {exc}", file=sys.stderr)

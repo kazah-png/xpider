@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Cooperative synthetic threads: `--win32-threads` enables
+  `kernel32!CreateThread`, each thread gets its own 256 KiB stack and TEB
+  (GS base swapped on every switch), and a 2000-instruction quantum
+  round-robins the interpreter deterministically between up to eight
+  threads. There is no parallelism, priority or synchronisation primitive.
+
 - The guest stack is now the 1 MiB reserve Windows uses, so deep
   recursion runs; accesses just below it are reported as a stack
   overflow, and memory faults reach the exception dispatcher as
