@@ -8,7 +8,7 @@ unless the caller explicitly registers a trusted Python callback.
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from .cpu import CPU, CPUError, MASK64
+from .cpu import CPU, CPUError, MASK64, StepLimitExceeded
 from .memory import Memory
 
 
@@ -106,9 +106,28 @@ class HostServiceCPU(CPU):
         # It returns the number of extra steps it ran; the runner uses it for
         # TLS process-detach callbacks.
         self.exit_hook: Callable[[], int] | None = None
+        # Optional handler for guest faults. It returns True when it resumed
+        # execution (for example after a structured exception handler), which
+        # makes run() continue instead of propagating the error.
+        self.fault_hook: Callable[[BaseException], bool] | None = None
 
     def run(self, max_steps: int = 100_000) -> int:
-        steps = super().run(max_steps=max_steps)
+        steps = 0
+        while True:
+            remaining = max_steps - steps
+            if remaining <= 0:
+                raise StepLimitExceeded(
+                    f"execution exceeded {max_steps} instructions")
+            try:
+                steps += super().run(max_steps=remaining)
+            except StepLimitExceeded:
+                raise
+            except CPUError as exc:
+                hook = self.fault_hook
+                if hook is None or not hook(exc):
+                    raise
+                continue
+            break
         hook = self.exit_hook
         if hook is not None:
             self.exit_hook = None

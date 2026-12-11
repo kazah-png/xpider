@@ -154,6 +154,18 @@ class CPU:
         """Whether an instruction error has latched this CPU."""
         return self._fault is not None
 
+    def clear_fault(self) -> None:
+        """Allow this CPU to run again after a latched instruction fault.
+
+        Exception dispatch uses it to run guest handlers and to resume from a
+        handler-supplied CONTEXT.
+        """
+        self._fault = None
+
+    def latch_fault(self, error: BaseException) -> None:
+        """Restore a latched fault when dispatch decides not to handle it."""
+        self._fault = error
+
     def _raise_if_terminal(self) -> None:
         if self._fault is not None:
             raise CPUFaulted("CPU cannot resume after an instruction fault") from self._fault

@@ -20,7 +20,7 @@ missing code that a title would execute immediately.
 
 | Subsystem | Weight | Done | Points | Notes |
 | --- | ---: | ---: | ---: | --- |
-| x86-64 execution (scalar, SSE/AVX subsets) | 12% | 30% | 3.6 | broad interpreter, no x87, no exception delivery, no threads |
+| x86-64 execution (scalar, SSE/AVX subsets) | 12% | 32% | 3.8 | broad interpreter, structured handlers for traps, no threads or JIT |
 | Recompiler / performance engine | 12% | 0% | 0.0 | no JIT, no block cache, no cycle or TSC modelling beyond a counter |
 | GPU (RDNA2 command processing and shaders) | 25% | 0% | 0.0 | no graphics device, command buffer, shader compiler or output |
 | Audio | 3% | 0% | 0.0 | no audio device or codecs |
@@ -31,7 +31,7 @@ missing code that a title would execute immediately.
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 45% | 4.5 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 12.0% (no commercial title runs yet)
+Total estimated progress: 12.2% (no commercial title runs yet)
 
 ## Keeping it honest
 

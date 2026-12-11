@@ -28,8 +28,8 @@ class Track:
 
 
 TRACKS = (
-    Track("x86-64 execution (scalar, SSE/AVX subsets)", 12, 30,
-          "broad interpreter, no x87, no exception delivery, no threads"),
+    Track("x86-64 execution (scalar, SSE/AVX subsets)", 12, 32,
+          "broad interpreter, structured handlers for traps, no threads or JIT"),
     Track("Recompiler / performance engine", 12, 0,
           "no JIT, no block cache, no cycle or TSC modelling beyond a counter"),
     Track("GPU (RDNA2 command processing and shaders)", 25, 0,

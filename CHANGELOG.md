@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Structured exception dispatch for guest traps: x64 CONTEXT and
+  EXCEPTION_RECORD buffers, handlers called with the documented arguments,
+  `ExceptionContinueExecution` resuming from an edited CONTEXT and
+  `ExceptionContinueSearch` walking to the next handler. Nested exceptions
+  and dispatcher-context contents remain unmodelled.
+
 - Differential workloads compiled with MSVC and compared with native
   execution: 4x4 float matrix maths, hash mixing, insertion sort, a
   function-pointer state machine, bit tricks, a polynomial float loop and a

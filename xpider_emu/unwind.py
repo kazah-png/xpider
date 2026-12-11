@@ -66,6 +66,7 @@ class UnwindInfo:
     frame_offset: int
     codes: tuple[UnwindCode, ...]
     chained: "RuntimeFunction | None"
+    handler_address: int | None = None
 
     @property
     def has_handler(self) -> bool:
@@ -174,6 +175,12 @@ def _unwind_info(image: PEImage, rva: int, begin: int, end: int, *,
     codes = _unwind_codes(body[4:4 + codes_size], count, version=version,
                           prolog_size=prolog_size, label=label)
 
+    handler_address = None
+    if has_handler:
+        handler_address, = struct.unpack_from("<I", body, 4 + padded)
+        if not handler_address or handler_address >= image.size_of_image:
+            raise PEFormatError(f"{label}: exception handler RVA is outside the image")
+
     chained = None
     if flags & UNWIND_FLAG_CHAIN_INFO:
         offset = 4 + padded + (4 if has_handler else 0)
@@ -183,7 +190,7 @@ def _unwind_info(image: PEImage, rva: int, begin: int, end: int, *,
         chained = _runtime_function(image, chain_begin, chain_end, chain_info,
                                     label=f"{label} chained", depth=depth + 1)
     return UnwindInfo(version, flags, prolog_size, frame & 0xF, (frame >> 4) & 0xF,
-                      codes, chained)
+                      codes, chained, handler_address)
 
 
 def _runtime_function(image: PEImage, begin: int, end: int, info_rva: int, *,
@@ -265,6 +272,7 @@ class Frame:
     address: int
     function: RuntimeFunction | None
     return_address: int | None
+    stack_pointer: int | None = None
 
     @property
     def range(self) -> str:
@@ -367,22 +375,22 @@ def unwind_frames(functions: tuple[RuntimeFunction, ...], *, load_base: int,
         function = (function_containing(functions, rva)
                     if 0 <= rva < image_size else None)
         if function is None:
-            frames.append(Frame(address, None, None))
+            frames.append(Frame(address, None, None, stack))
             break
         if function.info is None:
-            frames.append(Frame(address, function, None))
+            frames.append(Frame(address, function, None, stack))
             break
         state = _unwind_frame(function.info, rva - function.begin_address,
                               stack, regs, read_qword)
         if state is None:
-            frames.append(Frame(address, function, None))
+            frames.append(Frame(address, function, None, stack))
             break
         caller_stack, regs = state
         return_address = read_qword(caller_stack)
         if return_address is None:
-            frames.append(Frame(address, function, None))
+            frames.append(Frame(address, function, None, stack))
             break
-        frames.append(Frame(address, function, return_address))
+        frames.append(Frame(address, function, return_address, stack))
         if not return_address:
             break
         address = return_address

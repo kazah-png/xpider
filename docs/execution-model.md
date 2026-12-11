@@ -252,6 +252,26 @@ any specific processor's undefined behavior.
   `--return-from-entry` a synthetic return address and 32 bytes of home space
   sit above `RSP`; without it the guest is expected to end in `HLT`.
 
+## Structured exceptions
+
+- When a guest step faults, the runtime offers the error to the exception
+  handlers declared in the image's UNWIND_INFO records, in unwind order.
+- Each handler is called with the documented arguments
+  (`ExceptionRecord`, `EstablisherFrame`, `Context`, `DispatcherContext`) from
+  a generated stub. `Context` follows the x64 CONTEXT layout (GPRs, RIP,
+  EFlags, segment selectors, MXCSR and XMM registers) and `ExceptionRecord`
+  carries the mapped status code (`0xC000001D` for `UD2`, `0x80000003` for
+  `INT3`, `0xC0000094` for divide errors, `0xC0000005` for memory faults,
+  `0xE0000000 | vector` for other `INT n`).
+- A handler returning 1 (`ExceptionContinueExecution`) resumes from the
+  CONTEXT it may have edited; 0 (`ExceptionContinueSearch`) or 3
+  (`ExceptionCollidedUnwind`) moves to the next handler; anything else ends
+  the search. A handler that itself faults abandons the dispatch and the
+  original fault stays terminal.
+- Nested exceptions, longjmp-style unwinding side effects, the dispatcher
+  context contents and exception delivery from other threads are not
+  modelled, and the runtime still never raises exceptions of its own.
+
 ## Synthetic services
 
 - Imports are resolved only from the explicit registry passed to

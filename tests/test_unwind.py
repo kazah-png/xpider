@@ -77,6 +77,7 @@ def unwind_info(*codes, version=1, flags=0, prolog=4, frame=0, extra=b""):
     """Assemble an UNWIND_INFO header plus the given 16-bit code slots."""
     payload = b"".join(struct.pack("<H", offset | (operation << 8))
                        for offset, operation in codes)
+    payload += bytes(-len(payload) % 4)   # the ABI pads before the handler RVA
     return struct.pack("<BBBB", version | (flags << 3), prolog,
                        len(codes), frame) + payload + extra
 

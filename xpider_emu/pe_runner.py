@@ -3,9 +3,10 @@
 from pe_loader import PEFormatError, PEImage
 from .host_services import HostServiceCPU
 from .memory import Memory
+from .seh import SEH_BASE, SEH_SIZE, dispatch_fault
 from .startup_data import encode_utf16, map_startup_data
 from .tls import TLSDirectory, parse_tls
-from .unwind import unwind_functions
+from .unwind import unwind_directory, unwind_functions
 
 
 STACK_BASE = 0x7FFF00000000
@@ -316,6 +317,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         memory.map(PEB_BASE, PEB_SIZE, "rw")
         memory.map(LDR_BASE, LDR_SIZE, "rw")
         memory.map(PROCESS_PARAMS_BASE, PROCESS_PARAMS_SIZE, "rw")
+        memory.map(SEH_BASE, SEH_SIZE, "rwx")
     except ValueError as exc:
         raise PEExecutionError(
             "experimental stack or process block overlaps the image") from exc
@@ -360,6 +362,12 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     cpu.regs["rsp"] = stack_pointer
     # Windows x64 keeps the thread environment block at the GS base.
     cpu.gs_base = TEB_BASE
+    if not ignore_exception_directory and unwind_directory(image)[0]:
+        handlers = unwind_functions(image)
+        if any(function.info is not None and function.info.has_handler
+               for function in handlers):
+            cpu.fault_hook = lambda fault: dispatch_fault(
+                image, load_base, cpu, handlers, fault)
     if detach_address is not None:
         def run_detach() -> int:
             # The detach callbacks run after the guest's final state is
