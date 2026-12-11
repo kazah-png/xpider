@@ -3,6 +3,8 @@
 from pe_loader import PEFormatError, PEImage
 from .gpu import (GPU_SYMBOLS, VRAM_BASE, VRAM_SIZE, GpuDevice,
                   gpu_service_placeholders, gpu_services)
+from .heap import (MEMORY_SYMBOLS, GuestHeap, memory_service_placeholders,
+                   memory_services)
 from .host_services import HostServiceCPU
 from .memory import Memory
 from .seh import SEH_BASE, SEH_SIZE, dispatch_fault
@@ -202,6 +204,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                   win32_threads: bool = False,
                   win32_sync: bool = False,
                   gpu: bool = False,
+                  win32_memory: bool = False,
                   files=None) -> HostServiceCPU:
     """Map a PE using explicitly registered services and optional relocation.
 
@@ -287,6 +290,9 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     if files is not None:
         for key, callback in file_service_placeholders().items():
             registry.setdefault(key, callback)
+    if win32_memory:
+        for key, callback in memory_service_placeholders().items():
+            registry.setdefault(key, callback)
     patches = {}
     callbacks = []
     occupied = set()
@@ -294,6 +300,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     sync_addresses = {}
     gpu_addresses = {}
     file_addresses = {}
+    memory_addresses = {}
     for module in imports:
         for symbol in module.symbols:
             key = (module.name.casefold(), symbol.name if symbol.name is not None else symbol.ordinal)
@@ -321,6 +328,9 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
             if (module.name.casefold() == "kernel32.dll"
                     and symbol.name in FILE_SYMBOLS):
                 file_addresses[symbol.name] = address
+            if (module.name.casefold() == "kernel32.dll"
+                    and symbol.name in MEMORY_SYMBOLS):
+                memory_addresses[symbol.name] = address
     if callbacks and load_base < SERVICE_BASE + SERVICE_SIZE and SERVICE_BASE < load_base + image.size_of_image:
         raise PEExecutionError("service region overlaps the image")
 
@@ -448,6 +458,13 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         cpu.gpu = device
         for key, callback in gpu_services(device, event_table).items():
             address = gpu_addresses.get(key[1])
+            if address is not None:
+                cpu.replace_service(address, callback)
+    if win32_memory:
+        heap = GuestHeap(memory)
+        cpu.heap = heap
+        for key, callback in memory_services(heap).items():
+            address = memory_addresses.get(key[1])
             if address is not None:
                 cpu.replace_service(address, callback)
     if files is not None:

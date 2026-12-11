@@ -312,6 +312,19 @@ any specific processor's undefined behavior.
   boundaries, and a run where every thread is blocked stops with a deadlock
   error.
 
+## Guest heap
+
+- With `--win32-memory`, `kernel32!VirtualAlloc` reserves and commits guest
+  memory from a 16 MiB heap at `0x7FF900000000`; `VirtualFree` releases it.
+  Allocations are rounded to the 64 KiB Windows granularity, a requested
+  address must be granular and free, and freed ranges are reused and merged.
+- At most 256 regions are live at once and the total never exceeds the
+  reserve. Protection flags are accepted but every page is read/write: there
+  are no guard pages, no paging, no sharing and no `PAGE_*` changes.
+- The heap is ordinary guest memory: the CPU can execute from it only if a
+  caller maps permissions that way, and the runtime never backs it with host
+  memory beyond the guest regions themselves.
+
 ## Virtual file system
 
 - With `--vfs-dir DIR` the runner loads the regular files of an explicitly

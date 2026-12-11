@@ -8,6 +8,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- A bounded guest heap behind `--win32-memory`: `VirtualAlloc` and
+  `VirtualFree` allocate from a 16 MiB reserve with 64 KiB granularity,
+  reuse and merge freed ranges, and never exceed 256 live regions.
+  Protection flags are accepted but every page is read/write.
+
 - Alpha blending and bilinear filtering in the synthetic GPU:
   `SET_BLEND(1)` selects straight-channel alpha-over with integer
   rounding, `SET_FILTER(1)` selects bilinear sampling with 1/256 integer
