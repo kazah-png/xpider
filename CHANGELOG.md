@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The guest stack is now the 1 MiB reserve Windows uses, so deep
+  recursion runs; accesses just below it are reported as a stack
+  overflow, and memory faults reach the exception dispatcher as
+  `STATUS_ACCESS_VIOLATION`. `MemoryFault` now carries the address and
+  size, and `run-pe` prints a stack-overflow hint.
+
 - Structured exception dispatch for guest traps: x64 CONTEXT and
   EXCEPTION_RECORD buffers, handlers called with the documented arguments,
   `ExceptionContinueExecution` resuming from an edited CONTEXT and

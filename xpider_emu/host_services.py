@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from .cpu import CPU, CPUError, MASK64, StepLimitExceeded
-from .memory import Memory
+from .memory import Memory, MemoryFault
 
 
 HostCallback = Callable[[int, int, int, int], int]
@@ -122,7 +122,7 @@ class HostServiceCPU(CPU):
                 steps += super().run(max_steps=remaining)
             except StepLimitExceeded:
                 raise
-            except CPUError as exc:
+            except (CPUError, MemoryFault) as exc:
                 hook = self.fault_hook
                 if hook is None or not hook(exc):
                     raise

@@ -128,6 +128,17 @@ class PERunnerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             create_pe_cpu(parse_pe(executable_fixture()), command_line="x" * 40000)
 
+    def test_default_stack_matches_the_windows_reserve(self):
+        self.assertEqual(STACK_SIZE, 0x100000)
+        cpu = create_pe_cpu(parse_pe(executable_fixture()))
+        self.assertEqual(cpu.regs["rsp"], STACK_BASE + STACK_SIZE - 8)
+        self.assertEqual(cpu.memory.read(TEB_BASE + 0x08, 8),
+                         (STACK_BASE + STACK_SIZE).to_bytes(8, "little"))
+        self.assertEqual(cpu.memory.read(TEB_BASE + 0x10, 8),
+                         STACK_BASE.to_bytes(8, "little"))
+        called = create_pe_cpu(parse_pe(executable_fixture()), return_from_entry=True)
+        self.assertEqual(called.regs["rsp"], STACK_BASE + STACK_SIZE - 40)
+
     def test_rejects_unsupported_runtime_and_nonexecutable_entry(self):
         data = executable_fixture()
         struct.pack_into("<II", data, 0x98 + 112 + 16, 0x1100, 16)

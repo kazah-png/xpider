@@ -105,6 +105,17 @@ class MSVCWorkloadTests(unittest.TestCase):
         check_native_result(source, 0x111A, max_steps=20000)
 
     @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_deep_recursion_matches_native_execution(self):
+        # 1200 frames need more than the old 64 KiB stack.
+        source = (
+            "static int deep(int n) { volatile int pad[16]; pad[0] = n; "
+            "if (n == 0) return 0; "
+            "return 1 + deep(n - 1) + (pad[0] - n); } "
+            "unsigned int entry(void) { return (unsigned int)deep(1200); }"
+        )
+        check_native_result(source, 1200, max_steps=200000)
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
     def test_compiled_cpp_virtual_dispatch_matches_native_execution(self):
         # C++ with vtables, virtual calls, templates and constructors. The two
         # CRT hooks are stubbed so the fixture links without a runtime.

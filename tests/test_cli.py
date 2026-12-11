@@ -166,6 +166,17 @@ class CLITests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("RAX: 6", result.stdout)   # three characters, two bytes each
 
+    def test_stack_overflow_is_reported(self):
+        data = make_pe()
+        data[0x200:0x205] = bytes.fromhex("e8 fb ff ff ff")   # call self
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "recurse.exe"
+            path.write_bytes(data)
+            result = run_cli("run-pe", str(path), "--max-steps", "400000")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Fault:", result.stderr)
+        self.assertIn("stack overflow", result.stderr)
+
     def test_tls_directory_is_reported(self):
         from tests.test_tls import build_image
         with tempfile.TemporaryDirectory() as directory:

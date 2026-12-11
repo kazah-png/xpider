@@ -198,6 +198,11 @@ any specific processor's undefined behavior.
   the stack cannot be read, or a frame needs state the model does not track
   (`UWOP_PUSH_MACHFRAME`, or a frame register that was not supplied).
 
+- The guest stack is a 1 MiB region (the Windows x64 default reserve) that
+  grows down from `StackBase`. An access just below the region is reported as
+  a stack overflow, and memory faults reach the structured exception
+  dispatcher as `STATUS_ACCESS_VIOLATION` (`0xC0000005`) when a handler exists.
+
 ## Synthetic thread and process environment
 
 - `create_pe_cpu` maps a one-page TEB and a one-page PEB and points the GS

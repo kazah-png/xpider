@@ -6,6 +6,12 @@ from dataclasses import dataclass, field
 class MemoryFault(Exception):
     """An address is unmapped, outside its region, or lacks permission."""
 
+    def __init__(self, message: str, *, address: int | None = None,
+                 size: int | None = None) -> None:
+        super().__init__(message)
+        self.address = address
+        self.size = size
+
 
 class MemoryLimitError(MemoryError):
     """A mapping exceeds an explicit guest-memory quota."""
@@ -101,9 +107,12 @@ class Memory:
         for region in self._regions:
             if region.start <= address and address + size <= region.end:
                 if permission not in region.permissions:
-                    raise MemoryFault(f"{permission} permission denied at {address:#x}")
+                    raise MemoryFault(
+                        f"{permission} permission denied at {address:#x}",
+                        address=address, size=size)
                 return region, address - region.start
-        raise MemoryFault(f"unmapped memory at {address:#x} ({size} bytes)")
+        raise MemoryFault(f"unmapped memory at {address:#x} ({size} bytes)",
+                          address=address, size=size)
 
     def read(self, address: int, size: int, *, execute: bool = False) -> bytes:
         region, offset = self._locate(address, size, "x" if execute else "r")

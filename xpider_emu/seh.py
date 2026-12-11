@@ -127,7 +127,7 @@ def dispatch_fault(image, load_base: int, cpu, functions, error: BaseException) 
                     break
             else:
                 raise CPUError("exception handler did not return")
-        except CPUError:
+        except (CPUError, MemoryFault):
             return give_up()
         result = int.from_bytes(memory.read(result_slot, 8), "little")
         if result == 1:                       # ExceptionContinueExecution

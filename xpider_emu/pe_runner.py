@@ -10,7 +10,7 @@ from .unwind import unwind_directory, unwind_functions
 
 
 STACK_BASE = 0x7FFF00000000
-STACK_SIZE = 0x10000
+STACK_SIZE = 0x100000   # 1 MiB, the Windows x64 default reserve
 SERVICE_BASE = 0x7FFE00000000
 SERVICE_SIZE = 0x100000
 ENTRY_RETURN_ADDRESS = 0x7FFD00000000

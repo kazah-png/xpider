@@ -8,7 +8,7 @@ from pe_loader import PEFormatError, parse_pe
 from .cpu import CPU, CPUError
 from .experimental_kernelx import kernelx_services
 from .memory import Memory, MemoryFault
-from .pe_runner import create_pe_cpu
+from .pe_runner import STACK_BASE, create_pe_cpu
 from .preflight import preflight
 from .progress import main as progress_main
 from .tracing import MAX_TRACE_STEPS, run_with_trace
@@ -166,9 +166,13 @@ def run_pe(path: Path, max_steps: int, load_base: int | None = None,
     try:
         steps = (run_with_trace(cpu, max_steps, sys.stderr) if trace
                  else cpu.run(max_steps=max_steps))
-    except CPUError as exc:
+    except (CPUError, MemoryFault) as exc:
         base = load_base if load_base is not None else image.image_base
         print(f"Fault: {exc}", file=sys.stderr)
+        if (isinstance(exc, MemoryFault) and exc.address is not None
+                and STACK_BASE - 0x1000 <= exc.address < STACK_BASE):
+            print("Hint: the guest stack is exhausted (stack overflow).",
+                  file=sys.stderr)
         print_fault_backtrace(image, base, cpu)
         return 1
     print("Test PE executed until HLT")

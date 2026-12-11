@@ -274,7 +274,8 @@ class UnwindParserTests(unittest.TestCase):
         info = unwind_info((3, 0x00))
         cpu = create_pe_cpu(parse_pe(build_image(
             [(TEXT_RVA, TEXT_RVA + 16, info)])), return_from_entry=True)
-        self.assertEqual(cpu.regs["rsp"], 0x7FFF00000000 + 0x10000 - 40)
+        from xpider_emu.pe_runner import STACK_BASE, STACK_SIZE
+        self.assertEqual(cpu.regs["rsp"], STACK_BASE + STACK_SIZE - 40)
 
         broken = parse_pe(build_image([(TEXT_RVA, TEXT_RVA, unwind_info())]))
         with self.assertRaisesRegex(PEExecutionError, "invalid exception directory"):
