@@ -4,6 +4,8 @@ All notable changes to Xpider are documented here.
 
 ## [Unreleased]
 
+## [0.1.0a8] - 2026-12-11
+
 ### Added
 
 - A read-only virtual file system: `--vfs-dir` loads the regular files of
