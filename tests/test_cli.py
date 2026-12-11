@@ -151,6 +151,21 @@ class CLITests(unittest.TestCase):
         self.assertIn("#0 0x140001054 in 0x1050-0x1060", result.stderr)
         self.assertIn("#1 0x140001005 in 0x1000-0x1010", result.stderr)
 
+    def test_run_pe_exposes_a_synthetic_command_line(self):
+        data = make_pe()
+        # mov rax, gs:[0x60]; mov rax, [rax+0x20]; movzx eax, [rax+0x70]; hlt
+        data[0x200:0x210] = bytes.fromhex(
+            "65 48 8b 04 25 60 00 00 00"
+            "48 8b 40 20"
+            "0f b7 40 70"
+            "f4")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cmdline.exe"
+            path.write_bytes(data)
+            result = run_cli("run-pe", str(path), "--command-line", "a b")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("RAX: 6", result.stdout)   # three characters, two bytes each
+
     def test_tls_directory_is_reported(self):
         from tests.test_tls import build_image
         with tempfile.TemporaryDirectory() as directory:

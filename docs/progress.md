@@ -25,13 +25,13 @@ missing code that a title would execute immediately.
 | GPU (RDNA2 command processing and shaders) | 25% | 0% | 0.0 | no graphics device, command buffer, shader compiler or output |
 | Audio | 3% | 0% | 0.0 | no audio device or codecs |
 | Kernel and OS services | 15% | 2% | 0.3 | one reference-derived KernelX experiment; no scheduler, memory manager or IO |
-| Loader, PE runtime metadata and process model | 6% | 55% | 3.3 | PE mapping, imports, TLS, unwind records, TEB/PEB and module list |
+| Loader, PE runtime metadata and process model | 6% | 60% | 3.6 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 0% | 0.0 | no XVD, packaging or virtual disk support |
 | Input and peripherals | 3% | 0% | 0.0 | no controllers, keyboard or audio endpoints |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 45% | 4.5 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 11.7% (no commercial title runs yet)
+Total estimated progress: 12.0% (no commercial title runs yet)
 
 ## Keeping it honest
 

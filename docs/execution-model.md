@@ -202,9 +202,8 @@ any specific processor's undefined behavior.
   base at the TEB, so `gs:[offset]` accesses resolve instead of faulting.
 - The TEB carries the fields test code reads: `ExceptionList` (-1),
   `StackBase`, `StackLimit`, `Self`, `ClientId` and the PEB pointer. The PEB
-  carries `BeingDebugged` (0) and `ImageBaseAddress`; `Ldr` points at the
-  module list described below and `ProcessParameters` stays zero because no
-  command-line block is synthesized.
+  carries `BeingDebugged` (0), `ImageBaseAddress`, `Ldr` (the module list
+  described below) and `ProcessParameters`.
 - `PEB.Ldr` points at a `PEB_LDR_DATA` whose three module lists each contain a
   single `LDR_DATA_TABLE_ENTRY` describing the image: `DllBase`, `EntryPoint`,
   `SizeOfImage`, `FullDllName` (`Xpider\fixture.exe`) and `BaseDllName`
@@ -213,6 +212,15 @@ any specific processor's undefined behavior.
 - These structures are placeholders for controlled fixtures. No real thread,
   process, TLS array, module database or debugger state exists, and the values
   are meaningless outside this runtime.
+
+- `ProcessParameters` is a synthetic `RTL_USER_PROCESS_PARAMETERS` block with
+  the fields test code reads: `CommandLine`, `ImagePathName`,
+  `CurrentDirectory.DosPath` and `Environment`, all UTF-16LE and terminated
+  the way the Windows ABI expects (`Length` excludes the terminator,
+  `MaximumLength` includes room for it). The command line defaults to the
+  module name and can be set with `create_pe_cpu(command_line=...)` or
+  `run-pe --command-line`. The environment block is empty, handles are zero
+  and the host command line is never read.
 
 ## TLS directory
 

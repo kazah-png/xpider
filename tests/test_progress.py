@@ -23,8 +23,10 @@ class ProgressTests(unittest.TestCase):
     def test_total_is_the_weighted_sum(self):
         expected = sum(track.weight * track.completion for track in TRACKS) / 100
         self.assertAlmostEqual(total_percent(), expected)
-        self.assertIn("Total estimated progress: 11.7%", render_table())
-        self.assertIn("Total estimated progress: 11.7%", render_markdown())
+        total = f"{total_percent():.1f}%"
+        self.assertTrue(0 < total_percent() < 100)
+        self.assertIn(f"Total estimated progress: {total}", render_table())
+        self.assertIn(f"Total estimated progress: {total}", render_markdown())
 
     def test_docs_and_readme_agree_with_the_estimate(self):
         total = f"{total_percent():.1f}%"

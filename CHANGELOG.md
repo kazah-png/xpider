@@ -8,7 +8,7 @@ All notable changes to Xpider are documented here.
 
 - [docs/progress.md](docs/progress.md), [scripts/progress.py](scripts/progress.py)
   and a README badge record a weighted estimate of what remains toward a
-  functional Xbox Series X emulator (currently 11.7%). Tests keep the
+  functional Xbox Series X emulator (currently 12.0%). Tests keep the
   script, the document and the badge consistent, and the document explains
   why decomp.dev percentages measure a different thing.
 
@@ -26,6 +26,10 @@ All notable changes to Xpider are documented here.
   and `(image base, DLL_PROCESS_DETACH, 0)` after the guest halts normally,
   restoring registers afterwards so the reported result is the program's.
 
+- `PEB.ProcessParameters` is a synthetic `RTL_USER_PROCESS_PARAMETERS` block
+  with UTF-16 `CommandLine`, `ImagePathName`, `CurrentDirectory.DosPath` and
+  `Environment`, settable through `create_pe_cpu(command_line=...)` and
+  `run-pe --command-line`; the host command line is never read.
 - `PEB.Ldr` exposes a one-entry loader list for the main image (DllBase,
   EntryPoint, SizeOfImage and UTF-16 module names) with circular load, memory
   and initialization order lists, so code that walks modules finds the image.

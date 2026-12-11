@@ -26,13 +26,17 @@ class StartupData:
     environment_size: int
 
 
-def _encode(text: str, label: str, limit: int) -> bytes:
+def encode_utf16(text: str, label: str,
+                 limit: int = MAX_COMMAND_LINE_BYTES - 2) -> bytes:
+    """Encode text as UTF-16LE, rejecting NULs, bad types and oversized input.
+
+    A code point uses at least two bytes, so the length is checked before
+    encoding to keep a hostile caller from forcing an unbounded copy.
+    """
     if not isinstance(text, str):
         raise TypeError(f"{label} must be a string")
     if "\0" in text:
         raise ValueError(f"{label} cannot contain NUL")
-    # A UTF-16 code point uses at least two bytes. Reject excessive input
-    # before encoding so a hostile caller cannot force an unbounded copy.
     if len(text) > limit // 2:
         raise ValueError(f"{label} exceeds size limit")
     try:
@@ -56,7 +60,7 @@ def map_startup_data(memory: Memory, address: int, command_line: str = "",
     """
     if not isinstance(address, int) or isinstance(address, bool) or address < 0 or address % 2:
         raise ValueError("startup data address must be a nonnegative, two-byte aligned integer")
-    command = _encode(command_line, "command line", MAX_COMMAND_LINE_BYTES - 2) + b"\0\0"
+    command = encode_utf16(command_line, "command line") + bytes(2)
     if environment is not None and not isinstance(environment, Mapping):
         raise TypeError("environment must be a mapping of strings to strings")
 
@@ -69,8 +73,8 @@ def map_startup_data(memory: Memory, address: int, command_line: str = "",
             raise TypeError("environment keys and values must be strings")
         if not key or "=" in key:
             raise ValueError("environment names must be nonempty and cannot contain '='")
-        key_data = _encode(key, "environment name", MAX_ENVIRONMENT_BYTES)
-        value_data = _encode(value, "environment value", MAX_ENVIRONMENT_BYTES)
+        key_data = encode_utf16(key, "environment name", MAX_ENVIRONMENT_BYTES)
+        value_data = encode_utf16(value, "environment value", MAX_ENVIRONMENT_BYTES)
         encoded = key_data + b"=\0" + value_data + b"\0\0"
         size += len(encoded)
         if size > MAX_ENVIRONMENT_BYTES:

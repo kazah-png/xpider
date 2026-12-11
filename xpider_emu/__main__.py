@@ -135,13 +135,16 @@ def validate_run_limit(max_steps: int, trace: bool) -> None:
 
 def run_pe(path: Path, max_steps: int, load_base: int | None = None,
            trace: bool = False, *, return_from_entry: bool = False,
-           experimental_kernelx: bool = False, ignore_exception_directory: bool = False) -> int:
+           experimental_kernelx: bool = False,
+           ignore_exception_directory: bool = False,
+           command_line: str | None = None) -> int:
     validate_run_limit(max_steps, trace)
     services = kernelx_services() if experimental_kernelx else None
     image = read_pe(path)
     cpu = create_pe_cpu(image, services, load_base=load_base,
                         return_from_entry=return_from_entry,
-                        ignore_exception_directory=ignore_exception_directory)
+                        ignore_exception_directory=ignore_exception_directory,
+                        command_line=command_line)
     if ignore_exception_directory:
         print("Warning: exception metadata is not validated; guest exception "
               "handling is unsupported.", file=sys.stderr)
@@ -223,6 +226,8 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--return-from-entry", action="store_true", help="stop when entry point returns to a synthetic caller")
     run.add_argument("--experimental-kernelx", action="store_true", help="enable experimental GetConsoleType service")
     run.add_argument("--ignore-exception-directory", action="store_true", help="ignore exception metadata for controlled tests")
+    run.add_argument("--command-line", metavar="TEXT", default=None,
+                     help="synthetic command line exposed through PEB.ProcessParameters")
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -237,7 +242,8 @@ def main(argv: list[str] | None = None) -> int:
             return run_pe(args.path, max_steps, args.load_base, args.trace,
                           return_from_entry=args.return_from_entry,
                           experimental_kernelx=args.experimental_kernelx,
-                          ignore_exception_directory=args.ignore_exception_directory)
+                          ignore_exception_directory=args.ignore_exception_directory,
+                          command_line=args.command_line)
         if args.command == "check-pe":
             return check_pe(args.path, args.load_base, return_from_entry=args.return_from_entry,
                             experimental_kernelx=args.experimental_kernelx,

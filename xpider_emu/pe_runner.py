@@ -3,6 +3,7 @@
 from pe_loader import PEFormatError, PEImage
 from .host_services import HostServiceCPU
 from .memory import Memory
+from .startup_data import encode_utf16, map_startup_data
 from .tls import TLSDirectory, parse_tls
 from .unwind import unwind_functions
 
@@ -22,6 +23,13 @@ LDR_BASE = TLS_SLOTS_BASE + TLS_SLOTS_SIZE
 LDR_SIZE = 0x1000
 LDR_ENTRY_OFFSET = 0x100
 LDR_STRING_OFFSET = 0x200
+PROCESS_PARAMS_BASE = LDR_BASE + LDR_SIZE
+PROCESS_PARAMS_SIZE = 0x1000
+PROCESS_STRINGS_BASE = PROCESS_PARAMS_BASE + PROCESS_PARAMS_SIZE
+PROCESS_STRINGS_SIZE = 0x1000
+PROCESS_EXTRA_BASE = PROCESS_STRINGS_BASE + PROCESS_STRINGS_SIZE
+PROCESS_EXTRA_SIZE = 0x1000
+DEFAULT_COMMAND_LINE = "Xpider\\fixture.exe"
 TLS_BLOCK_BASE = 0x7FFD80010000
 LOADER_STUB_BASE = 0x7FFC00000000
 DLL_PROCESS_ATTACH = 1
@@ -48,8 +56,7 @@ def _install_thread_environment(memory: Memory, image_base: int) -> None:
     put(TEB_BASE + 0x60, PEB_BASE)                  # ProcessEnvironmentBlock
     put(PEB_BASE + 0x02, 0, 1)                      # BeingDebugged
     put(PEB_BASE + 0x10, image_base)                # ImageBaseAddress
-    put(PEB_BASE + 0x18, 0)                         # Ldr is not modeled
-    put(PEB_BASE + 0x20, 0)                         # ProcessParameters, same
+    put(PEB_BASE + 0x18, 0)                         # Ldr, set by its installer
 
 
 def _install_loader_list(memory: Memory, image: PEImage,
@@ -88,6 +95,42 @@ def _install_loader_list(memory: Memory, image: PEImage,
     put(entry + 0x5A, len(base_name), 2)               # BaseDllName.MaximumLength
     put(entry + 0x60, strings + len(full_name))        # BaseDllName.Buffer
     put(PEB_BASE + 0x18, LDR_BASE)                     # PEB.Ldr
+
+
+def _install_process_parameters(memory: Memory, command_line: str) -> None:
+    """Publish RTL_USER_PROCESS_PARAMETERS with the synthetic command line.
+
+    Only the fields test code reads are filled in: the command line, the image
+    path, the current directory and the environment block, all as UTF-16LE
+    buffers. Handles are zero and no console exists.
+    """
+    data = map_startup_data(memory, PROCESS_STRINGS_BASE, command_line)
+    image_path = encode_utf16("Xpider\\fixture.exe", "image path") + bytes(2)
+    current_directory = encode_utf16("C:\\Xpider", "current directory") + bytes(2)
+    memory.map(PROCESS_EXTRA_BASE, PROCESS_EXTRA_SIZE, "rw")
+    image_address = PROCESS_EXTRA_BASE
+    current_address = image_address + len(image_path)
+    memory.write(image_address, image_path + current_directory)
+
+    def put(address: int, value: int, size: int = 8) -> None:
+        memory.write(address, value.to_bytes(size, "little"))
+
+    def unicode_string(address: int, buffer: int, length: int) -> None:
+        put(address, length, 2)              # Length, in bytes
+        put(address + 2, length + 2, 2)      # MaximumLength, with room for NUL
+        put(address + 8, buffer)             # Buffer
+
+    put(PROCESS_PARAMS_BASE + 0x00, 0x100, 4)     # MaximumLength
+    put(PROCESS_PARAMS_BASE + 0x04, 0x100, 4)     # Length
+    unicode_string(PROCESS_PARAMS_BASE + 0x38, current_address,
+                   len(current_directory) - 2)    # CurrentDirectory.DosPath
+    unicode_string(PROCESS_PARAMS_BASE + 0x50, 0, 0)  # DllPath is empty
+    unicode_string(PROCESS_PARAMS_BASE + 0x60, image_address,
+                   len(image_path) - 2)           # ImagePathName
+    unicode_string(PROCESS_PARAMS_BASE + 0x70, data.command_line_address,
+                   data.command_line_size - 2)    # CommandLine
+    put(PROCESS_PARAMS_BASE + 0x80, data.environment_address)  # Environment
+    put(PEB_BASE + 0x20, PROCESS_PARAMS_BASE)
 
 
 def _install_tls(memory: Memory, image: PEImage, load_base: int,
@@ -146,7 +189,8 @@ class PEExecutionError(ValueError):
 
 def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                   return_from_entry: bool = False,
-                  ignore_exception_directory: bool = False) -> HostServiceCPU:
+                  ignore_exception_directory: bool = False,
+                  command_line: str | None = None) -> HostServiceCPU:
     """Map a PE using explicitly registered services and optional relocation.
 
     This is deliberately restricted to test programs: no operating system,
@@ -161,8 +205,10 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     deliver exceptions, and execution errors remain terminal.
     ignore_exception_directory skips that validation for controlled test
     images. A TLS directory is validated and its template is installed as a
-    synthetic per-thread block published through the TEB; TLS callbacks are
-    not invoked.
+    synthetic per-thread block published through the TEB; TLS callbacks run
+    through generated loader stubs. ``command_line`` fills a synthetic
+    RTL_USER_PROCESS_PARAMETERS block reachable from PEB.ProcessParameters; it
+    defaults to the module name and is never read from the host.
     """
     if not image.entry_point_rva:
         raise PEExecutionError("PE has no entry point")
@@ -170,6 +216,14 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         raise ValueError("return_from_entry must be a boolean")
     if not isinstance(ignore_exception_directory, bool):
         raise ValueError("ignore_exception_directory must be a boolean")
+    if command_line is None:
+        command_line = DEFAULT_COMMAND_LINE
+    if not isinstance(command_line, str):
+        raise ValueError("command_line must be a string")
+    if "\0" in command_line:
+        raise ValueError("command_line cannot contain NUL")
+    # Reject oversized input before mapping anything.
+    encode_utf16(command_line, "command line")
     if load_base is None:
         load_base = image.image_base
     if not isinstance(load_base, int) or isinstance(load_base, bool) or load_base < 0 or load_base + image.size_of_image > 1 << 64:
@@ -259,11 +313,13 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         memory.map(TEB_BASE, TEB_SIZE, "rw")
         memory.map(PEB_BASE, PEB_SIZE, "rw")
         memory.map(LDR_BASE, LDR_SIZE, "rw")
+        memory.map(PROCESS_PARAMS_BASE, PROCESS_PARAMS_SIZE, "rw")
     except ValueError as exc:
         raise PEExecutionError(
             "experimental stack or process block overlaps the image") from exc
     _install_thread_environment(memory, load_base)
     _install_loader_list(memory, image, load_base)
+    _install_process_parameters(memory, command_line)
     start = load_base + image.entry_point_rva
     detach_address = None
     if tls is not None:
