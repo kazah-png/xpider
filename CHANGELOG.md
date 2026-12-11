@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- `--gpu` maps synthetic video memory and a deterministic command
+  processor: a 64x64 RGBA framebuffer, `SubmitCommands` with NOP/CLEAR/
+  FILL_RECT/FENCE/END commands, `GetFenceValue`, and event signalling on
+  submission. It is explicitly not RDNA2, a shader pipeline or a graphics
+  API.
+
 - `--win32-sync` adds synthetic `CreateEventW`, `SetEvent`, `ResetEvent`
   and `WaitForSingleObject`. A wait that cannot proceed blocks the
   calling thread and switches away at once; the woken thread re-runs the

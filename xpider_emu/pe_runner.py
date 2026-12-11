@@ -1,6 +1,8 @@
 """Run controlled PE fixtures in the limited interpreter, not an OS."""
 
 from pe_loader import PEFormatError, PEImage
+from .gpu import (GPU_SYMBOLS, VRAM_BASE, VRAM_SIZE, GpuDevice,
+                  gpu_service_placeholders, gpu_services)
 from .host_services import HostServiceCPU
 from .memory import Memory
 from .seh import SEH_BASE, SEH_SIZE, dispatch_fault
@@ -196,7 +198,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                   ignore_exception_directory: bool = False,
                   command_line: str | None = None,
                   win32_threads: bool = False,
-                  win32_sync: bool = False) -> HostServiceCPU:
+                  win32_sync: bool = False,
+                  gpu: bool = False) -> HostServiceCPU:
     """Map a PE using explicitly registered services and optional relocation.
 
     This is deliberately restricted to test programs: no operating system,
@@ -275,11 +278,15 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     if win32_sync:
         for key, callback in sync_service_placeholders().items():
             registry.setdefault(key, callback)
+    if gpu:
+        for key, callback in gpu_service_placeholders().items():
+            registry.setdefault(key, callback)
     patches = {}
     callbacks = []
     occupied = set()
     create_thread_address = None
     sync_addresses = {}
+    gpu_addresses = {}
     for module in imports:
         for symbol in module.symbols:
             key = (module.name.casefold(), symbol.name if symbol.name is not None else symbol.ordinal)
@@ -301,6 +308,9 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                     create_thread_address = address
                 elif symbol.name in SYNC_SYMBOLS:
                     sync_addresses[symbol.name] = address
+            if (module.name.casefold() == "gpu.dll"
+                    and symbol.name in GPU_SYMBOLS):
+                gpu_addresses[symbol.name] = address
     if callbacks and load_base < SERVICE_BASE + SERVICE_SIZE and SERVICE_BASE < load_base + image.size_of_image:
         raise PEExecutionError("service region overlaps the image")
 
@@ -336,6 +346,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         memory.map(LDR_BASE, LDR_SIZE, "rw")
         memory.map(PROCESS_PARAMS_BASE, PROCESS_PARAMS_SIZE, "rw")
         memory.map(SEH_BASE, SEH_SIZE, "rwx")
+        if gpu:
+            memory.map(VRAM_BASE, VRAM_SIZE, "rw")
     except ValueError as exc:
         raise PEExecutionError(
             "experimental stack or process block overlaps the image") from exc
@@ -404,6 +416,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         cpu.exit_hook = run_detach
     for address, callback in callbacks:
         cpu.register_service(address, callback)
+    event_table = None
     if win32_threads or win32_sync:
         scheduler = Scheduler(memory, cpu)
         cpu.scheduler = scheduler
@@ -413,8 +426,16 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                 create_thread_address,
                 make_create_thread(scheduler, PEB_BASE, THREAD_EXIT_ADDRESS))
         if win32_sync:
-            for key, callback in event_services(EventTable(scheduler)).items():
+            event_table = EventTable(scheduler)
+            for key, callback in event_services(event_table).items():
                 address = sync_addresses.get(key[1])
                 if address is not None:
                     cpu.replace_service(address, callback)
+    if gpu:
+        device = GpuDevice(memory)
+        cpu.gpu = device
+        for key, callback in gpu_services(device, event_table).items():
+            address = gpu_addresses.get(key[1])
+            if address is not None:
+                cpu.replace_service(address, callback)
     return cpu

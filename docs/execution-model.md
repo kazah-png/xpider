@@ -317,6 +317,22 @@ any specific processor's undefined behavior.
   the block models `__declspec(thread)` data. There is a single synthetic
   thread, so the values are per process as well as per thread here.
 
+## Synthetic GPU device
+
+- `--gpu` maps 1 MiB of guest-visible video memory at `0x7FFA00000000`. The
+  first 16 KiB are a 64x64 RGBA framebuffer; the rest is scratch space.
+- `gpu.dll!SubmitCommands(buffer, words, event_handle)` runs this project's own
+  command encoding: `0` NOP, `1` CLEAR(color), `2` FILL_RECT(x, y, w, h,
+  color), `3` FENCE(value) and `0xFFFFFFFF` END. Rectangles are clipped to the
+  framebuffer, an unknown or truncated buffer is rejected without side effects,
+  and a successful submission can signal an event so a waiter wakes.
+- `gpu.dll!GetFenceValue()` returns the last fence value, and the guest reads
+  pixels straight out of video memory.
+- This is **not** RDNA2 and not a graphics API. There is no shader compiler, no
+  rasterizer, no display output and no console interface; the encoding is
+  specific to this project and exists to model a device, a command stream and a
+  fence.
+
 ## Synthetic identification and time
 
 - CPUID leaf 0 reports the `Xpider` vendor and a maximum basic leaf of 1.

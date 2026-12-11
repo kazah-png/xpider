@@ -1,0 +1,161 @@
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+from pe_loader import parse_pe
+from tests.test_cli import run_cli
+from tests.test_pe_loader import make_pe
+from xpider_emu.gpu import (CMD_CLEAR, CMD_END, CMD_FENCE, CMD_FILL_RECT, CMD_NOP,
+                            FRAMEBUFFER_HEIGHT, FRAMEBUFFER_WIDTH, VRAM_BASE,
+                            GpuDevice, gpu_services)
+from xpider_emu.memory import Memory
+from xpider_emu.pe_runner import create_pe_cpu
+
+
+BUFFER = VRAM_BASE + 0x100
+
+
+def make_memory():
+    memory = Memory()
+    memory.map(VRAM_BASE, 0x8000, "rw")
+    return memory
+
+
+def write_commands(memory, words, address=BUFFER):
+    memory.write(address, b"".join(
+        struct.pack("<I", word & 0xFFFFFFFF) for word in words))
+
+
+class GpuDeviceTests(unittest.TestCase):
+    def test_clear_and_rectangle_draw_into_video_memory(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        device.clear(0x11223344)
+        self.assertEqual(device.pixel(0, 0), 0x11223344)
+        self.assertEqual(device.pixel(FRAMEBUFFER_WIDTH - 1, 0), 0x11223344)
+        device.fill_rect(2, 3, 2, 2, 0xAABBCCDD)
+        self.assertEqual(device.pixel(2, 3), 0xAABBCCDD)
+        self.assertEqual(device.pixel(3, 4), 0xAABBCCDD)
+        self.assertEqual(device.pixel(4, 4), 0x11223344)
+
+    def test_fill_rect_clips_to_the_framebuffer(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        device.clear(0)
+        device.fill_rect(-2, -2, 4, 4, 0xFFFFFFFF)
+        self.assertEqual(device.pixel(0, 0), 0xFFFFFFFF)
+        self.assertEqual(device.pixel(1, 1), 0xFFFFFFFF)
+        self.assertEqual(device.pixel(2, 2), 0)
+        device.fill_rect(FRAMEBUFFER_WIDTH - 1, FRAMEBUFFER_HEIGHT - 1, 5, 5, 1)
+        self.assertEqual(device.pixel(FRAMEBUFFER_WIDTH - 1,
+                                      FRAMEBUFFER_HEIGHT - 1), 1)
+
+    def test_command_buffer_executes_and_fences(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        write_commands(memory, [CMD_NOP, CMD_CLEAR, 0x01020304,
+                                CMD_FILL_RECT, 0, 0, 1, 1, 0x0A0B0C0D,
+                                CMD_FENCE, 7, CMD_END])
+        self.assertEqual(device.submit(BUFFER, 11), 1)
+        self.assertEqual(device.fence, 7)
+        self.assertEqual(device.buffers, 1)
+        self.assertEqual(device.pixel(0, 0), 0x0A0B0C0D)
+        self.assertEqual(device.pixel(1, 0), 0x01020304)
+
+    def test_bad_buffers_are_rejected(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        write_commands(memory, [99, 0])
+        self.assertEqual(device.submit(BUFFER, 2), 0)       # unknown opcode
+        write_commands(memory, [CMD_CLEAR])
+        self.assertEqual(device.submit(BUFFER, 1), 0)       # truncated
+        self.assertEqual(device.submit(BUFFER, 0), 0)       # empty
+        self.assertEqual(device.submit(BUFFER, 100000), 0)  # too long
+        self.assertEqual(device.submit(0x1000, 2), 0)       # unmapped
+        self.assertEqual(device.buffers, 0)
+        self.assertEqual(device.fence, 0)
+
+    def test_successful_submission_can_signal_an_event(self):
+        class Events:
+            def __init__(self):
+                self.signaled = []
+
+            def set(self, handle):
+                self.signaled.append(handle)
+
+        memory = make_memory()
+        device = GpuDevice(memory)
+        events = Events()
+        write_commands(memory, [CMD_FENCE, 3, CMD_END])
+        self.assertEqual(device.submit(BUFFER, 3, 5, events), 1)
+        self.assertEqual(events.signaled, [5])
+
+
+class GpuServiceTests(unittest.TestCase):
+    def test_services_drive_the_device(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        services = gpu_services(device)
+        write_commands(memory, [CMD_CLEAR, 0x55667788, CMD_END])
+        submit = services[("gpu.dll", "SubmitCommands")]
+        self.assertEqual(submit(BUFFER, 3), 1)
+        self.assertEqual(services[("gpu.dll", "GetFenceValue")](), 0)
+        self.assertEqual(device.pixel(0, 0), 0x55667788)
+
+
+# mov rsi, buffer; write CLEAR/color/END; SubmitCommands(buffer, 3, 0);
+# then return pixel (0, 0) from the framebuffer.
+CODE = (
+    "48 83 ec 28"                    # sub rsp, 0x28
+    "48 be 00 01 00 00 fa 7f 00 00"  # mov rsi, 0x7ffa00000100
+    "c7 06 01 00 00 00"              # mov dword [rsi], 1 (CLEAR)
+    "c7 46 04 44 33 22 11"           # mov dword [rsi+4], 0x11223344
+    "c7 46 08 ff ff ff ff"           # mov dword [rsi+8], END
+    "48 89 f1"                       # mov rcx, rsi
+    "ba 03 00 00 00"                 # mov edx, 3
+    "45 31 c0"                       # xor r8d, r8d
+    "ff 15 1d 01 00 00"              # call [IAT]
+    "48 be 00 00 00 00 fa 7f 00 00"  # mov rsi, 0x7ffa00000000
+    "8b 06"                          # mov eax, [rsi]
+    "f4")
+
+
+def make_gpu_pe():
+    """Build a fixture importing gpu.dll!SubmitCommands."""
+    data = make_pe()
+    struct.pack_into("<II", data, 0x98 + 112 + 8, 0x1100, 40)
+    struct.pack_into("<IIIII", data, 0x300, 0x1140, 0, 0, 0x1170, 0x1150)
+    struct.pack_into("<QQ", data, 0x340, 0x1180, 0)     # ILT at 0x1140
+    struct.pack_into("<QQ", data, 0x350, 0x1180, 0)     # IAT at 0x1150
+    data[0x370:0x378] = b"gpu.dll\0"
+    struct.pack_into("<H", data, 0x380, 0)
+    data[0x382:0x382 + 15] = b"SubmitCommands\0"
+    code = bytes.fromhex(CODE)
+    data[0x200:0x200 + len(code)] = code
+    return data
+
+
+class GpuRunnerTests(unittest.TestCase):
+    def test_imported_submit_commands_runs_the_device(self):
+        cpu = create_pe_cpu(parse_pe(make_gpu_pe()), return_from_entry=True, gpu=True)
+        cpu.run(max_steps=500)
+        self.assertIsNotNone(cpu.gpu)
+        self.assertEqual(cpu.gpu.fence, 0)
+        self.assertEqual(cpu.regs["rax"], 0x11223344)
+        self.assertEqual(cpu.gpu.pixel(FRAMEBUFFER_WIDTH - 1,
+                                       FRAMEBUFFER_HEIGHT - 1), 0x11223344)
+
+    def test_cli_flag_maps_video_memory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "gpu.exe"
+            path.write_bytes(make_gpu_pe())
+            enabled = run_cli("run-pe", str(path), "--gpu")
+            disabled = run_cli("run-pe", str(path))
+        self.assertEqual(enabled.returncode, 0, enabled.stderr)
+        self.assertIn("RAX: 287454020", enabled.stdout)
+        self.assertNotEqual(disabled.returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
