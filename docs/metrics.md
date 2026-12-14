@@ -84,12 +84,16 @@ instructions it does not list.
 
 ## How fast
 
-Same fixture, same machine, best of five runs:
+`python scripts/native_bench.py` times two small loops — a counting loop and a
+sum over an array — on all three engines, on this machine, best of five runs:
 
-| Backend | Time | Throughput |
-| --- | ---: | ---: |
-| interpreter | 500 ms | 0.16 M instructions/s |
-| Python block recompiler | 90 ms | 0.87 M instructions/s |
+| Loop | Interpreter | Block recompiler | Native core |
+| --- | ---: | ---: | ---: |
+| counting (4 002 instructions) | 0.13 M/s | 0.50 M/s (3.7x) | 39.5 M/s (293x) |
+| array sum (8 004 instructions) | 0.11 M/s | 0.54 M/s (4.9x) | 23.3 M/s (214x) |
+
+`python scripts/jit_coverage.py` reports the same for one larger fixture:
+78 779 instructions, zero interpreted in both the recompiler and the core.
 | native core | 2.7 ms | 29.2 M instructions/s |
 
 `python scripts/native_bench.py` reproduces the smaller loops the CI can run

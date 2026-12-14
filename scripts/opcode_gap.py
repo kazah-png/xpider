@@ -7,14 +7,14 @@ and the first bytes, so the next thing to implement is chosen from data
 instead of a guess.
 """
 
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from pe_loader import parse_pe  # noqa: E402
+from pe_loader import parse_pe
+from scripts.msvc import build_fixture as build_shared  # noqa: E402
 from xpider_emu.pe_runner import create_pe_cpu  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,22 +22,8 @@ MAX_STEPS = 5_000_000
 
 
 def build_fixture(directory: Path) -> Path:
-    """Compile the coverage fixture with MSVC and return the executable."""
     from scripts.jit_coverage import SOURCE
-
-    source = directory / "fixture.c"
-    source.write_text(SOURCE, encoding="ascii")
-    obj = directory / "fixture.obj"
-    exe = directory / "fixture.exe"
-    subprocess.run(["cl.exe", "/nologo", "/c", "/O2", "/GS-", "/Zl",
-                    f"/Fo{obj}", str(source)],
-                   cwd=directory, check=True, capture_output=True, timeout=120)
-    subprocess.run(["link.exe", "/nologo", "/ENTRY:entry",
-                    "/SUBSYSTEM:CONSOLE", "/NODEFAULTLIB", "/FIXED:NO",
-                    "/DYNAMICBASE", "/OPT:NOREF", "/MACHINE:X64",
-                    f"/OUT:{exe}", str(obj)],
-                   cwd=directory, check=True, capture_output=True, timeout=120)
-    return exe
+    return build_shared(directory, "fixture", SOURCE)
 
 
 def sites(runner) -> set:
