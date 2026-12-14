@@ -40,8 +40,16 @@ def vcvars() -> Path:
 
 @functools.lru_cache(maxsize=1)
 def on_path() -> bool:
-    """True when cl.exe and link.exe are reachable without a wrapper."""
-    return shutil.which("cl.exe") is not None and shutil.which("link.exe") is not None
+    """True when the tools and their headers work without a wrapper.
+
+    Having ``cl.exe`` on PATH is not enough: a runner that adds only the
+    compiler directory to PATH leaves INCLUDE unset, and then every fixture
+    that includes a header fails with C1034. Treat a missing INCLUDE as "wrap
+    me in vcvars64".
+    """
+    if shutil.which("cl.exe") is None or shutil.which("link.exe") is None:
+        return False
+    return bool(os.environ.get("INCLUDE"))
 
 
 @functools.lru_cache(maxsize=1)

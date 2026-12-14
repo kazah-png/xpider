@@ -68,6 +68,12 @@ All notable changes to Xpider are documented here.
   fallback sites; the conversions, `VSHUFPS`, the shift-immediate group and
   `VEXTRACTF128` are still interpreted.
 
+- The toolchain wrapper now also checks INCLUDE: a runner that puts `cl.exe`
+  on PATH without the Visual Studio environment fails every fixture that
+  includes a header, so those commands are wrapped in `vcvars64` too. CI builds
+  the native core before running the suite, which stops the 36 differential
+  tests that need the DLL from being skipped there.
+
 - `xpider_emu/toolchain.py` locates the MSVC toolchain through `vswhere` and
   sources `vcvars64` for every command, with a retry for the occasional
   `WinError 5` from the launcher. The 41 differential tests that compare a
