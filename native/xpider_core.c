@@ -1994,6 +1994,41 @@ static void pack_lane(const uint64_t *first, const uint64_t *second,
     }
 }
 
+/* ---- packed floating-point conversions and rounding ------------------ */
+
+/* The interpreter's rule: NaN or out-of-range yields the integer indefinite,
+ * and the rounding variant rounds to nearest with ties to even. */
+static uint64_t fp_to_int_round(uint64_t bits, unsigned fp_width,
+                                unsigned dest_width, int truncate) {
+    uint64_t indefinite = (uint64_t)1 << (dest_width - 1);
+    double value, rounded;
+    if (fp_is_nan(bits, fp_width)) return indefinite;
+    value = fp_from_bits(bits, fp_width);
+    if (value != value) return indefinite;
+    if (value > 1e300 || value < -1e300) return indefinite;
+    rounded = truncate ? trunc(value) : nearbyint(value);
+    if (rounded < -9223372036854775808.0 || rounded >= 9223372036854775808.0)
+        return indefinite;
+    if (dest_width == 32) {
+        if (rounded < -2147483648.0 || rounded > 2147483647.0) return indefinite;
+        return (uint64_t)(uint32_t)(int32_t)rounded;
+    }
+    return (uint64_t)(int64_t)rounded;
+}
+
+static uint64_t round_fp_bits(uint64_t bits, unsigned width, unsigned mode) {
+    double value, rounded;
+    if (fp_is_nan(bits, width)) return bits;
+    value = fp_from_bits(bits, width);
+    if (value > 1e300 || value < -1e300) return bits;
+    if (mode == 1) rounded = floor(value);
+    else if (mode == 2) rounded = ceil(value);
+    else if (mode == 3) rounded = trunc(value);
+    else rounded = nearbyint(value);
+    if (rounded == 0.0) rounded = copysign(0.0, value);
+    return fp_to_bits(rounded, width);
+}
+
 /* ---- generic integer lane operations ---------------------------------- */
 
 #define LANE_MUL_LO 1
@@ -2140,6 +2175,169 @@ static void horizontal_int_lane(const uint64_t *target, const uint64_t *source,
 
 /* ---- VEX blends, lane inserts, permutes and align -------------------- */
 
+/* The legacy CMPPS/CMPPD predicate table, as the interpreter documents it. */
+static int fp_predicate(unsigned predicate, uint64_t left_bits,
+                        uint64_t right_bits, unsigned width) {
+    int unordered = fp_is_nan(left_bits, width) || fp_is_nan(right_bits, width);
+    double left = fp_from_bits(left_bits, width);
+    double right = fp_from_bits(right_bits, width);
+    if (predicate == 0) return !unordered && left == right;
+    if (predicate == 1) return !unordered && left < right;
+    if (predicate == 2) return !unordered && left <= right;
+    if (predicate == 3) return unordered;
+    if (predicate == 4) return unordered || left != right;
+    if (predicate == 5) return unordered || !(left < right);
+    if (predicate == 6) return unordered || !(left <= right);
+    return !unordered;
+}
+
+static int run_vex_fp_ops2(xpider_cpu *cpu, struct vex_prefix *vex,
+                           unsigned opcode) {
+    struct operand op;
+    uint64_t next_rip, immediate = 0;
+    uint64_t left[4], source[4], result[4];
+    unsigned index, lane, lane_bits;
+    int reg;
+    if (vex->map == 3 && vex->pp == 1 && opcode == 0x00) {
+        /* VPERMQ/VPERMPD permute the 64-bit lanes across the register. */
+        unsigned lanes = vex->bits / 64;
+        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+        if (!fetch_n(cpu, 1, &immediate)) return 0;
+        next_rip = cpu->rip;
+        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
+            return 0;
+        for (index = 0; index < lanes; index++) {
+            unsigned chosen = (unsigned)((immediate >> (2 * index))
+                                         & (lanes - 1));
+            result[index] = source[chosen];
+        }
+        write_vec(cpu, reg, vex->bits, result);
+        return 1;
+    }
+    if (vex->map == 3 && vex->pp == 1 && opcode == 0x08) {
+        /* VROUNDPS rounds each lane to an integer value. */
+        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+        if (!fetch_n(cpu, 1, &immediate)) return 0;
+        next_rip = cpu->rip;
+        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
+            return 0;
+        for (index = 0; index < 4; index++) result[index] = 0;
+        for (lane = 0; lane < vex->bits / 32; lane++) {
+            uint64_t part = (source[lane / 2] >> (32 * (lane % 2)))
+                            & 0xFFFFFFFFu;
+            uint64_t rounded = round_fp_bits(part, 32, (unsigned)(immediate & 3));
+            result[lane / 2] |= (rounded & 0xFFFFFFFFu) << (32 * (lane % 2));
+        }
+        write_vec(cpu, reg, vex->bits, result);
+        return 1;
+    }
+    if (vex->map == 1 && opcode == 0xC2 && (vex->pp == 0 || vex->pp == 1)) {
+        /* VCMPPS/VCMPPD build lane masks from the imm8 predicate. */
+        lane_bits = vex->pp == 0 ? 32 : 64;
+        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+        if (!fetch_n(cpu, 1, &immediate)) return 0;
+        next_rip = cpu->rip;
+        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
+            return 0;
+        read_vec(cpu, (int)vex->vvvv, vex->bits, left);
+        for (index = 0; index < 4; index++) result[index] = 0;
+        for (lane = 0; lane < vex->bits / lane_bits; lane++) {
+            unsigned word = (unsigned)(lane / (64 / lane_bits));
+            unsigned shift = lane_bits * (lane % (64 / lane_bits));
+            uint64_t mask = width_mask(lane_bits);
+            uint64_t a = (left[word] >> shift) & mask;
+            uint64_t b = (source[word] >> shift) & mask;
+            uint64_t value = fp_predicate((unsigned)(immediate & 7), a, b,
+                                          lane_bits) ? mask : 0;
+            result[word] |= value << shift;
+        }
+        write_vec(cpu, reg, vex->bits, result);
+        return 1;
+    }
+    return -2;
+}
+
+static int run_vex_fp_ops(xpider_cpu *cpu, struct vex_prefix *vex,
+                          unsigned opcode) {
+    struct operand op;
+    uint64_t next_rip, words, immediate = 0;
+    uint64_t left[4], source[4], result[4];
+    unsigned index, lane_bits;
+    int reg;
+    words = vex->bits / 64;
+    if (vex->map == 1 && opcode == 0x5B && vex->pp <= 2) {
+        /* VCVTDQ2PS, VCVTPS2DQ and VCVTTPS2DQ. */
+        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+        next_rip = cpu->rip;
+        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
+            return 0;
+        for (index = 0; index < 4; index++) result[index] = 0;
+        for (index = 0; index < vex->bits / 32; index++) {
+            uint64_t part = (source[index / 2] >> (32 * (index % 2)))
+                            & 0xFFFFFFFFu;
+            uint64_t value;
+            if (vex->pp == 0) {
+                int32_t signed_part = (int32_t)(uint32_t)part;
+                float single = (float)signed_part;
+                uint32_t raw;
+                memcpy(&raw, &single, sizeof raw);
+                value = raw;
+            } else {
+                value = fp_to_int_round(part, 32, 32, vex->pp == 2);
+            }
+            result[index / 2] |= (value & 0xFFFFFFFFu) << (32 * (index % 2));
+        }
+        write_vec(cpu, reg, vex->bits, result);
+        return 1;
+    }
+    if (vex->map == 1 && opcode == 0x5A && vex->pp <= 1) {
+        /* VCVTPS2PD widens, VCVTPD2PS narrows; the narrow result is 128-bit. */
+        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+        next_rip = cpu->rip;
+        if (vex->pp == 0) {
+            unsigned target_bits = vex->bits;
+            if (!read_vec_operand(cpu, &op, target_bits / 2, 0, next_rip,
+                                  source)) return 0;
+            for (index = 0; index < 4; index++) result[index] = 0;
+            for (index = 0; index < target_bits / 64; index++) {
+                uint64_t part = (source[index / 2] >> (32 * (index % 2)))
+                                & 0xFFFFFFFFu;
+                result[index] = fp_precision_bits(part, 32, 64);
+            }
+            write_vec(cpu, reg, target_bits, result);
+            return 1;
+        }
+        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
+            return 0;
+        for (index = 0; index < 4; index++) result[index] = 0;
+        for (index = 0; index < vex->bits / 64; index++) {
+            uint64_t part = source[index];
+            uint64_t value = fp_precision_bits(part, 64, 32);
+            result[index / 2] |= (value & 0xFFFFFFFFu) << (32 * (index % 2));
+        }
+        write_vec(cpu, reg, vex->bits / 2, result);
+        return 1;
+    }
+    if (vex->map == 1 && (vex->pp == 1 || vex->pp == 3) && opcode == 0xE6) {
+        /* VCVTTPD2DQ (66) and VCVTPD2DQ (F2). */
+        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+        next_rip = cpu->rip;
+        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
+            return 0;
+        for (index = 0; index < 4; index++) result[index] = 0;
+        for (index = 0; index < vex->bits / 64; index++) {
+            uint64_t value = fp_to_int_round(source[index], 64, 32,
+                                             vex->pp == 1);
+            result[index / 2] |= (value & 0xFFFFFFFFu) << (32 * (index % 2));
+        }
+        write_vec(cpu, reg, vex->bits / 2, result);
+        return 1;
+    }
+    (void)lane_bits;
+    (void)immediate;
+    (void)left;
+    return -2;
+}
 static int run_vex_lane_transfer2(xpider_cpu *cpu, struct vex_prefix *vex,
                                   unsigned opcode) {
     struct operand op;
@@ -2656,6 +2854,14 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
     }
     {
         int handled = run_vex_lane_transfer2(cpu, &vex, opcode);
+        if (handled != -2) return handled;
+    }
+    {
+        int handled = run_vex_fp_ops(cpu, &vex, opcode);
+        if (handled != -2) return handled;
+    }
+    {
+        int handled = run_vex_fp_ops2(cpu, &vex, opcode);
         if (handled != -2) return handled;
     }
     if (vex.map != 1) return -1;
