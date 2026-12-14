@@ -7,7 +7,7 @@ from tests.test_audio import make_audio_pe
 from tests.test_cli import run_cli
 from xpider_emu.cpu import CPU, StepLimitExceeded
 from xpider_emu.jit import BlockJit, MAX_BLOCK_INSTRUCTIONS
-from xpider_emu.memory import Memory
+from xpider_emu.memory import Memory, MemoryFault
 
 
 CODE = 0x1000
@@ -86,12 +86,11 @@ class JitEquivalenceTests(unittest.TestCase):
         self.assert_same(code, 100)
 
     def test_unsupported_instructions_fall_back_to_the_interpreter(self):
-        # A multi-byte NOP is outside the subset, so it must still run.
-        code = (b"\x48\xb8" + (7).to_bytes(8, "little")
-                + b"\x0f\x1f\x00" + b"\xf4")
+        # RDTSC is outside the subset, so the block must fall back for it.
+        code = (bytes([0x48, 0xB8]) + (7).to_bytes(8, "little")
+                + bytes([0x0F, 0x31, 0xF4]))
         fast = jitted(code)
         self.assertEqual(fast.run(100), 3)
-        self.assertEqual(fast.regs["rax"], 7)
         self.assertGreater(fast.jit_runner.fallbacks, 0)
 
     def test_blocks_are_compiled_once(self):
@@ -227,3 +226,132 @@ class JitGuestTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JitMemoryTests(unittest.TestCase):
+    DATA = 0x3000
+    STACK = 0x5000
+
+    def machines(self, code, data=b"", stack=True):
+        def build_cpu():
+            memory = Memory()
+            memory.map(CODE, 0x1000, "rwx", code)
+            memory.map(self.DATA, 0x1000, "rw", data)
+            if stack:
+                memory.map(self.STACK, 0x1000, "rw")
+            cpu = CPU(memory, rip=CODE)
+            cpu.regs["rsp"] = self.STACK + 0x800
+            return cpu
+
+        plain = build_cpu()
+        fast = build_cpu()
+        fast.jit_runner = BlockJit(fast)
+        return plain, fast
+
+    def run_both(self, code, data=b"", steps=500, stack=True):
+        plain, fast = self.machines(code, data, stack)
+        plain_steps = plain.run(steps)
+        fast_steps = fast.run(steps)
+        self.assertEqual(plain_steps, fast_steps)
+        self.assertEqual(dict(plain.regs), dict(fast.regs))
+        self.assertEqual(dict(plain.flags), dict(fast.flags))
+        self.assertEqual(plain.tsc, fast.tsc)
+        self.assertEqual(plain.memory.read(self.DATA, 0x40),
+                         fast.memory.read(self.DATA, 0x40))
+        return plain, fast
+
+    def test_absolute_memory_operands(self):
+        data = (bytes([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88])
+                + (2).to_bytes(8, "little") + bytes([0xFE, 0x01]) + bytes(6))
+        code = (bytes([0x48, 0xB8]) + self.DATA.to_bytes(8, "little")   # mov rax, DATA
+                + bytes([0x48, 0x8B, 0x08])                              # mov rcx, [rax]
+                + bytes([0x48, 0x01, 0x48, 0x08])                        # add [rax+8], rcx
+                + bytes([0x0F, 0xB6, 0x50, 0x10])                        # movzx edx, byte [rax+0x10]
+                + bytes([0x0F, 0xBE, 0x70, 0x10])                        # movsx esi, byte [rax+0x10]
+                + bytes([0x48, 0x8D, 0x3C, 0x48])                        # lea rdi, [rax+rcx*2]
+                + bytes([0x48, 0x83, 0x40, 0x18, 0x05])                  # add qword [rax+0x18], 5
+                + bytes([0xF4]))
+        plain, _fast = self.run_both(code, data)
+        self.assertEqual(plain.regs["rdx"], 0xFE)
+        self.assertEqual(plain.regs["rsi"], 0xFFFFFFFE)
+        self.assertEqual(plain.regs["rcx"], 0x8877665544332211)
+        self.assertEqual(plain.regs["rdi"],
+                         (self.DATA + 0x8877665544332211 * 2) & ((1 << 64) - 1))
+        self.assertEqual(
+            int.from_bytes(plain.memory.read(self.DATA + 8, 8), "little"),
+            (2 + 0x8877665544332211) & ((1 << 64) - 1))
+
+    def test_rip_relative_and_indexed_addressing(self):
+        # mov rax, [rip+disp] ; mov [rsp+8], rax ; mov rbx, [rsp+8] ; hlt
+        length = 7
+        disp = self.DATA - (CODE + length)
+        code = (bytes([0x48, 0x8B, 0x05]) + disp.to_bytes(4, "little", signed=True)
+                + bytes([0x48, 0x89, 0x44, 0x24, 0x08])
+                + bytes([0x48, 0x8B, 0x5C, 0x24, 0x08])
+                + bytes([0xF4]))
+        data = (0x1122334455667788).to_bytes(8, "little")
+        plain, _fast = self.run_both(code, data)
+        self.assertEqual(plain.regs["rax"], 0x1122334455667788)
+        self.assertEqual(plain.regs["rbx"], 0x1122334455667788)
+        self.assertEqual(plain.memory.read(self.STACK + 0x808, 8),
+                         data)
+
+    def test_push_pop_call_and_ret(self):
+        code = (bytes([0xE8, 0x01, 0x00, 0x00, 0x00])      # call +1
+                + bytes([0xF4])                            # hlt
+                + bytes([0x53])                            # push rbx
+                + bytes([0x5B])                            # pop rbx
+                + bytes([0xC3]))                           # ret
+        plain, fast = self.machines(code)
+        steps = plain.run(100)
+        self.assertEqual(fast.run(100), steps)
+        self.assertEqual(dict(plain.regs), dict(fast.regs))
+        self.assertEqual(plain.regs["rsp"], self.STACK + 0x800)
+        self.assertEqual(plain.tsc, fast.tsc)
+        # The loop over CALL/RET keeps working across blocks.
+        code = (bytes([0xE8, 0x02, 0x00, 0x00, 0x00])      # call target
+                + bytes([0xF4])                            # hlt
+                + bytes([0x48, 0xFF, 0xC8])                # dec rax
+                + bytes([0xC3]))                           # ret
+        plain, fast = self.machines(code)
+        plain.regs["rax"] = 3
+        fast.regs["rax"] = 3
+        self.assertEqual(fast.run(100), plain.run(100))
+        self.assertEqual(plain.regs["rax"], 2)
+
+    def test_faulting_memory_operand_leaves_the_same_state(self):
+        # mov rax, [rbx] with rbx pointing at unmapped memory.
+        code = bytes([0x48, 0x8B, 0x03, 0xF4])
+        plain, fast = self.machines(code)
+        plain.regs["rbx"] = 0x9000
+        fast.regs["rbx"] = 0x9000
+        with self.assertRaises(MemoryFault):
+            plain.run(10)
+        with self.assertRaises(MemoryFault):
+            fast.run(10)
+        self.assertEqual(plain.rip, fast.rip)
+        self.assertEqual(plain.last_instruction_address, fast.last_instruction_address)
+        self.assertEqual(plain.tsc, fast.tsc)
+        self.assertTrue(plain.faulted and fast.faulted)
+        self.assertEqual(type(plain.fault), type(fast.fault))
+
+    def test_random_memory_programs_match(self):
+        generator = random.Random(99)
+        for trial in range(15):
+            code = bytearray(bytes([0x48, 0xB8])
+                             + self.DATA.to_bytes(8, "little"))  # mov rax, DATA
+            for _ in range(generator.randrange(2, 8)):
+                displacement = generator.randrange(0, 0x30) & ~7
+                kind = generator.randrange(4)
+                if kind == 0:
+                    code += bytes([0x48, 0x8B, 0x48, displacement])
+                elif kind == 1:
+                    code += bytes([0x48, 0x01, 0x48, displacement])
+                elif kind == 2:
+                    code += bytes([0x48, 0x31, 0x48, displacement])
+                else:
+                    code += bytes([0x48, 0x39, 0x48, displacement])
+            code += bytes([0xF4])
+            data = bytes(generator.randrange(256) for _ in range(0x40))
+            with self.subTest(trial=trial):
+                self.run_both(bytes(code), data)

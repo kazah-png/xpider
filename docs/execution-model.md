@@ -210,23 +210,32 @@ any specific processor's undefined behavior.
   Python closures that the run loop calls directly, skipping the byte-level
   dispatch. The guest-visible behavior is unchanged, including the timestamp
   counter, which advances once per executed instruction.
-- The subset today is integer control flow: NOP, HLT, JMP rel8/rel32, Jcc
-  rel8, MOV between registers, MOV from an immediate, the register forms of
-  ADD/OR/AND/SUB/XOR/CMP/TEST, the imm8 group, INC/DEC and MOV immediate to a
-  register. Register forms follow the same flag rules as the interpreter,
-  including INC/DEC leaving the carry flag untouched.
-- Memory operands, stack instructions, calls and every vector instruction stay
-  outside the subset on purpose: a compiled block can then never fault, so
-  faults and their unwind reporting still come from the interpreter.
+- The subset today is integer code with memory: NOP, multi-byte NOP, HLT,
+  JMP rel8/rel32, Jcc rel8, CALL rel32, RET, PUSH/POP, MOV, LEA, MOVZX/MOVSX
+  and the register and memory forms of ADD/OR/AND/SUB/XOR/CMP/TEST, the imm8
+  group, INC/DEC and MOV immediate. Operands may use a base register, an index
+  register with a scale, an 8- or 32-bit displacement or RIP-relative
+  addressing, including the 0Eh-0Fh extended registers through REX.
+- Register forms follow the same flag rules as the interpreter, including
+  INC/DEC leaving the carry flag untouched, and every operation reuses the
+  interpreter's own arithmetic helpers.
+- A block may fault, and then it must look exactly like an interpreter fault:
+  every handler advances `rip` past the instruction before touching memory, the
+  block reports the faulting instruction in `last_instruction_address`, the
+  timestamp counter advances once per attempted instruction and the error is
+  latched exactly as `CPU.step` would. A test compares `rip`,
+  `last_instruction_address`, `tsc` and the error type against the interpreter.
+- 8-bit data operands, segment overrides, string instructions, `rep` prefixes
+  and every vector instruction stay outside the subset and fall back.
 - Anything else ends the block at that instruction and the run loop falls back
   to the interpreter for it, so unsupported code still executes correctly.
 - Self-modifying code stays correct: guest memory invokes a write hook, and a
   write drops exactly the cached blocks whose bytes it touched.
-- Measured on one counting loop (`scripts/jit_bench.py`, 2,000 iterations,
-  CPython 3.11 on the development machine): about 3.9x more instructions per
-  second than the interpreter. Real programs also execute the unsupported
-  subset, so the end-to-end gain is smaller; there is no register allocation,
-  no native code emission and no cache tuning yet.
+- Measured with `scripts/jit_bench.py` (2,000 iterations, CPython on the
+  development machine): about 3.5-3.9x on a register counting loop and about
+  5-6x on an array-sum loop that reads memory every iteration. Real programs
+  also execute the unsupported subset, so the end-to-end gain is smaller; there
+  is no register allocation, no native code emission and no cache tuning yet.
 
 ## Synthetic thread and process environment
 

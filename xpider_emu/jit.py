@@ -1,21 +1,25 @@
-"""A template JIT for straight-line integer blocks.
+"""A template JIT for integer blocks, including memory operands.
 
-This is a *block recompiler*, not a full one. It decodes a run of simple
-integer instructions once and stores a tuple of Python closures, so the run
-loop calls them directly instead of going through the interpreter's byte-level
-dispatch. Anything outside the supported subset ends the block, and the block
-whose first instruction is unsupported is left to ``CPU.step``.
+This is a *block recompiler*, not a full one. It decodes a run of supported
+instructions once and stores a tuple of Python closures, so the run loop calls
+them directly instead of going through the interpreter's byte-level dispatch.
+Anything outside the subset ends the block, and a block whose first instruction
+is unsupported is left to ``CPU.step``.
 
-Supported today: NOP, HLT, JMP rel8/rel32, Jcc rel8, MOV between registers,
-MOV from an immediate, the register forms of ADD/OR/AND/SUB/XOR/CMP/TEST,
-the imm8 group, INC/DEC and MOV immediate to a register. Memory operands,
-stack instructions, calls and every vector instruction are deliberately
-excluded so a compiled block can never fault.
+Supported: NOP, multi-byte NOP, HLT, JMP rel8/rel32, Jcc rel8, CALL rel32, RET,
+MOV, LEA, MOVZX/MOVSX, PUSH/POP, and the register and memory forms of
+ADD/OR/AND/SUB/XOR/CMP/TEST, the imm8 group, INC/DEC and MOV immediate.
+Memory operands support base, index, scale, displacement, RIP-relative
+addressing and every REX extension.
 
-Self-modifying code stays correct: the device registers a write hook on guest
-memory and drops any cached block whose bytes were overwritten.
+Guest-visible behavior matches the interpreter: one timestamp tick per
+executed instruction, the same flags, and on a fault the same ``rip``,
+``last_instruction_address`` and error. Self-modifying code stays correct: the
+device registers a write hook on guest memory and drops any cached block whose
+bytes were overwritten.
 """
 
+from .cpu import REGISTERS
 from .memory import MemoryFault
 
 
@@ -33,6 +37,7 @@ _SUPPORTED_BINARY = {
     0x85: ("test", False),
 }
 _GROUP_IMM8 = {0: "add", 1: "or", 4: "and", 5: "sub", 6: "xor", 7: "cmp"}
+_EXTEND = {0xB6: (8, False), 0xB7: (16, False), 0xBE: (8, True), 0xBF: (16, True)}
 
 
 class BlockJit:
@@ -57,7 +62,7 @@ class BlockJit:
         """Drop blocks whose bytes a guest write may have changed."""
         end = address + size
         for start in [start for start, block in self.blocks.items()
-                      if start < end and address < start + len(block[1])]:
+                      if start < end and address < start + len(block[2])]:
             del self.blocks[start]
         self.rejected.clear()
 
@@ -71,8 +76,9 @@ class BlockJit:
         return None
 
     def compile(self, rip: int):
-        """Return ``(handlers, code, end)`` for the block at ``rip`` or None."""
+        """Return ``(handlers, addresses, code, end)`` for the block at ``rip``."""
         handlers = []
+        addresses = []
         code = bytearray()
         cursor = rip
         while len(handlers) < MAX_BLOCK_INSTRUCTIONS and len(code) < MAX_BLOCK_BYTES:
@@ -84,27 +90,34 @@ class BlockJit:
                 break
             length, handler, terminated = decoded
             handlers.append(handler)
+            addresses.append(cursor)
             code += window[:length]
             cursor += length
             if terminated:
                 break
         if not handlers:
             return None
-        return (tuple(handlers), bytes(code), cursor)
+        return (tuple(handlers), tuple(addresses), bytes(code), cursor)
 
     def _execute(self, block):
         cpu = self.cpu
-        handlers, _code, end = block
+        handlers, addresses, _code, end = block
         executed = 0
         finished = False
-        for handler in handlers:
-            executed += 1
-            if handler(cpu):
-                finished = True
-                break
+        try:
+            for handler in handlers:
+                executed += 1
+                if handler(cpu):
+                    finished = True
+                    break
+        except Exception:
+            cpu.tsc = (cpu.tsc + executed) & MASK64
+            cpu.last_instruction_address = addresses[executed - 1]
+            raise
         if not finished:
             cpu.rip = end
         cpu.tsc = (cpu.tsc + executed) & MASK64
+        cpu.last_instruction_address = addresses[executed - 1]
         self.executed += executed
         return executed
 
@@ -138,105 +151,244 @@ class BlockJit:
             raise StepLimitExceeded(f"execution exceeded {max_steps} instructions")
         return steps
 
+def _address(cpu, operand, next_rip):
+    """Effective address of a decoded memory operand."""
+    if operand[0] == "rip":
+        return (next_rip + operand[1]) & MASK64
+    _kind, base, index, scale, displacement = operand
+    address = displacement
+    if base is not None:
+        address += cpu.regs[REGISTERS[base]]
+    if index is not None:
+        address += cpu.regs[REGISTERS[index]] * scale
+    return address & MASK64
+
+
+def _read(cpu, operand, width, next_rip):
+    if operand[0] == "reg":
+        return cpu._read_reg(operand[1], width)
+    return int.from_bytes(
+        cpu.memory.read(_address(cpu, operand, next_rip), width // 8), "little")
+
+
+def _write(cpu, operand, value, width, next_rip):
+    if operand[0] == "reg":
+        cpu._write_reg(operand[1], value, width)
+        return
+    cpu.memory.write(_address(cpu, operand, next_rip),
+                     (value & ((1 << width) - 1)).to_bytes(width // 8, "little"))
+
+
+def _is_memory(operand):
+    return operand[0] != "reg"
+
+
+def _mov(destination, source, width, next_rip):
+    def handler(cpu, _d=destination, _s=source, _w=width, _n=next_rip):
+        cpu.rip = _n
+        value = _read(cpu, _s, _w, _n)
+        _write(cpu, _d, value, _w, _n)
+        return False
+    return handler
+
+
+def _lea(register, operand, width, next_rip):
+    def handler(cpu, _r=register, _o=operand, _w=width, _n=next_rip):
+        cpu.rip = _n
+        cpu._write_reg(_r, _address(cpu, _o, _n), _w)
+        return False
+    return handler
+
+
+def _alu(kind, destination, source, width, next_rip):
+    """One register/memory integer operation with the interpreter's flags."""
+    def handler(cpu, _kind=kind, _d=destination, _s=source, _w=width, _n=next_rip):
+        cpu.rip = _n
+        result = cpu._arithmetic(_kind, _read(cpu, _d, _w, _n),
+                                 _read(cpu, _s, _w, _n), _w)
+        if _kind != "cmp" and _kind != "test":
+            _write(cpu, _d, result, _w, _n)
+        return False
+    return handler
+
+
+def _alu_immediate(kind, destination, immediate, width, next_rip):
+    value = immediate & ((1 << width) - 1)
+
+    def handler(cpu, _kind=kind, _d=destination, _v=value, _w=width, _n=next_rip):
+        cpu.rip = _n
+        result = cpu._arithmetic(_kind, _read(cpu, _d, _w, _n), _v, _w)
+        if _kind != "cmp":
+            _write(cpu, _d, result, _w, _n)
+        return False
+    return handler
+
+
+def _inc_dec(destination, width, increment, next_rip):
+    """INC/DEC leave the carry flag untouched, unlike ADD/SUB."""
+    def handler(cpu, _d=destination, _w=width, _i=increment, _n=next_rip):
+        cpu.rip = _n
+        carry = cpu.flags["cf"]
+        result = cpu._arithmetic("add" if _i else "sub",
+                                 _read(cpu, _d, _w, _n), 1, _w)
+        cpu.flags["cf"] = carry
+        _write(cpu, _d, result, _w, _n)
+        return False
+    return handler
+
+def _push(source, next_rip):
+    """PUSH r64 or PUSH imm, always eight bytes wide in 64-bit mode."""
+    def handler(cpu, _s=source, _n=next_rip):
+        cpu.rip = _n
+        value = cpu._read_reg(_s[1], 64) if _s[0] == "reg" else _s[1]
+        rsp = (cpu.regs["rsp"] - 8) & MASK64
+        cpu.memory.write(rsp, (value & MASK64).to_bytes(8, "little"))
+        cpu.regs["rsp"] = rsp
+        return False
+    return handler
+
+
+def _pop(register, next_rip):
+    def handler(cpu, _r=register, _n=next_rip):
+        cpu.rip = _n
+        rsp = cpu.regs["rsp"]
+        value = int.from_bytes(cpu.memory.read(rsp, 8), "little")
+        cpu.regs["rsp"] = (rsp + 8) & MASK64
+        cpu._write_reg(_r, value, 64)
+        return False
+    return handler
+
+
+def _call(target, next_rip):
+    def handler(cpu, _t=target, _n=next_rip):
+        cpu.rip = _n
+        rsp = (cpu.regs["rsp"] - 8) & MASK64
+        cpu.memory.write(rsp, _n.to_bytes(8, "little"))
+        cpu.regs["rsp"] = rsp
+        cpu.rip = _t
+        return True
+    return handler
+
+
+def _ret(next_rip):
+    def handler(cpu, _n=next_rip):
+        cpu.rip = _n
+        rsp = cpu.regs["rsp"]
+        target = int.from_bytes(cpu.memory.read(rsp, 8), "little")
+        cpu.regs["rsp"] = (rsp + 8) & MASK64
+        cpu.rip = target
+        return True
+    return handler
+
+
+def _extend(register, source, source_width, signed, width, next_rip):
+    """MOVZX/MOVSX from an 8- or 16-bit operand."""
+    def handler(cpu, _r=register, _s=source, _sw=source_width, _sign=signed,
+                _w=width, _n=next_rip):
+        cpu.rip = _n
+        raw = _read(cpu, _s, _sw, _n)
+        if _sign and raw & (1 << (_sw - 1)):
+            raw -= 1 << _sw
+        cpu._write_reg(_r, raw, _w)
+        return False
+    return handler
+
 
 def _nop(cpu):
     return False
 
 
 def _hlt(next_rip):
-    def handler(cpu, _next=next_rip):
+    def handler(cpu, _n=next_rip):
         cpu.halted = True
-        cpu.rip = _next
+        cpu.rip = _n
         return True
     return handler
 
 
 def _jump(target):
-    def handler(cpu, _target=target):
-        cpu.rip = _target
+    def handler(cpu, _t=target):
+        cpu.rip = _t
         return True
     return handler
 
 
 def _branch(condition, next_rip, target, address):
-    def handler(cpu, _code=condition, _next=next_rip, _target=target,
-                _address=address):
-        cpu.rip = _target if cpu._condition(_code, _address) else _next
+    def handler(cpu, _code=condition, _n=next_rip, _t=target, _a=address):
+        cpu.rip = _t if cpu._condition(_code, _a) else _n
         return True
-    return handler
-
-
-def _mov_imm(register, value, width):
-    def handler(cpu, _register=register, _value=value, _width=width):
-        cpu._write_reg(_register, _value, _width)
-        return False
-    return handler
-
-
-def _mov_reg(destination, source, width):
-    def handler(cpu, _destination=destination, _source=source, _width=width):
-        cpu._write_reg(_destination, cpu._read_reg(_source, _width), _width)
-        return False
-    return handler
-
-
-def _alu(kind, destination, source, width):
-    """Build a handler for a register-only integer operation."""
-    if kind in ("cmp", "test"):
-        def handler(cpu, _kind=kind, _destination=destination,
-                    _source=source, _width=width):
-            cpu._arithmetic(_kind, cpu._read_reg(_destination, _width),
-                            cpu._read_reg(_source, _width), _width)
-            return False
-    else:
-        def handler(cpu, _kind=kind, _destination=destination,
-                    _source=source, _width=width):
-            result = cpu._arithmetic(_kind, cpu._read_reg(_destination, _width),
-                                     cpu._read_reg(_source, _width), _width)
-            cpu._write_reg(_destination, result, _width)
-            return False
-    return handler
-
-
-def _alu_immediate(kind, destination, immediate, width):
-    """Build a handler for the imm8 group on a register destination."""
-    value = immediate & ((1 << width) - 1)
-    if kind == "cmp":
-        def handler(cpu, _destination=destination, _value=value, _width=width):
-            cpu._arithmetic("cmp", cpu._read_reg(_destination, _width),
-                            _value, _width)
-            return False
-    else:
-        def handler(cpu, _kind=kind, _destination=destination,
-                    _value=value, _width=width):
-            result = cpu._arithmetic(_kind, cpu._read_reg(_destination, _width),
-                                     _value, _width)
-            cpu._write_reg(_destination, result, _width)
-            return False
-    return handler
-
-
-def _inc_dec(register, width, increment):
-    """INC/DEC leave the carry flag untouched, unlike ADD/SUB."""
-    def handler(cpu, _register=register, _width=width,
-                _increment=increment):
-        carry = cpu.flags["cf"]
-        result = cpu._arithmetic("add" if _increment else "sub",
-                                 cpu._read_reg(_register, _width), 1, _width)
-        cpu.flags["cf"] = carry
-        cpu._write_reg(_register, result, _width)
-        return False
     return handler
 
 
 def _signed(value, bits):
     return value - (1 << bits) if value & (1 << (bits - 1)) else value
 
+def _decode_modrm(window, offset, rex):
+    """Decode a ModRM byte and its addressing bytes.
+
+    Returns ``(offset, reg, operand)`` where ``operand`` is ``("reg", n)``,
+    ``("mem", base, index, scale, displacement)`` or ``("rip", displacement)``,
+    or ``None`` when the window ends first.
+    """
+    if offset >= len(window):
+        return None
+    modrm = window[offset]
+    offset += 1
+    mod = modrm >> 6
+    reg = ((modrm >> 3) & 7) | (8 if rex & 4 else 0)
+    rm_bits = modrm & 7
+    rm = rm_bits | (8 if rex & 1 else 0)
+    if mod == 3:
+        return offset, reg, ("reg", rm)
+    base = None
+    index = None
+    scale = 1
+    displacement = 0
+    if rm_bits == 4:
+        if offset >= len(window):
+            return None
+        sib = window[offset]
+        offset += 1
+        scale = 1 << (sib >> 6)
+        index_bits = (sib >> 3) & 7
+        base_bits = sib & 7
+        if index_bits != 4 or rex & 2:
+            index = index_bits | (8 if rex & 2 else 0)
+        if mod == 0 and base_bits == 5:
+            if offset + 4 > len(window):
+                return None
+            displacement = int.from_bytes(window[offset:offset + 4], "little",
+                                          signed=True)
+            offset += 4
+        else:
+            base = base_bits | (8 if rex & 1 else 0)
+    elif mod == 0 and rm_bits == 5:
+        if offset + 4 > len(window):
+            return None
+        displacement = int.from_bytes(window[offset:offset + 4], "little",
+                                      signed=True)
+        offset += 4
+        return offset, reg, ("rip", displacement)
+    else:
+        base = rm
+    if mod == 1:
+        if offset + 1 > len(window):
+            return None
+        displacement += _signed(window[offset], 8)
+        offset += 1
+    elif mod == 2:
+        if offset + 4 > len(window):
+            return None
+        displacement += int.from_bytes(window[offset:offset + 4], "little",
+                                       signed=True)
+        offset += 4
+    return offset, reg, ("mem", base, index, scale, displacement)
+
 def _decode(window, address):
     """Decode one supported instruction into ``(length, handler, terminates)``.
 
-    Returns ``None`` for anything outside the subset, including a window that
-    is too short to hold the whole instruction and any legacy prefix.
+    Returns ``None`` for anything outside the subset, including a window too
+    short to hold the instruction and any legacy prefix.
     """
     length = 0
     rex = 0
@@ -253,16 +405,35 @@ def _decode(window, address):
         return length, _nop, False
     if opcode == 0xF4:
         return length, _hlt(address + length), True
+    if opcode == 0xC3:
+        return length, _ret(address + length), True
+    if 0x50 <= opcode <= 0x57:
+        return length, _push(("reg", opcode & 7 | (8 if rex & 1 else 0)),
+                             address + length), False
+    if 0x58 <= opcode <= 0x5F:
+        return length, _pop(opcode & 7 | (8 if rex & 1 else 0),
+                            address + length), False
+    if opcode in (0x68, 0x6A):
+        size = 4 if opcode == 0x68 else 1
+        if length + size > len(window):
+            return None
+        immediate = int.from_bytes(window[length:length + size], "little",
+                                   signed=True) & MASK64
+        return length + size, _push(("imm", immediate),
+                                    address + length + size), False
     if opcode == 0xEB:
         if length + 1 > len(window):
             return None
         target = (address + length + 1 + _signed(window[length], 8)) & MASK64
         return length + 1, _jump(target), True
-    if opcode == 0xE9:
+    if opcode == 0xE9 or opcode == 0xE8:
         if length + 4 > len(window):
             return None
         offset = int.from_bytes(window[length:length + 4], "little", signed=True)
-        target = (address + length + 4 + offset) & MASK64
+        next_rip = address + length + 4
+        target = (next_rip + offset) & MASK64
+        if opcode == 0xE8:
+            return length + 4, _call(target, next_rip), True
         return length + 4, _jump(target), True
     if 0x70 <= opcode <= 0x7F:
         if length + 1 > len(window):
@@ -277,59 +448,106 @@ def _decode(window, address):
         if length + size > len(window):
             return None
         value = int.from_bytes(window[length:length + size], "little")
-        return length + size, _mov_imm(register, value, width), False
+        return length + size, _mov_immediate(register, value, width), False
+    return _decode_operand_forms(window, address, length, rex, opcode, width)
 
+def _mov_immediate(register, value, width):
+    def handler(cpu, _r=register, _v=value, _w=width):
+        cpu._write_reg(_r, _v, _w)
+        return False
+    return handler
+
+
+def _store_immediate(operand, value, width, next_rip):
+    def handler(cpu, _o=operand, _v=value, _w=width, _n=next_rip):
+        cpu.rip = _n
+        _write(cpu, _o, _v, _w, _n)
+        return False
+    return handler
+
+
+def _decode_escaped(window, address, length, rex, width):
+    """Decode the 0F forms in the subset: MOVZX/MOVSX and the multi-byte NOP."""
+    if length >= len(window):
+        return None
+    second = window[length]
+    length += 1
+    if second == 0x1F:
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, _operand = decoded
+        if reg & 7:
+            return None
+        return length, _nop, False
+    if second in _EXTEND:
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        source_width, signed = _EXTEND[second]
+        if (source_width == 8 and operand[0] == "reg" and not rex
+                and 4 <= operand[1] <= 7):
+            return None                   # AH..BH encodings without a REX prefix
+        handler = _extend(reg, operand, source_width, signed, width, address + length)
+        return length, handler, False
+    return None
+
+
+def _decode_operand_forms(window, address, length, rex, opcode, width):
+    """Decode the ModRM-based instructions and the 0F escape."""
+    if opcode == 0x0F:
+        return _decode_escaped(window, address, length, rex, width)
+    if opcode == 0x8D:
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        if not _is_memory(operand):
+            return None
+        return length, _lea(reg, operand, width, address + length), False
     if opcode in (0x89, 0x8B) or opcode in _SUPPORTED_BINARY:
-        if length + 1 > len(window):
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
             return None
-        modrm = window[length]
-        if modrm >> 6 != 3:
-            return None
-        reg = ((modrm >> 3) & 7) | (8 if rex & 4 else 0)
-        rm = (modrm & 7) | (8 if rex & 1 else 0)
+        length, reg, operand = decoded
+        next_rip = address + length
         if opcode == 0x89:
-            return length + 1, _mov_reg(rm, reg, width), False
+            return length, _mov(operand, ("reg", reg), width, next_rip), False
         if opcode == 0x8B:
-            return length + 1, _mov_reg(reg, rm, width), False
+            return length, _mov(("reg", reg), operand, width, next_rip), False
         kind, source_is_reg = _SUPPORTED_BINARY[opcode]
         if kind == "test":
-            return length + 1, _alu("test", rm, reg, width), False
+            return length, _alu("test", operand, ("reg", reg), width, next_rip), False
         if source_is_reg:
-            return length + 1, _alu(kind, reg, rm, width), False
-        return length + 1, _alu(kind, rm, reg, width), False
-
-    if opcode == 0x83:
-        if length + 2 > len(window):
+            return length, _alu(kind, ("reg", reg), operand, width, next_rip), False
+        return length, _alu(kind, operand, ("reg", reg), width, next_rip), False
+    if opcode in (0x83, 0xFF, 0xC7):
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
             return None
-        modrm = window[length]
-        if modrm >> 6 != 3:
+        length, reg, operand = decoded
+        extension = reg & 7
+        if opcode == 0xFF:
+            if extension not in (0, 1):
+                return None
+            handler = _inc_dec(operand, width, extension == 0, address + length)
+            return length, handler, False
+        if opcode == 0x83:
+            kind = _GROUP_IMM8.get(extension)
+            if kind is None or length + 1 > len(window):
+                return None
+            immediate = _signed(window[length], 8)
+            length += 1
+            handler = _alu_immediate(kind, operand, immediate, width,
+                                     address + length)
+            return length, handler, False
+        if extension != 0 or length + 4 > len(window):
             return None
-        kind = _GROUP_IMM8.get((modrm >> 3) & 7)
-        if kind is None:
-            return None
-        register = (modrm & 7) | (8 if rex & 1 else 0)
-        immediate = _signed(window[length + 1], 8)
-        return length + 2, _alu_immediate(kind, register, immediate, width), False
-
-    if opcode == 0xFF:
-        if length + 1 > len(window):
-            return None
-        modrm = window[length]
-        extension = (modrm >> 3) & 7
-        if modrm >> 6 != 3 or extension not in (0, 1):
-            return None
-        register = (modrm & 7) | (8 if rex & 1 else 0)
-        return length + 1, _inc_dec(register, width, extension == 0), False
-
-    if opcode == 0xC7:
-        if length + 5 > len(window):
-            return None
-        modrm = window[length]
-        if modrm >> 6 != 3 or ((modrm >> 3) & 7) != 0:
-            return None
-        register = (modrm & 7) | (8 if rex & 1 else 0)
-        immediate = int.from_bytes(window[length + 1:length + 5], "little",
-                                   signed=True)
-        return (length + 5,
-                _mov_imm(register, immediate & ((1 << width) - 1), width), False)
+        immediate = int.from_bytes(window[length:length + 4], "little",
+                                   signed=True) & ((1 << width) - 1)
+        length += 4
+        handler = _store_immediate(operand, immediate, width, address + length)
+        return length, handler, False
     return None
+

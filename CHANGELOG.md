@@ -8,6 +8,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The block recompiler handles memory: base, index, scale and displacement
+  addressing, RIP-relative operands, MOV/LEA/MOVZX/MOVSX, the memory forms of
+  the integer operations, PUSH/POP, CALL rel32, RET and multi-byte NOPs.
+
+- Faults raised inside a compiled block reproduce the interpreter exactly:
+  `rip`, `last_instruction_address`, the timestamp counter and the latched
+  error all match, which the differential tests check.
+
 - An opt-in block recompiler (`--jit`): supported integer
   straight-line blocks are decoded once into closures and executed without the
   interpreter's dispatch, with identical registers, flags, timestamp counter and
