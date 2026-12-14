@@ -4,7 +4,7 @@ All notable changes to Xpider are documented here.
 
 ## [Unreleased]
 
-## [Unreleased]
+## [0.1.0a10] - 2026-12-14
 
 ### Added
 
