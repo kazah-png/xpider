@@ -114,23 +114,44 @@ saves the guest's five flags to `r15` before a run of memory operations and
 restores them at the end of it. That was worth more than the inlined access:
 the same memory block went from 88 M to 249 M operations per second.
 
-    emitted block, 129 register operations per run   344 M operations/s
-    emitted block, 130 memory operations per run     249 M operations/s
+    emitted block, 513 register operations per run   980 M operations/s
+    emitted block, 514 memory operations per run     281 M operations/s
 
-Against the core's 44 M on the same machine, a memory-shaped block now runs at
-about six times its speed, which is what makes this worth extending.
+Against the core's 44 to 61 M on the same machine, register work runs about
+fifteen times faster and a memory-shaped block about five times faster.
+
+The first version of this benchmark used 129-operation blocks and reported
+344 M, which was wrong in a way worth keeping in mind: a Python call costs more
+than a hundred emitted operations, so a small block measures the ctypes
+boundary and not the code. The block has to be long enough for the call to
+disappear into it. Both figures above come from blocks of about five hundred
+operations, and `scripts/native_bench.py` builds them that way on purpose.
+
+### Self-modifying code
+
+A store into a segment that holds code never takes the inlined path: the
+window check also asks for the execute right, and a store that would land there
+goes through the accessor instead. That is where the core notices it
+(`xpider_take_code_written`) and where the runtime hears about it: the block
+cache is dropped, so the next block is decoded from the bytes that are really
+there.
+
+What this still does not do is stop a block in the middle when one of its own
+stores rewrites the instructions it has not run yet. A guest that patches code
+has to jump afterwards for the new bytes to take effect, which is the rule
+compilers follow, so this costs nothing for real code and is documented as the
+contract rather than hidden.
 
 ## What to build next
 
-1. Branches and chaining: a conditional jump ends a block, and the entry takes
+1. A decoder that turns guest bytes into these operations, stopping at the
+   first byte it cannot express, so a block can come from a real function
+   instead of from a test.
+2. Branches and chaining: a conditional jump ends a block, and the entry takes
    the guest's RIP so a chained block does not come back to Python.
-2. A decoder that turns guest bytes into these operations, so a block can come
-   from a real function instead of from a test.
-3. Invalidation, so that a store into the guest's own code drops the blocks
-   that cover those bytes.
-4. Register allocation across a block, so a value that stays in a host register
+3. Register allocation across a block, so a value that stays in a host register
    does not make a round trip through the register file.
-5. Only then the vector operations.
+4. Only then the vector operations.
 
 ## What this is not
 

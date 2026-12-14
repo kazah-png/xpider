@@ -15,6 +15,20 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- A store into executable memory is noticed and invalidated. The block's
+  inlined store path also asks the window for the execute right, so a store
+  that would land in code goes through the core instead; there
+  `xpider_take_code_written` reports it and `xpider_emu.codegen` drops the
+  block cache, so the next block is compiled from the bytes that are really
+  there. A block still runs to the end when one of its own stores rewrites
+  instructions it has not reached, which is the rule compiled code already
+  follows: patch, then jump.
+
+- The block benchmark builds blocks of about five hundred operations now,
+  because a hundred-operation block measured the ctypes call rather than the
+  emitted code: the same engine reads 980 M register operations and 281 M
+  memory operations per second once the call disappears into the block.
+
 - A block reaches guest memory without calling back into the core. The core
   publishes `xpider_window`, a description of the data segment its last checked
   access used, and the block checks it inline: valid, address inside, width

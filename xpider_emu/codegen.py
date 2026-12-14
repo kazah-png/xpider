@@ -100,6 +100,8 @@ def _bind(library) -> bool:
         library.xpider_block_code_size.argtypes = [ctypes.c_void_p]
         library.xpider_block_instructions.restype = ctypes.c_long
         library.xpider_block_instructions.argtypes = [ctypes.c_void_p]
+        library.xpider_take_code_written.restype = ctypes.c_int
+        library.xpider_take_code_written.argtypes = [ctypes.c_void_p]
     except AttributeError:
         return False
     library.blocks_bound = True
@@ -196,7 +198,8 @@ def lea(dst, **address):
 class EmittedBlock:
     """One compiled block, runnable against any core of the same library."""
 
-    __slots__ = ("library", "_handle", "operations", "retired", "code_size")
+    __slots__ = ("library", "_handle", "operations", "retired", "code_size",
+                 "code_written", "stores")
 
     def __init__(self, library, operations) -> None:
         self.operations = tuple(operations)
@@ -219,12 +222,26 @@ class EmittedBlock:
                 REJECTIONS.get(count, f"the emitter returned {count}"))
         self.retired = count
         self.code_size = int(library.xpider_block_code_size(self._handle))
+        self.code_written = 0
+        # Only a block that stores can write over code, so only that block has
+        # to ask the core whether one of its stores landed there.
+        self.stores = any(item[0] & 0xFF == STORE for item in self.operations)
 
     def run(self, core) -> int:
-        """Run the block on ``core``; returns the operations retired."""
+        """Run the block on ``core``; returns the operations retired.
+
+        A store the block makes into an executable segment goes through the
+        core rather than the inlined path, so the core can report it here: the
+        cache is dropped, because the bytes those blocks were compiled from may
+        no longer be there.
+        """
         if self._handle is None:
             raise ValueError("this block has been closed")
-        return int(self.library.xpider_block_run(core.handle, self._handle))
+        retired = int(self.library.xpider_block_run(core.handle, self._handle))
+        if self.stores and self.library.xpider_take_code_written(core.handle):
+            self.code_written += 1
+            clear_cache()
+        return retired
 
     def close(self) -> None:
         if self._handle is not None:

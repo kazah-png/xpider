@@ -117,6 +117,11 @@ typedef struct xpider_window {
  * to know about its layout. */
 XPIDER_API size_t xpider_window_offset(void);
 
+/* 1 once if a store has landed in an executable segment since the last call,
+ * then cleared. A block that stores goes through the accessor for exactly this
+ * reason: the caller drops any compiled code the write may have invalidated. */
+XPIDER_API int xpider_take_code_written(xpider_cpu *cpu);
+
 /* The checked memory accessors a block calls. They report faults exactly as an
  * instruction does: the guest fault word and the faulting address are set, and
  * the call returns 0. ``width`` is in bits. */

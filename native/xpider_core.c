@@ -29,6 +29,7 @@ struct xpider_cpu {
     uint64_t last_instruction;
     int nsegments;
     int cached;
+    int code_written;
     struct segment segments[XPIDER_MAX_SEGMENTS];
     xpider_window window;
 };
@@ -237,6 +238,16 @@ static void update_window(xpider_cpu *cpu, const struct segment *segment) {
 
 size_t xpider_window_offset(void) { return offsetof(xpider_cpu, window); }
 
+/* Returns 1 once if a store has landed in an executable segment since the last
+ * call, and clears it. The code generator drops its blocks when it sees this. */
+int xpider_take_code_written(xpider_cpu *cpu) {
+    int written;
+    if (cpu == NULL) return 0;
+    written = cpu->code_written;
+    cpu->code_written = 0;
+    return written;
+}
+
 static void raise_fault(xpider_cpu *cpu, int code, uint64_t address) {
     cpu->fault = code;
     cpu->fault_address = address;
@@ -306,6 +317,11 @@ static int store_n(xpider_cpu *cpu, uint64_t address, unsigned count, uint64_t v
         return 0;
     }
     update_window(cpu, segment);
+    /* A write into a segment that holds code is what makes a compiled block
+     * stale, and it is recorded here because every such store is routed
+     * through this function: the block's inlined path refuses to store into a
+     * segment with the execute right. */
+    if ((segment->permissions & XPIDER_PERM_EXEC) != 0) cpu->code_written = 1;
     host = segment->host + (address - segment->start);
     for (index = 0; index < count; index++)
         host[index] = (uint8_t)(value >> (8 * index));

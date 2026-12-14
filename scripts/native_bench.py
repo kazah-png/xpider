@@ -108,7 +108,7 @@ def report(name, steps, plain, fast, native=None, block=None):
         print(f"  emitted:     {rate(*block)}  ({plain / block[1]:.2f}x)")
     print()
 
-def block_program(repeat=64):
+def block_program(repeat=256):
     """A block with no branches: the arithmetic a loop body would do."""
     from xpider_emu import codegen
     make = codegen.operation
@@ -119,7 +119,7 @@ def block_program(repeat=64):
     return operations
 
 
-def memory_block_program(repeat=64):
+def memory_block_program(repeat=256):
     """The same shape, but every step reaches memory through the core."""
     from xpider_emu import codegen
     make = codegen.operation

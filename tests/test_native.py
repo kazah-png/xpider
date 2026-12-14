@@ -891,6 +891,43 @@ class EmittedBlockTests(unittest.TestCase):
         core = self.check(step * 8, data=bytes(range(64)))
         self.assertEqual(core.get_reg(0), 0x0F0E0D0C0B0A0908 + 8)
 
+    def test_a_store_into_code_is_noticed(self):
+        # A block that writes to an executable segment takes the accessor for
+        # that store, so the core can say the code changed and the cache is
+        # dropped instead of serving blocks compiled from the old bytes.
+        make = codegen.operation
+        operations = [
+            make(codegen.MOV_IMM, dst=0, immediate=CODE + 0x40),
+            make(codegen.MOV_IMM, dst=1, immediate=0x5A),
+            codegen.store(1, base="rax"),
+        ]
+        core = NativeCore(LIBRARY)
+        buffer = bytearray(0x1000)
+        self.assertTrue(core.map_span(CODE, CODE + len(buffer), buffer, "rwx"))
+        self.start(core)
+        block = codegen.compile_block(operations, LIBRARY)
+        self.assertEqual(block.run(core), 3)
+        self.assertEqual(block.code_written, 1)
+        self.assertEqual(bytes(buffer[0x40:0x48]), bytes([0x5A, 0, 0, 0, 0, 0, 0, 0]))
+        self.assertIsNot(codegen.compile_block(operations, LIBRARY), block)
+        core.close()
+
+    def test_a_store_into_data_is_not_a_code_write(self):
+        make = codegen.operation
+        operations = [
+            make(codegen.MOV_IMM, dst=0, immediate=DATA + 0x40),
+            make(codegen.MOV_IMM, dst=1, immediate=0x5A),
+            codegen.store(1, base="rax"),
+        ]
+        core = NativeCore(LIBRARY)
+        buffer = bytearray(0x1000)
+        self.assertTrue(core.map_span(DATA, DATA + len(buffer), buffer, "rw"))
+        self.start(core)
+        block = codegen.compile_block(operations, LIBRARY)
+        self.assertEqual(block.run(core), 3)
+        self.assertEqual(block.code_written, 0)
+        core.close()
+
     def test_an_unknown_operation_is_refused(self):
         with self.assertRaises(codegen.BlockRejected):
             codegen.EmittedBlock(LIBRARY, [(99, 0, 0, 0)])

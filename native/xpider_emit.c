@@ -623,7 +623,7 @@ static void emit_window_base(struct emitter *e, size_t window_offset) {
  * fault. */
 static void emit_window_check(struct emitter *e, size_t window_offset,
                               unsigned bits, unsigned permission,
-                              struct fixups *to_slow) {
+                              int keep_out_of_code, struct fixups *to_slow) {
     emit_window_base(e, window_offset);
     emit_byte(e, 0x41);                      /* cmp byte [r11 + valid], 0 */
     emit_byte(e, 0x80);
@@ -650,6 +650,17 @@ static void emit_window_check(struct emitter *e, size_t window_offset,
     emit_byte(e, (unsigned)offsetof(xpider_window, permissions));
     emit_byte(e, permission);
     emit_conditional(e, 0x4, to_slow);       /* jz slow */
+    if (keep_out_of_code) {
+        /* A store into a segment that holds code has to go through the core,
+         * which is where a written code page is noticed and the blocks that
+         * cover it are dropped. */
+        emit_byte(e, 0x41);                  /* test byte [r11 + permissions] */
+        emit_byte(e, 0xF6);
+        emit_byte(e, 0x43);
+        emit_byte(e, (unsigned)offsetof(xpider_window, permissions));
+        emit_byte(e, XPIDER_PERM_EXEC);
+        emit_conditional(e, 0x5, to_slow);   /* jnz slow */
+    }
     emit_byte(e, 0x49);                      /* mov rax, [r11 + host] */
     emit_byte(e, 0x8B);
     emit_byte(e, 0x43);
@@ -723,7 +734,8 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
          * segment with the right permission, so the block reads or writes the
          * host bytes itself. Everything else jumps to the accessor below,
          * which is where the faults are reported. */
-        emit_window_check(e, e->window_offset, bits, permission, &to_slow);
+        emit_window_check(e, e->window_offset, bits, permission,
+                          id == OP_STORE, &to_slow);
         if (id == OP_LOAD) {
             emit_load_through(e, bits, HOST_OPERAND);
             emit_store_guest(e, 1, HOST_OPERAND, dst);
