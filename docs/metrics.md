@@ -22,6 +22,14 @@ back, with their addresses and bytes, so the gap is measured rather than
 guessed. Both fixtures report none: the integer one and a floating-point one,
 which runs in 133 ms interpreted against 0.6 ms on the core.
 
+`python scripts/gap_suite.py` widens the question to six programs of different
+shape — byte loops, a dense 16-way switch, bit tricks with rotations, 64-bit
+arithmetic, an insertion sort and a struct-returning helper — and reports the
+same thing for each. All six currently run with zero interpreted instructions
+in both engines. That is a statement about these six programs, not about real
+software: they were written alongside the subset and are small enough to check
+by hand.
+
 ## How fast
 
 Same fixture, same machine, best of five runs:
