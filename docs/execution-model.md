@@ -217,7 +217,10 @@ any specific processor's undefined behavior.
   immediate, 1 or CL, two- and three-operand IMUL, the one-operand MUL/IMUL,
   DIV/IDIV, NOT/NEG, SETcc, CMOVcc and the register and memory forms of
   ADD/OR/AND/SUB/XOR/CMP/TEST, the imm8 group and the accumulator-immediate
-  forms, MOV r/m8 with an immediate, INC/DEC and MOV immediate. Operands may use a base register, an index
+  forms, MOV r/m8 with an immediate, INC/DEC and MOV immediate. Vector data
+  movement (MOVUPS/MOVUPD, MOVAPS/MOVAPD, MOVDQA/MOVDQU, MOVSS/MOVSD, XORPS and
+  XORPD) is supported too, with the interpreter's scalar merge, alignment and
+  upper-lane rules; vector arithmetic is not. Operands may use a base register, an index
   register with a scale, an 8- or 32-bit displacement or RIP-relative
   addressing, including the 0Eh-0Fh extended registers through REX.
 - Division follows the interpreter exactly: the implicit RDX:RAX dividend, the

@@ -33,6 +33,21 @@ Measured on the development machine for that same program:
 The gap to the interpreter is roughly 220x on integer code; a real emulator
 still needs register allocation, SIMD and everything the subset leaves out.
 
+## Vector state
+
+The core keeps the sixteen XMM registers as pairs of 64-bit halves, with
+`xpider_set_xmm`/`xpider_get_xmm` and bulk `xpider_load_xmm`/`xpider_save_xmm`
+for whole-register transfers. The implemented instructions are data movement
+only — `MOVUPS`/`MOVUPD`, `MOVAPS`/`MOVAPD`, `MOVDQA`/`MOVDQU`, `MOVSS`/`MOVSD`
+and `XORPS`/`XORPD` — because that is where a compiled function spends its
+spills and its register zeroing. The scalar merges, the alignment faults and
+the "memory source zeroes the upper lanes" rule are the interpreter's.
+
+Floating-point arithmetic, comparisons and conversions are next; the remaining
+gap for a floating-point fixture is 41 instructions, all of them arithmetic or
+conversions (`MULPS`, `ADDSD`, `CVTPS2PD`, `CVTDQ2PS`, `COMISD`, `CVTTSD2SI`,
+`MOVD`, `PSHUFD`, `PADDD`).
+
 ## Contract
 
 `native/xpider_core.h` is the ABI the Python runtime speaks:

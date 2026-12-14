@@ -27,8 +27,9 @@ MASK64 = (1 << 64) - 1
 MAX_BLOCK_INSTRUCTIONS = 64
 MAX_BLOCK_BYTES = 256
 MAX_PEEK = 16
-LEGACY_PREFIXES = frozenset((0x66, 0x67, 0xF0, 0xF2, 0xF3,
-                             0x2E, 0x36, 0x3E, 0x26, 0x64, 0x65))
+MANDATORY_PREFIXES = frozenset((0x66, 0xF2, 0xF3))
+ADDRESSING_PREFIXES = frozenset((0x64, 0x65, 0x67))
+IGNORED_PREFIXES = frozenset((0xF0, 0x2E, 0x36, 0x3E, 0x26))
 _SUPPORTED_BINARY = {
     0x01: ("add", False), 0x03: ("add", True),
     0x09: ("or", False), 0x0B: ("or", True),
@@ -412,15 +413,20 @@ def _decode(window, address):
     """
     length = 0
     rex = 0
-    legacy = 0
+    mandatory = 0
+    blocking = False
     while length < len(window):
         byte = window[length]
         if 0x40 <= byte <= 0x4F:
             rex = byte
             length += 1
-        elif byte in LEGACY_PREFIXES:
-            if not legacy:
-                legacy = byte
+        elif byte in MANDATORY_PREFIXES:
+            mandatory = byte
+            length += 1
+        elif byte in ADDRESSING_PREFIXES:
+            blocking = True
+            length += 1
+        elif byte in IGNORED_PREFIXES:
             length += 1
         else:
             break
@@ -429,10 +435,9 @@ def _decode(window, address):
     opcode = window[length]
     length += 1
     width = 64 if rex & 8 else 32
-    if legacy:
-        # A legacy prefix changes operand size or addressing, so only the
-        # forms where it cannot matter are accepted: the no-ops that compilers
-        # use to align code.
+    if blocking:
+        # Segment and address-size overrides change where an access lands, so
+        # only the no-op forms are accepted with one.
         if opcode == 0x90:
             return length, _nop, False
         if opcode == 0x0F and length < len(window) and window[length] == 0x1F:
@@ -441,7 +446,8 @@ def _decode(window, address):
                 return None
             return decoded[0], _nop, False
         return None
-
+    if mandatory and opcode not in (0x0F, 0x90):
+        return None
     if opcode == 0x90:
         return length, _nop, False
     if opcode == 0xF4:
@@ -527,7 +533,8 @@ def _decode(window, address):
             return None
         value = int.from_bytes(window[length:length + size], "little")
         return length + size, _mov_immediate(register, value, width), False
-    return _decode_operand_forms(window, address, length, rex, opcode, width)
+    return _decode_operand_forms(window, address, length, rex,
+                                opcode, width, mandatory)
 
 def _mov_immediate(register, value, width):
     def handler(cpu, _r=register, _v=value, _w=width):
@@ -552,12 +559,22 @@ def _store_immediate(operand, value, width, next_rip):
     return handler
 
 
-def _decode_escaped(window, address, length, rex, width):
+def _decode_escaped(window, address, length, rex, width, mandatory=0):
     """Decode the 0F forms in the subset: MOVZX/MOVSX and the multi-byte NOP."""
     if length >= len(window):
         return None
     second = window[length]
     length += 1
+    if second == 0x1F:
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, _operand = decoded
+        if reg & 7:
+            return None
+        return length, _nop, False
+    if second in (0x10, 0x11, 0x28, 0x29, 0x57, 0x6F, 0x7F):
+        return _decode_sse(window, address, length, rex, width, mandatory, second)
     if 0x40 <= second <= 0x4F or 0x90 <= second <= 0x9F or second == 0xAF:
         decoded = _decode_modrm(window, length, rex)
         if decoded is None:
@@ -578,14 +595,6 @@ def _decode_escaped(window, address, length, rex, width):
         target = (next_rip + offset) & MASK64
         return (length + 4, _branch(second & 0xF, next_rip, target, address),
                 True)
-    if second == 0x1F:
-        decoded = _decode_modrm(window, length, rex)
-        if decoded is None:
-            return None
-        length, reg, _operand = decoded
-        if reg & 7:
-            return None
-        return length, _nop, False
     if second in _EXTEND:
         decoded = _decode_modrm(window, length, rex)
         if decoded is None:
@@ -600,10 +609,10 @@ def _decode_escaped(window, address, length, rex, width):
     return None
 
 
-def _decode_operand_forms(window, address, length, rex, opcode, width):
+def _decode_operand_forms(window, address, length, rex, opcode, width, mandatory=0):
     """Decode the ModRM-based instructions and the 0F escape."""
     if opcode == 0x0F:
-        return _decode_escaped(window, address, length, rex, width)
+        return _decode_escaped(window, address, length, rex, width, mandatory)
     if opcode in (0x86, 0x87):
         decoded = _decode_modrm(window, length, rex)
         if decoded is None:
@@ -1157,3 +1166,105 @@ def _mul_div(extension, source, width, rex, next_rip):
         cpu._write_reg(2, remainder, _w)
         return False
     return handler
+
+
+# --- 128-bit vector data movement -------------------------------------------
+
+VECTOR_OPCODES = (0x10, 0x11, 0x28, 0x29, 0x57, 0x6F, 0x7F)
+
+
+def _vector_read(cpu, operand, next_rip, aligned):
+    if operand[0] == "reg":
+        return cpu.xmm[f"xmm{operand[1]}"]
+    address = _address(cpu, operand, next_rip)
+    if aligned and address & 15:
+        raise MemoryFault(
+            f"unaligned 128-bit SIMD memory operand at {address:#x}")
+    return int.from_bytes(cpu.memory.read(address, 16), "little")
+
+
+def _vector_write(cpu, operand, value, next_rip, aligned):
+    if operand[0] == "reg":
+        cpu.xmm[f"xmm{operand[1]}"] = value
+        return
+    address = _address(cpu, operand, next_rip)
+    if aligned and address & 15:
+        raise MemoryFault(
+            f"unaligned 128-bit SIMD memory operand at {address:#x}")
+    cpu.memory.write(address, (value & ((1 << 128) - 1)).to_bytes(16, "little"))
+
+
+def _sse_load(reg, operand, scalar, aligned, next_rip):
+    def handler(cpu, _r=reg, _o=operand, _s=scalar, _a=aligned, _n=next_rip):
+        cpu.rip = _n
+        if not _s:
+            cpu.xmm[f"xmm{_r}"] = _vector_read(cpu, _o, _n, _a)
+            return False
+        mask = (1 << _s) - 1
+        if _o[0] == "reg":
+            value = cpu.xmm[f"xmm{_o[1]}"] & mask
+            cpu.xmm[f"xmm{_r}"] = (cpu.xmm[f"xmm{_r}"] & ~mask) | value
+        else:
+            address = _address(cpu, _o, _n)
+            cpu.xmm[f"xmm{_r}"] = int.from_bytes(
+                cpu.memory.read(address, _s // 8), "little")
+        return False
+    return handler
+
+
+def _sse_store(reg, operand, scalar, aligned, next_rip):
+    def handler(cpu, _r=reg, _o=operand, _s=scalar, _a=aligned, _n=next_rip):
+        cpu.rip = _n
+        if not _s:
+            _vector_write(cpu, _o, cpu.xmm[f"xmm{_r}"], _n, _a)
+            return False
+        mask = (1 << _s) - 1
+        value = cpu.xmm[f"xmm{_r}"] & mask
+        if _o[0] == "reg":
+            cpu.xmm[f"xmm{_o[1]}"] = (cpu.xmm[f"xmm{_o[1]}"] & ~mask) | value
+        else:
+            cpu.memory.write(_address(cpu, _o, _n), value.to_bytes(_s // 8, "little"))
+        return False
+    return handler
+
+
+def _sse_xor(reg, operand, next_rip):
+    def handler(cpu, _r=reg, _o=operand, _n=next_rip):
+        cpu.rip = _n
+        cpu.xmm[f"xmm{_r}"] ^= _vector_read(cpu, _o, _n, False)
+        return False
+    return handler
+
+
+def _decode_sse(window, address, length, rex, width, mandatory, second):
+    """MOVUPS/MOVUPD, MOVAPS/MOVAPD, MOVDQA/MOVDQU, MOVSS/MOVSD and XORPS/XORPD."""
+    store = second == 0x11 or second == 0x29 or second == 0x7F
+    aligned = second in (0x28, 0x29)
+    scalar = 0
+    if second in (0x10, 0x11):
+        if mandatory == 0xF3:
+            scalar = 32
+        elif mandatory == 0xF2:
+            scalar = 64
+        elif mandatory not in (0, 0x66):
+            return None
+    elif second in (0x28, 0x29):
+        if mandatory not in (0, 0x66):
+            return None
+    elif second in (0x6F, 0x7F):
+        if mandatory == 0x66:
+            aligned = True
+        elif mandatory != 0xF3:
+            return None
+    elif mandatory not in (0, 0x66):
+        return None
+    decoded = _decode_modrm(window, length, rex)
+    if decoded is None:
+        return None
+    length, reg, operand = decoded
+    next_rip = address + length
+    if second == 0x57:
+        return length, _sse_xor(reg, operand, next_rip), False
+    if store:
+        return length, _sse_store(reg, operand, scalar, aligned, next_rip), False
+    return length, _sse_load(reg, operand, scalar, aligned, next_rip), False

@@ -6,6 +6,20 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- XMM state in the native core, with `xpider_set_xmm`, `xpider_get_xmm` and
+  bulk `xpider_load_xmm`/`xpider_save_xmm`; the runner mirrors the guest's
+  vector file in both directions.
+
+- Vector data movement in both the block recompiler and the core: `MOVUPS`,
+  `MOVUPD`, `MOVAPS`, `MOVAPD`, `MOVDQA`, `MOVDQU`, `MOVSS`, `MOVSD`,
+  `XORPS` and `XORPD`, with the interpreter's scalar lane merge, the "memory
+  source zeroes the upper lanes" rule and the same unaligned-access faults.
+
+- `scripts/native_bench.py` uses the per-region memory API, which it had
+  missed when the core moved from one flat buffer to segments.
+
+### Added
+
 - Long conditional branches (`Jcc rel32`, 0x0F 0x80-0x8F) in both the block
   recompiler and the native core. Compilers emit them for every loop or
   branch whose target is more than 127 bytes away, so the subset previously

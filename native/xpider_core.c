@@ -15,6 +15,7 @@ struct segment {
 
 struct xpider_cpu {
     uint64_t regs[16];
+    uint64_t xmm[16][2];
     uint64_t rip;
     uint64_t tsc;
     unsigned flags;
@@ -93,6 +94,30 @@ uint64_t xpider_get_reg(const xpider_cpu *cpu, unsigned index) {
     return index < 16 ? cpu->regs[index] : 0;
 }
 void xpider_set_flags(xpider_cpu *cpu, unsigned flags) { cpu->flags = flags; }
+void xpider_set_xmm(xpider_cpu *cpu, unsigned index, uint64_t low,
+                    uint64_t high) {
+    if (index >= 16) return;
+    cpu->xmm[index][0] = low;
+    cpu->xmm[index][1] = high;
+}
+void xpider_get_xmm(const xpider_cpu *cpu, unsigned index, uint64_t *low,
+                    uint64_t *high) {
+    if (index >= 16) return;
+    *low = cpu->xmm[index][0];
+    *high = cpu->xmm[index][1];
+}
+void xpider_load_xmm(xpider_cpu *cpu, const uint64_t *values) {
+    int index, half;
+    for (index = 0; index < 16; index++)
+        for (half = 0; half < 2; half++)
+            cpu->xmm[index][half] = values[index * 2 + half];
+}
+void xpider_save_xmm(const xpider_cpu *cpu, uint64_t *values) {
+    int index, half;
+    for (index = 0; index < 16; index++)
+        for (half = 0; half < 2; half++)
+            values[index * 2 + half] = cpu->xmm[index][half];
+}
 void xpider_load_state(xpider_cpu *cpu, const uint64_t *registers, uint64_t rip,
                        uint64_t tsc, unsigned flags) {
     int index;
@@ -945,7 +970,8 @@ static int run_group(xpider_cpu *cpu, unsigned opcode, unsigned rex,
 }
 
 /* The 0F escape: MOVZX/MOVSX, IMUL, SETcc, CMOVcc and the multi-byte NOP. */
-static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width) {
+static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
+                       unsigned mandatory) {
     struct operand op;
     uint64_t next_rip, value, source;
     int64_t offset;
@@ -953,16 +979,21 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width) {
     unsigned source_width;
     int reg;
     if (!fetch8(cpu, &second)) return 0;
+    if (second == 0x1F) {
+        /* The multi-byte NOP is a no-op whatever prefixes it carries. */
+        if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+        if ((reg & 7) != 0) return -1;
+        return 1;
+    }
+    if (second == 0x10 || second == 0x11 || second == 0x28 || second == 0x29
+            || second == 0x57 || second == 0x6F || second == 0x7F)
+        return run_sse(cpu, rex, mandatory, second);
+    if (mandatory) return -1;
     if (second >= 0x80 && second <= 0x8F) {
         if (!fetch_signed(cpu, 4, &offset)) return 0;
         next_rip = cpu->rip;
         if (condition_met(cpu, second & 0xF))
             cpu->rip = next_rip + (uint64_t)offset;
-        return 1;
-    }
-    if (second == 0x1F) {
-        if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
-        if ((reg & 7) != 0) return -1;
         return 1;
     }
     if (second == 0xB6 || second == 0xB7 || second == 0xBE || second == 0xBF) {
@@ -1008,23 +1039,166 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width) {
     return -1;
 }
 
+
+/* --- 128-bit vector operands ------------------------------------------- */
+
+static int load16(xpider_cpu *cpu, uint64_t address, int aligned,
+                  uint64_t *low, uint64_t *high) {
+    struct segment *segment;
+    const uint8_t *host;
+    uint64_t value;
+    int index;
+    if (aligned && (address & 15)) {
+        raise_fault(cpu, XPIDER_FAULT_READ, address);
+        return 0;
+    }
+    segment = find_segment(cpu, address, 16, XPIDER_PERM_READ);
+    if (segment == NULL) {
+        raise_fault(cpu, XPIDER_FAULT_READ, address);
+        return 0;
+    }
+    host = segment->host + (address - segment->start);
+    value = 0;
+    for (index = 0; index < 8; index++)
+        value |= (uint64_t)host[index] << (8 * index);
+    *low = value;
+    value = 0;
+    for (index = 8; index < 16; index++)
+        value |= (uint64_t)host[index] << (8 * (index - 8));
+    *high = value;
+    return 1;
+}
+
+static int store16(xpider_cpu *cpu, uint64_t address, int aligned,
+                   uint64_t low, uint64_t high) {
+    struct segment *segment;
+    uint8_t *host;
+    int index;
+    if (aligned && (address & 15)) {
+        raise_fault(cpu, XPIDER_FAULT_WRITE, address);
+        return 0;
+    }
+    segment = find_segment(cpu, address, 16, XPIDER_PERM_WRITE);
+    if (segment == NULL) {
+        raise_fault(cpu, XPIDER_FAULT_WRITE, address);
+        return 0;
+    }
+    host = segment->host + (address - segment->start);
+    for (index = 0; index < 8; index++)
+        host[index] = (uint8_t)(low >> (8 * index));
+    for (index = 8; index < 16; index++)
+        host[index] = (uint8_t)(high >> (8 * (index - 8)));
+    return 1;
+}
+
+static int read_vector(xpider_cpu *cpu, const struct operand *op,
+                       uint64_t next_rip, int aligned, uint64_t *low,
+                       uint64_t *high) {
+    if (op->kind == OP_REG) {
+        *low = cpu->xmm[op->reg][0];
+        *high = cpu->xmm[op->reg][1];
+        return 1;
+    }
+    return load16(cpu, address_of(cpu, op, next_rip), aligned, low, high);
+}
+
+static int write_vector(xpider_cpu *cpu, const struct operand *op,
+                        uint64_t next_rip, int aligned, uint64_t low,
+                        uint64_t high) {
+    if (op->kind == OP_REG) {
+        cpu->xmm[op->reg][0] = low;
+        cpu->xmm[op->reg][1] = high;
+        return 1;
+    }
+    return store16(cpu, address_of(cpu, op, next_rip), aligned, low, high);
+}
+
+/* SSE moves and bitwise XOR. Only data movement is modeled here: no floating
+ * point, no flags. Semantic notes copied from the interpreter:
+ *   - MOVSS/MOVSD between registers replace the low lane and keep the rest;
+ *   - MOVSS/MOVSD from memory replace the whole register (the others zero);
+ *   - MOVSS/MOVSD to memory write only the low lane;
+ *   - MOVAPS/MOVAPD/MOVDQA fault on a misaligned address, MOVUPS/MOVDQU do not. */
+static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
+                   unsigned second) {
+    struct operand op;
+    uint64_t next_rip, low = 0, high = 0, source = 0;
+    int reg, store, aligned = 0, scalar = 0;
+    if (second == 0x10 || second == 0x11) {
+        store = second == 0x11;
+        if (mandatory == 0xF3) scalar = 32;
+        else if (mandatory == 0xF2) scalar = 64;
+        else if (mandatory != 0 && mandatory != 0x66) return -1;
+    } else if (second == 0x28 || second == 0x29) {
+        if (mandatory != 0 && mandatory != 0x66) return -1;
+        store = second == 0x29;
+        aligned = 1;
+    } else if (second == 0x6F || second == 0x7F) {
+        if (mandatory == 0x66) aligned = 1;
+        else if (mandatory != 0xF3) return -1;
+        store = second == 0x7F;
+    } else if (second == 0x57) {
+        if (mandatory != 0 && mandatory != 0x66) return -1;
+    } else {
+        return -1;
+    }
+    if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+    next_rip = cpu->rip;
+    if (second == 0x57) {
+        if (!read_vector(cpu, &op, next_rip, 0, &low, &high)) return 0;
+        cpu->xmm[reg][0] ^= low;
+        cpu->xmm[reg][1] ^= high;
+        return 1;
+    }
+    if (scalar) {
+        uint64_t mask = scalar == 32 ? 0xFFFFFFFFu : ~(uint64_t)0;
+        if (!store) {
+            if (op.kind == OP_REG) {
+                source = cpu->xmm[op.reg][0] & mask;
+                cpu->xmm[reg][0] = (cpu->xmm[reg][0] & ~mask) | source;
+            } else {
+                if (!load_n(cpu, address_of(cpu, &op, next_rip),
+                            (unsigned)(scalar / 8), &source)) return 0;
+                cpu->xmm[reg][0] = source;
+                cpu->xmm[reg][1] = 0;
+            }
+            return 1;
+        }
+        source = cpu->xmm[reg][0] & mask;
+        if (op.kind == OP_REG) {
+            cpu->xmm[op.reg][0] = (cpu->xmm[op.reg][0] & ~mask) | source;
+            return 1;
+        }
+        return store_n(cpu, address_of(cpu, &op, next_rip),
+                       (unsigned)(scalar / 8), source) ? 1 : 0;
+    }
+    if (!store) {
+        if (!read_vector(cpu, &op, next_rip, aligned, &low, &high)) return 0;
+        cpu->xmm[reg][0] = low;
+        cpu->xmm[reg][1] = high;
+        return 1;
+    }
+    return write_vector(cpu, &op, next_rip, aligned, cpu->xmm[reg][0],
+                        cpu->xmm[reg][1]) ? 1 : 0;
+}
+
 /* One instruction. Returns 1 when it completed, 0 after a fault and -1 when
  * the instruction is outside the subset (the caller then restores RIP). */
 static int run_one(xpider_cpu *cpu) {
     uint64_t start = cpu->rip;
     uint64_t next_rip, value, left, result, target;
     uint8_t opcode;
-    unsigned rex = 0, width = 32;
+    unsigned rex = 0, width = 32, mandatory = 0;
     int reg;
     int64_t offset;
     struct operand op;
     cpu->last_instruction = start;
     cpu->tsc += 1;
     {
-        /* Consume REX and legacy prefixes. A legacy prefix can change operand
-         * or address size, so only the no-op forms are accepted with one, which
-         * is how compilers pad code for alignment. */
-        int legacy = 0;
+        /* Consume REX and legacy prefixes. 0x66, 0xF2 and 0xF3 select a
+         * mandatory prefix for the 0F forms; 0x64, 0x65 and 0x67 change where
+         * an access lands, so only the no-op forms are accepted with one. */
+        int blocking = 0;
         for (;;) {
             uint8_t byte;
             if (!fetch8(cpu, &byte)) return 0;
@@ -1032,17 +1206,20 @@ static int run_one(xpider_cpu *cpu) {
                 rex = byte;
                 continue;
             }
-            if (byte == 0x66 || byte == 0x67 || byte == 0xF0 || byte == 0xF2
-                    || byte == 0xF3 || byte == 0x2E || byte == 0x36
-                    || byte == 0x3E || byte == 0x26 || byte == 0x64
-                    || byte == 0x65) {
-                legacy = 1;
+            if (byte == 0x66 || byte == 0xF2 || byte == 0xF3) {
+                mandatory = byte;
                 continue;
             }
+            if (byte == 0x64 || byte == 0x65 || byte == 0x67) {
+                blocking = 1;
+                continue;
+            }
+            if (byte == 0xF0 || byte == 0x2E || byte == 0x36 || byte == 0x3E
+                    || byte == 0x26) continue;
             opcode = byte;
             break;
         }
-        if (legacy) {
+        if (blocking) {
             uint8_t second;
             if (opcode == 0x90) return 1;
             if (opcode != 0x0F) return -1;
@@ -1052,6 +1229,7 @@ static int run_one(xpider_cpu *cpu) {
             if (reg & 7) return -1;
             return 1;
         }
+        if (mandatory && opcode != 0x0F && opcode != 0x90) return -1;
     }
     if (rex & 8) width = 64;
     next_rip = cpu->rip;
@@ -1108,7 +1286,7 @@ static int run_one(xpider_cpu *cpu) {
         write_reg(cpu, (int)((opcode & 7) | ((rex & 1) ? 8 : 0)), value, width);
         return 1;
     }
-    if (opcode == 0x0F) return run_escaped(cpu, rex, width);
+    if (opcode == 0x0F) return run_escaped(cpu, rex, width, mandatory);
     if (opcode == 0xA8 || opcode == 0xA9) {
         /* TEST AL/eAX/rAX with an immediate, accumulator form. */
         int byte_form = opcode == 0xA8;

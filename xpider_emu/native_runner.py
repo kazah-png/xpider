@@ -109,15 +109,24 @@ class NativeRunner:
             finally:
                 self._writing = False
 
+    @staticmethod
+    def _vectors(cpu):
+        """The guest's XMM file as ``(low, high)`` pairs."""
+        return [(value & 0xFFFFFFFFFFFFFFFF, value >> 64)
+                for value in (cpu.xmm[f"xmm{index}"] for index in range(16))]
+
     def _sync_registers(self) -> None:
         cpu = self.cpu
         self.core.load_state(cpu.regs, cpu.rip, cpu.tsc, cpu.flags)
+        self.core.load_xmm(self._vectors(cpu))
         if not cpu.halted:
             self.core.clear_halted()
 
     def _adopt(self) -> None:
         cpu = self.cpu
         regs, rip, tsc, flags = self.core.save_state()
+        for index, (low, high) in enumerate(self.core.save_xmm()):
+            cpu.xmm[f"xmm{index}"] = low | (high << 64)
         cpu.regs.update(regs)
         cpu.flags.update(flags)
         cpu.rip = rip

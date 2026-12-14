@@ -87,6 +87,14 @@ def load_library(path: Path = DLL_PATH):
     library.xpider_set_flags.argtypes = [ctypes.c_void_p, ctypes.c_uint]
     library.xpider_set_tsc.restype = None
     library.xpider_set_tsc.argtypes = [ctypes.c_void_p, _U64]
+    for name in ("xpider_set_xmm", "xpider_get_xmm", "xpider_load_xmm",
+                 "xpider_save_xmm"):
+        getattr(library, name).restype = None
+    library.xpider_set_xmm.argtypes = [ctypes.c_void_p, ctypes.c_uint, _U64, _U64]
+    library.xpider_get_xmm.argtypes = [ctypes.c_void_p, ctypes.c_uint,
+                                       ctypes.POINTER(_U64), ctypes.POINTER(_U64)]
+    library.xpider_load_xmm.argtypes = [ctypes.c_void_p, ctypes.POINTER(_U64)]
+    library.xpider_save_xmm.argtypes = [ctypes.c_void_p, ctypes.POINTER(_U64)]
     library.xpider_load_state.restype = None
     library.xpider_load_state.argtypes = [ctypes.c_void_p, ctypes.POINTER(_U64),
                                           _U64, _U64, ctypes.c_uint]
@@ -184,6 +192,31 @@ class NativeCore:
         values = (_U64 * 16)(*[regs.get(name, 0) for name in REGISTERS])
         self.library.xpider_load_state(self._cpu, values, rip, tsc,
                                        flags_word(flags))
+
+    def load_xmm(self, values) -> None:
+        """Push sixteen 128-bit vectors, given as ``(low, high)`` pairs."""
+        flat = (_U64 * 32)()
+        for index, pair in enumerate(values):
+            flat[index * 2] = pair[0]
+            flat[index * 2 + 1] = pair[1]
+        self.library.xpider_load_xmm(self._cpu, flat)
+
+    def save_xmm(self):
+        """Return the sixteen vectors as ``(low, high)`` pairs."""
+        flat = (_U64 * 32)()
+        self.library.xpider_save_xmm(self._cpu, flat)
+        return [(int(flat[index * 2]), int(flat[index * 2 + 1]))
+                for index in range(16)]
+
+    def get_xmm(self, index: int):
+        low = _U64()
+        high = _U64()
+        self.library.xpider_get_xmm(self._cpu, index, ctypes.byref(low),
+                                    ctypes.byref(high))
+        return int(low.value), int(high.value)
+
+    def set_xmm(self, index: int, low: int, high: int) -> None:
+        self.library.xpider_set_xmm(self._cpu, index, low, high)
 
     def save_state(self):
         """Return ``(regs, rip, tsc, flags)`` in one call."""

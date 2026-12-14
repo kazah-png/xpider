@@ -256,6 +256,19 @@ class NativeDifferentialTests(unittest.TestCase):
         cpu = self.run_all(code, steps=50)
         self.assertEqual(cpu.memory.read(DATA, 2), bytes([0x5A, 0x77]))
 
+    def test_vector_moves_match(self):
+        data = bytes(range(32))
+        code = (bytes([0x48, 0xB8]) + DATA.to_bytes(8, "little")
+                + bytes([0x0F, 0x10, 0x00])                  # movups xmm0, [rax]
+                + bytes([0x0F, 0x11, 0x40, 0x10])            # movups [rax+0x10], xmm0
+                + bytes([0x66, 0x0F, 0x6F, 0x48, 0x00])      # movdqa xmm1, [rax]
+                + bytes([0xF3, 0x0F, 0x10, 0x50, 0x04])      # movss xmm2, [rax+4]
+                + bytes([0xF2, 0x0F, 0x10, 0x58, 0x08])      # movsd xmm3, [rax+8]
+                + bytes([0x0F, 0x57, 0xC1])                  # xorps xmm0, xmm1
+                + bytes([0x66, 0x0F, 0x7F, 0x08])            # movdqa [rax], xmm1
+                + bytes([0xF4]))
+        self.run_all(code, data=data, steps=100)
+
     def test_random_register_programs_match(self):
         generator = random.Random(2024)
         registers = ["rax", "rcx", "rdx", "rbx", "rsi", "rdi", "r8", "r11"]

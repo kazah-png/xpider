@@ -15,7 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from xpider_emu.cpu import CPU  # noqa: E402
 from xpider_emu.jit import BlockJit  # noqa: E402
 from xpider_emu.memory import Memory  # noqa: E402
-from xpider_emu.native import load_core, load_library  # noqa: E402
+from xpider_emu.native import (NativeCore, load_library,  # noqa: E402
+                               load_core)
 
 CODE = 0x100
 DATA = 0x2000
@@ -53,17 +54,13 @@ def native_machine(code=program(ITERATIONS), data=b""):
     memory.map(CODE, 0x100, "rwx", code)
     if data:
         memory.map(DATA, 0x10000, "rw", data)
-    ranges = memory.mapped_ranges()
-    low = min(start for start, _ in ranges)
-    high = max(end for _, end in ranges)
-    buffer = bytearray(high - low)
-    for start, end in ranges:
-        buffer[start - low:end - low] = memory.read(start, end - start)
-    core = load_core(buffer, base=low)
-    if core is None:
+    library = load_library()
+    if library is None:
         return None
-    for start, end in ranges:
-        core.add_span(start, end, memory.permissions_at(start))
+    core = NativeCore(library)
+    for start, end in memory.mapped_ranges():
+        buffer = bytearray(memory.read(start, end - start))
+        core.map_span(start, end, buffer, memory.permissions_at(start))
     core.set_rip(CODE)
     return core
 
