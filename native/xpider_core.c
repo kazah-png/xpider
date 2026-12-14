@@ -1804,10 +1804,16 @@ static uint64_t shift_lanes(uint64_t value, unsigned lane_bits, unsigned count,
     uint64_t mask = width_mask(lane_bits);
     uint64_t result = 0;
     unsigned lane;
-    if (count > lane_bits) count = lane_bits;
+    if (count >= lane_bits) {
+        /* Shifting by the whole width is undefined in C: saturate instead. */
+        count = lane_bits;
+    }
     for (lane = 0; lane < 64 / lane_bits; lane++) {
         uint64_t part = (value >> (lane * lane_bits)) & mask;
-        if (kind == 0) {
+        if (count >= lane_bits) {
+            part = (kind == 1 && (part & ((uint64_t)1 << (lane_bits - 1))))
+                   ? mask : 0;
+        } else if (kind == 0) {
             part >>= count;
         } else if (kind == 1) {
             uint64_t sign = (uint64_t)1 << (lane_bits - 1);
@@ -1988,6 +1994,403 @@ static void pack_lane(const uint64_t *first, const uint64_t *second,
     }
 }
 
+/* ---- generic integer lane operations ---------------------------------- */
+
+#define LANE_MUL_LO 1
+#define LANE_MUL_HI_S 2
+#define LANE_MUL_HI_U 3
+#define LANE_MULHRSW 4
+#define LANE_MIN_S 5
+#define LANE_MAX_S 6
+#define LANE_MIN_U 7
+#define LANE_MAX_U 8
+#define LANE_ADD_SAT_S 9
+#define LANE_ADD_SAT_U 10
+#define LANE_SUB_SAT_S 11
+#define LANE_SUB_SAT_U 12
+#define LANE_AVG_U 13
+#define LANE_SIGN 14
+#define LANE_EQ 15
+#define LANE_GT_S 16
+#define LANE_MULUDQ 17
+#define LANE_MADDWD 18
+
+static uint64_t lane_op(uint64_t a, uint64_t b, unsigned bits, int operation) {
+    uint64_t mask = width_mask(bits);
+    uint64_t sign = (uint64_t)1 << (bits - 1);
+    int64_t sa = (a & sign) ? (int64_t)(a | ~mask) : (int64_t)a;
+    int64_t sb = (b & sign) ? (int64_t)(b | ~mask) : (int64_t)b;
+    int64_t limit_low = -((int64_t)1 << (bits - 1));
+    int64_t limit_high = ((int64_t)1 << (bits - 1)) - 1;
+    int64_t value;
+    switch (operation) {
+    case LANE_MUL_LO: return (a * b) & mask;
+    case LANE_MUL_HI_S:
+        return (uint64_t)((sa * sb) >> bits) & mask;
+    case LANE_MUL_HI_U:
+        return (uint64_t)((a * b) >> bits) & mask;
+    case LANE_MULHRSW:
+        value = ((sa * sb) >> (bits - 2));
+        value = (value + 1) >> 1;
+        if (value < limit_low) value = limit_low;
+        if (value > limit_high) value = limit_high;
+        return (uint64_t)value & mask;
+    case LANE_MIN_S: return sa < sb ? a : b;
+    case LANE_MAX_S: return sa > sb ? a : b;
+    case LANE_MIN_U: return a < b ? a : b;
+    case LANE_MAX_U: return a > b ? a : b;
+    case LANE_ADD_SAT_S:
+        value = sa + sb;
+        if (value < limit_low) value = limit_low;
+        if (value > limit_high) value = limit_high;
+        return (uint64_t)value & mask;
+    case LANE_ADD_SAT_U:
+        value = (int64_t)(a + b);
+        if (value > (int64_t)mask) value = (int64_t)mask;
+        return (uint64_t)value & mask;
+    case LANE_SUB_SAT_S:
+        value = sa - sb;
+        if (value < limit_low) value = limit_low;
+        if (value > limit_high) value = limit_high;
+        return (uint64_t)value & mask;
+    case LANE_SUB_SAT_U:
+        return (a > b ? a - b : 0) & mask;
+    case LANE_AVG_U: return ((a + b + 1) >> 1) & mask;
+    case LANE_SIGN:
+        if (sb == 0) return 0;
+        return (sb < 0 ? ((uint64_t)0 - a) : a) & mask;
+    case LANE_EQ: return a == b ? mask : 0;
+    case LANE_GT_S: return sa > sb ? mask : 0;
+    case LANE_MULUDQ:
+        return ((a & 0xFFFFFFFFu) * (b & 0xFFFFFFFFu)) & ((uint64_t)0 - 1);
+    case LANE_MADDWD: {
+        int64_t a0 = (int16_t)(a & 0xFFFF);
+        int64_t a1 = (int16_t)((a >> 16) & 0xFFFF);
+        int64_t b0 = (int16_t)(b & 0xFFFF);
+        int64_t b1 = (int16_t)((b >> 16) & 0xFFFF);
+        int64_t total = a0 * b0 + a1 * b1;
+        if (total < -2147483648LL) total = -2147483648LL;
+        if (total > 2147483647LL) total = 2147483647LL;
+        return (uint64_t)total & 0xFFFFFFFFu;
+    }
+    default: return a;
+    }
+}
+
+/* Apply a lane operation across a 128- or 256-bit value. */
+static void lane_combine(const uint64_t *left, const uint64_t *source,
+                         unsigned words, unsigned bits, int operation,
+                         uint64_t *result) {
+    unsigned index, lane;
+    uint64_t mask = width_mask(bits);
+    for (index = 0; index < words; index++) {
+        result[index] = 0;
+        for (lane = 0; lane < 64 / bits; lane++) {
+            uint64_t a = (left[index] >> (lane * bits)) & mask;
+            uint64_t b = (source[index] >> (lane * bits)) & mask;
+            result[index] |= (lane_op(a, b, bits, operation) & mask)
+                             << (lane * bits);
+        }
+    }
+}
+
+/* ---- VEX structural forms: unpacks, blends, permutes, inserts -------- */
+
+static void unpack_lane(const uint64_t *target, const uint64_t *source,
+                        unsigned bits, int high, uint64_t *out) {
+    unsigned lanes = 128 / bits;
+    unsigned half = lanes / 2;
+    unsigned per_word = 64 / bits;
+    uint64_t mask = width_mask(bits);
+    unsigned lane;
+    out[0] = 0;
+    out[1] = 0;
+    for (lane = 0; lane < lanes; lane++) {
+        unsigned index = high ? (half + lane / 2) : (lane / 2);
+        const uint64_t *group = lane % 2 == 0 ? target : source;
+        uint64_t element = (group[index / per_word]
+                            >> (bits * (index % per_word))) & mask;
+        unsigned position = bits * lane;
+        out[position / 64] |= element << (position % 64);
+    }
+}
+
+static void horizontal_int_lane(const uint64_t *target, const uint64_t *source,
+                                unsigned bits, uint64_t *out) {
+    unsigned lanes = 128 / bits;
+    unsigned half = lanes / 2;
+    unsigned per_word = 64 / bits;
+    uint64_t mask = width_mask(bits);
+    unsigned group, lane;
+    out[0] = 0;
+    out[1] = 0;
+    for (group = 0; group < 2; group++) {
+        const uint64_t *values = group == 0 ? target : source;
+        for (lane = 0; lane < half; lane++) {
+            unsigned first = 2 * lane;
+            uint64_t a = (values[first / per_word]
+                          >> (bits * (first % per_word))) & mask;
+            uint64_t b = (values[(first + 1) / per_word]
+                          >> (bits * ((first + 1) % per_word))) & mask;
+            unsigned position = bits * (group * half + lane);
+            out[position / 64] |= ((a + b) & mask) << (position % 64);
+        }
+    }
+}
+
+/* ---- VEX blends, lane inserts, permutes and align -------------------- */
+
+static int run_vex_layout(xpider_cpu *cpu, struct vex_prefix *vex,
+                          unsigned opcode) {
+    struct operand op;
+    uint64_t next_rip, words, immediate = 0;
+    uint64_t left[4], source[4], result[4];
+    unsigned index, lane_bits, lane;
+    int reg;
+    words = vex->bits / 64;
+    if (vex->map == 2 && vex->pp == 1 && opcode == 0x18) {
+        /* VBROADCASTSS replicates one dword across the register. */
+        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+        next_rip = cpu->rip;
+        if (!read_vec_scalar(cpu, &op, 32, next_rip, &immediate)) return 0;
+        for (index = 0; index < 4; index++)
+            result[index] = immediate | (immediate << 32);
+        write_vec(cpu, reg, vex->bits, result);
+        return 1;
+    }
+    if (vex->map == 2 && vex->pp == 1 && opcode == 0x21) {
+        /* VPMOVSXBD widens bytes to dwords: four for VEX.128, eight for
+         * VEX.256, always read from the low 64 bits of the source. */
+        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+        next_rip = cpu->rip;
+        if (!read_vec_operand(cpu, &op, 128, 0, next_rip, source)) return 0;
+        for (index = 0; index < 4; index++) result[index] = 0;
+        for (lane = 0; lane < vex->bits / 32; lane++) {
+            int8_t value = (int8_t)((source[0] >> (8 * lane)) & 0xFF);
+            result[lane / 2] |= (uint64_t)(uint32_t)(int32_t)value
+                                << (32 * (lane % 2));
+        }
+        write_vec(cpu, reg, vex->bits, result);
+        return 1;
+    }
+    return -2;
+}
+static int run_vex_more(xpider_cpu *cpu, struct vex_prefix *vex,
+                        unsigned opcode) {
+    struct operand op;
+    uint64_t next_rip, words, immediate = 0;
+    uint64_t left[4], source[4], result[4];
+    unsigned index, lane, element_bits;
+    int reg;
+    words = vex->bits / 64;
+    if (vex->map == 2 && vex->pp == 1
+            && (opcode == 0x16 || opcode == 0x36)) {
+        /* VPERMPS/VPERMD take their indices from the r/m operand. */
+        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+        next_rip = cpu->rip;
+        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
+            return 0;
+        read_vec(cpu, (int)vex->vvvv, vex->bits, left);
+        for (index = 0; index < 4; index++) result[index] = 0;
+        for (lane = 0; lane < vex->bits / 32; lane++) {
+            uint64_t chosen = (left[lane / 2] >> (32 * (lane % 2)))
+                              & 0xFFFFFFFFu;
+            uint64_t value = (source[(chosen & 7) / 2]
+                              >> (32 * ((chosen & 7) % 2))) & 0xFFFFFFFFu;
+            result[lane / 2] |= value << (32 * (lane % 2));
+        }
+        write_vec(cpu, reg, vex->bits, result);
+        return 1;
+    }
+    if (vex->map == 2 && vex->pp == 1
+            && (opcode == 0x45 || opcode == 0x46 || opcode == 0x47)) {
+        /* Per-lane variable shifts: the counts come from the r/m operand. */
+        unsigned bits = (vex->rex & 8) ? 64 : 32;
+        uint64_t mask = width_mask(bits);
+        int kind = opcode == 0x45 ? 0 : (opcode == 0x46 ? 1 : 2);
+        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+        next_rip = cpu->rip;
+        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
+            return 0;
+        read_vec(cpu, (int)vex->vvvv, vex->bits, left);
+        for (index = 0; index < words; index++) {
+            result[index] = 0;
+            for (lane = 0; lane < 64 / bits; lane++) {
+                uint64_t value = (left[index] >> (lane * bits)) & mask;
+                uint64_t count = (source[index] >> (lane * bits)) & mask;
+                uint64_t shifted;
+                uint64_t sign = (uint64_t)1 << (bits - 1);
+                if (count >= bits) {
+                    /* Shifting by the whole width is undefined in C. */
+                    if (kind == 1 && (value & sign)) shifted = mask;
+                    else shifted = 0;
+                } else if (kind == 0) {
+                    shifted = value >> count;
+                } else if (kind == 1) {
+                    int64_t signed_value = (value & sign)
+                                           ? (int64_t)(value | ~mask)
+                                           : (int64_t)value;
+                    shifted = (uint64_t)(signed_value >> count) & mask;
+                } else {
+                    shifted = (value << count) & mask;
+                }
+                result[index] |= (shifted & mask) << (lane * bits);
+            }
+        }
+        write_vec(cpu, reg, vex->bits, result);
+        return 1;
+    }
+    return -2;
+}
+static int run_vex_structure(xpider_cpu *cpu, struct vex_prefix *vex,
+                             unsigned opcode) {
+    struct operand op;
+    uint64_t next_rip, words, immediate = 0;
+    uint64_t left[4], source[4], result[4];
+    uint64_t lane_out[2];
+    unsigned index, lane_bits = 0;
+    int reg, high = -1;
+    words = vex->bits / 64;
+    if (vex->map == 1 && vex->pp == 1 && opcode >= 0x60 && opcode <= 0x6D) {
+        switch (opcode) {
+        case 0x60: lane_bits = 8; high = 0; break;
+        case 0x61: lane_bits = 16; high = 0; break;
+        case 0x62: lane_bits = 32; high = 0; break;
+        case 0x6C: lane_bits = 64; high = 0; break;
+        case 0x68: lane_bits = 8; high = 1; break;
+        case 0x69: lane_bits = 16; high = 1; break;
+        case 0x6A: lane_bits = 32; high = 1; break;
+        case 0x6D: lane_bits = 64; high = 1; break;
+        default: break;
+        }
+    }
+    if (high >= 0) {
+        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+        next_rip = cpu->rip;
+        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
+            return 0;
+        read_vec(cpu, (int)vex->vvvv, vex->bits, left);
+        for (index = 0; index < words; index += 2) {
+            unpack_lane(&left[index], &source[index], lane_bits, high,
+                        lane_out);
+            result[index] = lane_out[0];
+            result[index + 1] = lane_out[1];
+        }
+        write_vec(cpu, reg, vex->bits, result);
+        return 1;
+    }
+    if (vex->map == 2 && vex->pp == 1 && opcode == 0x02) {
+        /* VPHADDD adds adjacent dword pairs inside each 128-bit lane. */
+        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+        next_rip = cpu->rip;
+        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
+            return 0;
+        read_vec(cpu, (int)vex->vvvv, vex->bits, left);
+        for (index = 0; index < words; index += 2) {
+            horizontal_int_lane(&left[index], &source[index], 32, lane_out);
+            result[index] = lane_out[0];
+            result[index + 1] = lane_out[1];
+        }
+        write_vec(cpu, reg, vex->bits, result);
+        return 1;
+    }
+    return -2;
+}
+
+struct lane_form {
+    unsigned map;
+    unsigned opcode;
+    unsigned bits;
+    int operation;
+};
+
+static const struct lane_form LANE_FORMS[] = {
+    {1, 0xD5, 16, LANE_MUL_LO},      /* VPMULLW */
+    {1, 0xE5, 16, LANE_MUL_HI_S},    /* VPMULHW */
+    {1, 0xE4, 16, LANE_MUL_HI_U},    /* VPMULHUW */
+    {1, 0xF5, 16, LANE_MADDWD},      /* VPMADDWD */
+    {1, 0xF4, 32, LANE_MULUDQ},      /* VPMULUDQ */
+    {1, 0xEC, 8, LANE_ADD_SAT_S},    /* VPADDSB */
+    {1, 0xED, 16, LANE_ADD_SAT_S},   /* VPADDSW */
+    {1, 0xDC, 8, LANE_ADD_SAT_U},    /* VPADDUSB */
+    {1, 0xDD, 16, LANE_ADD_SAT_U},   /* VPADDUSW */
+    {1, 0xE8, 8, LANE_SUB_SAT_S},    /* VPSUBSB */
+    {1, 0xE9, 16, LANE_SUB_SAT_S},   /* VPSUBSW */
+    {1, 0xD8, 8, LANE_SUB_SAT_U},    /* VPSUBUSB */
+    {1, 0xD9, 16, LANE_SUB_SAT_U},   /* VPSUBUSW */
+    {1, 0xE0, 8, LANE_AVG_U},        /* VPAVGB */
+    {1, 0xE3, 16, LANE_AVG_U},       /* VPAVGW */
+    {1, 0xDA, 8, LANE_MIN_U},        /* VPMINUB */
+    {1, 0xDE, 8, LANE_MAX_U},        /* VPMAXUB */
+    {1, 0xEA, 16, LANE_MIN_S},       /* VPMINSW */
+    {1, 0xEE, 16, LANE_MAX_S},       /* VPMAXSW */
+    {2, 0x39, 32, LANE_MIN_S},       /* VPMINSD */
+    {2, 0x3D, 32, LANE_MAX_S},       /* VPMAXSD */
+    {2, 0x38, 8, LANE_MIN_S},        /* VPMINSB */
+    {2, 0x3C, 8, LANE_MAX_S},        /* VPMAXSB */
+    {2, 0x3B, 32, LANE_MIN_U},       /* VPMINUD */
+    {2, 0x3F, 32, LANE_MAX_U},       /* VPMAXUD */
+    {2, 0x0A, 32, LANE_SIGN},        /* VPSIGND */
+    {2, 0x08, 8, LANE_SIGN},         /* VPSIGNB */
+    {2, 0x09, 16, LANE_SIGN},        /* VPSIGNW */
+    {2, 0x0B, 16, LANE_MULHRSW},     /* VPMULHRSW */
+    {2, 0x29, 64, LANE_EQ},          /* VPCMPEQQ */
+    {2, 0x40, 32, LANE_MUL_LO},      /* VPMULLD */
+};
+
+static int run_vex_lane_form(xpider_cpu *cpu, struct vex_prefix *vex,
+                             unsigned opcode, unsigned map) {
+    struct operand op;
+    uint64_t next_rip, words, left[4], source[4], result[4];
+    unsigned index;
+    int reg;
+    for (index = 0; index < sizeof(LANE_FORMS) / sizeof(LANE_FORMS[0]);
+         index++) {
+        const struct lane_form *form = &LANE_FORMS[index];
+        unsigned lane_bits;
+        if (form->map != map || form->opcode != opcode) continue;
+        lane_bits = form->bits;
+        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+        next_rip = cpu->rip;
+        words = vex->bits / 64;
+        if (form->operation == LANE_MULUDQ) {
+            /* Only the low dword of each qword lane takes part. */
+            if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
+                return 0;
+            read_vec(cpu, (int)vex->vvvv, vex->bits, left);
+            for (index = 0; index < words; index++) {
+                uint64_t a = left[index] & 0xFFFFFFFFu;
+                uint64_t b = source[index] & 0xFFFFFFFFu;
+                result[index] = a * b;
+            }
+            write_vec(cpu, reg, vex->bits, result);
+            return 1;
+        }
+        if (form->operation == LANE_MADDWD) {
+            if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
+                return 0;
+            read_vec(cpu, (int)vex->vvvv, vex->bits, left);
+            for (index = 0; index < words; index++) {
+                uint64_t half0 = lane_op(left[index], source[index], 32,
+                                         LANE_MADDWD);
+                uint64_t half1 = lane_op(left[index] >> 32, source[index] >> 32,
+                                         32, LANE_MADDWD);
+                result[index] = (half1 << 32) | half0;
+            }
+            write_vec(cpu, reg, vex->bits, result);
+            return 1;
+        }
+        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
+            return 0;
+        read_vec(cpu, (int)vex->vvvv, vex->bits, left);
+        lane_combine(left, source, (unsigned)words, lane_bits, form->operation,
+                     result);
+        write_vec(cpu, reg, vex->bits, result);
+        return 1;
+    }
+    return -2;                              /* not one of ours */
+}
+
 static int run_vex(xpider_cpu *cpu, uint8_t first) {
     struct vex_prefix vex;
     struct operand op;
@@ -2072,6 +2475,22 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
             if (!store_n(cpu, address + 8, 8, result[1])) return 0;
         }
         return 1;
+    }
+    {
+        int handled = run_vex_lane_form(cpu, &vex, opcode, vex.map);
+        if (handled != -2) return handled;
+    }
+    {
+        int handled = run_vex_structure(cpu, &vex, opcode);
+        if (handled != -2) return handled;
+    }
+    {
+        int handled = run_vex_more(cpu, &vex, opcode);
+        if (handled != -2) return handled;
+    }
+    {
+        int handled = run_vex_layout(cpu, &vex, opcode);
+        if (handled != -2) return handled;
     }
     if (vex.map != 1) return -1;
     if (!decode_modrm(cpu, vex.rex, &reg, &op)) return 0;

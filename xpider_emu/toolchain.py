@@ -66,6 +66,29 @@ def available() -> bool:
     return True
 
 
+@functools.lru_cache(maxsize=1)
+def environment() -> dict:
+    """The environment vcvars64 produces, read once and reused.
+
+    Spawning a shell per compiler call was both slow and fragile: a busy host
+    occasionally loses the Visual Studio environment halfway through a batch,
+    and then ``link`` resolves to the GNU tool of the same name. Reading
+    ``set`` once and passing the result to every command removes the shell
+    from the hot path.
+    """
+    script = vcvars()
+    result = subprocess.run(f'call "{script}" >nul && set', shell=True,
+                            capture_output=True, text=True, timeout=120)
+    variables = {}
+    for line in result.stdout.splitlines():
+        name, separator, value = line.partition("=")
+        if separator and name and value:
+            variables[name] = value
+    if not variables.get("INCLUDE"):
+        raise RuntimeError("vcvars64 did not produce a usable environment")
+    return variables
+
+
 def command(command_line: str) -> str:
     """Prefix ``command_line`` with vcvars64 when the tools are not on PATH."""
     if on_path():
@@ -77,19 +100,47 @@ def run(args: list[str], cwd: Path, timeout: int = 120,
         attempts: int = 3) -> subprocess.CompletedProcess:
     """Run one toolchain command and return the completed process.
 
-    A busy host occasionally refuses to start the shell that wraps vcvars
-    (``WinError 5``). That is a launcher flake rather than a compiler error,
-    so the command is retried before the failure is reported.
+    The command is executed directly with the Visual Studio environment when
+    that environment can be read, and through a vcvars shell otherwise. A
+    launcher flake (``WinError 5``) is retried.
     """
-    line = command(subprocess.list2cmdline([str(argument) for argument in args]))
+    arguments = [str(argument) for argument in args]
     for attempt in range(attempts):
         try:
-            return subprocess.run(line, cwd=cwd, shell=True, capture_output=True,
-                                  text=True, timeout=timeout)
-        except PermissionError:
+            if on_path():
+                return subprocess.run(arguments, cwd=cwd, capture_output=True,
+                                      text=True, timeout=timeout)
+            try:
+                env = environment()
+            except Exception:
+                return subprocess.run(command(subprocess.list2cmdline(arguments)),
+                                      cwd=cwd, shell=True, capture_output=True,
+                                      text=True, timeout=timeout)
+            # CreateProcess resolves names against the caller's PATH, not the
+            # one handed to the child, so the tool is resolved here.
+            executable = shutil.which(arguments[0], path=env.get("PATH"))
+            if executable is None:
+                raise FileNotFoundError(arguments[0])
+            return subprocess.run([executable, *arguments[1:]], cwd=cwd,
+                                  capture_output=True, text=True,
+                                  timeout=timeout, env=env)
+        except (PermissionError, FileNotFoundError):
             if attempt + 1 == attempts:
                 raise
     raise AssertionError("unreachable")
+
+
+def _environment_flake(result: subprocess.CompletedProcess) -> bool:
+    """True when a failed command looks like a broken vcvars environment.
+
+    A shell that loses the Visual Studio environment reports C1034 or C1083
+    ("cannot open include file") for headers that are present, or says nothing
+    at all; neither is a problem with the fixture being built.
+    """
+    output = (result.stdout or "") + (result.stderr or "")
+    if not output.strip():
+        return True
+    return "C1034" in output or "C1083" in output
 
 
 def build_fixture(work: Path, name: str, source_text: str,
@@ -109,7 +160,7 @@ def build_fixture(work: Path, name: str, source_text: str,
         compiled = run(["cl.exe", "/nologo", "/c", "/O2", "/GS-", "/Zl",
                         *extra_flags, f"/Fo{obj}", str(source)], cwd=work)
         if compiled.returncode != 0:
-            if attempt + 1 < attempts and not compiled.stdout.strip():
+            if attempt + 1 < attempts and _environment_flake(compiled):
                 continue
             raise RuntimeError(f"compile failed for {name}:" + chr(10)
                                + compiled.stdout + compiled.stderr)
@@ -119,7 +170,7 @@ def build_fixture(work: Path, name: str, source_text: str,
                       f"/OUT:{exe}", str(obj)], cwd=work)
         if linked.returncode == 0:
             return exe
-        if attempt + 1 < attempts and not linked.stdout.strip():
+        if attempt + 1 < attempts and _environment_flake(linked):
             continue
         raise RuntimeError(f"link failed for {name}:" + chr(10)
                            + linked.stdout + linked.stderr)
