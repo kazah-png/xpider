@@ -51,6 +51,13 @@ XPIDER_API uint64_t xpider_get_rip(const xpider_cpu *cpu);
 XPIDER_API void xpider_set_reg(xpider_cpu *cpu, unsigned index, uint64_t value);
 XPIDER_API uint64_t xpider_get_reg(const xpider_cpu *cpu, unsigned index);
 XPIDER_API void xpider_set_flags(xpider_cpu *cpu, unsigned flags);
+/* Bulk state transfer, so a caller that runs short segments does not pay one
+ * call per register. ``registers`` holds 16 values in XPIDER_REG_* order. */
+XPIDER_API void xpider_load_state(xpider_cpu *cpu, const uint64_t *registers,
+                                  uint64_t rip, uint64_t tsc, unsigned flags);
+XPIDER_API void xpider_save_state(xpider_cpu *cpu, uint64_t *registers,
+                                  uint64_t *rip, uint64_t *tsc,
+                                  unsigned *flags);
 XPIDER_API int xpider_is_halted(const xpider_cpu *cpu);
 XPIDER_API void xpider_clear_halted(xpider_cpu *cpu);
 XPIDER_API uint64_t xpider_get_tsc(const xpider_cpu *cpu);

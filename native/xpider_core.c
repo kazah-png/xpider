@@ -93,6 +93,22 @@ uint64_t xpider_get_reg(const xpider_cpu *cpu, unsigned index) {
     return index < 16 ? cpu->regs[index] : 0;
 }
 void xpider_set_flags(xpider_cpu *cpu, unsigned flags) { cpu->flags = flags; }
+void xpider_load_state(xpider_cpu *cpu, const uint64_t *registers, uint64_t rip,
+                       uint64_t tsc, unsigned flags) {
+    int index;
+    for (index = 0; index < 16; index++) cpu->regs[index] = registers[index];
+    cpu->rip = rip;
+    cpu->tsc = tsc;
+    cpu->flags = flags;
+}
+void xpider_save_state(const xpider_cpu *cpu, uint64_t *registers, uint64_t *rip,
+                       uint64_t *tsc, unsigned *flags) {
+    int index;
+    for (index = 0; index < 16; index++) registers[index] = cpu->regs[index];
+    *rip = cpu->rip;
+    *tsc = cpu->tsc;
+    *flags = cpu->flags;
+}
 int xpider_is_halted(const xpider_cpu *cpu) { return cpu->halted; }
 void xpider_clear_halted(xpider_cpu *cpu) { cpu->halted = 0; }
 uint64_t xpider_get_tsc(const xpider_cpu *cpu) { return cpu->tsc; }
@@ -1049,6 +1065,20 @@ static int run_one(xpider_cpu *cpu) {
         return 1;
     }
     if (opcode == 0x0F) return run_escaped(cpu, rex, width);
+    if (opcode == 0xA8 || opcode == 0xA9) {
+        /* TEST AL/eAX/rAX with an immediate, accumulator form. */
+        int byte_form = opcode == 0xA8;
+        if (!fetch_signed(cpu, byte_form ? 1 : 4, &offset)) return 0;
+        next_rip = cpu->rip;
+        if (byte_form) {
+            arith(cpu, ARITH_TEST, read_byte_reg(cpu, 0, rex),
+                  (uint64_t)offset & 0xFF, 8);
+        } else {
+            arith(cpu, ARITH_TEST, cpu->regs[0] & width_mask(width),
+                  (uint64_t)offset & width_mask(width), width);
+        }
+        return 1;
+    }
     if (opcode == 0x98 || opcode == 0x99) {
         if (opcode == 0x98) {
             if (width >= 64) {

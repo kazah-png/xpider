@@ -15,18 +15,20 @@ with clang/gcc elsewhere) and loaded from Python through `ctypes`.
 | 3. Switch | done | `--backend native` runs the core with Python only for what it does not implement |
 | 4. Native memory model | done | segmented guest memory with permission checks and a documented fault path |
 
-A complete `-O2` MSVC program (34 007 instructions, four basic blocks) now
-runs **entirely** in the core: zero fallbacks, and the register, flag and
-timestamp state matches the interpreter exactly. `scripts/jit_coverage.py`
-prints both coverage numbers and `scripts/native_bench.py` the timings.
+A complete `-O2` MSVC program (86 936 instructions: a hash loop with a helper
+call, an integer division by a volatile global, a modulo, a branch and a
+multiply by a magic constant) now runs **entirely** in the core: zero
+fallbacks, and the register, flag and timestamp state matches the interpreter
+exactly. `scripts/jit_coverage.py` prints both coverage numbers and
+`scripts/native_bench.py` the timings.
 
 Measured on the development machine for that same program:
 
 | Backend | Time | Throughput |
 | --- | ---: | ---: |
-| interpreter | 198 ms | 0.17 M instr/s |
-| Python recompiler | 33 ms | 1.04 M instr/s |
-| native core | 0.9 ms | 37.6 M instr/s |
+| interpreter | 515 ms | 0.17 M instr/s |
+| Python recompiler | 86 ms | 1.01 M instr/s |
+| native core | 2.0 ms | 42.8 M instr/s |
 
 The gap to the interpreter is roughly 220x on integer code; a real emulator
 still needs register allocation, SIMD and everything the subset leaves out.

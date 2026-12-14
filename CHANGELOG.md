@@ -31,10 +31,20 @@ All notable changes to Xpider are documented here.
   0x3C/0x3D). The MSVC coverage fixture now runs with **zero** interpreted
   instructions in either engine, and `scripts/jit_coverage.py` reports both.
 
-- XCHG, CBW/CWDE/CDQE, CWD/CDQ/CQO, TEST with an immediate, the one-operand
-  MUL/IMUL and DIV/IDIV in both the block recompiler and the native core, with
-  the interpreter's quotient-fit checks and `DivideError`. A divide error
-  reaches the Python error path with the same `rip` and timestamp.
+- XCHG, CBW/CWDE/CDQE, CWD/CDQ/CQO, TEST with an immediate (including the
+  0xA8/0xA9 accumulator forms), the one-operand MUL/IMUL and DIV/IDIV in both
+  the block recompiler and the native core, with the interpreter's
+  quotient-fit checks and `DivideError`. A divide error reaches the Python
+  error path with the same `rip` and timestamp.
+
+- `xpider_load_state` and `xpider_save_state` move the whole register file,
+  RIP, timestamp and flags across the ABI in one call, which keeps a short
+  native segment from paying one `ctypes` call per register.
+
+The coverage fixture is now a whole `-O2` loop with a helper call, division by
+a volatile global, a modulo and a magic-number multiply: 86 936 instructions,
+**zero** interpreted in both engines, 2.0 ms on the core against 515 ms on the
+interpreter (about 250x).
 
 ### Changed
 

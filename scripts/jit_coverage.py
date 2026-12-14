@@ -15,12 +15,18 @@ from pe_loader import parse_pe  # noqa: E402
 from xpider_emu.pe_runner import create_pe_cpu  # noqa: E402
 
 SOURCE = """
+volatile unsigned int divisor = 7;
+
+unsigned int helper(unsigned int x) { return (x * 2654435761u) >> 3; }
+
 unsigned int entry(void) {
     unsigned int acc = 1;
-    for (unsigned int i = 0; i < 4000; i++) {
+    for (unsigned int i = 1; i < 3000; i++) {
         acc = acc * 1664525u + 1013904223u;
         acc ^= acc >> 13;
-        acc += i * 2654435761u;
+        acc += i / divisor + helper(i);
+        acc -= (i * 3) % 11;
+        if (acc & 1) acc += divisor; else acc -= 2;
     }
     return acc & 0xffff;
 }

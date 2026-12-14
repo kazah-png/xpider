@@ -11,7 +11,7 @@ by Python code (device services, imported callbacks, fallback steps) are
 tracked with the memory write hook and pushed in before the next segment.
 """
 
-from .cpu import MASK64, REGISTERS, StepLimitExceeded
+from .cpu import MASK64, StepLimitExceeded
 from .memory import MemoryFault
 from .native import FAULT_NONE, FAULT_UNSUPPORTED, NativeCore, load_library
 
@@ -108,20 +108,17 @@ class NativeRunner:
 
     def _sync_registers(self) -> None:
         cpu = self.cpu
-        self.core.load_regs(dict(cpu.regs))
-        self.core.set_flags(dict(cpu.flags))
-        self.core.set_rip(cpu.rip)
-        self.core.set_tsc(cpu.tsc)
+        self.core.load_state(cpu.regs, cpu.rip, cpu.tsc, cpu.flags)
         if not cpu.halted:
             self.core.clear_halted()
 
     def _adopt(self) -> None:
         cpu = self.cpu
-        for index, name in enumerate(REGISTERS):
-            cpu.regs[name] = self.core.get_reg(index)
-        cpu.flags.update(self.core.flags())
-        cpu.rip = self.core.get_rip()
-        cpu.tsc = self.core.get_tsc()
+        regs, rip, tsc, flags = self.core.save_state()
+        cpu.regs.update(regs)
+        cpu.flags.update(flags)
+        cpu.rip = rip
+        cpu.tsc = tsc
         cpu.last_instruction_address = self.core.last_instruction()
         if self.core.halted():
             cpu.halted = True

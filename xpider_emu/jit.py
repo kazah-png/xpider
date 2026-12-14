@@ -444,6 +444,17 @@ def _decode(window, address):
                                    signed=True) & MASK64
         return length + size, _push(("imm", immediate),
                                     address + length + size), False
+    if opcode in (0xA8, 0xA9):
+        # TEST AL/eAX/rAX with an immediate, accumulator form.
+        size = 1 if opcode == 0xA8 else 4
+        if length + size > len(window):
+            return None
+        immediate = int.from_bytes(window[length:length + size], "little",
+                                   signed=True)
+        length += size
+        return (length, _test_immediate(("reg", 0), immediate,
+                                        8 if size == 1 else width,
+                                        address + length), False)
     if opcode in (0x98, 0x99):
         return length, _accumulator_sign(opcode, width), False
     if (opcode & 0xC0) == 0 and (opcode & 7) in (4, 5):

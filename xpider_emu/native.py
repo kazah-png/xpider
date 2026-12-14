@@ -24,6 +24,19 @@ FAULT_DIVIDE = 5
 PERMISSION_BITS = {"r": 1, "w": 2, "x": 4}
 
 
+def flags_word(flags: dict) -> int:
+    word = 0
+    for name, bit in FLAG_BITS.items():
+        if flags.get(name):
+            word |= bit
+    return word
+
+
+def flags_from_word(word: int) -> dict:
+    return {name: bool(word & (1 << index))
+            for index, name in enumerate(FLAGS)}
+
+
 def permission_bits(permissions: str) -> int:
     """Translate a guest permission string into the core's bit mask."""
     bits = 0
@@ -74,6 +87,14 @@ def load_library(path: Path = DLL_PATH):
     library.xpider_set_flags.argtypes = [ctypes.c_void_p, ctypes.c_uint]
     library.xpider_set_tsc.restype = None
     library.xpider_set_tsc.argtypes = [ctypes.c_void_p, _U64]
+    library.xpider_load_state.restype = None
+    library.xpider_load_state.argtypes = [ctypes.c_void_p, ctypes.POINTER(_U64),
+                                          _U64, _U64, ctypes.c_uint]
+    library.xpider_save_state.restype = None
+    library.xpider_save_state.argtypes = [ctypes.c_void_p, ctypes.POINTER(_U64),
+                                          ctypes.POINTER(_U64),
+                                          ctypes.POINTER(_U64),
+                                          ctypes.POINTER(ctypes.c_uint)]
     for name in ("xpider_get_rip", "xpider_get_tsc", "xpider_fault_address",
                  "xpider_last_instruction", "xpider_fault_rip"):
         getattr(library, name).restype = _U64
@@ -157,6 +178,23 @@ class NativeCore:
         for index, name in enumerate(REGISTERS):
             if name in regs:
                 self.set_reg(index, regs[name])
+
+    def load_state(self, regs: dict, rip: int, tsc: int, flags: dict) -> None:
+        """Push the whole machine state in one call."""
+        values = (_U64 * 16)(*[regs.get(name, 0) for name in REGISTERS])
+        self.library.xpider_load_state(self._cpu, values, rip, tsc,
+                                       flags_word(flags))
+
+    def save_state(self):
+        """Return ``(regs, rip, tsc, flags)`` in one call."""
+        values = (_U64 * 16)()
+        rip = _U64()
+        tsc = _U64()
+        flags = ctypes.c_uint()
+        self.library.xpider_save_state(self._cpu, values, ctypes.byref(rip),
+                                       ctypes.byref(tsc), ctypes.byref(flags))
+        return ({name: int(values[index]) for index, name in enumerate(REGISTERS)},
+                int(rip.value), int(tsc.value), flags_from_word(flags.value))
 
     def get_tsc(self) -> int:
         return int(self.library.xpider_get_tsc(self._cpu))
