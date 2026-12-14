@@ -50,6 +50,25 @@ interpreter's own decoder, and the C core implements the VEX moves,
 arithmetic, logic and integer lanes itself but hands the conversions, the
 shuffles, the shift-immediate group and `VEXTRACTF128` back to Python.
 
+## How much of AVX2 runs, and whether it is right
+
+`python scripts/avx2_sweep.py` compiles one small fixture per intrinsic with
+`/arch:AVX2`, runs the binary on Windows for the expected result and runs the
+same image in the interpreter, so a mismatch means the emulated semantics are
+wrong rather than merely slow.
+
+| Metric | Value |
+| --- | --- |
+| Intrinsics exercised | 56 |
+| Identical to the real machine | 48 |
+| Different | 0 |
+| Unsupported instruction | 8 |
+
+The eight the interpreter cannot execute yet are `VPMADDWD`, `VPCMPGTD`,
+`VPMULUDQ`, `VPADDSB`, `VPAVGB`, `VCVTDQ2PS`, `VCVTPS2DQ`/`VCVTTPS2DQ` and
+`VPERMQ`. Every one of them is common in compiler output, which is why the
+list is in the changelog as the next work item rather than in a footnote.
+
 ## How fast
 
 Same fixture, same machine, best of five runs:
