@@ -14,7 +14,7 @@ from xpider_emu.cpu import CPU, StepLimitExceeded
 from xpider_emu.jit import BlockJit
 from xpider_emu.memory import Memory, MemoryFault
 from xpider_emu.native import (FAULT_FETCH, FAULT_NONE, FAULT_READ,
-                               FAULT_UNSUPPORTED, NativeCore,
+                               FAULT_UNSUPPORTED, FAULT_WRITE, NativeCore,
                                codegen_available, load_library)
 
 CODE = 0x1000
@@ -600,15 +600,78 @@ GUEST_SHIFT = {15: 4, 16: 5, 17: 7}
 GUEST_UNARY = {18: (0xFF, 0), 19: (0xFF, 1), 20: (0xF7, 2)}
 
 
+def _guest_memory(opcode, reg, wide, base_register, address, displacement):
+    """Encode a load, store or lea with the same addressing the block used.
+
+    The base lives in the operation's third word and the index in the address
+    word, which is the same split the emitter reads.
+    """
+    has_base = not (address & codegen.NO_BASE)
+    has_index = not (address & codegen.NO_INDEX)
+    base = base_register if has_base else None
+    index = (address & 0xF) if has_index else None
+    scale = (address >> codegen.ADDRESS_SCALE_SHIFT) & 3
+    disp = displacement & 0xFFFFFFFF
+    if disp >= 0x80000000:
+        disp -= 0x100000000
+    rex = 0x40 | (8 if wide else 0) | (4 if reg >= 8 else 0)
+    body = bytearray()
+    field = (reg & 7) << 3
+    short = -128 <= disp < 128
+    if index is not None:
+        rex |= (2 if index >= 8 else 0) | (1 if base is not None and base >= 8 else 0)
+        sib = (scale << 6) | ((index & 7) << 3) | (5 if base is None else base & 7)
+        if base is None:
+            body += bytes([field | 4, sib]) + disp.to_bytes(4, "little", signed=True)
+        elif disp == 0 and (base & 7) != 5:
+            body += bytes([field | 4, sib])
+        elif short:
+            body += bytes([0x40 | field | 4, sib, disp & 0xFF])
+        else:
+            body += bytes([0x80 | field | 4, sib]) + disp.to_bytes(4, "little", signed=True)
+    elif base is None:
+        body += bytes([field | 4, 0x25]) + disp.to_bytes(4, "little", signed=True)
+    else:
+        rex |= 1 if base >= 8 else 0
+        low = base & 7
+        # A base of rsp or r12 needs a SIB byte even with no index register.
+        if disp == 0 and low != 5:
+            mod = 0
+        elif short:
+            mod = 1
+        else:
+            mod = 2
+        body.append((mod << 6) | field | (4 if low == 4 else low))
+        if low == 4:
+            body.append(0x24)
+        if mod == 1:
+            body.append(disp & 0xFF)
+        elif mod == 2:
+            body += disp.to_bytes(4, "little", signed=True)
+    out = bytearray()
+    if rex != 0x40:
+        out.append(rex)
+    out.append(opcode)
+    out += body
+    return out
+
+
 def guest_operation(item):
     """Encode one operation as the guest instruction with the same meaning."""
     code_id = item[0] & 0xFF
     width32 = bool(item[0] & codegen.WIDTH_32)
     dst, src, immediate = item[1], item[2], item[3]
+    address = item[4] if len(item) > 4 else 0
     wide = not width32
     rex = 0x40 | (8 if wide else 0)
     out = bytearray()
 
+    if code_id == codegen.LOAD:
+        return _guest_memory(0x8B, dst, wide, src, address, immediate)
+    if code_id == codegen.STORE:
+        return _guest_memory(0x89, dst, wide, src, address, immediate)
+    if code_id == codegen.LEA:
+        return _guest_memory(0x8D, dst, wide, src, address, immediate)
     if code_id == codegen.MOV_IMM:
         out.append(rex | (1 if dst >= 8 else 0))
         out.append((0xB8 if wide else 0xB8) + (dst & 7))
@@ -674,32 +737,53 @@ class EmittedBlockTests(unittest.TestCase):
     def tearDown(self):
         self.core.close()
 
-    def start(self, regs=None, flags=None):
+    def start(self, core, regs=None, flags=None):
         state = {name: 0 for name in codegen.REGISTERS}
         state.update(regs or {})
-        self.core.load_regs(state)
-        self.core.set_flags(dict(flags or {}))
+        core.load_regs(state)
+        core.set_flags(dict(flags or {}))
 
-    def check(self, operations, regs=None, flags=None):
-        """Run the block and the same guest code; both must end the same."""
+    def check(self, operations, regs=None, flags=None, data=b""):
+        """Run the block and the same guest code; both must end the same.
+
+        The two cores are built from the same initial memory, so the data
+        region is compared as well: a block that stores to the wrong place
+        shows up here, not only in the registers.
+        """
         code = guest_code(operations)
         memory = Memory()
         memory.map(CODE, 0x1000, "rwx", code)
-        guest, _regions = build_core(memory)
-        self.start(regs, flags)
-        guest.load_regs(self.core.regs())
-        guest.set_flags(self.core.flags())
+        memory.map(DATA, 0x1000, "rw", data)
+        memory.map(STACK, 0x1000, "rw")
+
+        guest, regions = build_core(memory)
+        self.start(guest, regs, flags)
         guest.set_rip(CODE)
-        self.assertEqual(guest.run(len(operations) + 1), len(operations) + 1)
+        steps = guest.run(len(operations) + 1)
         expected_regs = guest.regs()
         expected_flags = guest.flags()
+        expected_data = bytes(regions[DATA])
+        expected_fault = guest.fault()
+        expected_address = guest.fault_address()
         guest.close()
 
+        compiled, block_regions = build_core(memory)
+        self.start(compiled, regs, flags)
         block = codegen.compile_block(operations, LIBRARY)
-        self.assertEqual(block.run(self.core), len(operations))
-        self.assertEqual(self.core.regs(), expected_regs)
-        self.assertEqual(self.core.flags(), expected_flags)
-        return self.core
+        retired = block.run(compiled)
+
+        # Both engines stop in the same place: before a faulting access, and
+        # after the last operation when nothing failed.
+        self.assertEqual(
+            retired, steps if expected_fault else steps - 1,
+            f"retired {retired}, guest steps {steps}, fault {expected_fault}")
+        self.assertEqual(compiled.regs(), expected_regs)
+        self.assertEqual(compiled.flags(), expected_flags)
+        self.assertEqual(bytes(block_regions[DATA]), expected_data)
+        self.assertEqual(compiled.fault(), expected_fault)
+        if expected_fault:
+            self.assertEqual(compiled.fault_address(), expected_address)
+        return compiled
 
     def test_arithmetic_matches_the_core(self):
         make = codegen.operation
@@ -741,10 +825,57 @@ class EmittedBlockTests(unittest.TestCase):
         make = codegen.operation
         block = codegen.compile_block(
             [make(codegen.MOV_IMM, dst=5, immediate=9)], LIBRARY)
-        self.start(regs={"r8": 3}, flags={"cf": True, "of": True, "sf": True})
-        before = self.core.flags()
-        self.assertEqual(block.run(self.core), 1)
-        self.assertEqual(self.core.flags(), before)
+        core = NativeCore(LIBRARY)
+        self.start(core, regs={"r8": 3},
+                   flags={"cf": True, "of": True, "sf": True})
+        before = core.flags()
+        self.assertEqual(block.run(core), 1)
+        self.assertEqual(core.flags(), before)
+        core.close()
+
+    def test_memory_matches_the_core(self):
+        make = codegen.operation
+        data = b"".join((0x1000 + index).to_bytes(8, "little")
+                        for index in range(8))
+        operations = [
+            make(codegen.MOV_IMM, dst=0, immediate=DATA),
+            make(codegen.MOV_IMM, dst=1, immediate=3),
+            codegen.load(2, base="rax", index="rcx", scale=8),
+            make(codegen.ADD_IMM, dst=2, immediate=1),
+            codegen.store(2, base="rax", index="rcx", scale=8),
+            codegen.store(2, base="rax", displacement=40),
+            codegen.store(2, base="rax", displacement=48, width=32),
+            codegen.lea(3, base="rax", index="rcx", scale=4, displacement=16),
+            codegen.load(4, base="rsp"),
+            codegen.load(5, displacement=DATA + 8),
+        ]
+        core = self.check(operations, regs={"rsp": STACK + 0x800}, data=data)
+        self.assertEqual(core.get_reg(2), 0x1003 + 1)
+        self.assertEqual(core.get_reg(3), DATA + 12 + 16)
+        self.assertEqual(core.get_reg(5), 0x1001)
+
+    def test_a_faulting_read_stops_where_the_guest_does(self):
+        make = codegen.operation
+        operations = [
+            make(codegen.MOV_IMM, dst=0, immediate=0x90000),
+            make(codegen.ADD_IMM, dst=1, immediate=1),
+            codegen.load(2, base="rax"),
+            make(codegen.ADD_IMM, dst=1, immediate=1),
+        ]
+        core = self.check(operations)
+        self.assertEqual(core.fault(), FAULT_READ)
+        self.assertEqual(core.get_reg(1), 1)
+
+    def test_a_faulting_write_stops_where_the_guest_does(self):
+        make = codegen.operation
+        operations = [
+            make(codegen.MOV_IMM, dst=0, immediate=DATA + 0xFFC),
+            make(codegen.MOV_IMM, dst=1, immediate=7),
+            codegen.store(1, base="rax"),
+        ]
+        core = self.check(operations)
+        self.assertEqual(core.fault(), FAULT_WRITE)
+        self.assertEqual(core.get_reg(1), 7)
 
     def test_an_unknown_operation_is_refused(self):
         with self.assertRaises(codegen.BlockRejected):
@@ -766,21 +897,39 @@ class EmittedBlockTests(unittest.TestCase):
                  codegen.SHR_IMM, codegen.SAR_IMM, codegen.INC,
                  codegen.DEC, codegen.NOT]
         shifts = (codegen.SHL_IMM, codegen.SHR_IMM, codegen.SAR_IMM)
+        memory_codes = (codegen.LOAD, codegen.STORE, codegen.LEA)
+        data = bytes(range(256)) * 16
         for _ in range(200):
             operations = []
             for _ in range(rng.randint(1, 10)):
+                if rng.random() < 0.3:
+                    operations.append(codegen.memory_operation(
+                        rng.choice(memory_codes), rng.randrange(14),
+                        base="r15", index=rng.choice((None, "r14")),
+                        scale=rng.choice((1, 2, 4, 8)),
+                        displacement=rng.choice((0, 8, 32, 64)),
+                        width=rng.choice((32, 64))))
+                    continue
                 code = rng.choice(codes)
                 immediate = (rng.randint(0, 70) if code in shifts
                              else rng.randrange(1 << 31))
+                # r14 and r15 address the data region, so nothing else writes
+                # them: a stray store into the code page would turn the
+                # comparison into a self-modifying program, which the block
+                # does not model yet.
                 operations.append(codegen.operation(
-                    code, dst=rng.randrange(16), src=rng.randrange(16),
+                    code, dst=rng.randrange(14), src=rng.randrange(14),
                     immediate=immediate, width=rng.choice((32, 64))))
             regs = {name: rng.getrandbits(64)
                     for name in rng.sample(codegen.REGISTERS, 6)}
+            # Two registers point into the data region so an access lands in
+            # mapped memory instead of always faulting.
+            regs["r15"] = DATA + 0x200
+            regs["r14"] = rng.randrange(0x20)
             flags = {name: bool(rng.getrandbits(1))
                      for name in ("cf", "pf", "zf", "sf", "of")}
             with self.subTest(operations=operations):
-                self.check(operations, regs=regs, flags=flags)
+                self.check(operations, regs=regs, flags=flags, data=data)
 
 
 if __name__ == "__main__":

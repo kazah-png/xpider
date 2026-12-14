@@ -15,6 +15,19 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Blocks can load and store guest memory. The address is
+  `base + index*scale + displacement` built with `lea`, so computing it never
+  disturbs the guest's flags, and the access itself goes through the core's
+  checked accessors: a fault is reported exactly as the interpreter reports it,
+  the block stops at that operation and returns the count of the ones before
+  it. `xpider_emu/codegen.py` grows `load()`, `store()` and `lea()`. The
+  differential now compares the data region as well as the registers, and
+  covers faulting reads and writes. Two things it found: the frame has to be a
+  multiple of sixteen bytes or the accessor runs with a misaligned stack, and
+  the caller's flags have to live in the frame rather than at the top of the
+  stack. A store into the guest's own code still diverges, which is the
+  invalidation work that comes next.
+
 - Blocks of register operations are now compiled into host machine code.
   `native/xpider_emit.c` emits an entry that installs the guest's five flags,
   the operations themselves and an exit that translates the flags back, so a

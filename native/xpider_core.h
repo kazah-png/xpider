@@ -101,6 +101,13 @@ XPIDER_API long xpider_block_compile(xpider_block *block, const uint64_t *ops,
 XPIDER_API long xpider_block_run(xpider_cpu *cpu, const xpider_block *block);
 XPIDER_API size_t xpider_block_code_size(const xpider_block *block);
 XPIDER_API long xpider_block_instructions(const xpider_block *block);
+/* The checked memory accessors a block calls. They report faults exactly as an
+ * instruction does: the guest fault word and the faulting address are set, and
+ * the call returns 0. ``width`` is in bits. */
+XPIDER_API int xpider_memory_read(xpider_cpu *cpu, uint64_t address,
+                                  unsigned width, uint64_t *out);
+XPIDER_API int xpider_memory_write(xpider_cpu *cpu, uint64_t address,
+                                   unsigned width, uint64_t value);
 /* The two pieces of state an emitted block operates on. */
 XPIDER_API uint64_t *xpider_register_file(xpider_cpu *cpu);
 XPIDER_API unsigned *xpider_flags_word(xpider_cpu *cpu);

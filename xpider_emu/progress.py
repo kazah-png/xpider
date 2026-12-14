@@ -30,8 +30,8 @@ class Track:
 TRACKS = (
     Track("x86-64 execution (scalar, SSE/AVX subsets)", 12, 37,
           "broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads; no AVX or x87"),
-    Track("Recompiler / performance engine", 12, 63,
-          "block recompiler, a segmented native core and a host-code emitter for register operations at 6x the core; no memory operands, branches or register allocation"),
+    Track("Recompiler / performance engine", 12, 68,
+          "block recompiler, a segmented native core and a host-code emitter for register and memory operations; no branches, invalidation or register allocation"),
     Track("GPU (RDNA2 command processing and shaders)", 25, 12,
           "synthetic device with rasteriser, scissor, culling, depth buffer, perspective texturing, shading, queues and a command ring driven by a doorbell"),
     Track("Audio", 3, 14,

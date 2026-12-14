@@ -119,7 +119,20 @@ def block_program(repeat=64):
     return operations
 
 
-def measure_block(operations, runs=20000):
+def memory_block_program(repeat=64):
+    """The same shape, but every step reaches memory through the core."""
+    from xpider_emu import codegen
+    make = codegen.operation
+    operations = [make(codegen.MOV_IMM, dst=15, immediate=DATA),
+                  make(codegen.MOV_IMM, dst=14, immediate=1)]
+    for index in range(repeat):
+        offset = (index % 8) * 8
+        operations.append(codegen.load(0, base="r15", displacement=offset))
+        operations.append(codegen.store(14, base="r15", displacement=offset))
+    return operations
+
+
+def measure_block(operations, runs=20000, data=b""):
     """Run one compiled block many times; returns retired operations and time."""
     from xpider_emu import codegen
     library = load_library()
@@ -127,6 +140,8 @@ def measure_block(operations, runs=20000):
         return None
     core = NativeCore(library)
     core.load_regs({name: 0 for name in codegen.REGISTERS})
+    if data:
+        assert core.map_span(DATA, DATA + len(data), bytearray(data), "rw")
     block = codegen.compile_block(operations, library)
     best = None
     for _ in range(TRIALS):
@@ -161,8 +176,12 @@ def main():
     report("array sum loop", steps, plain, fast, native)
     compiled = measure_block(block_program())
     if compiled is not None:
-        print(f"emitted block, {compiled[0] // 20000} operations per run")
+        print(f"emitted block, {compiled[0] // 20000} register operations per run")
         print(f"  compiled:    {rate(*compiled)}")
+        touched = measure_block(memory_block_program(), runs=5000,
+                                data=bytes(0x1000))
+        print(f"emitted block, {touched[0] // 5000} memory operations per run")
+        print(f"  compiled:    {rate(*touched)}")
         print()
     if not has_native:
         print("native core skipped: build it with scripts/build_native.py")

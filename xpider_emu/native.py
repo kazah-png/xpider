@@ -6,10 +6,14 @@ path, so a missing DLL only means ``load_core()`` returns ``None``.
 """
 
 import ctypes
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DLL_PATH = ROOT / "build" / "xpider_core.dll"
+"""The shared library is built by ``scripts/build_native.py``; the name follows
+the platform, so the same loader serves Windows and POSIX."""
+DLL_PATH = ROOT / "build" / ("xpider_core.dll" if os.name == "nt"
+                             else "libxpider_core.so")
 
 FLAGS = ("cf", "pf", "zf", "sf", "of")
 FLAG_BITS = {name: 1 << index for index, name in enumerate(FLAGS)}

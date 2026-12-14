@@ -35,7 +35,6 @@ jobs:
         if: runner.os == 'Windows' && steps.msvc.outputs.available == 'true'
         run: python -c "from examples.msvc_compiler_demo import compiler_available; assert compiler_available(), 'MSVC discovery failed'"
       - name: Build the native core
-        if: runner.os == 'Windows'
         run: python scripts/build_native.py
       - name: Run unit tests
         run: python -m unittest discover -s tests -v

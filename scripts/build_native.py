@@ -1,10 +1,13 @@
-"""Build the native core as a DLL with the MSVC toolchain.
+"""Build the native core as a shared library.
 
-Run from the repository root with ``python scripts/build_native.py``. It finds
-vcvars64 through vswhere, compiles native/xpider_core.c into build/xpider_core.dll
-and prints the path. Nothing else in the runtime depends on it yet.
+Run from the repository root with ``python scripts/build_native.py``. On
+Windows it finds vcvars64 through vswhere and produces build/xpider_core.dll;
+elsewhere it asks the C compiler on the path for build/libxpider_core.so. It
+prints the path it wrote, and the runtime finds it from there.
 """
 
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -13,12 +16,11 @@ SOURCE = ROOT / "native" / "xpider_core.c"
 EMITTER = ROOT / "native" / "xpider_emit.c"
 OUTPUT = ROOT / "build"
 sys.path.insert(0, str(ROOT))
-from xpider_emu import toolchain  # noqa: E402
 
 
-def main() -> int:
-    """Compile the core and the emitter into one DLL; print its path."""
-    OUTPUT.mkdir(exist_ok=True)
+def build_windows() -> int:
+    """Compile both sources into build/xpider_core.dll with MSVC."""
+    from xpider_emu import toolchain
     result = toolchain.run(
         ["cl", "/nologo", "/O2", "/W3", "/LD",
          f"/Fe:{OUTPUT / 'xpider_core.dll'}",
@@ -31,6 +33,28 @@ def main() -> int:
         raise SystemExit("native build failed")
     print(OUTPUT / "xpider_core.dll")
     return 0
+
+
+def build_posix() -> int:
+    """Compile both sources into build/libxpider_core.so with the system cc."""
+    compiler = os.environ.get("CC", "cc")
+    target = OUTPUT / "libxpider_core.so"
+    result = subprocess.run(
+        [compiler, "-O2", "-fPIC", "-shared", "-o", str(target),
+         str(SOURCE), str(EMITTER), "-lm"],
+        cwd=ROOT, capture_output=True, text=True, timeout=300)
+    if result.returncode != 0:
+        print(result.stdout)
+        print(result.stderr, file=sys.stderr)
+        raise SystemExit("native build failed")
+    print(target)
+    return 0
+
+
+def main() -> int:
+    """Compile the core and the emitter into one library; print its path."""
+    OUTPUT.mkdir(exist_ok=True)
+    return build_windows() if os.name == "nt" else build_posix()
 
 
 if __name__ == "__main__":

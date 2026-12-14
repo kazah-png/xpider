@@ -1,23 +1,26 @@
-"""Compile blocks of register operations into host machine code.
+"""Compile blocks of guest operations into host machine code.
 
 The emitter in ``native/xpider_emit.c`` turns a flat list of operations over
-the guest register file into host code. This module is its Python face: it
-validates the operations, keeps a cache so a block is compiled once, and runs
-it against a :class:`~xpider_emu.native.NativeCore`.
+the guest register file and address space into host code. This module is its
+Python face: it validates the operations, keeps a cache so a block is compiled
+once, and runs it against a :class:`~xpider_emu.native.NativeCore`.
 
-An operation is a four-tuple ``(code, destination, source, immediate)``. The
-codes are the constants below, and ``operation()`` builds a tuple and masks
-the immediate. Anything the emitter does not cover is refused here, so a
-caller can fall back to the interpreter instead of finding the gap at run
-time.
+An operation is a five-tuple ``(code, destination, source, immediate,
+address)``. The codes are the constants below; ``operation()`` builds a tuple
+and masks the immediate, and ``load()``, ``store()`` and ``lea()`` fill in the
+address word. Anything the emitter does not cover is refused here, so a caller
+can fall back to the interpreter instead of finding the gap at run time.
 
     >>> block = compile_block([operation(MOV_IMM, dst=0, immediate=40),
-    ...                        operation(ADD_IMM, dst=0, immediate=2)])
-    >>> block.run(core)          # rax is 42 afterwards
-    2
+    ...                        operation(ADD_IMM, dst=0, immediate=2),
+    ...                        store(0, base="rsp", displacement=8)])
+    >>> block.run(core)          # rax is 42, and it reached the stack
+    3
 
 The block keeps the guest's five flags across the call, and the number it
-returns is the instructions retired.
+returns is the operations it retired. A block that faults on a memory access
+stops there, returns the count of the ones before it, and leaves the fault in
+the core, which is what the interpreter does.
 """
 
 import ctypes
@@ -45,6 +48,9 @@ SAR_IMM = 17
 INC = 18
 DEC = 19
 NOT = 20
+LOAD = 21
+STORE = 22
+LEA = 23
 
 WIDTH_32 = 0x100
 """Bit 8 of an operation code: a 32-bit operand size, as the guest's own
@@ -52,6 +58,12 @@ truncation rule. A 32-bit result zeroes the upper half of the register."""
 
 REGISTERS = ("rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
              "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15")
+
+SCALES = {1: 0, 2: 1, 4: 2, 8: 3}
+"""A scale is stored as the shift it stands for."""
+ADDRESS_SCALE_SHIFT = 4
+NO_INDEX = 0x100
+NO_BASE = 0x200
 
 REJECTIONS = {
     -1: "the platform could not allocate executable memory",
@@ -111,25 +123,74 @@ def _library(library=None):
     return library
 
 
-def operation(code, dst=0, src=0, immediate=0, width=64):
-    """Build one operation, checking the fields the emitter will read."""
-    if width not in (32, 64):
-        raise ValueError("width must be 32 or 64")
-    if not 0 <= dst < 16 or not 0 <= src < 16:
-        raise ValueError("register indices run from 0 to 15")
-    if width == 64:
-        immediate &= MASK64
-    else:
-        immediate &= 0xFFFFFFFF
-    return (code | (0 if width == 64 else WIDTH_32), dst, src, immediate)
-
-
 def register(name: str) -> int:
     """The index of a register inside the file the blocks operate on."""
     try:
         return REGISTERS.index(name)
     except ValueError:
         raise KeyError(name) from None
+
+
+def _index(value) -> int:
+    """Accept a register name or an index and return the index."""
+    index = register(value) if isinstance(value, str) else int(value)
+    if not 0 <= index < 16:
+        raise ValueError("register indices run from 0 to 15")
+    return index
+
+
+def operation(code, dst=0, src=0, immediate=0, width=64):
+    """Build one arithmetic or move operation, checking what the emitter reads."""
+    if width not in (32, 64):
+        raise ValueError("width must be 32 or 64")
+    if width == 64:
+        immediate &= MASK64
+    else:
+        immediate &= 0xFFFFFFFF
+    return (code | (0 if width == 64 else WIDTH_32), _index(dst), _index(src),
+            immediate, 0)
+
+
+def memory_operation(code, register_index, base=None, index=None, scale=1,
+                     displacement=0, width=64):
+    """Build one memory operation.
+
+    ``base`` and ``index`` take a register name or index, ``scale`` is 1, 2, 4
+    or 8, and ``displacement`` is the signed offset. With no base the address
+    is the displacement alone, sign-extended the way the guest does it.
+    """
+    if width not in (32, 64):
+        raise ValueError("width must be 32 or 64")
+    if scale not in SCALES:
+        raise ValueError("scale must be 1, 2, 4 or 8")
+    if not -2 ** 31 <= displacement < 2 ** 31:
+        raise ValueError("the displacement is a signed 32-bit field")
+    address = 0
+    if base is None:
+        address |= NO_BASE
+    else:
+        address |= _index(base)
+    if index is None:
+        address |= NO_INDEX
+    else:
+        address |= _index(index) | (SCALES[scale] << ADDRESS_SCALE_SHIFT)
+    return (code | (0 if width == 64 else WIDTH_32), _index(register_index),
+            0 if base is None else _index(base), displacement & MASK64, address)
+
+
+def load(dst, **address):
+    """``dst`` takes the value at the address."""
+    return memory_operation(LOAD, dst, **address)
+
+
+def store(value, **address):
+    """The value of ``value`` goes to the address."""
+    return memory_operation(STORE, value, **address)
+
+
+def lea(dst, **address):
+    """``dst`` takes the address itself, without touching memory."""
+    return memory_operation(LEA, dst, **address)
 
 
 class EmittedBlock:

@@ -102,15 +102,62 @@ loop would cost through it. It is 2.8 ns per operation against 17 ns for the
 core's decode-and-run loop, which is the headroom that makes the next slices
 worth writing.
 
+## Memory operands: done
+
+A block can now load and store guest memory. The address is
+`base + index*scale + displacement`, the same form the guest uses, and it is
+built with `lea` so that computing an address never disturbs the flags the
+block is carrying.
+
+The access itself is a call into the core's checked accessors
+(`xpider_memory_read`, `xpider_memory_write`). That is deliberate: the block
+does not reimplement the segment lookup, so a fault is reported exactly as the
+interpreter reports it, with the same fault kind and the same address. When an
+access fails the block stops at that operation, restores the guest's flags and
+returns the number of operations it retired before it, so the driver sees the
+same state the interpreter would have left.
+
+### What the tests taught this slice
+
+- **The stack has to stay aligned for the call, and the frame owns the
+  arithmetic.** Six pushes and the saved flags come to fifty-six bytes, so the
+  frame has to be a multiple of sixteen: with forty the callee ran with a
+  misaligned stack, and the first accessor that used an aligned vector move
+  took the process down.
+- **The caller's flags belong in the frame, not at the top of the stack.** The
+  block saves them once and restores them at the exit; keeping them in a frame
+  slot instead of relying on the stack pointer being where the prologue left it
+  removed a class of bug that only showed up under address-space randomisation.
+- **A call clobbers the flags register.** The guest's five flags go to `r15`
+  across an accessor call, and the branch that checks the result runs before
+  they are restored — `test` would otherwise destroy them.
+- **Self-modifying code is still out of reach.** The differential caught it as
+  a divergence: a store that overwrites a following instruction changes what
+  the guest executes, while a block is fixed once compiled. That is the
+  invalidation work the design already calls for, and the random test now keeps
+  its addressing inside the data region until it exists.
+
+### Cost
+
+    emitted block, 129 register operations per run   333 M operations/s
+    emitted block, 130 memory operations per run      57 M operations/s
+
+The second figure is the honest one for a guest that touches memory: a call per
+access costs about what the core's decode-and-run loop costs, so code
+generation only pays once the fast path is inlined (a segment check in the
+block, with the call kept for the slow path). That is the next slice.
+
 ## What to build next
 
-1. Memory operands: the checked load and store paths as operations of their
-   own, reporting faults the way the interpreter does.
+1. An inlined fast path for memory: check the cached segment in the block and
+   only call the core when the access misses or faults.
 2. Branches and chaining: a conditional jump ends a block, and the entry takes
    the guest's RIP so a chained block does not come back to Python.
-3. Register allocation across a block, so a value that stays in a host register
+3. Invalidation, so that a store into the guest's own code drops the blocks
+   that cover those bytes.
+4. Register allocation across a block, so a value that stays in a host register
    does not make a round trip through the register file.
-4. Only then the vector operations.
+5. Only then the vector operations.
 
 ## What this is not
 

@@ -1,26 +1,37 @@
-/* Code generation: blocks of register operations, emitted as host code.
+/* Code generation: blocks of guest operations, emitted as host code.
  *
- * This module owns the two pieces that are risky to get wrong, so that the
- * rest of the emitter can be written against them: executable memory and the
- * calling convention between the emulator and the code it runs.
+ * This module owns the pieces that are risky to get wrong: executable memory,
+ * the calling convention between the emulator and the code it runs, and the
+ * handover of flags and faults. The rest of the emitter is written against
+ * them.
  *
- * A block is a list of operations on the guest register file. The emitted
- * function loads the operands it needs from that file, works in host
- * registers, writes the result back, and returns the number of operations it
- * retired. Guest registers never alias host registers, and the emitted code
- * never touches guest memory: anything the emitter cannot express yet stays
- * with the interpreter, which remains the reference.
+ * A block is a list of operations over the guest register file and the guest
+ * address space. The emitted function loads the operands it needs, works in
+ * host registers, writes the results back, and returns the number of
+ * operations it retired. Guest registers never alias host registers.
  *
- * Flags cross the boundary explicitly. The guest keeps five flags in one
- * word (CF, PF, ZF, SF, OF at bits 0..4); the host keeps the same five at
- * different positions. A block saves the host flags with pushfq, loads the
- * guest's into the host flags register, runs, translates back and restores
- * the host's with popfq, so a compiled block is invisible to its caller and
- * to the next block.
+ * Memory is reached only through the core's checked accessors: the block
+ * computes the address, calls the core, and leaves the fault to it. When an
+ * access fails, the block stops at that operation and returns the count of the
+ * ones before it, which is what the interpreter does and what RIP-on-the-
+ * instruction needs.
  *
- * The registers the emitted code uses (R8, R9, RAX, RCX, RDX) are volatile
- * under both the Windows and the System V conventions, so a block never has
- * to save a callee-saved register and the same encoder serves both platforms.
+ * Flags cross the boundary explicitly. The guest keeps five flags in one word
+ * (CF, PF, ZF and SF at bits 0..3, OF at bit 4); the host keeps the same five
+ * at different positions. A block saves the host flags with pushfq, loads the
+ * guest's, runs, translates back and restores with popfq, so a compiled block
+ * is invisible to its caller.
+ *
+ * The emitted code keeps three pointers in callee-saved registers, because a
+ * memory operation calls into the core and a call may clobber the volatile
+ * ones:
+ *
+ *   RBX  the guest register file      R12  the core itself
+ *   R13  the guest flags word         RBP  the number retired
+ *   R14  the address being built      R15  the guest flags across a call
+ *
+ * RAX, RCX, RDX and R8..R11 are the scratch and argument registers. Nothing
+ * here touches the floating-point or vector state.
  */
 #include "xpider_core.h"
 
@@ -36,15 +47,33 @@
 #include <unistd.h>
 #endif
 
-/* Guest register indices are byte offsets into the register file. */
-#define XPIDER_REGISTER_BYTES 8
+/* Host registers. The three pointers and the counter are callee-saved so they
+ * survive a call into the core; the scratch ones are volatile. */
+#define HOST_REGISTERS 3   /* RBX: the guest register file */
+#define HOST_CORE 12       /* R12: the xpider_cpu */
+#define HOST_FLAGS 13      /* R13: the guest flags word */
+#define HOST_RETIRED 5     /* RBP: operations retired so far */
+#define HOST_ADDRESS 14    /* R14: the address being built */
+#define HOST_SAVED_FLAGS 15 /* R15: the guest flags across a call */
+#define HOST_ACC 0         /* RAX: accumulator and scratch */
+#define HOST_OPERAND 1     /* RCX: second operand and argument */
+#define HOST_SCRATCH 2     /* RDX: flag translation and argument */
 
-/* Host registers, all volatile on Windows and System V alike. */
-#define HOST_REGS 8     /* R8: the guest register file */
-#define HOST_FLAGS 9    /* R9: the guest flags word */
-#define HOST_ACC 0      /* RAX: the value the operation is applied to */
-#define HOST_OPERAND 1  /* RCX: the second operand */
-#define HOST_SCRATCH 2  /* RDX: the flag translation */
+/* The frame: the shadow space a call may write, plus one slot for a value an
+ * accessor loaded. It has to be a multiple of sixteen: the pushes come to
+ * forty-eight bytes and the saved flags to eight, so a frame of forty-eight
+ * leaves the stack aligned for a call, which is what the callee needs.
+ */
+#define FRAME_BYTES 48
+#define FRAME_VALUE 32     /* [rsp + 32] holds the value an accessor loaded */
+#define FRAME_CALLER_FLAGS 40 /* [rsp + 40] holds the caller's RFLAGS */
+
+/* One operation is five words: the operation, the destination register, the
+ * base register, the immediate, and the address. The address word is read only
+ * by the memory operations: it carries the index register (bits 0-3), the
+ * scale as a shift (bits 4-5) and the bits that say no base or no index is
+ * present. */
+#define OP_WORDS 5
 
 /* Operation ids. The low byte is the operation; bit 8 asks for a 32-bit
  * operand size, which truncates the result and its flags to 32 bits the way a
@@ -71,6 +100,17 @@
 #define OP_INC 18u
 #define OP_DEC 19u
 #define OP_NOT 20u
+#define OP_LOAD 21u
+#define OP_STORE 22u
+#define OP_LEA 23u
+
+/* The address word of an operation: the index register, its scale as a shift
+ * of zero to three, and the bits that say a base or an index is absent. */
+#define ADDR_INDEX_MASK 0x0Fu
+#define ADDR_SCALE_SHIFT 4
+#define ADDR_SCALE_MASK 0x03u
+#define ADDR_NO_INDEX 0x100u
+#define ADDR_NO_BASE 0x200u
 
 /* Opcode and /digit for the forms the encoder shares. */
 #define ALU_ADD 0x01u
@@ -93,6 +133,27 @@
 #define GROUP_DEC 1u
 #define GROUP_NOT 2u
 
+/* The five flags, guest and host positions.
+ *
+ *   flag  guest bit  host bit  shift in  shift out
+ *   CF    0          0         0         0
+ *   PF    1          2         1         1
+ *   ZF    2          6         4         4
+ *   SF    3          7         4         4
+ *   OF    4          11        7         7
+ *
+ * ZF and SF are adjacent in both words, so one mask moves both.
+ */
+#define GUEST_CF 0x01u
+#define GUEST_PF 0x02u
+#define GUEST_ZS 0x0Cu
+#define GUEST_OF 0x10u
+#define HOST_CF 0x01u
+#define HOST_PF 0x04u
+#define HOST_ZS 0xC0u
+#define HOST_OF 0x800u
+#define HOST_FLAG_BIT1 0x02u /* reserved, always set in RFLAGS */
+
 struct xpider_block {
     void *memory;
     size_t memory_size;
@@ -101,12 +162,17 @@ struct xpider_block {
 };
 
 /* A counted byte buffer. Every writer checks the capacity and latches a
- * failure instead of writing past the end. */
+ * failure instead of writing past the end. The patch list holds the spots
+ * where a memory operation jumps to the exit, which is only at a known offset
+ * once the exit has been emitted. */
 struct emitter {
     unsigned char *code;
     size_t capacity;
     size_t size;
     int failed;
+    size_t *patches;
+    size_t patch_count;
+    size_t patch_capacity;
 };
 
 #define XPIDER_BLOCK_NO_MEMORY (-1)
@@ -179,36 +245,67 @@ static void emit_mov_immediate(struct emitter *e, int wide, int reg,
     else emit_u32(e, (uint32_t)value);
 }
 
-/* mov reg, [r8 + index*8]: one guest register. */
+/* mov reg, imm32: the guest length for an absolute address, sign-extended. */
+static void emit_mov_sign_extended(struct emitter *e, int reg, int32_t value) {
+    emit_rex(e, 1, 0, 0, reg >> 3);
+    emit_byte(e, 0xC7);
+    emit_byte(e, 0xC0u | (unsigned)(reg & 7));
+    emit_u32(e, (uint32_t)value);
+}
+
+/* The base+offset form of a load or a store, for the register file and the
+ * flags word: mod = 01, so one displacement byte. */
+static void emit_load_at(struct emitter *e, int wide, int reg, int base,
+                         unsigned displacement) {
+    emit_rex(e, wide, reg >> 3, 0, base >> 3);
+    emit_byte(e, 0x8B);
+    emit_byte(e, 0x40u | ((unsigned)(reg & 7) << 3) | (unsigned)(base & 7));
+    emit_byte(e, displacement & 0xFFu);
+}
+
+static void emit_store_at(struct emitter *e, int wide, int reg, int base,
+                          unsigned displacement) {
+    emit_rex(e, wide, reg >> 3, 0, base >> 3);
+    emit_byte(e, 0x89);
+    emit_byte(e, 0x40u | ((unsigned)(reg & 7) << 3) | (unsigned)(base & 7));
+    emit_byte(e, displacement & 0xFFu);
+}
+
+/* One guest register. */
 static void emit_load_guest(struct emitter *e, int wide, int reg,
                             unsigned index) {
-    emit_rex(e, wide, reg >> 3, 0, 1);
-    emit_byte(e, 0x8B);
-    emit_byte(e, 0x40u | ((unsigned)(reg & 7) << 3));
-    emit_byte(e, (unsigned)(index * XPIDER_REGISTER_BYTES));
+    emit_load_at(e, wide, reg, HOST_REGISTERS, index * 8);
 }
 
-/* mov [r8 + index*8], reg: one guest register. */
 static void emit_store_guest(struct emitter *e, int wide, int reg,
                              unsigned index) {
-    emit_rex(e, wide, reg >> 3, 0, 1);
-    emit_byte(e, 0x89);
-    emit_byte(e, 0x40u | ((unsigned)(reg & 7) << 3));
-    emit_byte(e, (unsigned)(index * XPIDER_REGISTER_BYTES));
+    emit_store_at(e, wide, reg, HOST_REGISTERS, index * 8);
 }
 
-/* mov reg, [r9]: the guest flags word. */
+/* The guest flags word. */
 static void emit_load_flags(struct emitter *e, int reg) {
-    emit_rex(e, 0, reg >> 3, 0, 1);
-    emit_byte(e, 0x8B);
-    emit_byte(e, ((unsigned)(reg & 7) << 3) | 0x01u);
+    emit_load_at(e, 0, reg, HOST_FLAGS, 0);
 }
 
-/* mov [r9], reg: the guest flags word. */
 static void emit_store_flags(struct emitter *e, int reg) {
-    emit_rex(e, 0, reg >> 3, 0, 1);
-    emit_byte(e, 0x89);
-    emit_byte(e, ((unsigned)(reg & 7) << 3) | 0x01u);
+    emit_store_at(e, 0, reg, HOST_FLAGS, 0);
+}
+
+/* lea reg, [base + index*2^scale + displacement]. LEA does not touch the flags,
+ * which matters because the host flags register holds the guest's. */
+static void emit_lea(struct emitter *e, int reg, int base, int index,
+                     unsigned scale, int32_t displacement, int has_index) {
+    emit_rex(e, 1, reg >> 3, has_index ? (index >> 3) : 0, base >> 3);
+    emit_byte(e, 0x8D);
+    if (has_index) {
+        emit_byte(e, 0x80u | ((unsigned)(reg & 7) << 3) | 4u);
+        emit_byte(e, (unsigned)((scale & 3u) << 6) |
+                     ((unsigned)(index & 7) << 3) | (unsigned)(base & 7));
+    } else {
+        emit_byte(e, 0x80u | ((unsigned)(reg & 7) << 3) |
+                     (unsigned)(base & 7));
+    }
+    emit_u32(e, (uint32_t)displacement);
 }
 
 /* The register-to-register arithmetic forms: add, or, and, sub, xor, cmp. */
@@ -247,26 +344,44 @@ static void emit_unary(struct emitter *e, int wide, unsigned group, int dst) {
     emit_byte(e, 0xC0u | ((group & 7) << 3) | (unsigned)(dst & 7));
 }
 
-/* The five flags, guest and host positions.
- *
- *   flag  guest bit  host bit  shift in  shift out
- *   CF    0          0         0         0
- *   PF    1          2         1         1
- *   ZF    2          6         4         4
- *   SF    3          7         4         4
- *   OF    4          11        7         7
- *
- * ZF and SF are adjacent in both words, so one mask moves both.
- */
-#define GUEST_CF 0x01u
-#define GUEST_PF 0x02u
-#define GUEST_ZS 0x0Cu
-#define GUEST_OF 0x10u
-#define HOST_CF 0x01u
-#define HOST_PF 0x04u
-#define HOST_ZS 0xC0u
-#define HOST_OF 0x800u
-#define HOST_FLAG_BIT1 0x02u /* reserved, always set in RFLAGS */
+/* lea rbp, [rbp + 1]: count one more retired operation without touching the
+ * flags the guest is carrying. */
+static void emit_count_one(struct emitter *e) {
+    emit_byte(e, 0x48);
+    emit_byte(e, 0x8D);
+    emit_byte(e, 0x6D);
+    emit_byte(e, 0x01);
+}
+
+/* Save the caller's RFLAGS, then load the guest's five flags into the host's
+ * positions. The result is built in RCX and installed with popfq. */
+static void emit_flags_in(struct emitter *e) {
+    /* The caller's RFLAGS go into the frame rather than onto the stack, so the
+     * restore cannot depend on where the stack pointer is by then. */
+    emit_byte(e, 0x9C);                              /* pushfq */
+    emit_byte(e, 0x58);                              /* pop rax */
+    emit_byte(e, 0x48); emit_byte(e, 0x89);
+    emit_byte(e, 0x44); emit_byte(e, 0x24);
+    emit_byte(e, FRAME_CALLER_FLAGS);                /* mov [rsp+40], rax */
+    emit_load_flags(e, HOST_ACC);                    /* mov eax, [r13] */
+    emit_mov_reg_reg(e, 0, HOST_OPERAND, HOST_ACC);  /* mov ecx, eax */
+    emit_alu_immediate(e, 0, GROUP_AND, HOST_OPERAND, GUEST_CF);
+    emit_mov_reg_reg(e, 0, HOST_SCRATCH, HOST_ACC);
+    emit_alu_immediate(e, 0, GROUP_AND, HOST_SCRATCH, GUEST_PF);
+    emit_shift_immediate(e, 0, GROUP_SHL, HOST_SCRATCH, 1);
+    emit_alu_reg(e, 0, ALU_OR, HOST_OPERAND, HOST_SCRATCH);
+    emit_mov_reg_reg(e, 0, HOST_SCRATCH, HOST_ACC);
+    emit_alu_immediate(e, 0, GROUP_AND, HOST_SCRATCH, GUEST_ZS);
+    emit_shift_immediate(e, 0, GROUP_SHL, HOST_SCRATCH, 4);
+    emit_alu_reg(e, 0, ALU_OR, HOST_OPERAND, HOST_SCRATCH);
+    emit_mov_reg_reg(e, 0, HOST_SCRATCH, HOST_ACC);
+    emit_alu_immediate(e, 0, GROUP_AND, HOST_SCRATCH, GUEST_OF);
+    emit_shift_immediate(e, 0, GROUP_SHL, HOST_SCRATCH, 7);
+    emit_alu_reg(e, 0, ALU_OR, HOST_OPERAND, HOST_SCRATCH);
+    emit_alu_immediate(e, 0, GROUP_OR, HOST_OPERAND, HOST_FLAG_BIT1);
+    emit_byte(e, 0x51);                              /* push rcx */
+    emit_byte(e, 0x9D);                              /* popfq */
+}
 
 /* A shift leaves the overflow flag alone unless the count is one, and the
  * guest keeps it that way, so the emitter stashes it in RDX around the shift
@@ -287,33 +402,10 @@ static void emit_restore_overflow(struct emitter *e) {
     emit_byte(e, 0x9D);   /* popfq */
 }
 
-/* Save the caller's RFLAGS, then load the guest's five flags into the host's
- * positions. The result is built in RCX and installed with popfq. */
-static void emit_flags_in(struct emitter *e) {
-    emit_byte(e, 0x9C);                              /* pushfq */
-    emit_load_flags(e, HOST_ACC);                    /* mov eax, [r9] */
-    emit_mov_reg_reg(e, 0, HOST_OPERAND, HOST_ACC);  /* mov ecx, eax */
-    emit_alu_immediate(e, 0, GROUP_AND, HOST_OPERAND, GUEST_CF);
-    emit_mov_reg_reg(e, 0, HOST_SCRATCH, HOST_ACC);
-    emit_alu_immediate(e, 0, GROUP_AND, HOST_SCRATCH, GUEST_PF);
-    emit_shift_immediate(e, 0, GROUP_SHL, HOST_SCRATCH, 1);
-    emit_alu_reg(e, 0, ALU_OR, HOST_OPERAND, HOST_SCRATCH);
-    emit_mov_reg_reg(e, 0, HOST_SCRATCH, HOST_ACC);
-    emit_alu_immediate(e, 0, GROUP_AND, HOST_SCRATCH, GUEST_ZS);
-    emit_shift_immediate(e, 0, GROUP_SHL, HOST_SCRATCH, 4);
-    emit_alu_reg(e, 0, ALU_OR, HOST_OPERAND, HOST_SCRATCH);
-    emit_mov_reg_reg(e, 0, HOST_SCRATCH, HOST_ACC);
-    emit_alu_immediate(e, 0, GROUP_AND, HOST_SCRATCH, GUEST_OF);
-    emit_shift_immediate(e, 0, GROUP_SHL, HOST_SCRATCH, 7);
-    emit_alu_reg(e, 0, ALU_OR, HOST_OPERAND, HOST_SCRATCH);
-    emit_alu_immediate(e, 0, GROUP_OR, HOST_OPERAND, HOST_FLAG_BIT1);
-    emit_byte(e, 0x51);                              /* push rcx */
-    emit_byte(e, 0x9D);                              /* popfq */
-}
-
-/* The reverse translation, then the caller's flags back and the return. RAX
- * ends up holding the number of operations because the translation uses it. */
-static void emit_flags_out(struct emitter *e, long retired) {
+/* The reverse translation, then the caller's flags back, the frame down and the
+ * return. The retired count comes from RBP, so a block that stopped early
+ * reports what it actually did. */
+static void emit_epilogue(struct emitter *e) {
     emit_byte(e, 0x9C);                              /* pushfq */
     emit_byte(e, 0x58);                              /* pop rax */
     emit_mov_reg_reg(e, 0, HOST_OPERAND, HOST_ACC);
@@ -330,22 +422,160 @@ static void emit_flags_out(struct emitter *e, long retired) {
     emit_alu_immediate(e, 0, GROUP_AND, HOST_SCRATCH, HOST_OF);
     emit_shift_immediate(e, 0, GROUP_SHR, HOST_SCRATCH, 7);
     emit_alu_reg(e, 0, ALU_OR, HOST_OPERAND, HOST_SCRATCH);
-    emit_store_flags(e, HOST_OPERAND);               /* mov [r9], ecx */
+    emit_store_flags(e, HOST_OPERAND);               /* mov [r13], ecx */
+    emit_byte(e, 0x48); emit_byte(e, 0x8B);
+    emit_byte(e, 0x44); emit_byte(e, 0x24);
+    emit_byte(e, FRAME_CALLER_FLAGS);                /* mov rax, [rsp+40] */
+    emit_byte(e, 0x50);                              /* push rax */
     emit_byte(e, 0x9D);                              /* popfq */
-    emit_mov_immediate(e, 0, HOST_ACC, (uint64_t)retired);
+    emit_mov_reg_reg(e, 1, HOST_ACC, HOST_RETIRED);  /* mov rax, rbp */
+    emit_alu_immediate(e, 1, GROUP_ADD, 4, FRAME_BYTES); /* add rsp, frame */
+    emit_byte(e, 0x41); emit_byte(e, 0x5F);          /* pop r15 */
+    emit_byte(e, 0x41); emit_byte(e, 0x5E);          /* pop r14 */
+    emit_byte(e, 0x41); emit_byte(e, 0x5D);          /* pop r13 */
+    emit_byte(e, 0x41); emit_byte(e, 0x5C);          /* pop r12 */
+    emit_byte(e, 0x5D);                              /* pop rbp */
+    emit_byte(e, 0x5B);                              /* pop rbx */
     emit_byte(e, 0xC3);                              /* ret */
 }
 
-/* The entry: take the two arguments into the pair the encoder uses. */
+/* The entry: take the three arguments into the registers the encoder uses, set
+ * up the frame, and install the guest's flags. */
 static void emit_prologue(struct emitter *e) {
+    emit_byte(e, 0x53);                              /* push rbx */
+    emit_byte(e, 0x55);                              /* push rbp */
+    emit_byte(e, 0x41); emit_byte(e, 0x54);          /* push r12 */
+    emit_byte(e, 0x41); emit_byte(e, 0x55);          /* push r13 */
+    emit_byte(e, 0x41); emit_byte(e, 0x56);          /* push r14 */
+    emit_byte(e, 0x41); emit_byte(e, 0x57);          /* push r15 */
+    /* sub rsp, FRAME_BYTES: the shadow space a call may write plus one slot,
+     * and forty is the size that leaves the stack aligned for a call. */
+    emit_byte(e, 0x48); emit_byte(e, 0x83); emit_byte(e, 0xEC);
+    emit_byte(e, FRAME_BYTES);
 #if defined(_WIN32)
-    emit_mov_reg_reg(e, 1, HOST_REGS, 1);   /* mov r8, rcx */
-    emit_mov_reg_reg(e, 1, HOST_FLAGS, 2);  /* mov r9, rdx */
+    emit_mov_reg_reg(e, 1, HOST_REGISTERS, 2);  /* mov rbx, rdx */
+    emit_mov_reg_reg(e, 1, HOST_CORE, 1);       /* mov r12, rcx */
+    emit_mov_reg_reg(e, 1, HOST_FLAGS, 8);      /* mov r13, r8 */
 #else
-    emit_mov_reg_reg(e, 1, HOST_REGS, 7);   /* mov r8, rdi */
-    emit_mov_reg_reg(e, 1, HOST_FLAGS, 6);  /* mov r9, rsi */
+    emit_mov_reg_reg(e, 1, HOST_REGISTERS, 6);  /* mov rbx, rsi */
+    emit_mov_reg_reg(e, 1, HOST_CORE, 7);       /* mov r12, rdi */
+    emit_mov_reg_reg(e, 1, HOST_FLAGS, 2);      /* mov r13, rdx */
 #endif
+    emit_byte(e, 0x31); emit_byte(e, 0xED);      /* xor ebp, ebp */
     emit_flags_in(e);
+}
+
+/* Call into the core. The call is absolute because the library and the emitted
+ * pages can sit far apart, and RAX is the one argument register no convention
+ * here uses. */
+static void emit_call(struct emitter *e, const void *target) {
+    emit_mov_immediate(e, 1, HOST_ACC, (uint64_t)(uintptr_t)target);
+    emit_byte(e, 0xFF);
+    emit_byte(e, 0xD0);                              /* call rax */
+}
+
+/* The frame slot an accessor writes a loaded value into. */
+static void emit_lea_frame_value(struct emitter *e, int reg) {
+    emit_rex(e, 1, reg >> 3, 0, 0);
+    emit_byte(e, 0x8D);
+    emit_byte(e, 0x40u | ((unsigned)(reg & 7) << 3) | 4u);
+    emit_byte(e, 0x24);
+    emit_byte(e, FRAME_VALUE);
+}
+
+static void emit_load_frame_value(struct emitter *e, int reg) {
+    emit_rex(e, 1, reg >> 3, 0, 0);
+    emit_byte(e, 0x8B);
+    emit_byte(e, 0x40u | ((unsigned)(reg & 7) << 3) | 4u);
+    emit_byte(e, 0x24);
+    emit_byte(e, FRAME_VALUE);
+}
+
+/* The guest flags go to R15 while a call is in flight: the call clobbers the
+ * host flags, and a load or a store does not change the guest's. */
+static void emit_save_flags_for_call(struct emitter *e) {
+    emit_byte(e, 0x9C);                     /* pushfq */
+    emit_byte(e, 0x41); emit_byte(e, 0x5F); /* pop r15 */
+}
+
+static void emit_restore_flags_after_call(struct emitter *e) {
+    emit_byte(e, 0x41); emit_byte(e, 0x57); /* push r15 */
+    emit_byte(e, 0x9D);                     /* popfq */
+}
+
+/* The address of an operation into R14, without touching the flags: LEA does
+ * the base, index, scale and displacement in one instruction. Returns 0 when
+ * the operation names a register outside the file. */
+static int emit_address(struct emitter *e, const uint64_t *op) {
+    unsigned address = (unsigned)op[4];
+    unsigned base = (unsigned)op[2];
+    unsigned index = address & ADDR_INDEX_MASK;
+    unsigned scale = (address >> ADDR_SCALE_SHIFT) & ADDR_SCALE_MASK;
+    int has_base = (address & ADDR_NO_BASE) == 0;
+    int has_index = (address & ADDR_NO_INDEX) == 0;
+    int32_t displacement = (int32_t)(uint32_t)op[3];
+    if (has_base && base >= 16) return 0;
+    if (has_index && index >= 16) return 0;
+    if (!has_base && !has_index) {
+        emit_mov_sign_extended(e, HOST_ADDRESS, displacement);
+        return 1;
+    }
+    if (has_base) emit_load_guest(e, 1, HOST_ADDRESS, base);
+    if (!has_index) {
+        emit_lea(e, HOST_ADDRESS, HOST_ADDRESS, 0, 0, displacement, 0);
+        return 1;
+    }
+    emit_load_guest(e, 1, HOST_ACC, index);
+    emit_lea(e, HOST_ADDRESS, HOST_ADDRESS, HOST_ACC, scale, displacement, 1);
+    return 1;
+}
+
+/* The call, the branch and the two flag restores. On a fault the block jumps
+ * to the exit with the count of the operations before this one, so the core
+ * finds the fault it recorded and RIP where the interpreter would leave it. */
+static void emit_access_check(struct emitter *e) {
+    emit_byte(e, 0x85); emit_byte(e, 0xC0); /* test eax, eax */
+    emit_byte(e, 0x75); emit_byte(e, 0x08); /* jnz over the fault path */
+    emit_byte(e, 0x41); emit_byte(e, 0x57); /* push r15 */
+    emit_byte(e, 0x9D);                     /* popfq */
+    emit_byte(e, 0xE9);                     /* jmp exit, patched later */
+}
+
+static void emit_read_arguments(struct emitter *e, unsigned bits) {
+#if defined(_WIN32)
+    emit_mov_reg_reg(e, 1, 1, HOST_CORE);       /* mov rcx, r12 */
+    emit_mov_reg_reg(e, 1, 2, HOST_ADDRESS);    /* mov rdx, r14 */
+    emit_mov_immediate(e, 0, 8, bits);          /* mov r8d, bits */
+    emit_lea_frame_value(e, 9);                 /* lea r9, [rsp+slot] */
+#else
+    emit_mov_reg_reg(e, 1, 7, HOST_CORE);       /* mov rdi, r12 */
+    emit_mov_reg_reg(e, 1, 6, HOST_ADDRESS);    /* mov rsi, r14 */
+    emit_mov_immediate(e, 0, 2, bits);          /* mov edx, bits */
+    emit_lea_frame_value(e, 1);                 /* lea rcx, [rsp+slot] */
+#endif
+    emit_call(e, (const void *)&xpider_memory_read);
+}
+
+static void emit_write_arguments(struct emitter *e, unsigned bits,
+                                 unsigned value_reg) {
+#if defined(_WIN32)
+    emit_mov_reg_reg(e, 1, 1, HOST_CORE);       /* mov rcx, r12 */
+    emit_mov_reg_reg(e, 1, 2, HOST_ADDRESS);    /* mov rdx, r14 */
+    emit_mov_immediate(e, 0, 8, bits);          /* mov r8d, bits */
+    emit_load_guest(e, 1, 9, value_reg);        /* mov r9, [rbx+value*8] */
+#else
+    emit_mov_reg_reg(e, 1, 7, HOST_CORE);       /* mov rdi, r12 */
+    emit_mov_reg_reg(e, 1, 6, HOST_ADDRESS);    /* mov rsi, r14 */
+    emit_mov_immediate(e, 0, 2, bits);          /* mov edx, bits */
+    emit_load_guest(e, 1, 1, value_reg);        /* mov rcx, [rbx+value*8] */
+#endif
+    emit_call(e, (const void *)&xpider_memory_write);
+}
+
+static int add_patch(struct emitter *e, size_t displacement_position) {
+    if (e->patch_count >= e->patch_capacity) return 0;
+    e->patches[e->patch_count++] = displacement_position;
+    return 1;
 }
 
 /* One operation: load the destination, apply, store it back unless the
@@ -368,6 +598,37 @@ static int emit_operation(struct emitter *e, const uint64_t *op) {
     unsigned unary_group = 0;
     int has_shift = 0, has_unary = 0;
     int from_register, writes = 1;
+
+    if (id == OP_LOAD) {
+        if (dst >= 16 || !emit_address(e, op)) return 0;
+        emit_save_flags_for_call(e);
+        emit_read_arguments(e, wide ? 64u : 32u);
+        emit_access_check(e);
+        if (!add_patch(e, e->size)) return 0;
+        emit_u32(e, 0);
+        emit_restore_flags_after_call(e);
+        emit_load_frame_value(e, HOST_OPERAND);
+        emit_store_guest(e, 1, HOST_OPERAND, dst);
+        emit_count_one(e);
+        return 1;
+    }
+    if (id == OP_STORE) {
+        if (dst >= 16 || !emit_address(e, op)) return 0;
+        emit_save_flags_for_call(e);
+        emit_write_arguments(e, wide ? 64u : 32u, dst);
+        emit_access_check(e);
+        if (!add_patch(e, e->size)) return 0;
+        emit_u32(e, 0);
+        emit_restore_flags_after_call(e);
+        emit_count_one(e);
+        return 1;
+    }
+    if (id == OP_LEA) {
+        if (dst >= 16 || !emit_address(e, op)) return 0;
+        emit_store_guest(e, 1, HOST_ADDRESS, dst);
+        emit_count_one(e);
+        return 1;
+    }
     if (dst >= 16) return 0;
 
     if (id == OP_MOV_IMM || id == OP_MOV_REG) {
@@ -378,6 +639,7 @@ static int emit_operation(struct emitter *e, const uint64_t *op) {
             emit_mov_immediate(e, wide, HOST_ACC, imm);
         }
         emit_store_guest(e, 1, HOST_ACC, dst);
+        emit_count_one(e);
         return 1;
     }
 
@@ -409,6 +671,7 @@ static int emit_operation(struct emitter *e, const uint64_t *op) {
         }
         emit_alu_reg(e, wide, alu_opcode, HOST_ACC, HOST_OPERAND);
         if (writes) emit_store_guest(e, 1, HOST_ACC, dst);
+        emit_count_one(e);
         return 1;
     }
     if (has_shift) {
@@ -419,12 +682,14 @@ static int emit_operation(struct emitter *e, const uint64_t *op) {
         emit_shift_immediate(e, wide, shift_group, HOST_ACC, count);
         if (keep_overflow) emit_restore_overflow(e);
         emit_store_guest(e, 1, HOST_ACC, dst);
+        emit_count_one(e);
         return 1;
     }
     if (has_unary) {
         emit_load_guest(e, wide, HOST_ACC, dst);
         emit_unary(e, wide, unary_group, HOST_ACC);
         emit_store_guest(e, 1, HOST_ACC, dst);
+        emit_count_one(e);
         return 1;
     }
     return 0;
@@ -449,14 +714,16 @@ long xpider_block_instructions(const xpider_block *block) {
     return block == NULL ? 0 : block->instructions;
 }
 
-/* Compile: allocate, emit the entry, every operation and the exit. A block that
- * names an operation the emitter does not cover, or a register outside the
- * file, is refused as a whole so the caller keeps it on the interpreter; there
- * is no half-compiled block to reason about. */
+/* Compile: allocate, emit the entry, every operation and the exit, then point
+ * the fault jumps at the exit. A block that names an operation the emitter
+ * does not cover, or a register outside the file, is refused as a whole so the
+ * caller keeps it on the interpreter; there is no half-compiled block. */
 long xpider_block_compile(xpider_block *block, const uint64_t *ops,
                           size_t count) {
     struct emitter e;
-    size_t capacity, index;
+    size_t capacity, index, exit_offset;
+    unsigned char *memory;
+    size_t *patches;
     int status = 0;
     if (block == NULL || ops == NULL || count == 0)
         return XPIDER_BLOCK_BAD_OPERATION;
@@ -467,44 +734,65 @@ long xpider_block_compile(xpider_block *block, const uint64_t *ops,
         block->code_length = 0;
         block->instructions = 0;
     }
-    /* The longest operation is a 64-bit immediate move plus two register
-     * accesses and a store, so forty bytes each leaves room to spare. */
-    capacity = 4096 + count * 40;
-    e.code = (unsigned char *)executable_memory(capacity);
-    if (e.code == NULL) return XPIDER_BLOCK_NO_MEMORY;
+    /* An operation is at most a call plus an address; sixty-four bytes each
+     * leaves room to spare for the vector forms that come later. */
+    capacity = 4096 + count * 64;
+    memory = (unsigned char *)executable_memory(capacity);
+    if (memory == NULL) return XPIDER_BLOCK_NO_MEMORY;
+    patches = (size_t *)calloc(count, sizeof(size_t));
+    if (patches == NULL) {
+        release_executable_memory(memory, capacity);
+        return XPIDER_BLOCK_NO_MEMORY;
+    }
+    e.code = memory;
     e.capacity = capacity;
     e.size = 0;
     e.failed = 0;
+    e.patches = patches;
+    e.patch_count = 0;
+    e.patch_capacity = count;
     emit_prologue(&e);
-    for (index = 0; index < count; index++) {
-        if (!emit_operation(&e, ops + index * 4)) {
+    for (index = 0; index < count && status == 0; index++) {
+        if (!emit_operation(&e, ops + index * OP_WORDS)) {
             status = XPIDER_BLOCK_BAD_OPERATION;
             break;
         }
     }
-    if (status == 0) emit_flags_out(&e, (long)count);
-    if (status == 0 && e.failed) status = XPIDER_BLOCK_OVERFLOW;
+    if (status == 0) {
+        exit_offset = e.size;
+        emit_epilogue(&e);
+        if (e.failed) status = XPIDER_BLOCK_OVERFLOW;
+        for (index = 0; index < e.patch_count && status == 0; index++) {
+            size_t at = e.patches[index];
+            int32_t delta = (int32_t)(exit_offset - (at + 4));
+            e.code[at + 0] = (unsigned char)(delta & 0xFF);
+            e.code[at + 1] = (unsigned char)((delta >> 8) & 0xFF);
+            e.code[at + 2] = (unsigned char)((delta >> 16) & 0xFF);
+            e.code[at + 3] = (unsigned char)((delta >> 24) & 0xFF);
+        }
+    }
+    free(patches);
     if (status != 0) {
-        release_executable_memory(e.code, capacity);
+        release_executable_memory(memory, capacity);
         return status;
     }
-    block->memory = e.code;
+    block->memory = memory;
     block->memory_size = capacity;
     block->code_length = e.size;
     block->instructions = (long)count;
     return (long)count;
 }
 
-/* A block takes the register file and the flags word, both of which belong to
- * the core. The core hands them out so this module never needs to know the
- * layout of its state. */
-typedef long (*xpider_block_function)(uint64_t *registers, unsigned *flags);
+/* A block takes the core, the register file and the flags word. The core hands
+ * the last two out, so this module never needs the layout of its state. */
+typedef long (*xpider_block_function)(xpider_cpu *cpu, uint64_t *registers,
+                                      unsigned *flags);
 
 long xpider_block_run(xpider_cpu *cpu, const xpider_block *block) {
     xpider_block_function function;
     if (cpu == NULL || block == NULL || block->memory == NULL) return -1;
     function = (xpider_block_function)block->memory;
-    return function(xpider_register_file(cpu), xpider_flags_word(cpu));
+    return function(cpu, xpider_register_file(cpu), xpider_flags_word(cpu));
 }
 
 #define XPIDER_CODEGEN_OK 1
@@ -516,22 +804,23 @@ long xpider_block_run(xpider_cpu *cpu, const xpider_block *block) {
 #define CHECK_ZF 0x04u
 #define CHECK_PF 0x02u
 
-/* The self-check emits a three-operation block, runs it and verifies the
- * register it writes and the flags it leaves behind. It exists so that a
- * platform where executable memory is unavailable, or where the calling
- * convention of the emitted code is wrong, fails loudly at startup instead of
- * at the first compiled block. */
+/* The self-check compiles a small block, runs it and verifies the register it
+ * writes and the flags it leaves behind. It exists so that a platform where
+ * executable memory is unavailable, or where the calling convention of the
+ * emitted code is wrong, fails loudly at startup instead of at the first
+ * compiled block. */
 int xpider_codegen_selfcheck(void) {
     uint64_t registers[16];
     unsigned flags = 0;
     xpider_block *block;
+    xpider_cpu *cpu;
     long retired;
     int status = XPIDER_CODEGEN_OK;
     /* 38 + 2 = 40, then cmp 40, 40: equal, and 40 has even parity. */
     const uint64_t ops[] = {
-        OP_MOV_IMM, 0, 0, 38,
-        OP_ADD_IMM, 0, 0, 2,
-        OP_CMP_IMM, 0, 0, 40,
+        OP_MOV_IMM, 0, 0, 38, 0,
+        OP_ADD_IMM, 0, 0, 2, 0,
+        OP_CMP_IMM, 0, 0, 40, 0,
     };
     block = xpider_block_create();
     if (block == NULL) return XPIDER_CODEGEN_BAD_EMIT;
@@ -540,7 +829,13 @@ int xpider_codegen_selfcheck(void) {
         return XPIDER_CODEGEN_BAD_EMIT;
     }
     memset(registers, 0, sizeof registers);
-    retired = ((xpider_block_function)block->memory)(registers, &flags);
+    cpu = xpider_create_empty();
+    if (cpu == NULL) {
+        xpider_block_destroy(block);
+        return XPIDER_CODEGEN_BAD_EMIT;
+    }
+    retired = ((xpider_block_function)block->memory)(cpu, registers, &flags);
+    xpider_destroy(cpu);
     xpider_block_destroy(block);
     if (registers[0] != 40 || retired != 3) status = XPIDER_CODEGEN_WRONG_RESULT;
     if (flags != (CHECK_ZF | CHECK_PF)) status = XPIDER_CODEGEN_WRONG_RESULT;

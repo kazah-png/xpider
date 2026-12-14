@@ -98,6 +98,20 @@ uint64_t xpider_get_reg(const xpider_cpu *cpu, unsigned index) {
 }
 void xpider_set_flags(xpider_cpu *cpu, unsigned flags) { cpu->flags = flags; }
 
+int xpider_memory_read(xpider_cpu *cpu, uint64_t address, unsigned width,
+                       uint64_t *out) {
+    if (cpu == NULL || out == NULL) return 0;
+    if (width != 8 && width != 16 && width != 32 && width != 64) return 0;
+    return load_n(cpu, address, width / 8, out);
+}
+
+int xpider_memory_write(xpider_cpu *cpu, uint64_t address, unsigned width,
+                        uint64_t value) {
+    if (cpu == NULL) return 0;
+    if (width != 8 && width != 16 && width != 32 && width != 64) return 0;
+    return store_n(cpu, address, width / 8, value);
+}
+
 /* The register file and the flags word, for the code generator. A block reads
  * and writes these directly, so nothing else may cache them across a call. */
 uint64_t *xpider_register_file(xpider_cpu *cpu) {
