@@ -33,6 +33,26 @@ activity and has no Xbox Series X entry.
 - Extend packaging, CI, and documentation so every published behavior can be
   reproduced from source.
 
+## Next step in the execution engine
+
+`scripts/opcode_gap.py` runs an image through both backends and prints every
+instruction they handed back, so the next addition is chosen from measurements.
+The integer fixture now has none; a floating-point fixture has 60 sites, all
+SIMD:
+
+- `66 0F 6F` / `0F 11` / `41 0F 11` — 128-bit aligned and unaligned moves
+- `0F 57` — XORPS, the usual way to zero a vector register
+- `F2 0F 10`, `F3 0F 10`, `0F 5A`, `0F 5B`, `0F 59`, `F2 0F 59`, `F2 0F 58`
+  — the scalar and packed float arithmetic the loop needs
+- `66 0F 6E`, `66 0F 70`, `66 0F FE`, `66 0F 2F`, `F2 48 0F 2C`
+  — moves between GPRs and vectors, shuffles, compares and conversions
+
+That is the next body of work: XMM state in the core, a documented set of
+SSE/SSE2 forms with the interpreter's exact results, and the same
+interpreter-versus-recompiler-versus-core differential tests the integer
+subset already has. Code generation (a real recompiler with register
+allocation) stays the step after it.
+
 ## Longer-term research areas
 
 - More user-mode process and thread model work for controlled test binaries.

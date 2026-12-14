@@ -19,6 +19,11 @@ All notable changes to Xpider are documented here.
   so a caller can see which instructions are outside the subset instead of
   guessing.
 
+- `scripts/opcode_gap.py` runs an image (or the coverage fixture) through both
+  backends and prints every instruction it had to hand back, with its address
+  and bytes. A floating-point fixture shows the next gap is SIMD: 60 sites,
+  all SSE moves, arithmetic, shuffles and conversions.
+
 ### Changed
 
 - The coverage fixture is now a whole `-O2` program with two byte-buffer
