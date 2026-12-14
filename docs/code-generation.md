@@ -61,6 +61,11 @@ interpreter as a unit: there is never a half-compiled block to reason about.
 The emitted function takes the core's register file and its flags word and
 returns the number of operations it retired.
 
+Both calling conventions are exercised: CI builds the core with MSVC on
+Windows and with the system compiler on Linux, and the same differential runs
+on both, so the Windows and the System V halves of the emitter are checked
+against the same expectations rather than one being trusted.
+
 The operations covered today are the register and immediate forms of add, sub,
 and, or, xor and cmp, the moves, the three shifts by a literal count, and inc,
 dec and not, in both 32-bit and 64-bit operand sizes. `xpider_emu/codegen.py`
