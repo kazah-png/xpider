@@ -29,7 +29,15 @@ CMD_DRAW_TEXTURED_QUAD = 8
 CMD_SET_BLEND = 9
 CMD_SET_FILTER = 10
 CMD_DRAW_SHADED_TRIANGLE = 11
+CMD_SET_SCISSOR = 12
+CMD_SET_CULL = 13
+CMD_CLEAR_DEPTH = 14
+CMD_DRAW_TRIANGLE_Z = 15
 CMD_END = 0xFFFFFFFF
+CULL_NONE = 0
+CULL_BACK = 1
+CULL_FRONT = 2
+DEPTH_MAX = 0xFFFFFFFF
 BLEND_COPY = 0
 BLEND_ALPHA = 1
 FILTER_NEAREST = 0
@@ -55,6 +63,9 @@ class GpuDevice:
         # One default queue plus up to MAX_QUEUES - 1 created ones, each with
         # its own fence; submissions run in order within a queue.
         self.queues = [{"fence": 0, "buffers": 0}]
+        self.scissor = (0, 0, FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT)
+        self.cull = CULL_NONE
+        self.depth = [DEPTH_MAX] * (FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT)
 
     def create_queue(self) -> int:
         """Create an extra command queue; return its 1-based handle or 0."""
@@ -106,12 +117,40 @@ class GpuDevice:
         bottom = max(top, min(FRAMEBUFFER_HEIGHT, y + max(0, height)))
         self.viewport = (left, top, right - left, bottom - top)
 
-    def _clip_rect(self, x: int, y: int, width: int, height: int):
+    def set_scissor(self, x: int, y: int, width: int, height: int) -> None:
+        """Clip later draws to a rectangle intersected with the viewport."""
+        left = max(0, min(FRAMEBUFFER_WIDTH, x))
+        top = max(0, min(FRAMEBUFFER_HEIGHT, y))
+        right = max(left, min(FRAMEBUFFER_WIDTH, x + max(0, width)))
+        bottom = max(top, min(FRAMEBUFFER_HEIGHT, y + max(0, height)))
+        self.scissor = (left, top, right - left, bottom - top)
+
+    def set_cull(self, mode: int) -> bool:
+        """Select back/front face culling or none."""
+        if mode not in (CULL_NONE, CULL_BACK, CULL_FRONT):
+            return False
+        self.cull = mode
+        return True
+
+    def clear_depth(self, value: int = DEPTH_MAX) -> None:
+        self.depth = [value & DEPTH_MAX] * (FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT)
+
+    def _clip_bounds(self):
+        """Intersection of viewport, scissor and framebuffer as l/t/r/b."""
         vx, vy, vw, vh = self.viewport
-        left = max(vx, x)
-        top = max(vy, y)
-        right = min(vx + vw, x + width)
-        bottom = min(vy + vh, y + height)
+        sx, sy, sw, sh = self.scissor
+        left = max(0, vx, sx)
+        top = max(0, vy, sy)
+        right = min(FRAMEBUFFER_WIDTH, vx + vw, sx + sw)
+        bottom = min(FRAMEBUFFER_HEIGHT, vy + vh, sy + sh)
+        return left, top, right, bottom
+
+    def _clip_rect(self, x: int, y: int, width: int, height: int):
+        clip_left, clip_top, clip_right, clip_bottom = self._clip_bounds()
+        left = max(clip_left, x)
+        top = max(clip_top, y)
+        right = min(clip_right, x + width)
+        bottom = min(clip_bottom, y + height)
         if right <= left or bottom <= top:
             return None
         return left, top, right - left, bottom - top
@@ -122,14 +161,19 @@ class GpuDevice:
         area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)
         if area == 0:
             return
+        # A positive area is front facing in this y-down framebuffer.
+        if self.cull == CULL_BACK and area < 0:
+            return
+        if self.cull == CULL_FRONT and area > 0:
+            return
         if area < 0:
             x1, y1, x2, y2 = x2, y2, x1, y1
             area = -area
-        vx, vy, vw, vh = self.viewport
-        left = max(vx, min(x0, x1, x2))
-        right = min(vx + vw - 1, max(x0, x1, x2))
-        top = max(vy, min(y0, y1, y2))
-        bottom = min(vy + vh - 1, max(y0, y1, y2))
+        clip_left, clip_top, clip_right, clip_bottom = self._clip_bounds()
+        left = max(clip_left, min(x0, x1, x2))
+        right = min(clip_right - 1, max(x0, x1, x2))
+        top = max(clip_top, min(y0, y1, y2))
+        bottom = min(clip_bottom - 1, max(y0, y1, y2))
         ax, ay = x0 * 2, y0 * 2
         bx, by = x1 * 2, y1 * 2
         cx, cy = x2 * 2, y2 * 2
@@ -153,6 +197,37 @@ class GpuDevice:
         """
         self._rasterize(x0, y0, x1, y1, x2, y2,
                         lambda x, y, w0, w1, w2, area: self._write_pixel(x, y, color))
+
+    def _depth_index(self, x: int, y: int) -> int:
+        return y * FRAMEBUFFER_WIDTH + x
+
+    def draw_triangle_z(self, x0: int, y0: int, z0: int,
+                        x1: int, y1: int, z1: int,
+                        x2: int, y2: int, z2: int, color: int) -> None:
+        """Draw a solid triangle with interpolated depth and a less test.
+
+        Depth values are unsigned 32-bit and smaller means nearer. Coverage and
+        depth come from the same integer edge functions, so the result is exact
+        and winding-independent.
+        """
+        depths = [z0 & DEPTH_MAX, z1 & DEPTH_MAX, z2 & DEPTH_MAX]
+        # The rasteriser swaps two vertices to force a positive area, so the
+        # depths have to follow that swap or the interpolation is mirrored.
+        if (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) < 0:
+            depths[1], depths[2] = depths[2], depths[1]
+
+        def shade(x: int, y: int, w0: int, w1: int, w2: int, area: int) -> None:
+            scale = 4 * area
+            # w0 weights the vertex opposite edge a->b, which is vertex c.
+            total = depths[2] * w0 + depths[0] * w1 + depths[1] * w2
+            depth = (total + scale // 2) // scale
+            index = self._depth_index(x, y)
+            if depth >= self.depth[index]:
+                return
+            self.depth[index] = depth
+            self._write_pixel(x, y, color)
+
+        self._rasterize(x0, y0, x1, y1, x2, y2, shade)
 
     def draw_shaded_triangle(self, x0: int, y0: int, color0: int,
                              x1: int, y1: int, color1: int,
@@ -417,6 +492,31 @@ class GpuDevice:
                     return 0
                 self.draw_shaded_triangle(*commands[position + 1:position + 10])
                 position += 10
+                continue
+            if opcode == CMD_SET_SCISSOR:
+                if position + 4 >= len(commands):
+                    return 0
+                self.set_scissor(*commands[position + 1:position + 5])
+                position += 5
+                continue
+            if opcode == CMD_SET_CULL:
+                if position + 1 >= len(commands):
+                    return 0
+                if not self.set_cull(commands[position + 1]):
+                    return 0
+                position += 2
+                continue
+            if opcode == CMD_CLEAR_DEPTH:
+                if position + 1 >= len(commands):
+                    return 0
+                self.clear_depth(commands[position + 1])
+                position += 2
+                continue
+            if opcode == CMD_DRAW_TRIANGLE_Z:
+                if position + 10 >= len(commands):
+                    return 0
+                self.draw_triangle_z(*commands[position + 1:position + 11])
+                position += 11
                 continue
             if opcode == CMD_FENCE:
                 if position + 1 >= len(commands):

@@ -4,6 +4,18 @@ All notable changes to Xpider are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Scissor rectangles in the synthetic GPU: `SET_SCISSOR` intersects the
+  viewport for fills and triangles, and an empty intersection draws nothing.
+
+- Face culling: `SET_CULL` selects none, back or front facing triangles using
+  the sign of the signed area in the y-down framebuffer.
+
+- A depth buffer: `DRAW_TRIANGLE_Z` interpolates 32-bit depth with integer
+  barycentric weights and applies a strict less test, and `CLEAR_DEPTH` resets
+  the 64x64 depth buffer to the far plane (or to any value).
+
 ## [0.1.0a10] - 2026-12-14
 
 ### Added

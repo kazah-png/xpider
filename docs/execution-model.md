@@ -378,7 +378,9 @@ any specific processor's undefined behavior.
   offset, index offset, index count, color), `7` SET_TEXTURE(offset, width,
   height), `8` DRAW_TEXTURED_QUAD(x, y, width, height), `9` SET_BLEND(mode),
   `10` SET_FILTER(mode), `11` DRAW_SHADED_TRIANGLE(x0, y0, color0, x1, y1,
-  color1, x2, y2, color2) and `0xFFFFFFFF` END.
+  color1, x2, y2, color2), `12` SET_SCISSOR(x, y, w, h), `13` SET_CULL(mode),
+  `14` CLEAR_DEPTH(value), `15` DRAW_TRIANGLE_Z(x0, y0, z0, x1, y1, z1, x2,
+  y2, z2, color) and `0xFFFFFFFF` END.
 - Textures are RGBA8888 pixel arrays inside video memory, at most 256x256.
   Drawing samples them with the current filter: nearest-neighbour by default,
   or bilinear with integer 1/256 weights so the result is exact and
@@ -394,10 +396,24 @@ any specific processor's undefined behavior.
   vertex below 4096. A bad count, an out-of-range index or an unreadable buffer
   rejects the whole batch and drops the submission.
 - CLEAR covers the whole target, as a D3D clear does; every other draw clips to
-  the viewport, which itself clips to the framebuffer. Triangles are
-  rasterised with integer edge functions sampled at pixel centres, so coverage
-  is exact and deterministic: winding order does not matter, edges are
-  inclusive and degenerate triangles draw nothing.
+  the framebuffer intersected with the viewport and with the scissor rectangle
+  set by `SET_SCISSOR`, and a viewport or scissor that lands entirely outside
+  the target draws nothing. Triangles are rasterised with integer edge
+  functions sampled at pixel centres, so coverage is exact and deterministic:
+  winding order does not matter, edges are inclusive and degenerate triangles
+  draw nothing.
+- `SET_CULL(mode)` selects no culling (`0`), back-face culling (`1`) or
+  front-face culling (`2`). A positive signed area is front facing in this
+  y-down framebuffer, so the mode discards the opposite winding for solid,
+  shaded and depth-tested triangles; an unknown mode rejects the buffer.
+- `DRAW_TRIANGLE_Z` writes depth as well as colour. Depth is a 32-bit unsigned
+  value where a smaller number is nearer, interpolated with the same integer
+  barycentric numerators as the shaded triangles and normalised by four times
+  the area, so the result is exact, rounded once and independent of winding.
+  A pixel is written only when the new depth is strictly smaller than the
+  stored one; `CLEAR_DEPTH(value)` resets the whole 64x64 depth buffer (far
+  plane `0xFFFFFFFF` by default, and `0` rejects every later draw). The depth
+  buffer is not part of video memory and the guest cannot read it back.
 - Shaded triangles interpolate one colour per vertex (Gouraud): each channel is
   weighted by the integer barycentric numerators and rounded once, and colours
   follow the vertex swap the rasteriser performs for clockwise input. An unknown or truncated

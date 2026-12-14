@@ -22,16 +22,16 @@ missing code that a title would execute immediately.
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 34% | 4.1 | broad interpreter, structured handlers, cooperative threads, no JIT |
 | Recompiler / performance engine | 12% | 0% | 0.0 | no JIT, no block cache, no cycle or TSC modelling beyond a counter |
-| GPU (RDNA2 command processing and shaders) | 25% | 7% | 1.8 | synthetic device with rasteriser, shading, textures, blending, filtering, queues |
+| GPU (RDNA2 command processing and shaders) | 25% | 8% | 2.0 | synthetic device with rasteriser, scissor, culling, depth buffer, shading, textures, blending and queues |
 | Audio | 3% | 0% | 0.0 | no audio device or codecs |
 | Kernel and OS services | 15% | 6% | 0.9 | KernelX experiment, threads, sync, heap, files and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 60% | 3.6 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
 | Input and peripherals | 3% | 0% | 0.0 | no controllers, keyboard or audio endpoints |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
-| Tooling, tests and documentation | 10% | 45% | 4.5 | inspector, preflight, tracing, differential fixtures and CI |
+| Tooling, tests and documentation | 10% | 46% | 4.6 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 15.0% (no commercial title runs yet)
+Total estimated progress: 15.4% (no commercial title runs yet)
 
 ## Keeping it honest
 

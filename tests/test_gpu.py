@@ -6,11 +6,13 @@ from pathlib import Path
 from pe_loader import parse_pe
 from tests.test_cli import run_cli
 from tests.test_pe_loader import make_pe
-from xpider_emu.gpu import (CMD_CLEAR, CMD_DRAW_INDEXED, CMD_DRAW_TEXTURED_QUAD,
-                            CMD_DRAW_TRIANGLE,
-                            CMD_DRAW_SHADED_TRIANGLE, CMD_END, CMD_FENCE, CMD_SET_BLEND, CMD_SET_FILTER,
-                            CMD_SET_TEXTURE,
-                            BLEND_ALPHA, FILTER_BILINEAR,
+from xpider_emu.gpu import (CMD_CLEAR, CMD_CLEAR_DEPTH, CMD_DRAW_INDEXED,
+                            CMD_DRAW_TEXTURED_QUAD, CMD_DRAW_TRIANGLE,
+                            CMD_DRAW_TRIANGLE_Z, CMD_DRAW_SHADED_TRIANGLE, CMD_END,
+                            CMD_FENCE, CMD_SET_BLEND, CMD_SET_CULL, CMD_SET_FILTER,
+                            CMD_SET_SCISSOR, CMD_SET_TEXTURE,
+                            BLEND_ALPHA, CULL_BACK, CULL_FRONT, DEPTH_MAX,
+                            FILTER_BILINEAR,
                             CMD_FILL_RECT, CMD_NOP, CMD_SET_VIEWPORT,
                             FRAMEBUFFER_HEIGHT, FRAMEBUFFER_WIDTH, VRAM_BASE,
                             GpuDevice, gpu_services)
@@ -386,6 +388,153 @@ class GpuDeviceTests(unittest.TestCase):
         self.assertGreater(device.pixel(0, 0) & 0xFF, 0x80)
         write_commands(memory, [CMD_DRAW_SHADED_TRIANGLE, 0, 0, 1, CMD_END])
         self.assertEqual(device.submit(BUFFER, 5), 0)
+
+    def test_scissor_intersects_the_viewport(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        device.clear(0)
+        device.set_viewport(0, 0, 8, 8)
+        device.set_scissor(2, 2, 4, 4)
+        device.fill_rect(0, 0, FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT, 0x11223344)
+        self.assertEqual(device.pixel(2, 2), 0x11223344)
+        self.assertEqual(device.pixel(5, 5), 0x11223344)
+        self.assertEqual(device.pixel(1, 1), 0)
+        self.assertEqual(device.pixel(6, 6), 0)
+        # A scissor outside the viewport leaves nothing to draw.
+        device.set_scissor(8, 8, 4, 4)
+        device.fill_rect(0, 0, FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT, 0xFFFFFFFF)
+        self.assertEqual(device.pixel(0, 0), 0)
+        # Triangles honour the same intersection.
+        device.set_scissor(0, 0, FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT)
+        device.set_viewport(2, 2, 2, 2)
+        device.clear(0)
+        device.draw_triangle(0, 0, 60, 0, 0, 60, 0xFFFFFFFF)
+        self.assertEqual(device.pixel(3, 3), 0xFFFFFFFF)
+        self.assertEqual(device.pixel(5, 5), 0)
+        # Wide viewport, small scissor, still the intersection.
+        device.set_viewport(0, 0, FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT)
+        device.set_scissor(4, 4, 2, 2)
+        device.clear(0)
+        device.draw_triangle(0, 0, 60, 0, 0, 60, 0xFFFFFFFF)
+        self.assertEqual(device.pixel(4, 4), 0xFFFFFFFF)
+        self.assertEqual(device.pixel(5, 5), 0xFFFFFFFF)
+        self.assertEqual(device.pixel(6, 4), 0)
+        self.assertEqual(device.pixel(3, 3), 0)
+
+    def test_scissor_command(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        device.clear(0)
+        write_commands(memory, [CMD_SET_SCISSOR, 2, 2, 4, 4,
+                                CMD_FILL_RECT, 0, 0,
+                                FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT,
+                                0x0A0B0C0D, CMD_END])
+        self.assertEqual(device.submit(BUFFER, 12), 1)
+        self.assertEqual(device.pixel(2, 2), 0x0A0B0C0D)
+        self.assertEqual(device.pixel(1, 3), 0)
+        self.assertEqual(device.pixel(6, 4), 0)
+        write_commands(memory, [CMD_SET_SCISSOR, 0, 0, 1])
+        self.assertEqual(device.submit(BUFFER, 4), 0)
+
+    def test_cull_mode_selection(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        self.assertTrue(device.set_cull(CULL_BACK))
+        self.assertEqual(device.cull, CULL_BACK)
+        self.assertFalse(device.set_cull(7))
+        self.assertEqual(device.cull, CULL_BACK)
+        write_commands(memory, [CMD_SET_CULL, 9, CMD_END])
+        self.assertEqual(device.submit(BUFFER, 3), 0)
+        write_commands(memory, [CMD_SET_CULL, CULL_FRONT, CMD_END])
+        self.assertEqual(device.submit(BUFFER, 3), 1)
+        self.assertEqual(device.cull, CULL_FRONT)
+
+    def test_culling_drops_the_opposite_winding(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        # Positive area is front facing in this y-down framebuffer.
+        front = (0, 0, 8, 0, 0, 8)
+        back = (0, 8, 8, 0, 0, 0)
+        device.clear(0)
+        device.set_cull(CULL_BACK)
+        device.draw_triangle(*front, 0xFFFFFFFF)
+        self.assertEqual(device.pixel(1, 1), 0xFFFFFFFF)
+        device.clear(0)
+        device.draw_triangle(*back, 0xFFFFFFFF)
+        self.assertEqual(device.pixel(1, 1), 0)
+        device.set_cull(CULL_FRONT)
+        device.draw_triangle(*front, 0xFFFFFFFF)
+        self.assertEqual(device.pixel(1, 1), 0)
+        device.draw_triangle(*back, 0xFFFFFFFF)
+        self.assertEqual(device.pixel(1, 1), 0xFFFFFFFF)
+        # Gouraud triangles follow the same rule.
+        device.clear(0)
+        device.set_cull(CULL_BACK)
+        device.draw_shaded_triangle(0, 8, 0xFFFFFFFF, 8, 0, 0xFFFFFFFF,
+                                    0, 0, 0xFFFFFFFF)
+        self.assertEqual(device.pixel(1, 1), 0)
+
+    def test_depth_buffer_keeps_the_nearest_triangle(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        device.clear(0)
+        device.draw_triangle_z(0, 0, 100, 8, 0, 100, 0, 8, 100, 0xFF0000FF)
+        self.assertEqual(device.pixel(1, 1), 0xFF0000FF)
+        self.assertEqual(device.depth[1 * FRAMEBUFFER_WIDTH + 1], 100)
+        # A farther triangle at z = 200 loses the test.
+        device.draw_triangle_z(0, 0, 200, 8, 0, 200, 0, 8, 200, 0xFF00FF00)
+        self.assertEqual(device.pixel(1, 1), 0xFF0000FF)
+        self.assertEqual(device.depth[1 * FRAMEBUFFER_WIDTH + 1], 100)
+        # A nearer one wins.
+        device.draw_triangle_z(0, 0, 50, 8, 0, 50, 0, 8, 50, 0xFFFF0000)
+        self.assertEqual(device.pixel(1, 1), 0xFFFF0000)
+        self.assertEqual(device.depth[1 * FRAMEBUFFER_WIDTH + 1], 50)
+        # Outside the triangle the depth stays cleared.
+        self.assertEqual(device.depth[40 * FRAMEBUFFER_WIDTH + 40], DEPTH_MAX)
+        # Clearing with 0 rejects everything, as an empty depth range does.
+        device.clear_depth(0)
+        device.draw_triangle_z(0, 0, 1, 8, 0, 1, 0, 8, 1, 0xFF123456)
+        self.assertEqual(device.pixel(1, 1), 0xFFFF0000)
+        # And clearing back to the far plane lets draws through again.
+        device.clear_depth()
+        device.draw_triangle_z(0, 0, 1, 8, 0, 1, 0, 8, 1, 0xFF123456)
+        self.assertEqual(device.pixel(1, 1), 0xFF123456)
+        self.assertEqual(device.depth[1 * FRAMEBUFFER_WIDTH + 1], 1)
+
+    def test_depth_is_winding_independent(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        device.clear(0)
+        device.draw_triangle_z(0, 0, 10, 8, 0, 255, 0, 8, 500, 0xFFFFFFFF)
+        forward = [(x, y, device.pixel(x, y),
+                    device.depth[y * FRAMEBUFFER_WIDTH + x])
+                   for y in range(FRAMEBUFFER_HEIGHT)
+                   for x in range(FRAMEBUFFER_WIDTH)]
+        device.clear(0)
+        device.clear_depth()
+        device.draw_triangle_z(0, 8, 500, 8, 0, 255, 0, 0, 10, 0xFFFFFFFF)
+        reversed_pixels = [(x, y, device.pixel(x, y),
+                            device.depth[y * FRAMEBUFFER_WIDTH + x])
+                           for y in range(FRAMEBUFFER_HEIGHT)
+                           for x in range(FRAMEBUFFER_WIDTH)]
+        self.assertEqual(forward, reversed_pixels)
+
+    def test_depth_commands(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        device.clear(0)
+        write_commands(memory, [CMD_CLEAR_DEPTH, DEPTH_MAX,
+                                CMD_DRAW_TRIANGLE_Z,
+                                0, 0, 100, 8, 0, 100, 0, 8, 100, 0xFF00FF00,
+                                CMD_END])
+        self.assertEqual(device.submit(BUFFER, 14), 1)
+        self.assertEqual(device.pixel(2, 2), 0xFF00FF00)
+        self.assertEqual(device.depth[2 * FRAMEBUFFER_WIDTH + 2], 100)
+        write_commands(memory, [CMD_DRAW_TRIANGLE_Z, 0, 0, 1, CMD_END])
+        self.assertEqual(device.submit(BUFFER, 5), 0)
+        write_commands(memory, [CMD_CLEAR_DEPTH])
+        self.assertEqual(device.submit(BUFFER, 1), 0)
+
 
 class GpuServiceTests(unittest.TestCase):
     def test_services_drive_the_device(self):
