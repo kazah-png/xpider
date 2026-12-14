@@ -228,6 +228,47 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class JitArithmeticTests(unittest.TestCase):
+    def assert_same(self, code, steps=200):
+        plain = build(code)
+        plain_steps = plain.run(steps)
+        fast = jitted(code)
+        self.assertEqual(fast.run(steps), plain_steps)
+        self.assertEqual(dict(plain.regs), dict(fast.regs))
+        self.assertEqual(dict(plain.flags), dict(fast.flags))
+        self.assertEqual(plain.tsc, fast.tsc)
+        return plain
+
+    def test_shifts_imul_unary_setcc_and_cmov(self):
+        code = (bytes([0xB8]) + (0x12345678).to_bytes(4, "little")
+                + bytes([0xC1, 0xE0, 0x04])          # shl eax, 4
+                + bytes([0xC1, 0xE8, 0x03])          # shr eax, 3
+                + bytes([0xC1, 0xF8, 0x02])          # sar eax, 2
+                + bytes([0xB9, 0x05, 0x00, 0x00, 0x00])   # mov ecx, 5
+                + bytes([0xD3, 0xE0])                # shl eax, cl
+                + bytes([0x6B, 0xC8, 0x07])          # imul ecx, eax, 7
+                + bytes([0x0F, 0xAF, 0xD1])          # imul edx, ecx
+                + bytes([0xF7, 0xDA])                # neg edx
+                + bytes([0xF7, 0xD2])                # not edx
+                + bytes([0x48, 0x63, 0xF0])          # movsxd rsi, eax
+                + bytes([0x39, 0xC0])                # cmp eax, eax
+                + bytes([0x0F, 0x94, 0xC0])          # setz al
+                + bytes([0x48, 0x0F, 0x44, 0xFE])    # cmove rdi, rsi
+                + bytes([0xF4]))
+        plain = self.assert_same(code)
+        self.assertEqual(plain.regs["rdi"], plain.regs["rsi"])
+        self.assertEqual(plain.regs["rax"] & 0xFF, 1)
+
+    def test_shift_counts_and_byte_memory_forms_match(self):
+        code = (bytes([0xB8]) + (0xFF000000).to_bytes(4, "little")
+                + bytes([0xC1, 0xF8, 0x1F])          # sar eax, 0x1F
+                + bytes([0xC1, 0xE0, 0x00])          # shl eax, 0 (flags kept)
+                + bytes([0xD1, 0xE8])                # shr eax, 1
+                + bytes([0xF4]))
+        plain = self.assert_same(code)
+        self.assertEqual(plain.regs["rax"] & 0xFFFFFFFF, 0x7FFFFFFF)
+
+
 class JitMemoryTests(unittest.TestCase):
     DATA = 0x3000
     STACK = 0x5000

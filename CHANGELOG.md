@@ -8,6 +8,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The block recompiler covers more integer instructions: SHL/SHR/SAR by
+  immediate, 1 or CL, two- and three-operand IMUL, NOT, NEG, SETcc, CMOVcc and
+  MOVSXD, all reusing the interpreter's flag helpers.
+
 - The block recompiler handles memory: base, index, scale and displacement
   addressing, RIP-relative operands, MOV/LEA/MOVZX/MOVSX, the memory forms of
   the integer operations, PUSH/POP, CALL rel32, RET and multi-byte NOPs.

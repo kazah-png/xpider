@@ -472,6 +472,18 @@ def _decode_escaped(window, address, length, rex, width):
         return None
     second = window[length]
     length += 1
+    if 0x40 <= second <= 0x4F or 0x90 <= second <= 0x9F or second == 0xAF:
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        next_rip = address + length
+        if second == 0xAF:
+            return length, _imul_two(reg, operand, width, next_rip), False
+        if second >= 0x90:
+            return length, _setcc(second & 0xF, operand, rex, next_rip), False
+        handler = _cmovcc(second & 0xF, reg, operand, width, next_rip)
+        return length, handler, False
     if second == 0x1F:
         decoded = _decode_modrm(window, length, rex)
         if decoded is None:
@@ -522,6 +534,53 @@ def _decode_operand_forms(window, address, length, rex, opcode, width):
         if source_is_reg:
             return length, _alu(kind, ("reg", reg), operand, width, next_rip), False
         return length, _alu(kind, operand, ("reg", reg), width, next_rip), False
+    if opcode == 0x63:
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        return length, _movsxd(reg, operand, width, address + length), False
+    if opcode in (0x69, 0x6B):
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        size = 4 if opcode == 0x69 else 1
+        if length + size > len(window):
+            return None
+        immediate = int.from_bytes(window[length:length + size], "little",
+                                   signed=True)
+        length += size
+        handler = _imul_three(reg, operand, immediate, width, address + length)
+        return length, handler, False
+    if opcode in (0xC1, 0xD1, 0xD3):
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        extension = reg & 7
+        if extension not in (4, 5, 7):
+            return None
+        if opcode == 0xC1:
+            if length + 1 > len(window):
+                return None
+            count = window[length]
+            length += 1
+        elif opcode == 0xD1:
+            count = 1
+        else:
+            count = lambda cpu: cpu.regs["rcx"] & 0xFF
+        return length, _shift(extension, operand, count, width,
+                              address + length), False
+    if opcode == 0xF7:
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        extension = reg & 7
+        if extension not in (2, 3):
+            return None
+        return length, _unary(extension, operand, width, address + length), False
     if opcode in (0x83, 0xFF, 0xC7):
         decoded = _decode_modrm(window, length, rex)
         if decoded is None:
@@ -550,4 +609,114 @@ def _decode_operand_forms(window, address, length, rex, opcode, width):
         handler = _store_immediate(operand, immediate, width, address + length)
         return length, handler, False
     return None
+
+def _read_byte(cpu, operand, rex, next_rip):
+    if operand[0] == "reg":
+        return cpu._read_byte_reg(operand[1], rex)
+    return int.from_bytes(cpu.memory.read(_address(cpu, operand, next_rip), 1),
+                          "little")
+
+
+def _write_byte(cpu, operand, value, rex, next_rip):
+    if operand[0] == "reg":
+        cpu._write_byte_reg(operand[1], value, rex)
+        return
+    cpu.memory.write(_address(cpu, operand, next_rip), bytes((value & 0xFF,)))
+
+
+def _guard_write(cpu, operand, width, next_rip):
+    """Validate a memory destination before any flag changes, as the CPU does."""
+    if operand[0] != "reg":
+        cpu.memory.check_write(_address(cpu, operand, next_rip), width // 8)
+
+
+def _shift(kind, destination, count, width, next_rip):
+    def handler(cpu, _kind=kind, _d=destination, _c=count, _w=width, _n=next_rip):
+        cpu.rip = _n
+        value = _read(cpu, _d, _w, _n)
+        _guard_write(cpu, _d, _w, _n)
+        raw = _c(cpu) if callable(_c) else _c
+        counted = raw & (0x3F if _w == 64 else 0x1F)
+        result = cpu._shift(_kind, value, counted, _w) if counted else value
+        _write(cpu, _d, result, _w, _n)
+        return False
+    return handler
+
+
+def _imul_two(destination, source, width, next_rip):
+    def handler(cpu, _d=destination, _s=source, _w=width, _n=next_rip):
+        cpu.rip = _n
+        left = cpu._as_signed(cpu._read_reg(_d, _w), _w)
+        right = cpu._as_signed(_read(cpu, _s, _w, _n), _w)
+        product = left * right
+        minimum = -(1 << (_w - 1))
+        maximum = (1 << (_w - 1)) - 1
+        cpu._write_reg(_d, product, _w)
+        cpu.flags["cf"] = cpu.flags["of"] = not minimum <= product <= maximum
+        return False
+    return handler
+
+
+def _imul_three(register, source, immediate, width, next_rip):
+    def handler(cpu, _r=register, _s=source, _i=immediate, _w=width, _n=next_rip):
+        cpu.rip = _n
+        left = cpu._as_signed(_read(cpu, _s, _w, _n), _w)
+        product = left * _i
+        minimum = -(1 << (_w - 1))
+        maximum = (1 << (_w - 1)) - 1
+        cpu._write_reg(_r, product, _w)
+        cpu.flags["cf"] = cpu.flags["of"] = not minimum <= product <= maximum
+        return False
+    return handler
+
+
+def _unary(extension, destination, width, next_rip):
+    """NOT (2) leaves every flag alone; NEG (3) defines the arithmetic flags."""
+    def handler(cpu, _e=extension, _d=destination, _w=width, _n=next_rip):
+        cpu.rip = _n
+        value = _read(cpu, _d, _w, _n)
+        _guard_write(cpu, _d, _w, _n)
+        if _e == 2:
+            _write(cpu, _d, (~value) & ((1 << _w) - 1), _w, _n)
+            return False
+        result = (-value) & ((1 << _w) - 1)
+        _write(cpu, _d, result, _w, _n)
+        sign = 1 << (_w - 1)
+        cpu.flags["cf"] = value != 0
+        cpu.flags["of"] = value == sign
+        cpu.flags["zf"] = result == 0
+        cpu.flags["sf"] = bool(result & sign)
+        cpu.flags["pf"] = (result & 0xFF).bit_count() % 2 == 0
+        return False
+    return handler
+
+def _setcc(condition, destination, rex, next_rip):
+    def handler(cpu, _code=condition, _d=destination, _rex=rex, _n=next_rip):
+        cpu.rip = _n
+        _guard_write(cpu, _d, 8, _n)
+        taken = 1 if cpu._condition(_code, _n) else 0
+        _write_byte(cpu, _d, taken, _rex, _n)
+        return False
+    return handler
+
+
+def _cmovcc(condition, destination, source, width, next_rip):
+    def handler(cpu, _code=condition, _d=destination, _s=source, _w=width, _n=next_rip):
+        cpu.rip = _n
+        value = _read(cpu, _s, _w, _n)
+        if cpu._condition(_code, _n):
+            cpu._write_reg(_d, value, _w)
+        return False
+    return handler
+
+
+def _movsxd(register, source, width, next_rip):
+    def handler(cpu, _r=register, _s=source, _w=width, _n=next_rip):
+        cpu.rip = _n
+        raw = _read(cpu, _s, 32, _n)
+        if raw & 0x80000000:
+            raw -= 1 << 32
+        cpu._write_reg(_r, raw, _w)
+        return False
+    return handler
 

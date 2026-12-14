@@ -211,9 +211,10 @@ any specific processor's undefined behavior.
   dispatch. The guest-visible behavior is unchanged, including the timestamp
   counter, which advances once per executed instruction.
 - The subset today is integer code with memory: NOP, multi-byte NOP, HLT,
-  JMP rel8/rel32, Jcc rel8, CALL rel32, RET, PUSH/POP, MOV, LEA, MOVZX/MOVSX
-  and the register and memory forms of ADD/OR/AND/SUB/XOR/CMP/TEST, the imm8
-  group, INC/DEC and MOV immediate. Operands may use a base register, an index
+  JMP rel8/rel32, Jcc rel8, CALL rel32, RET, PUSH/POP, MOV, LEA, MOVZX/MOVSX,
+  MOVSXD, SHL/SHR/SAR by immediate, 1 or CL, two- and three-operand IMUL,
+  NOT/NEG, SETcc, CMOVcc and the register and memory forms of
+  ADD/OR/AND/SUB/XOR/CMP/TEST, the imm8 group, INC/DEC and MOV immediate. Operands may use a base register, an index
   register with a scale, an 8- or 32-bit displacement or RIP-relative
   addressing, including the 0Eh-0Fh extended registers through REX.
 - Register forms follow the same flag rules as the interpreter, including
