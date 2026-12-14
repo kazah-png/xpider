@@ -4,6 +4,8 @@ All notable changes to Xpider are documented here.
 
 ## [Unreleased]
 
+## [0.1.0a11] - 2026-12-14
+
 ### Added
 
 - Perspective-correct textured triangles: `DRAW_TEXTURED_TRIANGLES` reads
