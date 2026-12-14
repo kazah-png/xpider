@@ -35,23 +35,27 @@ activity and has no Xbox Series X entry.
 
 ## Next step in the execution engine
 
-`scripts/opcode_gap.py` runs an image through both backends and prints every
-instruction they handed back, so the next addition is chosen from measurements.
-The integer fixture now has none; a floating-point fixture has 60 sites, all
-SIMD:
+The three engines now run the same code. `scripts/gap_suite.py` compiles ten
+programs of different shape and reports zero fallbacks in both the block
+recompiler and the native core, with identical register, flag, vector and
+memory state. `scripts/avx2_sweep.py` compiles one fixture per AVX2 intrinsic
+and compares each engine with the binary Windows runs: 92 intrinsics, every one
+identical except `RSQRTPS`, which the ISA leaves approximate and which this
+runtime computes exactly on purpose. Both measurements run in CI, so a
+regression is caught on the push rather than by hand.
 
-- `66 0F 6F` / `0F 11` / `41 0F 11` — 128-bit aligned and unaligned moves
-- `0F 57` — XORPS, the usual way to zero a vector register
-- `F2 0F 10`, `F3 0F 10`, `0F 5A`, `0F 5B`, `0F 59`, `F2 0F 59`, `F2 0F 58`
-  — the scalar and packed float arithmetic the loop needs
-- `66 0F 6E`, `66 0F 70`, `66 0F FE`, `66 0F 2F`, `F2 48 0F 2C`
-  — moves between GPRs and vectors, shuffles, compares and conversions
+That closes the "add the next opcode" phase for the exercised subset. The next
+body of work is the one the design has been pointing at since the start:
 
-That is the next body of work: XMM state in the core, a documented set of
-SSE/SSE2 forms with the interpreter's exact results, and the same
-interpreter-versus-recompiler-versus-core differential tests the integer
-subset already has. Code generation (a real recompiler with register
-allocation) stays the step after it.
+- **Code generation.** The core decodes and executes instruction by instruction
+  in C. The next step is a recompiler that decodes a basic block once and emits
+  host machine code for it, starting with the integer register forms and a
+  small register allocator, and falling back to the current interpreter for
+  anything else. `scripts/native_bench.py` (about 40 M instructions/s today)
+  is the yardstick, and the differential suites are the safety net.
+- **A broader corpus.** The current fixtures were written alongside the subset.
+  Compiling larger, independent programs and comparing them with the machine is
+  how the next gap gets chosen instead of guessed.
 
 ## Longer-term research areas
 
