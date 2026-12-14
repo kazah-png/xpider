@@ -15,6 +15,21 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The rest of the VEX instruction set in the native core: unpacks, `VPHADDD`,
+  `VPERMD`/`VPERMPS`, the per-lane variable shifts, `VBLENDPS/PD/W`,
+  `VPBLENDVB`, `VBROADCASTSS`, `VPMOVSXBD`, `VINSERTF128`/`VINSERTI128`,
+  `VEXTRACTPS`, `VPERM2F128`/`VPERM2I128`, `VPERMQ`, `VPALIGNR`,
+  `VCMPPS`/`VCMPPD`, `VROUNDPS`, `VCVTDQ2PS`, `VCVTPS2DQ`, `VCVTTPS2DQ`,
+  `VCVTPS2PD`, `VCVTPD2PS`, `VCVTPD2DQ`, `VCVTTPD2DQ`, `VADDSUBPS/PD`,
+  `VHADDPS/PD`, `VDPPS`, `VRCPPS`, `VRSQRTPS`, `VPMADDUBSW`, the packed FMA
+  forms and `VPMASKMOVD`. 91 of the 92 intrinsic fixtures now run entirely in
+  the core; the VSIB gather is the only one left.
+
+- `xpider_emu/toolchain.py` reads the Visual Studio environment once instead
+  of opening a vcvars shell per command, which takes `scripts/avx2_sweep.py`
+  from about 200 s to 15 s and stops the intermittent "cannot open include
+  file" failures halfway through a batch.
+
 - The byte, word, dword and qword add, subtract and compare lanes, `VPSHUFB`,
   `VPABSB/W/D`, `VPACKSSWB/DW` and `VPACKUSWB/DW` in the native core, at 128
   and 256 bits. 37 of the 92 intrinsic fixtures now run entirely in the core

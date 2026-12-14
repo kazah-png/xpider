@@ -2191,6 +2191,265 @@ static int fp_predicate(unsigned predicate, uint64_t left_bits,
     return !unordered;
 }
 
+/* ---- FMA and masked loads -------------------------------------------- */
+
+static uint64_t fma_lane(int kind, uint64_t a_bits, uint64_t b_bits,
+                         uint64_t c_bits, unsigned width) {
+    double a = fp_from_bits(a_bits, width);
+    double b = fp_from_bits(b_bits, width);
+    double c = fp_from_bits(c_bits, width);
+    double value;
+    if (kind == 1) value = fma(a, b, -c);
+    else if (kind == 2) value = fma(-a, b, c);
+    else if (kind == 3) value = fma(-a, b, -c);
+    else value = fma(a, b, c);
+    return fp_to_bits(value, width);
+}
+
+static int run_vex_fma(xpider_cpu *cpu, struct vex_prefix *vex,
+                       unsigned opcode) {
+    struct operand op;
+    uint64_t next_rip;
+    uint64_t destination[4], source[4], third[4], result[4];
+    unsigned index, lane, lane_bits, order, offset, kind;
+    int reg;
+    if (vex->map != 2 || vex->pp != 1) return -2;
+    if (!((opcode >= 0x98 && opcode <= 0x9F) || (opcode >= 0xA8 && opcode <= 0xAF)
+          || (opcode >= 0xB8 && opcode <= 0xBF)))
+        return -2;
+    offset = opcode - 0x96;
+    order = offset / 0x10;
+    kind = (offset - 2) >> 1;
+    if ((offset - 2) & 1) return -1;              /* scalar forms: interpreter */
+    lane_bits = (vex->rex & 8) ? 64 : 32;
+    if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+    next_rip = cpu->rip;
+    if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source)) return 0;
+    read_vec(cpu, reg, vex->bits, destination);
+    read_vec(cpu, (int)vex->vvvv, vex->bits, third);
+    for (index = 0; index < 4; index++) result[index] = 0;
+    for (lane = 0; lane < vex->bits / lane_bits; lane++) {
+        unsigned word = (unsigned)(lane / (64 / lane_bits));
+        unsigned shift = lane_bits * (lane % (64 / lane_bits));
+        uint64_t mask = width_mask(lane_bits);
+        uint64_t d = (destination[word] >> shift) & mask;
+        uint64_t s = (source[word] >> shift) & mask;
+        uint64_t t = (third[word] >> shift) & mask;
+        uint64_t value;
+        if (order == 0) value = fma_lane((int)kind, d, s, t, lane_bits);
+        else if (order == 1) value = fma_lane((int)kind, t, d, s, lane_bits);
+        else value = fma_lane((int)kind, t, s, d, lane_bits);
+        result[word] |= (value & mask) << shift;
+    }
+    write_vec(cpu, reg, vex->bits, result);
+    return 1;
+}
+
+static int run_vex_maskload(xpider_cpu *cpu, struct vex_prefix *vex,
+                            unsigned opcode) {
+    struct operand op;
+    uint64_t next_rip;
+    uint64_t mask_vector[4], loaded[4], result[4];
+    unsigned index, lane;
+    int reg;
+    if (vex->map != 2 || vex->pp != 1 || opcode != 0x8C) return -2;
+    if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+    next_rip = cpu->rip;
+    if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, loaded)) return 0;
+    read_vec(cpu, (int)vex->vvvv, vex->bits, mask_vector);
+    for (index = 0; index < 4; index++) result[index] = 0;
+    for (lane = 0; lane < vex->bits / 32; lane++) {
+        unsigned word = (unsigned)(lane / 2);
+        unsigned shift = 32 * (lane % 2);
+        uint64_t part = (loaded[word] >> shift) & 0xFFFFFFFFu;
+        uint64_t mask = (mask_vector[word] >> shift) & 0xFFFFFFFFu;
+        if (mask & 0x80000000u)
+            result[word] |= part << shift;
+    }
+    write_vec(cpu, reg, vex->bits, result);
+    return 1;
+}
+
+static int run_vex_fp_ops4(xpider_cpu *cpu, struct vex_prefix *vex,
+                           unsigned opcode) {
+    struct operand op;
+    uint64_t next_rip, immediate = 0;
+    uint64_t left[4], source[4], result[4];
+    unsigned index, lane;
+    int reg;
+    if (vex->map == 3 && vex->pp == 1 && opcode == 0x40) {
+        /* VDPPS: multiply the lanes selected by imm8[7:4] and sum them. */
+        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+        if (!fetch_n(cpu, 1, &immediate)) return 0;
+        next_rip = cpu->rip;
+        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
+            return 0;
+        read_vec(cpu, (int)vex->vvvv, vex->bits, left);
+        for (index = 0; index < vex->bits / 64; index += 2) {
+            uint64_t products[4];
+            uint64_t masked = 0, total = 0;
+            for (lane = 0; lane < 4; lane++) {
+                uint64_t a = (left[index + lane / 2] >> (32 * (lane % 2)))
+                             & 0xFFFFFFFFu;
+                uint64_t b = (source[index + lane / 2] >> (32 * (lane % 2)))
+                             & 0xFFFFFFFFu;
+                products[lane] = ((immediate >> (4 + lane)) & 1)
+                                 ? fp_operation(0x59, a, b, 32) : 0;
+            }
+            for (lane = 0; lane < 4; lane++) {
+                if ((immediate >> lane) & 1)
+                    masked = fp_operation(0x58, masked, products[lane], 32);
+                total = fp_operation(0x58, total, products[lane], 32);
+            }
+            result[index] = masked;
+            result[index + 1] = total;
+        }
+        write_vec(cpu, reg, vex->bits, result);
+        return 1;
+    }
+    if (vex->map == 1 && vex->pp == 0 && opcode == 0x53) {
+        /* VRCPPS: exact 1/x, documented as not the hardware approximation. */
+        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+        next_rip = cpu->rip;
+        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
+            return 0;
+        for (index = 0; index < 4; index++) result[index] = 0;
+        for (lane = 0; lane < vex->bits / 32; lane++) {
+            uint64_t part = (source[lane / 2] >> (32 * (lane % 2)))
+                            & 0xFFFFFFFFu;
+            uint64_t value;
+            if (fp_is_nan(part, 32)) {
+                value = fp_quiet(part, 32);
+            } else {
+                value = fp_operation(0x5E, fp_to_bits(1.0, 32), part, 32);
+            }
+            result[lane / 2] |= (value & 0xFFFFFFFFu) << (32 * (lane % 2));
+        }
+        write_vec(cpu, reg, vex->bits, result);
+        return 1;
+    }
+    if (vex->map == 2 && vex->pp == 1 && opcode == 0x04) {
+        /* VPMADDUBSW: unsigned bytes times signed bytes, pairs added, then
+         * saturated into signed words. */
+        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+        next_rip = cpu->rip;
+        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
+            return 0;
+        read_vec(cpu, (int)vex->vvvv, vex->bits, left);
+        for (index = 0; index < 4; index++) result[index] = 0;
+        for (lane = 0; lane < vex->bits / 16; lane++) {
+            unsigned byte = 2 * lane;
+            uint64_t a0 = (left[byte / 8] >> (8 * (byte % 8))) & 0xFF;
+            uint64_t a1 = (left[(byte + 1) / 8] >> (8 * ((byte + 1) % 8))) & 0xFF;
+            int64_t b0 = (int8_t)((source[byte / 8] >> (8 * (byte % 8))) & 0xFF);
+            int64_t b1 = (int8_t)((source[(byte + 1) / 8]
+                                   >> (8 * ((byte + 1) % 8))) & 0xFF);
+            int64_t total = (int64_t)a0 * b0 + (int64_t)a1 * b1;
+            uint64_t value;
+            if (total < -32768) total = -32768;
+            if (total > 32767) total = 32767;
+            value = (uint64_t)total & 0xFFFF;
+            result[lane / 4] |= value << (16 * (lane % 4));
+        }
+        write_vec(cpu, reg, vex->bits, result);
+        return 1;
+    }
+    return -2;
+}
+
+static int run_vex_fp_ops3(xpider_cpu *cpu, struct vex_prefix *vex,
+                           unsigned opcode) {
+    struct operand op;
+    uint64_t next_rip, immediate = 0;
+    uint64_t left[4], source[4], result[4];
+    unsigned index, lane, lane_bits;
+    int reg;
+    if (vex->map == 1 && opcode == 0xD0 && (vex->pp == 1 || vex->pp == 3)) {
+        /* VADDSUBPD/PS subtract the even lanes and add the odd ones. */
+        lane_bits = vex->pp == 3 ? 32 : 64;
+        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+        next_rip = cpu->rip;
+        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
+            return 0;
+        read_vec(cpu, (int)vex->vvvv, vex->bits, left);
+        for (index = 0; index < vex->bits / 64; index += 2) {
+            uint64_t a0 = left[index], b0 = source[index];
+            uint64_t a1 = left[index + 1], b1 = source[index + 1];
+            uint64_t out0, out1;
+            if (lane_bits == 64) {
+                out0 = fp_operation(0x5C, a0, b0, 64);
+                out1 = fp_operation(0x58, a1, b1, 64);
+            } else {
+                out0 = (fp_operation(0x5C, a0 & 0xFFFFFFFFu, b0 & 0xFFFFFFFFu, 32))
+                       | (fp_operation(0x58, a0 >> 32, b0 >> 32, 32) << 32);
+                out1 = (fp_operation(0x5C, a1 & 0xFFFFFFFFu, b1 & 0xFFFFFFFFu, 32))
+                       | (fp_operation(0x58, a1 >> 32, b1 >> 32, 32) << 32);
+            }
+            result[index] = out0;
+            result[index + 1] = out1;
+        }
+        write_vec(cpu, reg, vex->bits, result);
+        return 1;
+    }
+    if (vex->map == 1 && opcode == 0x7C && (vex->pp == 1 || vex->pp == 3)) {
+        /* VHADDPD/PS add neighbouring pairs inside each 128-bit lane. */
+        lane_bits = vex->pp == 3 ? 32 : 64;
+        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+        next_rip = cpu->rip;
+        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
+            return 0;
+        read_vec(cpu, (int)vex->vvvv, vex->bits, left);
+        for (index = 0; index < vex->bits / 64; index += 2) {
+            if (lane_bits == 32) {
+                result[index] = fp_operation(0x58, left[index] & 0xFFFFFFFFu,
+                                            left[index] >> 32, 32)
+                                | ((uint64_t)fp_operation(
+                                      0x58, left[index + 1] & 0xFFFFFFFFu,
+                                      left[index + 1] >> 32, 32) << 32);
+                result[index + 1] = fp_operation(
+                    0x58, source[index] & 0xFFFFFFFFu,
+                    source[index] >> 32, 32)
+                    | ((uint64_t)fp_operation(
+                          0x58, source[index + 1] & 0xFFFFFFFFu,
+                          source[index + 1] >> 32, 32) << 32);
+            } else {
+                result[index] = fp_operation(0x58, left[index],
+                                             left[index + 1], 64);
+                result[index + 1] = fp_operation(0x58, source[index],
+                                                 source[index + 1], 64);
+            }
+        }
+        write_vec(cpu, reg, vex->bits, result);
+        return 1;
+    }
+    if (vex->map == 1 && opcode == 0x52 && vex->pp == 0) {
+        /* VRSQRTPS: the runtime computes 1/sqrt(x) exactly and documents that
+         * the hardware approximation is not bit-identical. */
+        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+        next_rip = cpu->rip;
+        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
+            return 0;
+        for (index = 0; index < 4; index++) result[index] = 0;
+        for (lane = 0; lane < vex->bits / 32; lane++) {
+            uint64_t part = (source[lane / 2] >> (32 * (lane % 2)))
+                            & 0xFFFFFFFFu;
+            uint64_t value;
+            if (fp_is_nan(part, 32)) {
+                value = fp_quiet(part, 32);
+            } else {
+                uint64_t one = fp_to_bits(1.0, 32);
+                uint64_t root = fp_operation(0x51, one, part, 32);
+                value = fp_operation(0x5E, one, root, 32);
+            }
+            result[lane / 2] |= (value & 0xFFFFFFFFu) << (32 * (lane % 2));
+        }
+        write_vec(cpu, reg, vex->bits, result);
+        return 1;
+    }
+    (void)immediate;
+    return -2;
+}
+
 static int run_vex_fp_ops2(xpider_cpu *cpu, struct vex_prefix *vex,
                            unsigned opcode) {
     struct operand op;
@@ -2862,6 +3121,20 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
     }
     {
         int handled = run_vex_fp_ops2(cpu, &vex, opcode);
+        if (handled != -2) return handled;
+    }
+    {
+        int handled = run_vex_fp_ops3(cpu, &vex, opcode);
+        if (handled != -2) return handled;
+    }
+    {
+        int handled = run_vex_fp_ops4(cpu, &vex, opcode);
+        if (handled != -2) return handled;
+    }
+    {
+        int handled = run_vex_fma(cpu, &vex, opcode);
+        if (handled != -2) return handled;
+        handled = run_vex_maskload(cpu, &vex, opcode);
         if (handled != -2) return handled;
     }
     if (vex.map != 1) return -1;
