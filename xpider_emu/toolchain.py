@@ -92,6 +92,53 @@ def run(args: list[str], cwd: Path, timeout: int = 120,
     raise AssertionError("unreachable")
 
 
+def build_fixture(work: Path, name: str, source_text: str,
+                  extra_flags: tuple[str, ...] = (),
+                  attempts: int = 3) -> Path:
+    """Compile and link one no-CRT fixture, returning the executable path.
+
+    The linker is called with the same flags everywhere a fixture is measured
+    (``/FIXED:NO`` keeps a relocation so the image can load anywhere), and a
+    launcher flake that leaves no compiler output is retried.
+    """
+    source = work / f"{name}.c"
+    obj = work / f"{name}.obj"
+    exe = work / f"{name}.exe"
+    source.write_text(source_text, encoding="ascii")
+    for attempt in range(attempts):
+        compiled = run(["cl.exe", "/nologo", "/c", "/O2", "/GS-", "/Zl",
+                        *extra_flags, f"/Fo{obj}", str(source)], cwd=work)
+        if compiled.returncode != 0:
+            if attempt + 1 < attempts and not compiled.stdout.strip():
+                continue
+            raise RuntimeError(f"compile failed for {name}:" + chr(10)
+                               + compiled.stdout + compiled.stderr)
+        linked = run(["link.exe", "/nologo", "/ENTRY:entry",
+                      "/SUBSYSTEM:CONSOLE", "/NODEFAULTLIB", "/FIXED:NO",
+                      "/DYNAMICBASE", "/OPT:NOREF", "/MACHINE:X64",
+                      f"/OUT:{exe}", str(obj)], cwd=work)
+        if linked.returncode == 0:
+            return exe
+        if attempt + 1 < attempts and not linked.stdout.strip():
+            continue
+        raise RuntimeError(f"link failed for {name}:" + chr(10)
+                           + linked.stdout + linked.stderr)
+    raise AssertionError("unreachable")
+
+
+def run_binary(path: Path, cwd: Path | None = None, timeout: int = 10,
+               attempts: int = 3) -> subprocess.CompletedProcess:
+    """Execute a built fixture, retrying the launcher flake."""
+    for attempt in range(attempts):
+        try:
+            return subprocess.run([str(path)], cwd=cwd, capture_output=True,
+                                  timeout=timeout)
+        except PermissionError:
+            if attempt + 1 == attempts:
+                raise
+    raise AssertionError("unreachable")
+
+
 def has_tool(name: str) -> bool:
     """True when a tool such as ``lib.exe`` can be found by the toolchain."""
     if not available():

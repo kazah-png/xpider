@@ -9,7 +9,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from xpider_emu.toolchain import (available, command, has_tool, on_path,  # noqa: E402,F401
-                                  run, vcvars)
+from xpider_emu.toolchain import (available, build_fixture, command,  # noqa: E402,F401
+                                  has_tool, on_path, run, run_binary, vcvars)
 
-__all__ = ["available", "command", "has_tool", "on_path", "run", "vcvars"]
+__all__ = ["available", "build_fixture", "command", "has_tool", "on_path",
+           "run", "run_binary", "vcvars"]

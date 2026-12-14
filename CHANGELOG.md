@@ -15,9 +15,22 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The rest of the VEX subset in the native core: `VMOVD`/`VMOVQ` between XMM
+  and general-purpose registers, the shift-immediate group, `VSHUFPS`/
+  `VSHUFPD`, `VCVTSI2SS`/`VCVTTSS2SI`, `VEXTRACTF128`/`VEXTRACTI128`, and
+  `SQRT`/`MIN`/`MAX` in `fp_operation`, which until now fell through to the
+  division branch and produced wrong answers. The AVX2 fixture drops from 27
+  fallback sites to zero, so every program in the measurement suite runs
+  entirely in the core.
+
+- `scripts/avx2_sweep.py` runs both engines by default and names them in the
+  report; `xpider_emu/toolchain.py` gained `build_fixture` and `run_binary`,
+  which retry the launcher flake that used to abort a build or a run.
+
 - `scripts/avx2_sweep.py` compiles one fixture per AVX2 intrinsic and compares
-  the interpreter with the binary Windows runs. The first run found eight
-  unsupported instructions out of 56; all 56 now match the machine exactly.
+  each engine with the binary Windows runs. The first run found eight
+  unsupported instructions out of 56; all 56 now match the machine exactly in
+  the interpreter and in the native core.
 
 - `VPCMPGTB/W/D/Q`, the saturating `VPADDS*`/`VPADDUS*`/`VPSUBS*`/`VPSUBUS*`
   forms, `VPAVGB`/`VPAVGW`, `VPMADDWD`, `VPMULUDQ`, `VCVTDQ2PS`,

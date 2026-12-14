@@ -39,7 +39,7 @@ def check_native_result(program, expected, *, ignore_exception_directory=False,
         cpu = create_pe_cpu(parse_pe(exe.read_bytes()), return_from_entry=True,
                             ignore_exception_directory=ignore_exception_directory)
         cpu.run(max_steps=max_steps)
-        native = subprocess.run([str(exe)], cwd=work, capture_output=True, timeout=10)
+        native = toolchain.run_binary(exe, cwd=work)
         if native.returncode != expected:
             raise AssertionError(
                 f"native exit status {native.returncode:#x} != {expected:#x}")

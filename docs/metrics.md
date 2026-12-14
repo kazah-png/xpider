@@ -40,15 +40,15 @@ same state:
 | bitops | 13 462 | 0 | 0 | yes |
 | memops | 13 490 | 0 | 0 | yes |
 | shifts128 | 120 014 | 0 | 0 | yes |
-| avx2 | 2 020 | 0 | 27 | yes |
+| avx2 | 2 020 | 0 | 0 | yes |
 
 That is a statement about these ten programs, not about real software: they
 were written alongside the subset and are small enough to check by hand. The
-AVX2 row is where the two engines still differ: the block recompiler runs VEX
-code without falling back because those instructions delegate to the
-interpreter's own decoder, and the C core implements the VEX moves,
-arithmetic, logic and integer lanes itself but hands the conversions, the
-shuffles, the shift-immediate group and `VEXTRACTF128` back to Python.
+AVX2 row needed work in both engines. The block recompiler runs VEX code
+without falling back because those instructions delegate to the interpreter's
+own decoder; the C core implements the moves, arithmetic (including the
+`SQRT`/`MIN`/`MAX` it had been missing), logic, integer lanes, shifts,
+shuffles, conversions and `VEXTRACTF128` itself.
 
 ## How much of AVX2 runs, and whether it is right
 
@@ -60,11 +60,13 @@ wrong rather than merely slow.
 | Metric | Value |
 | --- | --- |
 | Intrinsics exercised | 56 |
-| Identical to the real machine | 56 |
+| Identical to the real machine, interpreter | 56 |
+| Identical to the real machine, native core | 56 |
 | Different | 0 |
 | Unsupported instruction | 0 |
 
-The first run of this sweep found eight instructions the interpreter could not
+The sweep runs both engines by default (`--` plus a backend name runs one).
+The first run found eight instructions the interpreter could not
 execute (`VPMADDWD`, `VPCMPGTD`, `VPMULUDQ`, `VPADDSB`, `VPAVGB`,
 `VCVTDQ2PS`, `VCVTPS2DQ`/`VCVTTPS2DQ` and `VPERMQ`), all of them ordinary
 compiler output. With them in, the whole list matches the machine lane for
@@ -112,7 +114,7 @@ is the closest thing this project has to a hardware oracle: on this host all
 
 ## Distance to an emulator
 
-`python -m xpider_emu.progress` prints the weighted estimate: **24.2%**. The
+`python -m xpider_emu.progress` prints the weighted estimate: **24.4%**. The
 weights, the per-subsystem completions and the rule that a subsystem only
 counts as done when code and tests exist are in
 [xpider_emu/progress.py](../xpider_emu/progress.py) and

@@ -524,6 +524,24 @@ class NativeDifferentialTests(unittest.TestCase):
         # check by hand are covered by the interpreter's own tests.
         self.run_all(code, steps=50, data=data)
 
+    def test_vex_shifts_shuffles_conversions_and_extracts(self):
+        # vpsrld / vshufps / vsqrtps / vmaxps / vcvtsi2ss / vextractf128, all
+        # with distinct sources so a destination mix-up would show up.
+        data = bytes(range(0x80)) + bytes(0x80)
+        code = (bytes.fromhex("c5fc100424")            # vmovups ymm0,[rsp]
+                + bytes.fromhex("c5fc104c2420")        # vmovups ymm1,[rsp+0x20]
+                + bytes.fromhex("c5f572d003")          # vpsrld ymm2,ymm0,3
+                + bytes.fromhex("c5fcc6d11b")          # vshufps ymm2,ymm0,ymm1,0x1b
+                + bytes.fromhex("c5f851d1")            # vsqrtps ymm2,ymm1
+                + bytes.fromhex("c5f85fd1")            # vmaxps ymm2,ymm0,ymm1
+                + bytes.fromhex("c5fa2ac9")            # vcvtsi2ss xmm1,xmm0,ecx
+                + bytes.fromhex("c4e37d19c101")        # vextractf128 xmm1,ymm0,1
+                + bytes.fromhex("c5fc290424")          # vmovaps [rsp],ymm0
+                + bytes([0xF4]))
+        cpu = self.run_all(code, steps=50, data=data,
+                           regs={"rcx": 0x3F800000})
+        self.assertEqual(cpu.ymm_high[1] & 0xFFFFFFFF, 0)
+
     def test_unsupported_instruction_stops_before_it(self):
         code = bytes([0xFC, 0xF4])                      # CLD is outside the subset
         probe = self.build(code)

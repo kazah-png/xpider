@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pe_loader import parse_pe  # noqa: E402
-from scripts.msvc import run as msvc_run  # noqa: E402
+from scripts.msvc import build_fixture  # noqa: E402
 from scripts.opcode_gap import sites  # noqa: E402
 from xpider_emu.pe_runner import create_pe_cpu  # noqa: E402
 
@@ -228,21 +228,7 @@ unsigned int entry(void) {
 
 
 def build(work: Path, name: str, source: str) -> Path:
-    source_path = work / f"{name}.c"
-    source_path.write_text(source, encoding="ascii")
-    obj = work / f"{name}.obj"
-    exe = work / f"{name}.exe"
-    result = msvc_run(["cl.exe", "/nologo", "/c", "/O2", "/GS-", "/Zl",
-                       f"/Fo{obj}", str(source_path)], cwd=work)
-    if result.returncode != 0:
-        raise SystemExit(f"compile failed for {name}:\n{result.stdout}")
-    result = msvc_run(["link.exe", "/nologo", "/ENTRY:entry",
-                       "/SUBSYSTEM:CONSOLE", "/NODEFAULTLIB", "/FIXED:NO",
-                       "/DYNAMICBASE", "/OPT:NOREF", "/MACHINE:X64",
-                       f"/OUT:{exe}", str(obj)], cwd=work)
-    if result.returncode != 0:
-        raise SystemExit(f"link failed for {name}:\n{result.stdout}")
-    return exe
+    return build_fixture(work, name, source)
 
 
 def describe(cpu, address: int) -> str:

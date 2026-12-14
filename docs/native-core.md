@@ -68,16 +68,23 @@ machine state after every step is identical. The direction flag does not live
 in the flag word the runtime syncs, so the runner hands it over with
 `xpider_set_df` on every state load; `CLD`/`STD` stay with the interpreter.
 
-VEX is partly in as well. The core decodes the `C5` and `C4` prefixes, keeps
-the 128-bit upper half of every YMM register beside the XMM file, and executes
-the vector moves (`VMOVUPS`/`VMOVAPS`/`VMOVDQU`/`VMOVDQA`, 128 and 256 bits),
-the packed and scalar floating-point arithmetic, the bitwise forms
-(`VANDPS`/`VANDNPS`/`VORPS`/`VXORPS` and `VPAND`/`VPANDN`/`VPOR`/`VPXOR`),
-`VPADDD`/`VPADDQ`/`VPSUBD`/`VPSUBQ` and `VZEROUPPER`/`VZEROALL`. A VEX.128
-write clears the upper half, as the interpreter does. Conversion forms
-(`VCVTSI2SS`, `VCVTTSS2SI`), `VSHUFPS`, the shift-immediate group and
-`VEXTRACTF128` still fall back: the AVX2 fixture goes from 84 fallback sites
-to 27.
+VEX is in as well. The core decodes the `C5` and `C4` prefixes, keeps the
+128-bit upper half of every YMM register beside the XMM file, and executes:
+
+- the vector moves (`VMOVUPS`/`VMOVAPS`/`VMOVDQU`/`VMOVDQA`, 128 and 256 bits,
+  plus `VMOVD`/`VMOVQ` between an XMM register and a general-purpose one);
+- the packed and scalar floating-point arithmetic, now including `SQRT`,
+  `MIN` and `MAX` with the interpreter's NaN and signed-zero rules, which the
+  core did not have before;
+- the bitwise forms (`VANDPS`/`VANDNPS`/`VORPS`/`VXORPS` and
+  `VPAND`/`VPANDN`/`VPOR`/`VPXOR`), the integer lanes
+  (`VPADDD`/`VPADDQ`/`VPSUBD`/`VPSUBQ`), the shift-immediate group,
+  `VSHUFPS`/`VSHUFPD`, `VCVTSI2SS`/`VCVTSD2SI`, `VINSERTI128`-free
+  `VEXTRACTF128`/`VEXTRACTI128` and `VZEROUPPER`/`VZEROALL`.
+
+A VEX.128 write clears the upper half, as the interpreter does. Every
+instruction in the ten-program suite now runs in the core with no fallbacks,
+including the AVX2 kernel, which started at 84 and is now 0.
 
 `scripts/gap_suite.py` goes further: it compiles ten programs of different
 shape (byte loops, a dense switch, bit tricks with rotations and popcount,
@@ -86,8 +93,7 @@ counts, string copies, 128-bit shifts and an AVX2 kernel) and reports where
 each backend gives up. It also runs every program on the interpreter and
 compares registers, flags, RIP, the direction flag and the contents of every
 mapped region with the other two engines, so a coverage number cannot hide a
-wrong answer. Nine of the ten run with zero fallbacks in both engines; the
-AVX2 one runs with zero in the recompiler and 27 in the core.
+wrong answer. All ten run with zero fallbacks in both engines.
 
 The core computes in host doubles and rounds once when it packs, which is what
 the interpreter documents, and it reproduces the NaN canonicalization, the
@@ -163,10 +169,11 @@ contract nobody has tested.
 
 - No code generation: the core is a compiled interpreter, so the next step is
   a block recompiler with register allocation, not more opcodes.
-- VEX covers moves, arithmetic, logic and the integer adds and subtracts, but
-  not the conversions, the shuffles, the shift-immediate group or
-  `VEXTRACTF128`; there is no `x87`, no legacy MMX and no system instruction.
-  Anything else falls back to Python, which is correct but slow.
+- VEX covers what the suite and the intrinsic sweep exercise, not every
+  form: gathers, `VPERM*` beyond the interpreter, the masked moves and the
+  `0F 38` conversions are still interpreted. There is no `x87`, no legacy MMX
+  and no system instruction. Anything else falls back to Python, which is
+  correct but slow.
 
 - No hypervisor, no virtual memory and no interrupt delivery: the fault path
   models a permission check, not a page table walk.

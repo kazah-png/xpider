@@ -16,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pe_loader import parse_pe  # noqa: E402
-from scripts.msvc import run as msvc_run  # noqa: E402
+from scripts.msvc import build_fixture  # noqa: E402
 from xpider_emu.cpu import UnsupportedInstruction  # noqa: E402
 from xpider_emu.pe_runner import create_pe_cpu  # noqa: E402
 
@@ -106,29 +106,8 @@ CASES = (
 
 
 def build(work: Path, name: str, body: str) -> Path:
-    """Compile and link one fixture, retrying a toolchain flake once."""
-    source = work / f"{name}.c"
-    obj = work / f"{name}.obj"
-    exe = work / f"{name}.exe"
-    source.write_text(TEMPLATE.format(body=body), encoding="ascii")
-    for attempt in range(3):
-        compiled = msvc_run(["cl.exe", "/nologo", "/c", "/O2", "/GS-", "/Zl",
-                             "/arch:AVX2", f"/Fo{obj}", str(source)], cwd=work)
-        if compiled.returncode != 0:
-            if attempt < 2 and not compiled.stdout.strip():
-                continue      # a launcher flake leaves no compiler output
-            raise SystemExit(f"compile failed for {name}:" + chr(10)
-                             + compiled.stdout)
-        linked = msvc_run(["link.exe", "/nologo", "/ENTRY:entry",
-                           "/SUBSYSTEM:CONSOLE", "/NODEFAULTLIB",
-                           "/FIXED:NO", "/DYNAMICBASE", "/MACHINE:X64",
-                           f"/OUT:{exe}", str(obj)], cwd=work)
-        if linked.returncode == 0:
-            return exe
-        if attempt < 2 and not linked.stdout.strip():
-            continue
-        raise SystemExit(f"link failed for {name}:" + chr(10) + linked.stdout)
-    raise AssertionError("unreachable")
+    return build_fixture(work, name, TEMPLATE.format(body=body),
+                          extra_flags=("/arch:AVX2",))
 
 
 def run_native(exe: Path, attempts: int = 3) -> int:
@@ -146,34 +125,53 @@ def run_native(exe: Path, attempts: int = 3) -> int:
     raise AssertionError("unreachable")
 
 
-def main() -> int:
-    matches = differ = unsupported = 0
+BACKENDS = {
+    "interpreter": {},
+    "recompiler": {"jit": True},
+    "native": {"backend": "native"},
+}
+
+
+def main(argv) -> int:
+    names = argv[1:] or ["interpreter", "native"]
+    unknown = [name for name in names if name not in BACKENDS]
+    if unknown:
+        print("unknown backend: " + ", ".join(unknown), file=sys.stderr)
+        return 2
+    totals = {name: {"match": 0, "differ": 0, "unsupported": 0}
+              for name in names}
     with tempfile.TemporaryDirectory(prefix="xpider-avx2-") as directory:
         work = Path(directory)
-        for name, body in CASES:
-            exe = build(work, name, body)
-            native = run_native(exe)
-            try:
-                cpu = create_pe_cpu(parse_pe(exe.read_bytes()),
-                                    return_from_entry=True)
-                cpu.run(max_steps=200_000)
-            except UnsupportedInstruction as exc:
-                unsupported += 1
-                print(f"{name:16s} unsupported: {exc}")
-                continue
-            emulated = cpu.regs["rax"] & 0xFFFF
-            if emulated == native:
-                matches += 1
-                print(f"{name:16s} ok            {emulated:#06x}")
-            else:
-                differ += 1
-                print(f"{name:16s} DIFFERS       native {native:#06x} "
-                      f"emulated {emulated:#06x}")
+        for case, body in CASES:
+            exe = build(work, case, body)
+            native_status = run_native(exe)
+            line = [f"{case:16s} {native_status:#06x}"]
+            for name in names:
+                try:
+                    cpu = create_pe_cpu(parse_pe(exe.read_bytes()),
+                                        return_from_entry=True,
+                                        **BACKENDS[name])
+                    cpu.run(max_steps=200_000)
+                except UnsupportedInstruction:
+                    totals[name]["unsupported"] += 1
+                    line.append(f"{name}: unsupported")
+                    continue
+                emulated = cpu.regs["rax"] & 0xFFFF
+                if emulated == native_status:
+                    totals[name]["match"] += 1
+                    line.append(f"{name}: ok")
+                else:
+                    totals[name]["differ"] += 1
+                    line.append(f"{name}: DIFFERS {emulated:#06x}")
+            print("  ".join(line))
     print()
-    print(f"{matches} match, {differ} differ, {unsupported} unsupported "
-          f"of {len(CASES)}")
-    return 0 if differ == 0 else 1
+    for name in names:
+        counts = totals[name]
+        print(f"{name:12s} {counts['match']:3d} match, "
+              f"{counts['differ']:3d} differ, "
+              f"{counts['unsupported']:3d} unsupported of {len(CASES)}")
+    return 0 if all(counts["differ"] == 0 for counts in totals.values()) else 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv))
