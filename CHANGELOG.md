@@ -8,6 +8,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The block recompiler handles the 32-bit immediate group (0x81), and
+  `scripts/jit_coverage.py` measures coverage on a compiler-built program:
+  a scalar MSVC integer loop now runs 94% of its instructions compiled.
+
 - Indirect control flow and stack operands in the block recompiler:
   `CALL r/m64`, `JMP r/m64`, `PUSH r/m64` and `POP r/m64`.
 

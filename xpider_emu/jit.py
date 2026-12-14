@@ -674,7 +674,7 @@ def _decode_operand_forms(window, address, length, rex, opcode, width):
         if reg & 7:
             return None
         return length, _pop_operand(operand, 64, address + length), False
-    if opcode in (0x83, 0xFF, 0xC7):
+    if opcode in (0x81, 0x83, 0xFF, 0xC7):
         decoded = _decode_modrm(window, length, rex)
         if decoded is None:
             return None
@@ -692,12 +692,14 @@ def _decode_operand_forms(window, address, length, rex, opcode, width):
             if extension == 6:
                 return length, _push_operand(operand, 64, next_rip), False
             return None
-        if opcode == 0x83:
+        if opcode in (0x81, 0x83):
             kind = _GROUP_IMM8.get(extension)
-            if kind is None or length + 1 > len(window):
+            size = 1 if opcode == 0x83 else 4
+            if kind is None or length + size > len(window):
                 return None
-            immediate = _signed(window[length], 8)
-            length += 1
+            immediate = int.from_bytes(window[length:length + size], "little",
+                                       signed=True)
+            length += size
             handler = _alu_immediate(kind, operand, immediate, width,
                                      address + length)
             return length, handler, False
