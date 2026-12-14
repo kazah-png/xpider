@@ -8,6 +8,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- `DRAW_SHADED_TRIANGLE` interpolates one colour per vertex (Gouraud)
+  with integer barycentric weights, a single rounding per channel and
+  winding-independent results.
+
 - Command queues for the synthetic GPU: `CreateQueue`, 
   `SubmitCommandsToQueue` and `GetQueueFence`, up to four queues with
   independent fences and in-order submissions.

@@ -8,7 +8,8 @@ from tests.test_cli import run_cli
 from tests.test_pe_loader import make_pe
 from xpider_emu.gpu import (CMD_CLEAR, CMD_DRAW_INDEXED, CMD_DRAW_TEXTURED_QUAD,
                             CMD_DRAW_TRIANGLE,
-                            CMD_END, CMD_FENCE, CMD_SET_BLEND, CMD_SET_FILTER, CMD_SET_TEXTURE,
+                            CMD_DRAW_SHADED_TRIANGLE, CMD_END, CMD_FENCE, CMD_SET_BLEND, CMD_SET_FILTER,
+                            CMD_SET_TEXTURE,
                             BLEND_ALPHA, FILTER_BILINEAR,
                             CMD_FILL_RECT, CMD_NOP, CMD_SET_VIEWPORT,
                             FRAMEBUFFER_HEIGHT, FRAMEBUFFER_WIDTH, VRAM_BASE,
@@ -323,6 +324,68 @@ class GpuDeviceTests(unittest.TestCase):
         self.assertEqual(submit(queue, BUFFER, 3, 0), 1)
         self.assertEqual(services[("gpu.dll", "GetQueueFence")](queue), 4)
         self.assertEqual(services[("gpu.dll", "GetQueueFence")](7), 0xFFFFFFFF)
+
+    def test_shaded_triangle_interpolates_vertex_colours(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        device.clear(0)
+        # Same colour on every vertex reproduces that colour exactly.
+        device.draw_shaded_triangle(0, 0, 0xFF336699,
+                                    8, 0, 0xFF336699,
+                                    0, 8, 0xFF336699)
+        self.assertEqual(device.pixel(0, 0), 0xFF336699)
+        self.assertEqual(device.pixel(4, 1), 0xFF336699)
+        # Red at the origin, green along x, blue along y.
+        device.clear(0)
+        device.draw_shaded_triangle(0, 0, 0xFF0000FF,
+                                    8, 0, 0xFF00FF00,
+                                    0, 8, 0xFFFF0000)
+        origin = device.pixel(0, 0)
+        right = device.pixel(7, 0)
+        top = device.pixel(0, 7)
+        self.assertGreater(origin & 0xFF, 0x80)              # red channel
+        self.assertGreater((right >> 8) & 0xFF, 0x80)        # green channel
+        self.assertGreater((top >> 16) & 0xFF, 0x80)         # blue channel
+        centroid = device.pixel(2, 2)
+        for shift in (0, 8, 16):
+            self.assertGreater((centroid >> shift) & 0xFF, 0x20)
+        self.assertEqual(device.pixel(7, 7), 0)
+        # Degenerate triangles draw nothing.
+        device.clear(0)
+        device.draw_shaded_triangle(1, 1, 1, 2, 2, 1, 3, 3, 1)
+        self.assertEqual(device.pixel(1, 1), 0)
+
+    def test_shaded_triangle_is_winding_independent(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        device.clear(0)
+        device.draw_shaded_triangle(0, 0, 0xFF0000FF,
+                                    8, 0, 0xFF00FF00,
+                                    0, 8, 0xFFFF0000)
+        counter = [(x, y, device.pixel(x, y))
+                   for y in range(FRAMEBUFFER_HEIGHT)
+                   for x in range(FRAMEBUFFER_WIDTH)]
+        device.clear(0)
+        device.draw_shaded_triangle(0, 8, 0xFFFF0000,
+                                    8, 0, 0xFF00FF00,
+                                    0, 0, 0xFF0000FF)
+        reversed_pixels = [(x, y, device.pixel(x, y))
+                           for y in range(FRAMEBUFFER_HEIGHT)
+                           for x in range(FRAMEBUFFER_WIDTH)]
+        self.assertEqual(counter, reversed_pixels)
+
+    def test_shaded_triangle_command(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        device.clear(0)
+        write_commands(memory, [CMD_DRAW_SHADED_TRIANGLE,
+                                0, 0, 0xFF0000FF,
+                                8, 0, 0xFF00FF00,
+                                0, 8, 0xFFFF0000, CMD_END])
+        self.assertEqual(device.submit(BUFFER, 11), 1)
+        self.assertGreater(device.pixel(0, 0) & 0xFF, 0x80)
+        write_commands(memory, [CMD_DRAW_SHADED_TRIANGLE, 0, 0, 1, CMD_END])
+        self.assertEqual(device.submit(BUFFER, 5), 0)
 
 class GpuServiceTests(unittest.TestCase):
     def test_services_drive_the_device(self):

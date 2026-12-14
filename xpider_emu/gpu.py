@@ -28,6 +28,7 @@ CMD_SET_TEXTURE = 7
 CMD_DRAW_TEXTURED_QUAD = 8
 CMD_SET_BLEND = 9
 CMD_SET_FILTER = 10
+CMD_DRAW_SHADED_TRIANGLE = 11
 CMD_END = 0xFFFFFFFF
 BLEND_COPY = 0
 BLEND_ALPHA = 1
@@ -115,14 +116,9 @@ class GpuDevice:
             return None
         return left, top, right - left, bottom - top
 
-    def draw_triangle(self, x0: int, y0: int, x1: int, y1: int,
-                      x2: int, y2: int, color: int) -> None:
-        """Rasterise a solid triangle with integer edge functions.
-
-        Pixel centres are sampled at (x + 0.5, y + 0.5) using doubled
-        coordinates, so coverage is exact and deterministic. Degenerate
-        triangles draw nothing and everything is clipped to the viewport.
-        """
+    def _rasterize(self, x0: int, y0: int, x1: int, y1: int,
+                   x2: int, y2: int, shade) -> None:
+        """Walk the triangle and call ``shade(x, y, w0, w1, w2, area)``."""
         area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)
         if area == 0:
             return
@@ -145,7 +141,48 @@ class GpuDevice:
                 w1 = (cx - bx) * (py - by) - (cy - by) * (px - bx)
                 w2 = (ax - cx) * (py - cy) - (ay - cy) * (px - cx)
                 if w0 >= 0 and w1 >= 0 and w2 >= 0:
-                    self._write_pixel(x, y, color)
+                    shade(x, y, w0, w1, w2, area)
+
+    def draw_triangle(self, x0: int, y0: int, x1: int, y1: int,
+                      x2: int, y2: int, color: int) -> None:
+        """Rasterise a solid triangle with integer edge functions.
+
+        Pixel centres are sampled at (x + 0.5, y + 0.5) using doubled
+        coordinates, so coverage is exact and deterministic. Degenerate
+        triangles draw nothing and everything is clipped to the viewport.
+        """
+        self._rasterize(x0, y0, x1, y1, x2, y2,
+                        lambda x, y, w0, w1, w2, area: self._write_pixel(x, y, color))
+
+    def draw_shaded_triangle(self, x0: int, y0: int, color0: int,
+                             x1: int, y1: int, color1: int,
+                             x2: int, y2: int, color2: int) -> None:
+        """Rasterise a triangle with per-vertex colours (Gouraud shading).
+
+        Each channel is interpolated with the integer barycentric weights and
+        rounded once, so the result is exact and independent of the order in
+        which the vertices are given.
+        """
+        # The rasteriser swaps two vertices for clockwise input, so the
+        # colours have to follow the same swap.
+        if (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) < 0:
+            color1, color2 = color2, color1
+        colors = (color0 & 0xFFFFFFFF, color1 & 0xFFFFFFFF, color2 & 0xFFFFFFFF)
+
+        def shade(x: int, y: int, w0: int, w1: int, w2: int, area: int) -> None:
+            # Edge functions are evaluated in doubled coordinates, so they are
+            # four times the barycentric numerators and sum to 4 * area.
+            scale = 4 * area
+            result = 0
+            for shift in (0, 8, 16, 24):
+                # w0 belongs to the edge a->b, so it weights the vertex c.
+                total = ((colors[2] >> shift) & 0xFF) * w0
+                total += ((colors[0] >> shift) & 0xFF) * w1
+                total += ((colors[1] >> shift) & 0xFF) * w2
+                result |= ((total + scale // 2) // scale) << shift
+            self._write_pixel(x, y, result)
+
+        self._rasterize(x0, y0, x1, y1, x2, y2, shade)
 
     def set_texture(self, offset: int, width: int, height: int) -> bool:
         """Bind an RGBA8888 texture stored at ``offset`` from ``VRAM_BASE``."""
@@ -374,6 +411,12 @@ class GpuDevice:
                 if not self.set_filter(commands[position + 1]):
                     return 0
                 position += 2
+                continue
+            if opcode == CMD_DRAW_SHADED_TRIANGLE:
+                if position + 10 >= len(commands):
+                    return 0
+                self.draw_shaded_triangle(*commands[position + 1:position + 10])
+                position += 10
                 continue
             if opcode == CMD_FENCE:
                 if position + 1 >= len(commands):

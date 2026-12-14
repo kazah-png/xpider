@@ -377,7 +377,8 @@ any specific processor's undefined behavior.
   DRAW_TRIANGLE(x0, y0, x1, y1, x2, y2, color), `6` DRAW_INDEXED(vertex
   offset, index offset, index count, color), `7` SET_TEXTURE(offset, width,
   height), `8` DRAW_TEXTURED_QUAD(x, y, width, height), `9` SET_BLEND(mode),
-  `10` SET_FILTER(mode) and `0xFFFFFFFF` END.
+  `10` SET_FILTER(mode), `11` DRAW_SHADED_TRIANGLE(x0, y0, color0, x1, y1,
+  color1, x2, y2, color2) and `0xFFFFFFFF` END.
 - Textures are RGBA8888 pixel arrays inside video memory, at most 256x256.
   Drawing samples them with the current filter: nearest-neighbour by default,
   or bilinear with integer 1/256 weights so the result is exact and
@@ -396,7 +397,10 @@ any specific processor's undefined behavior.
   the viewport, which itself clips to the framebuffer. Triangles are
   rasterised with integer edge functions sampled at pixel centres, so coverage
   is exact and deterministic: winding order does not matter, edges are
-  inclusive and degenerate triangles draw nothing. An unknown or truncated
+  inclusive and degenerate triangles draw nothing.
+- Shaded triangles interpolate one colour per vertex (Gouraud): each channel is
+  weighted by the integer barycentric numerators and rounded once, and colours
+  follow the vertex swap the rasteriser performs for clockwise input. An unknown or truncated
   buffer is rejected without side effects, and a successful submission can
   signal an event so a waiter wakes.
 - `gpu.dll!GetFenceValue()` returns the last fence value, and the guest reads
