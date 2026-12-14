@@ -21,9 +21,12 @@ Python through `ctypes`.
 
 ## Staging
 
-1. **Skeleton** (this file plus the header): enough ABI to prototype, and the
-   smallest subset needed to run a counting loop (`NOP`, `HLT`, `MOV` from an
-   immediate, the `0x83` group, `JMP`/`Jcc` rel8).
+1. **Skeleton** — done: the ABI header plus `xpider_core.c`, built by
+   `scripts/build_native.py` into `build/xpider_core.dll`. It runs `NOP`, `HLT`,
+   `MOV` from an immediate, `INC`/`DEC`, the `0x83` group and `JMP`/`Jcc`
+   rel8, is loaded through `xpider_emu/native.py`, and
+   `tests/test_native.py` requires the same steps, registers, flags and
+   timestamp counter as the interpreter.
 2. **Subset parity**: the core grows to the instruction set the Python block
    recompiler already covers, with the same differential tests
    (`tests/test_jit.py`) reused against the native core.
