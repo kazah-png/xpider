@@ -1,6 +1,7 @@
 """Run controlled PE fixtures in the limited interpreter, not an OS."""
 
 from pe_loader import PEFormatError, PEImage
+from .audio import AUDIO_SYMBOLS, AudioDevice, audio_services
 from .clock import (CLOCK_SYMBOLS, clock_service_placeholders, clock_services)
 from .gpu import (GPU_SYMBOLS, VRAM_BASE, VRAM_SIZE, GpuDevice,
                   gpu_service_placeholders, gpu_services)
@@ -207,6 +208,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                   gpu: bool = False,
                   win32_memory: bool = False,
                   win32_clock: bool = False,
+                  audio: bool = False,
                   files=None) -> HostServiceCPU:
     """Map a PE using explicitly registered services and optional relocation.
 
@@ -304,6 +306,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     create_thread_address = None
     sync_addresses = {}
     gpu_addresses = {}
+    audio_addresses = {}
     file_addresses = {}
     memory_addresses = {}
     clock_addresses = {}
@@ -331,6 +334,9 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
             if (module.name.casefold() == "gpu.dll"
                     and symbol.name in GPU_SYMBOLS):
                 gpu_addresses[symbol.name] = address
+            if (module.name.casefold() == "audio.dll"
+                    and symbol.name in AUDIO_SYMBOLS):
+                audio_addresses[symbol.name] = address
             if (module.name.casefold() == "kernel32.dll"
                     and symbol.name in FILE_SYMBOLS):
                 file_addresses[symbol.name] = address
@@ -467,6 +473,13 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         cpu.gpu = device
         for key, callback in gpu_services(device, event_table).items():
             address = gpu_addresses.get(key[1])
+            if address is not None:
+                cpu.replace_service(address, callback)
+    if audio:
+        device = AudioDevice(now=lambda: cpu.tsc)
+        cpu.audio = device
+        for key, callback in audio_services(device, memory).items():
+            address = audio_addresses.get(key[1])
             if address is not None:
                 cpu.replace_service(address, callback)
     if win32_clock:

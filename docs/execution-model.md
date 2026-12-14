@@ -456,6 +456,31 @@ any specific processor's undefined behavior.
   specific to this project and exists to model a device, a command stream and a
   fence.
 
+## Synthetic audio device
+
+- `--audio` enables an `audio.dll` endpoint with up to eight voices. Each voice
+  holds one guest PCM buffer of at most one second of interleaved 16-bit stereo
+  at 48 kHz, a volume in 1/65536 units and a read position.
+- Playback time comes from the guest instruction counter (one instruction is
+  one microsecond) and never from the host, so `FramesRendered` and
+  `VoicePosition` only move when the guest executes.
+- `CreateVoice()` returns a handle from 1 to 8 or 0 when all are in use,
+  `ReleaseVoice(handle)` frees one, `SubmitBuffer(handle, address, frames,
+  loop)` copies the guest buffer out of memory so later guest writes cannot
+  change it, and `SetVoiceVolume(handle, volume)` clamps to the unity range.
+  An invalid handle, an empty or oversized buffer or unreadable guest memory
+  rejects the call.
+- The mixer sums every active voice with symmetric integer rounding and
+  saturates to the 16-bit range instead of wrapping; frames with no active
+  voice are silent. A looping voice wraps to the start of its buffer and its
+  position stays inside it.
+- The capture buffer keeps the latest two seconds of mixed frames. Frames older
+  than that are counted but not produced, so a large jump in guest time costs
+  nothing.
+- `--audio-wav out.wav` writes the capture as 16-bit PCM WAV with the project's
+  own writer in `xpider_emu/wav.py`. There is no codec other than PCM, no
+  resampling, no effects, no device enumeration and no hardware.
+
 ## Synthetic identification and time
 
 - CPUID leaf 0 reports the `Xpider` vendor and a maximum basic leaf of 1.

@@ -1,0 +1,300 @@
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+from pe_loader import parse_pe
+from tests.test_cli import run_cli
+from tests.test_pe_loader import make_pe
+from xpider_emu.audio import (AUDIO_SYMBOLS, BYTES_PER_FRAME, CHANNELS,
+                              MAX_BUFFER_FRAMES, MAX_CAPTURE_FRAMES, MAX_VOICES,
+                              SAMPLE_RATE, VOLUME_UNITY, AudioDevice,
+                              audio_service_placeholders, audio_services)
+from xpider_emu.memory import Memory
+from xpider_emu.wav import decode_wav, encode_wav
+
+
+BUFFER = 0x1000
+
+
+class Clock:
+    def __init__(self):
+        self.ticks = 0
+
+    def __call__(self):
+        return self.ticks
+
+    def set_frames(self, frames):
+        """Move the clock just past the start of the given frame."""
+        self.ticks = frames * 1_000_000 // SAMPLE_RATE + 1
+
+
+def frames_of(device):
+    pcm = device.capture_pcm()
+    return [struct.unpack_from("<hh", pcm, at)
+            for at in range(0, len(pcm), BYTES_PER_FRAME)]
+
+
+def constant_pcm(frames, left, right=None):
+    right = left if right is None else right
+    return b"".join(struct.pack("<hh", left, right) for _ in range(frames))
+
+
+class AudioDeviceTests(unittest.TestCase):
+    def make(self):
+        clock = Clock()
+        return AudioDevice(clock), clock
+
+    def test_voices_are_limited_and_reusable(self):
+        device, _clock = self.make()
+        handles = [device.create_voice() for _ in range(MAX_VOICES)]
+        self.assertEqual(handles, list(range(1, MAX_VOICES + 1)))
+        self.assertEqual(device.create_voice(), 0)
+        self.assertTrue(device.release_voice(3))
+        self.assertFalse(device.release_voice(3))
+        self.assertEqual(device.create_voice(), 3)
+
+    def test_submitted_buffer_plays_with_the_guest_clock(self):
+        device, clock = self.make()
+        handle = device.create_voice()
+        self.assertTrue(device.submit(handle, constant_pcm(480, 1000), 480))
+        self.assertEqual(device.capture_pcm(), b"")
+        clock.set_frames(200)
+        device.sync()
+        self.assertEqual(len(frames_of(device)), 200)
+        self.assertEqual(device.position(handle), 200)
+        clock.set_frames(480)
+        device.sync()
+        played = frames_of(device)
+        self.assertEqual(played[0], (1000, 1000))
+        self.assertEqual(played[-1], (1000, 1000))
+        self.assertEqual(device.position(handle), 480)
+        # The voice is finished: later frames are silent and the position stays.
+        clock.set_frames(600)
+        device.sync()
+        self.assertEqual(frames_of(device)[480:], [(0, 0)] * 120)
+        self.assertEqual(device.position(handle), 480)
+        self.assertEqual(device.frames_rendered(), 600)
+
+    def test_volume_scales_with_symmetric_rounding(self):
+        device, clock = self.make()
+        handle = device.create_voice()
+        device.submit(handle, constant_pcm(2, 1000, -1001), 2)
+        self.assertTrue(device.set_volume(handle, VOLUME_UNITY // 2))
+        clock.set_frames(2)
+        device.sync()
+        self.assertEqual(frames_of(device)[0], (500, -501))
+        # Volumes above unity are clamped rather than amplified.
+        self.assertTrue(device.set_volume(handle, 0x20000))
+        self.assertTrue(device.submit(handle, constant_pcm(1, 1000), 1))
+        clock.set_frames(3)
+        device.sync()
+        self.assertEqual(frames_of(device)[-1], (1000, 1000))
+        # Silence is always silent.
+        self.assertTrue(device.set_volume(handle, 0))
+        self.assertTrue(device.submit(handle, constant_pcm(1, 1000), 1))
+        clock.set_frames(4)
+        device.sync()
+        self.assertEqual(frames_of(device)[-1], (0, 0))
+        self.assertFalse(device.set_volume(99, VOLUME_UNITY))
+
+    def test_mixer_saturates_instead_of_wrapping(self):
+        device, clock = self.make()
+        first = device.create_voice()
+        second = device.create_voice()
+        device.submit(first, constant_pcm(1, 32767, -32768), 1)
+        device.submit(second, constant_pcm(1, 32767, -32768), 1)
+        clock.set_frames(1)
+        device.sync()
+        self.assertEqual(frames_of(device), [(32767, -32768)])
+
+    def test_looping_voice_wraps(self):
+        device, clock = self.make()
+        handle = device.create_voice()
+        pcm = b"".join(struct.pack("<hh", value, value) for value in (1, 2, 3))
+        self.assertTrue(device.submit(handle, pcm, 3, loop=True))
+        clock.set_frames(7)
+        device.sync()
+        self.assertEqual([frame[0] for frame in frames_of(device)],
+                         [1, 2, 3, 1, 2, 3, 1])
+        self.assertEqual(device.position(handle), 1)
+
+    def test_capture_keeps_only_the_latest_frames(self):
+        device, clock = self.make()
+        handle = device.create_voice()
+        device.submit(handle, constant_pcm(1, 7), 1, loop=True)
+        clock.ticks = 10_000_000                      # ten seconds of guest time
+        device.sync()
+        self.assertEqual(device.frames_rendered(), 10 * SAMPLE_RATE)
+        self.assertEqual(len(device.capture_pcm()),
+                         MAX_CAPTURE_FRAMES * BYTES_PER_FRAME)
+        # Frames older than the capture window still advanced the loop.
+        self.assertEqual(device.position(handle), 0)
+
+    def test_submit_rejects_bad_buffers(self):
+        device, _clock = self.make()
+        handle = device.create_voice()
+        self.assertFalse(device.submit(handle, b"", 0))
+        self.assertFalse(device.submit(handle, constant_pcm(1, 1), 2))
+        self.assertFalse(device.submit(99, constant_pcm(1, 1), 1))
+        self.assertFalse(device.submit(handle, constant_pcm(1, 1),
+                                       MAX_BUFFER_FRAMES + 1))
+        self.assertTrue(device.submit(handle, constant_pcm(1, 1), 1))
+        self.assertEqual(device.position(99), -1)
+
+    def test_services_drive_the_device(self):
+        memory = Memory()
+        memory.map(BUFFER, 0x1000, "rw")
+        memory.write(BUFFER, constant_pcm(4, 100, -100))
+        clock = Clock()
+        device = AudioDevice(clock)
+        services = audio_services(device, memory)
+        handle = services[("audio.dll", "CreateVoice")]()
+        self.assertEqual(handle, 1)
+        self.assertEqual(services[("audio.dll", "SubmitBuffer")](handle, BUFFER, 4, 0), 1)
+        self.assertEqual(services[("audio.dll", "SubmitBuffer")](handle, 0x9000, 4, 0), 0)
+        self.assertEqual(services[("audio.dll", "SubmitBuffer")](handle, BUFFER, 0, 0), 0)
+        self.assertEqual(services[("audio.dll", "SetVoiceVolume")](handle, VOLUME_UNITY), 1)
+        self.assertEqual(services[("audio.dll", "SetVoiceVolume")](7, VOLUME_UNITY), 0)
+        clock.set_frames(2)
+        self.assertEqual(services[("audio.dll", "VoicePosition")](handle), 2)
+        self.assertEqual(services[("audio.dll", "VoicePosition")](7), 0xFFFFFFFF)
+        self.assertEqual(services[("audio.dll", "FramesRendered")](), 2)
+        self.assertEqual(frames_of(device)[0], (100, -100))
+        self.assertEqual(services[("audio.dll", "ReleaseVoice")](handle), 1)
+        self.assertEqual(services[("audio.dll", "ReleaseVoice")](handle), 0)
+
+    def test_placeholders_cover_every_symbol(self):
+        placeholders = audio_service_placeholders()
+        self.assertEqual({key[1] for key in placeholders}, set(AUDIO_SYMBOLS))
+        for callback in placeholders.values():
+            self.assertEqual(callback(), 0)
+
+
+class AudioGuestTests(unittest.TestCase):
+    def test_guest_voice_renders_to_a_wav(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "audio.exe"
+            path.write_bytes(make_audio_pe())
+            wav = Path(directory) / "capture.wav"
+            result = run_cli("run-pe", str(path), "--audio", "--audio-wav",
+                             str(wav))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Audio:", result.stdout)
+            self.assertIn("RAX: 1", result.stdout)
+            sample_rate, channels, pcm = decode_wav(wav.read_bytes())
+        self.assertEqual((sample_rate, channels), (SAMPLE_RATE, CHANNELS))
+        frames = len(pcm) // BYTES_PER_FRAME
+        self.assertGreater(frames, 1000)
+        # The first submitted frame is a square wave at unity volume.
+        self.assertEqual(struct.unpack_from("<hh", pcm, 0), (0x1000, -0x1000))
+
+    def test_audio_wav_requires_the_device(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "audio.exe"
+            path.write_bytes(make_audio_pe())
+            wav = Path(directory) / "capture.wav"
+            result = run_cli("run-pe", str(path), "--audio-wav", str(wav))
+            self.assertFalse(wav.exists())
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("--audio-wav requires --audio", result.stderr)
+
+    def test_audio_imports_stay_opt_in(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "audio.exe"
+            path.write_bytes(make_audio_pe())
+            result = run_cli("run-pe", str(path))
+        self.assertNotEqual(result.returncode, 0)
+
+
+class WavTests(unittest.TestCase):
+    def test_round_trip(self):
+        pcm = constant_pcm(3, 1, -1)
+        data = encode_wav(pcm, SAMPLE_RATE, CHANNELS)
+        self.assertEqual(len(data), 44 + len(pcm))
+        self.assertEqual(decode_wav(data), (SAMPLE_RATE, CHANNELS, pcm))
+        self.assertEqual(data[:4], b"RIFF")
+        self.assertEqual(data[8:16], b"WAVEfmt ")
+        self.assertEqual(int.from_bytes(data[40:44], "little"), len(pcm))
+
+    def test_mono_and_channel_counts_round_trip(self):
+        pcm = b"".join(struct.pack("<h", value) for value in (1, -1, 2))
+        self.assertEqual(decode_wav(encode_wav(pcm, 8000, 1)), (8000, 1, pcm))
+
+    def test_bad_encoder_inputs_are_rejected(self):
+        for pcm, rate, channels in ((b"\x00", SAMPLE_RATE, CHANNELS),
+                                    (b"", 0, CHANNELS),
+                                    (b"", SAMPLE_RATE, 0),
+                                    (b"", SAMPLE_RATE, 9),
+                                    ("x", SAMPLE_RATE, CHANNELS)):
+            with self.subTest(pcm=pcm, rate=rate, channels=channels):
+                self.assertRaises(ValueError, encode_wav, pcm, rate, channels)
+
+    def test_bad_decoder_inputs_are_rejected(self):
+        good = encode_wav(constant_pcm(2, 5), SAMPLE_RATE, CHANNELS)
+        cases = {
+            "empty": b"",
+            "truncated header": good[:20],
+            "truncated data": good[:-2],
+            "not riff": b"RIFX" + good[4:],
+            "fmt": good[:12] + b"FMT " + good[16:],
+        }
+        for name, payload in cases.items():
+            with self.subTest(name):
+                self.assertRaises(ValueError, decode_wav, payload)
+
+
+def make_audio_pe():
+    """Build a fixture importing audio.dll!CreateVoice/SubmitBuffer/SetVoiceVolume."""
+    data = make_pe()
+    IMAGE_BASE = 0x140000000
+    # The import directory holds the descriptor and its null terminator, so the
+    # lookup tables start after both of them (0x300 + 40 = 0x328).
+    struct.pack_into("<II", data, 0x98 + 112 + 8, 0x1100, 40)
+    struct.pack_into("<IIIII", data, 0x300, 0x1128, 0, 0, 0x1168, 0x1148)
+    for start in (0x328, 0x348):                     # ILT and IAT
+        struct.pack_into("<QQQQ", data, start, 0x1172, 0x1180, 0x1190, 0)
+    data[0x368:0x372] = b"audio.dll\0"
+    for start, name in ((0x372, b"CreateVoice\0"), (0x380, b"SubmitBuffer\0"),
+                        (0x390, b"SetVoiceVolume\0")):
+        struct.pack_into("<H", data, start, 0)
+        data[start + 2:start + 2 + len(name)] = name
+    pcm = b"".join(struct.pack("<hh", value, -value)
+                   for value in (0x1000, -0x1000) * 4)
+    data[0x3A8:0x3A8 + len(pcm)] = pcm
+
+    code = bytearray(b"\x48\x83\xec\x28")          # sub rsp, 0x28
+
+    def call(rva):
+        start = IMAGE_BASE + 0x1000 + len(code)
+        code.extend(b"\xff\x15\x00\x00\x00\x00")     # call [rip+disp32]
+        struct.pack_into("<i", code, len(code) - 4,
+                         IMAGE_BASE + rva - (start + 6))
+
+    def lea_rdx(rva):
+        start = IMAGE_BASE + 0x1000 + len(code)
+        code.extend(b"\x48\x8d\x15\x00\x00\x00\x00")
+        struct.pack_into("<i", code, len(code) - 4,
+                         IMAGE_BASE + rva - (start + 7))
+
+    call(0x1148)                                      # CreateVoice()
+    code.extend(b"\x89\xc6")                          # mov esi, eax
+    code.extend(b"\x89\xc1")                          # mov ecx, esi
+    lea_rdx(0x11A8)                                   # lea rdx, [rip+pcm]
+    code.extend(b"\x41\xb8\x08\x00\x00\x00")        # mov r8d, 8 frames
+    code.extend(b"\x45\x31\xc9")                      # xor r9d, r9d
+    call(0x1150)                                      # SubmitBuffer(...)
+    code.extend(b"\x89\xc1")                          # mov ecx, esi
+    code.extend(b"\xba\x00\x00\x01\x00")             # mov edx, 0x10000
+    call(0x1158)                                      # SetVoiceVolume(...)
+    code.extend(b"\x48\x89\xf0")                      # mov rax, rsi
+    code.extend(b"\xb9\x00\x4e\x00\x00")             # mov ecx, 20000
+    code.extend(b"\xff\xc9")                          # dec ecx
+    code.extend(b"\x75\xfc")                          # jnz -4
+    code.extend(b"\xf4")                              # hlt
+    data[0x200:0x200 + len(code)] = code
+    return data
+
+
+if __name__ == "__main__":
+    unittest.main()

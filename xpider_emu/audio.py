@@ -1,0 +1,221 @@
+"""A deterministic synthetic audio endpoint: voices, mixing and capture.
+
+This is **not** a sound card, XAudio2 or WASAPI. It models the parts a device
+needs: guest PCM buffers, voices with volume, a mixer that saturates, a render
+position driven by the guest clock instead of the host, and a capture buffer
+that can be written out as a WAV file for inspection.
+
+Playback time comes from a caller-supplied ``now`` callback returning
+microseconds (the runtime passes the guest instruction counter), so the same
+program always renders the same samples.
+"""
+
+from .memory import MemoryFault
+
+SAMPLE_RATE = 48000
+CHANNELS = 2
+BYTES_PER_FRAME = CHANNELS * 2
+SAMPLE_MIN = -0x8000
+SAMPLE_MAX = 0x7FFF
+MAX_VOICES = 8
+MAX_BUFFER_FRAMES = SAMPLE_RATE          # one second per submitted buffer
+MAX_CAPTURE_FRAMES = 2 * SAMPLE_RATE     # the capture keeps the latest 2 s
+VOLUME_UNITY = 0x10000
+MICROSECONDS_PER_SECOND = 1_000_000
+
+
+class AudioVoice:
+    """One synthetic voice: PCM data, a volume and a read position."""
+
+    __slots__ = ("handle", "pcm", "frames", "loop", "volume", "position", "active")
+
+    def __init__(self, handle: int) -> None:
+        self.handle = handle
+        self.pcm = b""
+        self.frames = 0
+        self.loop = False
+        self.volume = VOLUME_UNITY
+        self.position = 0
+        self.active = False
+
+    @property
+    def played(self) -> int:
+        """Frames consumed so far, clamped to the buffer length."""
+        return min(self.position, self.frames)
+
+
+def _scale(sample: int, volume: int) -> int:
+    """Multiply one sample by a 0..65536 volume with symmetric rounding."""
+    scaled = sample * volume
+    if scaled >= 0:
+        return (scaled + VOLUME_UNITY // 2) // VOLUME_UNITY
+    return -((-scaled + VOLUME_UNITY // 2) // VOLUME_UNITY)
+
+
+def _saturate(value: int) -> int:
+    return SAMPLE_MIN if value < SAMPLE_MIN else (
+        SAMPLE_MAX if value > SAMPLE_MAX else value)
+
+
+class AudioDevice:
+    """A mixer over guest PCM buffers with a deterministic clock."""
+
+    def __init__(self, now=None) -> None:
+        self.now = now if now is not None else (lambda: 0)
+        self.voices = {}
+        self.rendered = 0
+        self.capture = bytearray()
+
+    def _take_handle(self) -> int:
+        for handle in range(1, MAX_VOICES + 1):
+            if handle not in self.voices:
+                return handle
+        return 0
+
+    def create_voice(self) -> int:
+        """Create a voice and return its handle, or 0 when all are in use."""
+        handle = self._take_handle()
+        if not handle:
+            return 0
+        self.voices[handle] = AudioVoice(handle)
+        return handle
+
+    def release_voice(self, handle: int) -> bool:
+        self.sync()
+        return self.voices.pop(handle, None) is not None
+
+    def set_volume(self, handle: int, volume: int) -> bool:
+        """Set a voice volume in 1/65536 units, clamped to ``0..1``."""
+        self.sync()
+        voice = self.voices.get(handle)
+        if voice is None:
+            return False
+        voice.volume = max(0, min(VOLUME_UNITY, int(volume) & 0xFFFFFFFF))
+        return True
+
+    def submit(self, handle: int, pcm: bytes, frames: int, loop: bool = False) -> bool:
+        """Start a voice on one buffer of interleaved s16 samples."""
+        if not 0 < frames <= MAX_BUFFER_FRAMES:
+            return False
+        if len(pcm) != frames * BYTES_PER_FRAME:
+            return False
+        voice = self.voices.get(handle)
+        if voice is None:
+            return False
+        self.sync()
+        voice.pcm = bytes(pcm)
+        voice.frames = frames
+        voice.loop = bool(loop)
+        voice.position = 0
+        voice.active = True
+        return True
+
+    def _advance(self, voice: AudioVoice, frames: int) -> None:
+        if not voice.active:
+            return
+        if voice.loop and voice.frames:
+            voice.position = (voice.position + frames) % voice.frames
+            return
+        voice.position += frames
+        if voice.position >= voice.frames:
+            voice.position = voice.frames
+            voice.active = False
+
+    def _mix_frame(self) -> None:
+        left = 0
+        right = 0
+        for voice in self.voices.values():
+            if not voice.active or not voice.frames:
+                continue
+            offset = voice.position * BYTES_PER_FRAME
+            left += _scale(int.from_bytes(voice.pcm[offset:offset + 2], "little",
+                                          signed=True), voice.volume)
+            right += _scale(int.from_bytes(voice.pcm[offset + 2:offset + 4],
+                                           "little", signed=True), voice.volume)
+            self._advance(voice, 1)
+        self.capture += (_saturate(left).to_bytes(2, "little", signed=True)
+                         + _saturate(right).to_bytes(2, "little", signed=True))
+        overflow = len(self.capture) - MAX_CAPTURE_FRAMES * BYTES_PER_FRAME
+        if overflow > 0:
+            del self.capture[:overflow]
+        self.rendered += 1
+
+    def _due(self) -> int:
+        target = int(self.now()) * SAMPLE_RATE // MICROSECONDS_PER_SECOND
+        return max(0, target - self.rendered)
+
+    def sync(self) -> int:
+        """Render every frame the guest clock says should have played."""
+        due = self._due()
+        if not due:
+            return 0
+        # Frames older than the capture window are only counted: a long jump in
+        # guest time must not cost one Python iteration per skipped frame.
+        skipped = max(0, due - MAX_CAPTURE_FRAMES)
+        if skipped:
+            for voice in self.voices.values():
+                self._advance(voice, skipped)
+            self.rendered += skipped
+            due -= skipped
+        for _ in range(due):
+            self._mix_frame()
+        return skipped + due
+
+    def position(self, handle: int) -> int:
+        """Frames a voice has consumed, or ``-1`` for an unknown handle."""
+        self.sync()
+        voice = self.voices.get(handle)
+        return -1 if voice is None else voice.played
+
+    def frames_rendered(self) -> int:
+        self.sync()
+        return self.rendered
+
+    def capture_pcm(self) -> bytes:
+        """Return the captured frames as interleaved little-endian s16."""
+        return bytes(self.capture)
+
+
+AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
+                 "SetVoiceVolume", "VoicePosition", "FramesRendered")
+
+
+def audio_services(device: AudioDevice, memory):
+    """Return the ``(dll, symbol)`` mapping for the synthetic audio API."""
+    def create_voice(*_args):
+        return device.create_voice()
+
+    def release_voice(handle=0, *_rest):
+        return 1 if device.release_voice(handle) else 0
+
+    def submit_buffer(handle=0, address=0, frames=0, loop=0, *_rest):
+        if memory is None or frames <= 0:
+            return 0
+        try:
+            pcm = memory.read(address, frames * BYTES_PER_FRAME)
+        except MemoryFault:
+            return 0
+        return 1 if device.submit(handle, pcm, frames, bool(loop & 1)) else 0
+
+    def set_voice_volume(handle=0, volume=0, *_rest):
+        return 1 if device.set_volume(handle, volume) else 0
+
+    def voice_position(handle=0, *_rest):
+        return device.position(handle) & 0xFFFFFFFF
+
+    def frames_rendered(*_args):
+        return device.frames_rendered() & 0xFFFFFFFF
+
+    return {
+        ("audio.dll", "CreateVoice"): create_voice,
+        ("audio.dll", "ReleaseVoice"): release_voice,
+        ("audio.dll", "SubmitBuffer"): submit_buffer,
+        ("audio.dll", "SetVoiceVolume"): set_voice_volume,
+        ("audio.dll", "VoicePosition"): voice_position,
+        ("audio.dll", "FramesRendered"): frames_rendered,
+    }
+
+
+def audio_service_placeholders():
+    """Return placeholder callbacks so preflight can resolve the imports."""
+    return {("audio.dll", name): (lambda *_args: 0) for name in AUDIO_SYMBOLS}

@@ -4,6 +4,16 @@ All notable changes to Xpider are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- A synthetic audio device behind `--audio`: up to eight voices holding guest
+  PCM buffers, per-voice volume, a mixer that rounds symmetrically and
+  saturates instead of wrapping, playback driven by the instruction counter
+  and a two-second capture buffer.
+
+- `--audio-wav out.wav` writes the capture with the new dependency-free
+  16-bit PCM WAV writer in `xpider_emu/wav.py`.
+
 ## [0.1.0a11] - 2026-12-14
 
 ### Added

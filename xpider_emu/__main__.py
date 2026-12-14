@@ -14,8 +14,11 @@ from .progress import main as progress_main
 from .tracing import MAX_TRACE_STEPS, run_with_trace
 from .tls import describe_tls, parse_tls
 from .clock import clock_service_placeholders
+from .audio import (BYTES_PER_FRAME, CHANNELS, SAMPLE_RATE,
+                    audio_service_placeholders)
 from .gpu import FRAMEBUFFER_HEIGHT, FRAMEBUFFER_WIDTH, gpu_service_placeholders
 from .image import encode_png
+from .wav import encode_wav
 from .heap import memory_service_placeholders
 from .sync import sync_service_placeholders
 from .vfs import file_service_placeholders, load_directory
@@ -112,10 +115,10 @@ def check_pe(path: Path, load_base: int | None = None, *,
              win32_tls: bool = False, win32_threads: bool = False,
              win32_sync: bool = False, gpu: bool = False,
              vfs_dir: Path | None = None, win32_memory: bool = False,
-             win32_clock: bool = False) -> int:
+             win32_clock: bool = False, audio: bool = False) -> int:
     services = resolve_services(experimental_kernelx, win32_tls, win32_threads,
                                 win32_sync, gpu, vfs_dir is not None, win32_memory,
-                                win32_clock)
+                                win32_clock, audio)
     image = read_pe(path)
     report = preflight(image, services, load_base=load_base,
                        return_from_entry=return_from_entry,
@@ -161,7 +164,7 @@ def resolve_services(experimental_kernelx: bool, win32_tls: bool,
                      win32_threads: bool = False,
                      win32_sync: bool = False, gpu: bool = False,
                      files: bool = False, win32_memory: bool = False,
-                     win32_clock: bool = False):
+                     win32_clock: bool = False, audio: bool = False):
     """Merge the explicitly requested synthetic service sets."""
     services = {}
     if experimental_kernelx:
@@ -180,6 +183,8 @@ def resolve_services(experimental_kernelx: bool, win32_tls: bool,
         services.update(memory_service_placeholders())
     if win32_clock:
         services.update(clock_service_placeholders())
+    if audio:
+        services.update(audio_service_placeholders())
     return services or None
 
 
@@ -191,21 +196,25 @@ def run_pe(path: Path, max_steps: int, load_base: int | None = None,
            win32_threads: bool = False, win32_sync: bool = False,
            gpu: bool = False, vfs_dir: Path | None = None,
            win32_memory: bool = False, win32_clock: bool = False,
-           framebuffer: Path | None = None) -> int:
+           audio: bool = False, framebuffer: Path | None = None,
+           audio_wav: Path | None = None) -> int:
     validate_run_limit(max_steps, trace)
     if framebuffer is not None and not gpu:
         raise ValueError("--framebuffer requires --gpu")
+    if audio_wav is not None and not audio:
+        raise ValueError("--audio-wav requires --audio")
     files = load_directory(vfs_dir) if vfs_dir is not None else None
     services = resolve_services(experimental_kernelx, win32_tls, win32_threads,
                                 win32_sync, gpu, files is not None, win32_memory,
-                                win32_clock)
+                                win32_clock, audio)
     image = read_pe(path)
     cpu = create_pe_cpu(image, services, load_base=load_base,
                         return_from_entry=return_from_entry,
                         ignore_exception_directory=ignore_exception_directory,
                         command_line=command_line, win32_threads=win32_threads,
                         win32_sync=win32_sync, gpu=gpu, files=files,
-                        win32_memory=win32_memory, win32_clock=win32_clock)
+                        win32_memory=win32_memory, win32_clock=win32_clock,
+                        audio=audio)
     if ignore_exception_directory:
         print("Warning: exception metadata is not validated; guest exception "
               "handling is unsupported.", file=sys.stderr)
@@ -229,7 +238,20 @@ def run_pe(path: Path, max_steps: int, load_base: int | None = None,
     print(f"RAX: {cpu.regs['rax']}")
     if framebuffer is not None:
         write_framebuffer(cpu, framebuffer)
+    if audio_wav is not None:
+        write_audio(cpu, audio_wav)
     return 0
+
+
+def write_audio(cpu, path: Path) -> None:
+    """Write the captured synthetic audio to a 16-bit PCM WAV file."""
+    device = getattr(cpu, "audio", None)
+    if device is None:
+        raise ValueError("--audio-wav requires --audio")
+    device.sync()
+    pcm = device.capture_pcm()
+    path.write_bytes(encode_wav(pcm, SAMPLE_RATE, CHANNELS))
+    print(f"Audio: {path} ({len(pcm) // BYTES_PER_FRAME} frames at {SAMPLE_RATE} Hz)")
 
 
 def write_framebuffer(cpu, path: Path) -> None:
@@ -306,6 +328,8 @@ def main(argv: list[str] | None = None) -> int:
                        help="expose the regular files in DIR to the guest as read-only files")
     check.add_argument("--gpu", action="store_true",
                        help="map synthetic video memory and enable the device API")
+    check.add_argument("--audio", action="store_true",
+                       help="enable the synthetic audio device with voices and a mixer")
     check.add_argument("--win32-tls", action="store_true",
                        help="enable synthetic TlsAlloc/TlsFree/TlsSetValue/TlsGetValue services")
     check.add_argument("--ignore-exception-directory", action="store_true", help="ignore exception metadata for controlled tests")
@@ -337,6 +361,10 @@ def main(argv: list[str] | None = None) -> int:
                      help="enable synthetic TlsAlloc/TlsFree/TlsSetValue/TlsGetValue services")
     run.add_argument("--framebuffer", type=Path, metavar="PNG",
                      help="write the 64x64 synthetic framebuffer to a PNG after the run (needs --gpu)")
+    run.add_argument("--audio", action="store_true",
+                     help="enable the synthetic audio device with voices and a mixer")
+    run.add_argument("--audio-wav", type=Path, metavar="WAV",
+                     help="write the captured synthetic audio to a WAV after the run (needs --audio)")
     run.add_argument("--ignore-exception-directory", action="store_true", help="ignore exception metadata for controlled tests")
     run.add_argument("--command-line", metavar="TEXT", default=None,
                      help="synthetic command line exposed through PEB.ProcessParameters")
@@ -365,7 +393,9 @@ def main(argv: list[str] | None = None) -> int:
                           vfs_dir=args.vfs_dir,
                           win32_memory=args.win32_memory,
                           win32_clock=args.win32_clock,
-                          framebuffer=args.framebuffer)
+                          audio=args.audio,
+                          framebuffer=args.framebuffer,
+                          audio_wav=args.audio_wav)
         if args.command == "check-pe":
             return check_pe(args.path, args.load_base, return_from_entry=args.return_from_entry,
                             experimental_kernelx=args.experimental_kernelx,
@@ -376,7 +406,8 @@ def main(argv: list[str] | None = None) -> int:
                             gpu=args.gpu,
                             vfs_dir=args.vfs_dir,
                             win32_memory=args.win32_memory,
-                          win32_clock=args.win32_clock)
+                          win32_clock=args.win32_clock,
+                          audio=args.audio)
         return inspect_pe(args.path, args.imports, args.unwind)
     except (OSError, ValueError, PEFormatError, CPUError, MemoryFault) as exc:
         print(f"Error: {exc}", file=sys.stderr)

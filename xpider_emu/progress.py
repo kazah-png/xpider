@@ -34,7 +34,8 @@ TRACKS = (
           "no JIT, no block cache, no cycle or TSC modelling beyond a counter"),
     Track("GPU (RDNA2 command processing and shaders)", 25, 11,
           "synthetic device with rasteriser, scissor, culling, depth buffer, perspective texturing, shading and queues"),
-    Track("Audio", 3, 0, "no audio device or codecs"),
+    Track("Audio", 3, 14,
+          "deterministic mixer with voices, volume and WAV capture; no codecs, hardware or XAudio2"),
     Track("Kernel and OS services", 15, 6,
           "KernelX experiment, threads, sync, heap, files and a deterministic clock"),
     Track("Loader, PE runtime metadata and process model", 6, 60,
@@ -44,7 +45,7 @@ TRACKS = (
     Track("Input and peripherals", 3, 0, "no controllers, keyboard or audio endpoints"),
     Track("Boot, hypervisor and platform security", 8, 0,
           "explicitly out of scope for this research project"),
-    Track("Tooling, tests and documentation", 10, 47,
+    Track("Tooling, tests and documentation", 10, 48,
           "inspector, preflight, tracing, differential fixtures and CI"),
 )
 
