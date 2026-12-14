@@ -1794,6 +1794,57 @@ class CPU:
             result |= ((left * right) & ((1 << 64) - 1)) << (64 * lane)
         return result
 
+    @classmethod
+    def _xmm_fp_horizontal(cls, target: int, source: int, lane_bits: int,
+                           subtract: bool) -> int:
+        """HADDPS/HSUBPS and HADDPD/HSUBPD inside one 128-bit lane."""
+        lanes = 128 // lane_bits
+        half = lanes // 2
+        operation = 0x5C if subtract else 0x58
+        lane_mask = (1 << lane_bits) - 1
+        result = 0
+        for group_index, group in enumerate((target, source)):
+            for lane in range(half):
+                left = (group >> (2 * lane * lane_bits)) & lane_mask
+                right = (group >> ((2 * lane + 1) * lane_bits)) & lane_mask
+                value = cls._fp_operation(operation, left, right, lane_bits)
+                result |= value << ((group_index * half + lane) * lane_bits)
+        return result
+
+    @classmethod
+    def _xmm_fp_addsub(cls, target: int, source: int, lane_bits: int) -> int:
+        """ADDSUBPS/ADDSUBP subtract the even lanes and add the odd ones."""
+        result = 0
+        lane_mask = (1 << lane_bits) - 1
+        for lane in range(128 // lane_bits):
+            left = (target >> (lane * lane_bits)) & lane_mask
+            right = (source >> (lane * lane_bits)) & lane_mask
+            operation = 0x5C if lane % 2 == 0 else 0x58
+            result |= cls._fp_operation(operation, left, right,
+                                        lane_bits) << (lane * lane_bits)
+        return result
+
+    @classmethod
+    def _xmm_dot_product(cls, target: int, source: int,
+                         immediate: int) -> int:
+        """DPPS: multiply the lanes selected by imm8[7:4] and sum them."""
+        products = []
+        for lane in range(4):
+            if (immediate >> (4 + lane)) & 1:
+                left = (target >> (32 * lane)) & 0xFFFFFFFF
+                right = (source >> (32 * lane)) & 0xFFFFFFFF
+                products.append(cls._fp_operation(0x59, left, right, 32))
+            else:
+                products.append(0)
+        masked = 0
+        for lane in range(4):
+            if (immediate >> lane) & 1:
+                masked = cls._fp_operation(0x58, masked, products[lane], 32)
+        total = 0
+        for value in products:
+            total = cls._fp_operation(0x58, total, value, 32)
+        return (masked & 0xFFFFFFFF) | ((total & 0xFFFFFFFF) << 32)
+
     def _step_vex(self, prefix_byte: int, start: int) -> None:
         """Decode a VEX prefix and dispatch the supported AVX subset."""
         if prefix_byte == 0xC5:
@@ -2010,6 +2061,98 @@ class CPU:
                         value = self._fp_to_int(part, 32, 32, prefix == 2)
                     result |= (value & 0xFFFFFFFF) << (32 * lane)
                 self._write_vector(reg, result, bits)
+                return
+            if prefix in (1, 3) and opcode == 0xD0:
+                # VADDSUBPD (66) and VADDSUBPS (F2 = pp 3) subtract the even
+                # lanes and add the odd ones.
+                lane_bits = 32 if prefix == 3 else 64
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=False)
+                left = self._read_vector(vvvv, bits)
+                result = self._lane128_binary(
+                    lambda dest, src: self._xmm_fp_addsub(dest, src, lane_bits),
+                    left, source, bits)
+                self._write_vector(reg, result, bits)
+                return
+            if prefix in (1, 3) and opcode in (0x7C, 0x7D):
+                # VHADDPD/PS and VHSUBPD/PS add or subtract pairs inside each
+                # 128-bit lane; the single-precision forms carry F2 (pp 3).
+                lane_bits = 32 if prefix == 3 else 64
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=False)
+                left = self._read_vector(vvvv, bits)
+                result = self._lane128_binary(
+                    lambda dest, src: self._xmm_fp_horizontal(
+                        dest, src, lane_bits, opcode == 0x7D),
+                    left, source, bits)
+                self._write_vector(reg, result, bits)
+                return
+            if prefix == 0 and opcode in (0x52, 0x53):
+                # VRCPPS and VRSQRTPS are approximations on hardware; this
+                # runtime computes the exact 1/x and 1/sqrt(x) and rounds once,
+                # so the results are deterministic but not bit-identical.
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=False)
+                result = 0
+                for lane in range(bits // 32):
+                    part = (source >> (32 * lane)) & 0xFFFFFFFF
+                    if self._fp_is_nan(part, 32):
+                        value = self._fp_quiet(part, 32)
+                    else:
+                        one = self._fp_to_bits(1.0, 32)
+                        if opcode == 0x53:
+                            value = self._fp_operation(0x5E, one, part, 32)
+                        else:
+                            root = self._fp_operation(0x51, one, part, 32)
+                            value = self._fp_operation(0x5E, one, root, 32)
+                    result |= value << (32 * lane)
+                self._write_vector(reg, result, bits)
+                return
+            if prefix in (0, 1) and opcode == 0x5A:
+                # VCVTPS2PD widens single lanes to doubles; VCVTPD2PS narrows.
+                _, reg, rm = self._modrm(rex)
+                if prefix == 0:
+                    source_bits = bits // 2
+                    source = self._read_vex_operand(rm, source_bits,
+                                                   aligned=False)
+                    result = 0
+                    for lane in range(bits // 64):
+                        part = (source >> (32 * lane)) & 0xFFFFFFFF
+                        value = self._fp_precision_bits(part, 32, 64)
+                        result |= value << (64 * lane)
+                    self._write_vector(reg, result, bits)
+                    return
+                source = self._read_vex_operand(rm, bits, aligned=False)
+                result = 0
+                for lane in range(bits // 64):
+                    part = (source >> (64 * lane)) & ((1 << 64) - 1)
+                    value = self._fp_precision_bits(part, 64, 32)
+                    result |= value << (32 * lane)
+                self._write_vector(reg, result, bits // 2)
+                return
+            if opcode == 0xE6 and prefix in (1, 2, 3):
+                # VCVTDQ2PD (F3) widens dwords to doubles; VCVTPD2DQ (F2) and
+                # VCVTTPD2DQ (66) narrow doubles to dwords, rounding or
+                # truncating.
+                _, reg, rm = self._modrm(rex)
+                if prefix == 2:
+                    source = self._read_vex_operand(rm, bits // 2,
+                                                   aligned=False)
+                    result = 0
+                    for lane in range(bits // 64):
+                        part = (source >> (32 * lane)) & 0xFFFFFFFF
+                        value = self._int_to_fp_bits(
+                            part - (1 << 32) if part & 0x80000000 else part, 64)
+                        result |= value << (64 * lane)
+                    self._write_vector(reg, result, bits)
+                    return
+                source = self._read_vex_operand(rm, bits, aligned=False)
+                result = 0
+                for lane in range(bits // 64):
+                    part = (source >> (64 * lane)) & ((1 << 64) - 1)
+                    value = self._fp_to_int(part, 64, 32, prefix == 1)
+                    result |= (value & 0xFFFFFFFF) << (32 * lane)
+                self._write_vector(reg, result, bits // 2)
                 return
             if prefix in (0, 1) and opcode in (0x2E, 0x2F):
                 if bits != 128:
@@ -2730,6 +2873,17 @@ class CPU:
             for lane in range(lanes):
                 index = (immediate >> (2 * lane)) & (lanes - 1)
                 result |= ((source >> (64 * index)) & ((1 << 64) - 1)) << (64 * lane)
+            self._write_vector(reg, result, bits)
+            return
+        if map_id == 3 and prefix == 1 and opcode == 0x40:
+            # VDPPS computes a dot product selected by the imm8 mask.
+            _, reg, rm = self._modrm(rex)
+            immediate = self._fetch(1)
+            source = self._read_vex_operand(rm, bits, aligned=False)
+            left = self._read_vector(vvvv, bits)
+            result = self._lane128_binary(
+                lambda dest, src: self._xmm_dot_product(dest, src, immediate),
+                left, source, bits)
             self._write_vector(reg, result, bits)
             return
         if map_id == 3 and prefix == 1:

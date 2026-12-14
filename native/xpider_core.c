@@ -1839,6 +1839,80 @@ static void shuffle_fp_lane(const uint64_t *first, const uint64_t *second,
     }
 }
 
+/* VEX.66.0F3A 16/22: VPEXTRD/Q and VPINSRD/Q move one lane between an XMM
+ * register and a general-purpose operand, selected by an imm8. */
+static int run_vex_lane_transfer(xpider_cpu *cpu, const struct vex_prefix *vex,
+                                 unsigned opcode) {
+    struct operand op;
+    uint64_t next_rip, immediate, value;
+    unsigned lane_bits;
+    unsigned index;
+    uint64_t words[4], result[4];
+    int reg;
+    lane_bits = (vex->rex & 8) ? 64 : 32;
+    if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+    if (!fetch_n(cpu, 1, &immediate)) return 0;
+    next_rip = cpu->rip;
+    if (vex->bits != 128) return -1;
+    index = (unsigned)immediate & 3;
+    if (opcode == 0x16) {
+        read_vec(cpu, reg, 128, words);
+        value = (words[index / 2] >> (lane_bits * (index % 2)))
+                & width_mask(lane_bits);
+        return write_operand(cpu, &op, lane_bits, next_rip, value) ? 1 : 0;
+    }
+    if (!read_operand(cpu, &op, lane_bits, next_rip, &value)) return 0;
+    read_vec(cpu, (int)vex->vvvv, 128, words);
+    result[0] = words[0];
+    result[1] = words[1];
+    result[2] = 0;
+    result[3] = 0;
+    result[index / 2] = (result[index / 2] & ~(width_mask(lane_bits)
+                                               << (lane_bits * (index % 2))))
+                        | ((value & width_mask(lane_bits))
+                           << (lane_bits * (index % 2)));
+    write_vec(cpu, reg, 128, result);
+    return 1;
+}
+
+/* VPSHUFD shuffles dwords inside each 128-bit lane; the high and low word
+ * forms move only one half of the lane. */
+static int run_vex_shuffle_dwords(xpider_cpu *cpu, const struct vex_prefix *vex,
+                                  unsigned opcode) {
+    struct operand op;
+    uint64_t next_rip, immediate;
+    unsigned index, lane, lane_bits = 32;
+    uint64_t words[4], source[4];
+    int reg;
+    if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+    if (!fetch_n(cpu, 1, &immediate)) return 0;
+    next_rip = cpu->rip;
+    if (vex->pp == 2 || vex->pp == 3) lane_bits = 16;
+    if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source)) return 0;
+    for (index = 0; index < vex->bits / 64; index++) {
+        unsigned per_word = 64 / lane_bits;
+        words[index] = 0;
+        for (lane = 0; lane < per_word; lane++) {
+            unsigned position = (unsigned)(index * per_word + lane);
+            unsigned half_start = (position / 4) * 4;
+            unsigned low = position - half_start;
+            unsigned chosen = low;
+            uint64_t value;
+            if (vex->pp == 1) {
+                chosen = (unsigned)((immediate >> (2 * low)) & 3);
+            } else if ((vex->pp == 2 && low >= 2) || (vex->pp == 1)) {
+                chosen = (unsigned)((immediate >> (2 * (low - 2))) & 3) + 2;
+            }
+            value = (source[(half_start + chosen) / per_word]
+                     >> (lane_bits * ((half_start + chosen) % per_word)))
+                    & width_mask(lane_bits);
+            words[index] |= value << (lane_bits * lane);
+        }
+    }
+    write_vec(cpu, reg, vex->bits, words);
+    return 1;
+}
+
 static int run_vex(xpider_cpu *cpu, uint8_t first) {
     struct vex_prefix vex;
     struct operand op;
@@ -1860,6 +1934,10 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
         }
         return 1;
     }
+    if (vex.map == 3 && vex.pp == 1 && (opcode == 0x16 || opcode == 0x22))
+        return run_vex_lane_transfer(cpu, &vex, opcode);
+    if (vex.map == 1 && opcode == 0x70 && vex.pp >= 1)
+        return run_vex_shuffle_dwords(cpu, &vex, opcode);
     if (vex.map == 3 && (opcode == 0x19 || opcode == 0x39) && vex.bits == 256) {
         /* VEXTRACTF128/VEXTRACTI128 store one 128-bit lane of a 256-bit
          * register into an XMM register or into memory. */

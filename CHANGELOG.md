@@ -15,6 +15,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- `VADDSUBPS/PD`, `VHADDPS/PD`, `VHSUBPS/PD`, `VDPPS`, `VRCpps`/`VRSQRTPS`
+  (as documented exact approximations), `VCVTPS2PD`, `VCVTPD2PS`,
+  `VCVTDQ2PD`, `VCVTPD2DQ`/`VCVTTPD2DQ`, `VPEXTRD/Q` and `VPINSRD/Q`
+  in the interpreter, and `VPEXTRD/Q`, `VPINSRD/Q` and `VPSHUFD/HW/LW` in the
+  native core. The intrinsic sweep grew to 92 cases and reports 91 exact
+  matches, one documented approximation and nothing unsupported; 25 of the 92
+  fixtures now run entirely in the core.
+
 - The rest of the VEX subset in the native core: `VMOVD`/`VMOVQ` between XMM
   and general-purpose registers, the shift-immediate group, `VSHUFPS`/
   `VSHUFPD`, `VCVTSI2SS`/`VCVTTSS2SI`, `VEXTRACTF128`/`VEXTRACTI128`, and

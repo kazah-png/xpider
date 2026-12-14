@@ -42,6 +42,11 @@ unsigned int entry(void) {{
 }}
 """
 
+# Instructions whose hardware result is an approximation the ISA does not
+# pin down. The runtime computes an exact answer instead, so the checksum
+# is expected to differ; the test only requires that it runs.
+APPROXIMATE = frozenset({"rcpps", "rsqrtps"})
+
 # Each entry sets ``result`` from the volatile inputs above. Integer and
 # floating-point cases are separate because the checksum reads the low lanes as
 # integers either way.
@@ -101,6 +106,42 @@ CASES = (
     ("round_ps", "__m256i result = _mm256_castps_si256(_mm256_round_ps(fa, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC));"),
     ("cvtepi32_ps", "__m256i result = _mm256_castps_si256(_mm256_cvtepi32_ps(va));"),
     ("cvttps_epi32", "__m256i result = _mm256_cvttps_epi32(fa);"),
+    ("permutevar8x32b", "__m256i result = _mm256_permutevar8x32_epi32(va, vb);"),
+    ("permutexvar", "__m256i result = _mm256_permutevar8x32_epi32(vb, va);"),
+    ("permute2f128", "__m256i result = _mm256_permute2f128_si256(va, vb, 0x20);"),
+    ("inserti128", "__m256i result = _mm256_inserti128_si256(va, _mm256_castsi256_si128(vb), 1);"),
+    ("broadcastw", "__m256i result = _mm256_set1_epi16(-300);"),
+    ("broadcastq", "__m256i result = _mm256_set1_epi64x(-7);"),
+    ("broadcastss", "__m256i result = _mm256_castps_si256(_mm256_broadcast_ss((const float*)a));"),
+    ("blendd", "__m256i result = _mm256_blend_epi32(va, vb, 0x5A);"),
+    ("psignb", "__m256i result = _mm256_sign_epi8(va, vb);"),
+    ("pmulhrsw", "__m256i result = _mm256_mulhrs_epi16(va, vb);"),
+    ("pmaddubsw", "__m256i result = _mm256_maddubs_epi16(va, vb);"),
+    ("sllv_epi64", "__m256i result = _mm256_sllv_epi64(va, vb);"),
+    ("srav_epi32", "__m256i result = _mm256_srav_epi32(va, vb);"),
+    ("abs_epi16", "__m256i result = _mm256_abs_epi16(vb);"),
+    ("abs_epi8", "__m256i result = _mm256_abs_epi8(vb);"),
+    ("cmpeq_epi8", "__m256i result = _mm256_cmpeq_epi8(va, vb);"),
+    ("cmpeq_epi64", "__m256i result = _mm256_cmpeq_epi64(va, vb);"),
+    ("cmpgt_epi16", "__m256i result = _mm256_cmpgt_epi16(va, vb);"),
+    ("max_epu8", "__m256i result = _mm256_max_epu8(va, vb);"),
+    ("min_epi16", "__m256i result = _mm256_min_epi16(va, vb);"),
+    ("packssdw", "__m256i result = _mm256_packs_epi32(va, vb);"),
+    ("unpackhi_epi64", "__m256i result = _mm256_unpackhi_epi64(va, vb);"),
+    ("subs_epu16", "__m256i result = _mm256_subs_epu16(va, vb);"),
+    ("sones", "__m256i result = _mm256_setr_epi32(1, -1, 2, -2, 3, -3, 4, -4);"),
+    ("fma_ps", "__m256i result = _mm256_castps_si256(_mm256_fmadd_ps(fa, fb, fa));"),
+    ("fma_pd", "__m256i result = _mm256_castpd_si256(_mm256_fmadd_pd(_mm256_castsi256_pd(va), _mm256_castsi256_pd(vb), _mm256_castsi256_pd(va)));"),
+    ("addsub_ps", "__m256i result = _mm256_castps_si256(_mm256_addsub_ps(fa, fb));"),
+    ("hadd_ps", "__m256i result = _mm256_castps_si256(_mm256_hadd_ps(fa, fb));"),
+    ("dpps", "__m256i result = _mm256_castps_si256(_mm256_dp_ps(fa, fb, 0xF1));"),
+    ("rcpps", "__m256i result = _mm256_castps_si256(_mm256_rcp_ps(fa));"),
+    ("rsqrtps", "__m256i result = _mm256_castps_si256(_mm256_rsqrt_ps(fa));"),
+    ("cvtps2pd", "__m256i result = _mm256_castpd_si256(_mm256_cvtps_pd(_mm256_castps256_ps128(fa)));"),
+    ("cvtpd2ps", "__m128 narrowed = _mm256_cvtpd_ps(_mm256_castsi256_pd(va)); __m256i result = _mm256_insertf128_si256(_mm256_setzero_si256(), _mm_castps_si128(narrowed), 0);"),
+    ("cvtpd2dq", "__m128i narrowed = _mm256_cvtpd_epi32(_mm256_castsi256_pd(va)); __m256i result = _mm256_insertf128_si256(_mm256_setzero_si256(), narrowed, 0);"),
+    ("maskload", "__m256i mask = _mm256_setr_epi32(-1,0,-1,0,-1,0,-1,0); __m256i result = _mm256_maskload_epi32((const int*)b, mask);"),
+    ("gather", "__m256i index = _mm256_setr_epi32(0,1,2,3,4,5,6,7); __m256i result = _mm256_i32gather_epi32((const int*)b, index, 4);"),
     ("add_pd", "__m256i result = _mm256_castpd_si256(_mm256_add_pd(_mm256_castsi256_pd(va), _mm256_castsi256_pd(vb)));"),
 )
 
@@ -138,7 +179,8 @@ def main(argv) -> int:
     if unknown:
         print("unknown backend: " + ", ".join(unknown), file=sys.stderr)
         return 2
-    totals = {name: {"match": 0, "differ": 0, "unsupported": 0}
+    totals = {name: {"match": 0, "differ": 0, "unsupported": 0,
+                     "approximate": 0}
               for name in names}
     with tempfile.TemporaryDirectory(prefix="xpider-avx2-") as directory:
         work = Path(directory)
@@ -157,9 +199,18 @@ def main(argv) -> int:
                     line.append(f"{name}: unsupported")
                     continue
                 emulated = cpu.regs["rax"] & 0xFFFF
+                runner = (getattr(cpu, "native_runner", None)
+                          if name == "native" else None)
+                if runner is not None:
+                    sites = getattr(runner, "fallback_sites", set())
+                    if sites:
+                        line.append(f"({len(sites)} interpreted)")
                 if emulated == native_status:
                     totals[name]["match"] += 1
                     line.append(f"{name}: ok")
+                elif case in APPROXIMATE:
+                    totals[name]["approximate"] += 1
+                    line.append(f"{name}: approximate {emulated:#06x}")
                 else:
                     totals[name]["differ"] += 1
                     line.append(f"{name}: DIFFERS {emulated:#06x}")
@@ -168,6 +219,7 @@ def main(argv) -> int:
     for name in names:
         counts = totals[name]
         print(f"{name:12s} {counts['match']:3d} match, "
+              f"{counts['approximate']:3d} approximate, "
               f"{counts['differ']:3d} differ, "
               f"{counts['unsupported']:3d} unsupported of {len(CASES)}")
     return 0 if all(counts["differ"] == 0 for counts in totals.values()) else 1

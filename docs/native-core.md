@@ -79,7 +79,8 @@ VEX is in as well. The core decodes the `C5` and `C4` prefixes, keeps the
 - the bitwise forms (`VANDPS`/`VANDNPS`/`VORPS`/`VXORPS` and
   `VPAND`/`VPANDN`/`VPOR`/`VPXOR`), the integer lanes
   (`VPADDD`/`VPADDQ`/`VPSUBD`/`VPSUBQ`), the shift-immediate group,
-  `VSHUFPS`/`VSHUFPD`, `VCVTSI2SS`/`VCVTSD2SI`, `VINSERTI128`-free
+  `VSHUFPS`/`VSHUFPD`, `VPSHUFD`/`VPSHUFHW`/`VPSHUFLW`,
+  `VCVTSI2SS`/`VCVTTSS2SI`, `VPEXTRD`/`VPEXTRQ`, `VPINSRD`/`VPINSRQ`,
   `VEXTRACTF128`/`VEXTRACTI128` and `VZEROUPPER`/`VZEROALL`.
 
 A VEX.128 write clears the upper half, as the interpreter does. Every
@@ -170,10 +171,11 @@ contract nobody has tested.
 - No code generation: the core is a compiled interpreter, so the next step is
   a block recompiler with register allocation, not more opcodes.
 - VEX covers what the suite and the intrinsic sweep exercise, not every
-  form: gathers, `VPERM*` beyond the interpreter, the masked moves and the
-  `0F 38` conversions are still interpreted. There is no `x87`, no legacy MMX
-  and no system instruction. Anything else falls back to Python, which is
-  correct but slow.
+  form. The sweep reports that 25 of its 92 fixtures run entirely in the core;
+  the rest hand back a few instructions, mostly packing, absolute value,
+  blends, permutes, gathers and the `0F 38` conversions. There is no `x87`,
+  no legacy MMX and no system instruction. Anything else falls back to
+  Python, which is correct but slow.
 
 - No hypervisor, no virtual memory and no interrupt delivery: the fault path
   models a permission check, not a page table walk.

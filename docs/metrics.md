@@ -59,13 +59,22 @@ wrong rather than merely slow.
 
 | Metric | Value |
 | --- | --- |
-| Intrinsics exercised | 56 |
-| Identical to the real machine, interpreter | 56 |
-| Identical to the real machine, native core | 56 |
+| Intrinsics exercised | 92 |
+| Identical to the real machine, interpreter | 91 (+1 documented approximation) |
+| Identical to the real machine, native core | 91 (+1 documented approximation) |
 | Different | 0 |
 | Unsupported instruction | 0 |
 
-The sweep runs both engines by default (`--` plus a backend name runs one).
+`RCPPS` and `RSQRTPS` are approximations whose hardware result is not pinned
+down by the ISA, so the runtime computes an exact `1/x` and `1/sqrt(x)` and
+rounds once. Those two are reported separately and only have to run.
+
+The same run also reports how much of each fixture the C core executes itself:
+25 of the 92 run entirely in the core, and the rest hand back a few
+instructions — mostly the packing, absolute-value, blend, permute and gather
+forms, which the interpreter implements and the core does not.
+
+The sweep runs both engines by default (name a backend to run only that one).
 The first run found eight instructions the interpreter could not
 execute (`VPMADDWD`, `VPCMPGTD`, `VPMULUDQ`, `VPADDSB`, `VPAVGB`,
 `VCVTDQ2PS`, `VCVTPS2DQ`/`VCVTTPS2DQ` and `VPERMQ`), all of them ordinary
@@ -114,7 +123,7 @@ is the closest thing this project has to a hardware oracle: on this host all
 
 ## Distance to an emulator
 
-`python -m xpider_emu.progress` prints the weighted estimate: **24.4%**. The
+`python -m xpider_emu.progress` prints the weighted estimate: **24.5%**. The
 weights, the per-subsystem completions and the rule that a subsystem only
 counts as done when code and tests exist are in
 [xpider_emu/progress.py](../xpider_emu/progress.py) and
