@@ -4,6 +4,15 @@ All notable changes to Xpider are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- The VEX per-lane shift groups (`VPSLLW/D/Q`, `VPSRLW/D/Q`, `VPSRAW/D`,
+  `VPSLLDQ`/`VPSRLDQ`) wrote their result back into the ModRM r/m operand
+  instead of VEX.vvvv. Every fixture used the same register on both sides, so
+  nothing noticed; a hardware-anchored MSVC fixture with distinct volatile
+  inputs now checks the encodings, and `tests/test_cpu.py` pins the register
+  roles.
+
 ### Added
 
 - `BSF`/`BSR`, `POPCNT`/`TZCNT`/`LZCNT`, the four `BT` variants and

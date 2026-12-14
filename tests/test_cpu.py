@@ -4742,6 +4742,22 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.xmm["xmm0"], expected_low)
         self.assertEqual(cpu.ymm_high[0], expected_high)
 
+        # A shift group writes VEX.vvvv and leaves the r/m source alone: the
+        # ModRM.reg field is the opcode extension, not the destination.
+        cpu = cpu_for(bytes.fromhex("c5 f5 72 f0 03 f4"))
+        cpu.xmm["xmm0"] = 0x0000000100000001
+        cpu.xmm["xmm1"] = 0xDEAD
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0x0000000100000001)
+        self.assertEqual(cpu.xmm["xmm1"], 0x0000000800000008)
+
+        cpu = cpu_for(bytes.fromhex("c5 f5 73 d8 04 f4"))
+        cpu.xmm["xmm0"] = 0x0000000100000001
+        cpu.xmm["xmm1"] = 0xDEAD
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0x0000000100000001)
+        self.assertEqual(cpu.xmm["xmm1"], 0x1)
+
         # VPSHUFB shuffles bytes independently in each lane.
         source = bytes32(*range(32))
         mask = bytes32(*(list(range(15, -1, -1)) + list(range(31, 15, -1))))

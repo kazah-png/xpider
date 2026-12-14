@@ -2008,7 +2008,9 @@ class CPU:
                 self._write_vector(reg, result, bits)
                 return
             if prefix == 1 and opcode in (0x71, 0x72, 0x73):
-                # Per-lane shift groups; the destination is ModRM.rm.
+                # Per-lane shift groups. The destination is VEX.vvvv: the
+                # ModRM.reg field selects the operation, so the r/m operand is
+                # only the source (VEX.66.0F 72 /6 ib VPSLLD xmm1, xmm2, imm).
                 extension, _, rm = self._modrm(rex)
                 if opcode == 0x73 and extension in (3, 7):
                     count = (self._fetch(1) & 0xFF) * 8
@@ -2020,7 +2022,7 @@ class CPU:
                         def shift(dest, src, count=count):
                             return (src << count) & ((1 << 128) - 1)
                     result = self._lane128_binary(shift, source, source, bits)
-                    self._write_vex_operand(rm, result, bits, aligned=False)
+                    self._write_vector(vvvv, result, bits)
                     return
                 kinds = {2: "right", 4: "arith", 6: "left"}
                 if extension not in kinds or (opcode == 0x73 and extension == 4):
@@ -2033,7 +2035,7 @@ class CPU:
                     lambda dest, src: self._xmm_lane_shift(
                         src, lane_bits, immediate, kinds[extension]),
                     source, source, bits)
-                self._write_vex_operand(rm, result, bits, aligned=False)
+                self._write_vector(vvvv, result, bits)
                 return
             if prefix in (2, 3) and opcode == 0x5A and bits == 128:
                 # VCVTSS2SD/VCVTSD2SS merge with the vvvv upper bits.

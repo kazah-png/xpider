@@ -35,6 +35,34 @@ class MSVCWorkloadTests(unittest.TestCase):
                             max_steps=50000)
 
     @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
+    def test_compiled_vector_shift_group_matches_native_execution(self):
+        # Per-lane shifts write VEX.vvvv, not the r/m source. Distinct volatile
+        # inputs make the compiler keep them in different registers, which is
+        # what a destination/source mix-up would get wrong.
+        source = (
+            "#include <intrin.h>" + chr(10) +
+            "int _fltused = 1; "
+            "unsigned int entry(void) { "
+            "volatile int a[8] = {1, 2, 3, 4, 5, 6, 7, 8}; "
+            "volatile int b[8] = {-1, -2, -3, -4, -5, -6, -7, -8}; "
+            "__m256i va = _mm256_loadu_si256((const __m256i *)a); "
+            "__m256i vb = _mm256_loadu_si256((const __m256i *)b); "
+            "__m256i left = _mm256_slli_epi32(va, 5); "
+            "__m256i right = _mm256_srai_epi32(vb, 2); "
+            "__m256i mixed = _mm256_add_epi32(left, right); "
+            "__m256i bytes = _mm256_srli_si256(mixed, 4); "
+            "int out[8]; int packed[8]; "
+            "_mm256_storeu_si256((__m256i *)out, mixed); "
+            "_mm256_storeu_si256((__m256i *)packed, bytes); "
+            "unsigned int total = 0; "
+            "for (int i = 0; i < 8; i++) total += (unsigned int)out[i] "
+            "+ (unsigned int)packed[i]; "
+            "return total & 0xffff; }"
+        )
+        check_native_result(source, 0x82B, extra_flags=("/arch:AVX2",),
+                            max_steps=20000)
+
+    @unittest.skipUnless(compiler_available(), "requires Windows x64 MSVC compiler and linker on PATH")
     def test_compiled_hash_mix_matches_native_execution(self):
         # FNV-style mixing with a rotate over a byte buffer.
         source = (
