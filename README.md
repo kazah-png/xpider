@@ -76,6 +76,11 @@ The import-service example builds a synthetic PE in memory and calls an invented
 
 With Microsoft x64 `cl.exe` and `link.exe` available on `PATH`, `python -m examples.msvc_compiler_demo` compiles a minimal no-CRT C program into a temporary PE and runs it. Its optional tests also build controlled signed runtime-division and bit-predicate fixtures. Generated binaries stay local and are not Xbox executables. The corresponding tests are skipped when the toolchain is unavailable; `xpider_emu/toolchain.py` finds an installed Visual Studio through `vswhere` and sources `vcvars64`, so they also run from a plain shell.
 
+`python -m examples.msvc_gpu_ring_demo` compiles a fixture that imports the
+synthetic `gpu.dll`, writes a command ring in its own data section and rings
+the doorbell, so the path from guest code to the emulated device is exercised
+end to end.
+
 `python -m examples.msvc_kernelx_demo` additionally uses `lib.exe` to build a temporary import library and compile a PE importing `kernelx.dll!GetConsoleType`. An optional test also runs a separate compiler-built fixture natively on Windows and compares its exit status with the emulated result. Generated binaries remain in temporary directories.
 
 `python -m examples.msvc_cmdline_demo` builds a separate fixture that imports `GetCommandLineW`, reads explicitly supplied UTF-16 guest data and returns a value derived from it. This controlled example opts out of exception-directory validation; exception dispatch and unwinding remain unsupported.

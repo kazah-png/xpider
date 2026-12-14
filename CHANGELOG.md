@@ -22,6 +22,9 @@ All notable changes to Xpider are documented here.
   a command split across the end of the ring waits for its remaining words
   instead of being dropped. `GpuDevice.submit` and the ring share one command
   table, so a command cannot be one length in one path and another in the other.
+  `examples/msvc_gpu_ring_demo.py` compiles a fixture that drives the ring from
+  guest code, and `tests/test_msvc_gpu_ring.py` checks the frame, the fence and
+  the command count it produces.
 
 - VSIB gathers in the native core: the decoder now reads an index vector out of
   the SIB byte, sign-extends each index and clears the mask lanes as they load,
