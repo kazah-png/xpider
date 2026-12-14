@@ -112,6 +112,18 @@ long xpider_run(xpider_cpu *cpu, long max_steps) {
             if (!fetch(cpu, &immediate)) return -1;
             if (condition_met(cpu, opcode & 0xF))
                 cpu->rip = (uint64_t)((int64_t)cpu->rip + (int8_t)immediate);
+        } else if (opcode == 0xFF) {
+            if (!fetch(cpu, &modrm)) return -1;
+            if ((modrm >> 6) != 3) return -1;
+            extension = (modrm >> 3) & 7;
+            reg = modrm & 7;
+            if (extension > 1) return -1;
+            mask = width == 64 ? ~(uint64_t)0 : 0xFFFFFFFFu;
+            left = cpu->regs[reg] & mask;
+            result = extension == 0 ? (left + 1) & mask : (left - 1) & mask;
+            cpu->regs[reg] = width == 64 ? result : (result & 0xFFFFFFFFu);
+            cpu->flags &= ~XPIDER_FLAG_OF;
+            set_result_flags(cpu, result, width);
         } else if (opcode == 0x83) {
             if (!fetch(cpu, &modrm) || !fetch(cpu, &immediate)) return -1;
             if ((modrm >> 6) != 3) return -1;
