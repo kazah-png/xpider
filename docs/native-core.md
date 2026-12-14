@@ -54,6 +54,12 @@ the conversions (`CVTPS2PD`, `CVTSD2SS`, `CVTSS2SD`, `CVTDQ2PS`, `CVTSI2SD`,
 runs with **no** interpreted instructions in either engine: 17 753
 instructions, 133 ms interpreted against 0.6 ms on the core.
 
+`scripts/gap_suite.py` goes further: it compiles six programs of different
+shape (byte loops, a dense switch, bit tricks with rotations and popcount,
+64-bit arithmetic, an insertion sort and a struct-returning helper) and
+reports where each backend gives up. All six run with zero fallbacks in both
+engines.
+
 The core computes in host doubles and rounds once when it packs, which is what
 the interpreter documents, and it reproduces the NaN canonicalization, the
 indefinite value for invalid and out-of-range results and the sign rules for

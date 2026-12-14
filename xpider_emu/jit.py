@@ -696,7 +696,7 @@ def _decode_operand_forms(window, address, length, rex, opcode, width, mandatory
             return None
         length, reg, operand = decoded
         extension = reg & 7
-        if extension not in (4, 5, 7):
+        if extension not in (0, 1, 4, 5, 7):
             return None
         if opcode == 0xC1:
             if length + 1 > len(window):
@@ -752,6 +752,13 @@ def _decode_operand_forms(window, address, length, rex, opcode, width, mandatory
                                     address + length)
             return length, handler, False
         if opcode == 0xF6:
+            if extension == 0:
+                if length + 1 > len(window):
+                    return None
+                immediate = window[length]
+                length += 1
+                return length, _test_immediate_byte(operand, immediate, rex,
+                                                    address + length), False
             if extension in (4, 5):
                 return length, _mul_div(extension, operand, 8, rex,
                                         address + length), False
@@ -856,7 +863,12 @@ def _shift(kind, destination, count, width, next_rip):
         _guard_write(cpu, _d, _w, _n)
         raw = _c(cpu) if callable(_c) else _c
         counted = raw & (0x3F if _w == 64 else 0x1F)
-        result = cpu._shift(_kind, value, counted, _w) if counted else value
+        if not counted:
+            result = value
+        elif _kind <= 1:
+            result = cpu._rotate(_kind, value, counted, _w)
+        else:
+            result = cpu._shift(_kind, value, counted, _w)
         _write(cpu, _d, result, _w, _n)
         return False
     return handler
@@ -1014,7 +1026,12 @@ def _shift_byte(kind, destination, count, rex, next_rip):
         value = _read_byte(cpu, _d, _rex, _n)
         raw = _c(cpu) if callable(_c) else _c
         counted = raw & 0x1F
-        result = cpu._shift(_kind, value, counted, 8) if counted else value
+        if not counted:
+            result = value
+        elif _kind <= 1:
+            result = cpu._rotate(_kind, value, counted, 8)
+        else:
+            result = cpu._shift(_kind, value, counted, 8)
         _write_byte(cpu, _d, result, _rex, _n)
         return False
     return handler
@@ -1474,5 +1491,15 @@ def _call_method(name, arguments, next_rip):
             else:
                 prepared.append(item)
         getattr(cpu, _name)(*prepared)
+        return False
+    return handler
+
+
+def _test_immediate_byte(destination, immediate, rex, next_rip):
+    value = immediate & 0xFF
+
+    def handler(cpu, _d=destination, _v=value, _rex=rex, _n=next_rip):
+        cpu.rip = _n
+        cpu._arithmetic("test", _read_byte(cpu, _d, _rex, _n), _v, 8)
         return False
     return handler

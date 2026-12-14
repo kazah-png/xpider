@@ -394,6 +394,36 @@ static int condition_met(const xpider_cpu *cpu, unsigned code) {
 }
 
 /* INC/DEC keep the carry flag, unlike ADD/SUB. */
+
+/* ROL (kind 0) and ROR (kind 1). Only CF changes, plus OF for a count of one;
+ * ZF, SF and PF keep their previous values, as the interpreter documents. */
+static uint64_t rotate_value(xpider_cpu *cpu, int kind, uint64_t value,
+                             unsigned count, unsigned width) {
+    uint64_t mask = width_mask(width);
+    uint64_t sign = (uint64_t)1 << (width - 1);
+    uint64_t result;
+    int carry;
+    value &= mask;
+    count %= width;
+    if (kind == 0) {
+        result = count ? (((value << count) | (value >> (width - count))) & mask)
+                       : value;
+        carry = (int)(result & 1);
+        if (count == 1)
+            set_flag(cpu, XPIDER_FLAG_OF,
+                     ((result & sign) != 0) ^ (carry != 0));
+    } else {
+        result = count ? (((value >> count) | (value << (width - count))) & mask)
+                       : value;
+        carry = (result & sign) != 0;
+        if (count == 1)
+            set_flag(cpu, XPIDER_FLAG_OF,
+                     ((result & sign) != 0) ^ ((result & (sign >> 1)) != 0));
+    }
+    set_flag(cpu, XPIDER_FLAG_CF, carry != 0);
+    return result;
+}
+
 static uint64_t inc_dec(xpider_cpu *cpu, uint64_t value, unsigned width, int increment) {
     unsigned carry = cpu->flags & XPIDER_FLAG_CF;
     uint64_t result = arith(cpu, increment ? ARITH_ADD : ARITH_SUB, value, 1, width);
@@ -713,7 +743,8 @@ static int run_group(xpider_cpu *cpu, unsigned opcode, unsigned rex,
             || opcode == 0xD2 || opcode == 0xD3) {
         int byte_form = opcode == 0xC0 || opcode == 0xD0 || opcode == 0xD2;
         unsigned count;
-        if (extension != SHIFT_SHL && extension != SHIFT_SHR
+        int rotate = extension == 0 || extension == 1;
+        if (!rotate && extension != SHIFT_SHL && extension != SHIFT_SHR
                 && extension != SHIFT_SAR) return -1;
         if (opcode == 0xC0 || opcode == 0xC1) {
             uint8_t raw = 0;
@@ -730,15 +761,19 @@ static int run_group(xpider_cpu *cpu, unsigned opcode, unsigned rex,
             unsigned current;
             if (!read_byte_operand(cpu, &op, rex, next_rip, &current)) return 0;
             if (!guard_operand(cpu, &op, 8, next_rip)) return 0;
-            result = count ? shift_value(cpu, extension, current, count, 8)
-                           : current;
+            if (!count) result = current;
+            else if (rotate) result = rotate_value(cpu, extension, current,
+                                                    count, 8);
+            else result = shift_value(cpu, extension, current, count, 8);
             if (!write_byte_operand(cpu, &op, rex, next_rip,
                                     (unsigned)result)) return 0;
             return 1;
         }
         if (!read_operand(cpu, &op, width, next_rip, &left)) return 0;
         if (!guard_operand(cpu, &op, width, next_rip)) return 0;
-        result = count ? shift_value(cpu, extension, left, count, width) : left;
+        if (!count) result = left;
+        else if (rotate) result = rotate_value(cpu, extension, left, count, width);
+        else result = shift_value(cpu, extension, left, count, width);
         if (!write_operand(cpu, &op, width, next_rip, result)) return 0;
         return 1;
     }

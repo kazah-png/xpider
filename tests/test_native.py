@@ -318,6 +318,22 @@ class NativeDifferentialTests(unittest.TestCase):
                 + bytes([0xF4]))
         self.run_all(code, data=data, regs={"rbx": 7}, steps=100)
 
+    def test_rotations_match(self):
+        code = (bytes.fromhex("48c7c001000080")            # mov rax, -0x7fffffff
+                + bytes.fromhex("48c1c003")                # rol rax, 3
+                + bytes.fromhex("48d1c8")                  # ror rax, 1
+                + bytes.fromhex("b878563412")              # mov eax, 0x12345678
+                + bytes.fromhex("c1c005")                  # rol eax, 5
+                + bytes.fromhex("d1c8")                    # ror eax, 1
+                + bytes.fromhex("b15f")                    # mov cl, 0x5f
+                + bytes.fromhex("d3c0")                    # rol eax, cl
+                + bytes.fromhex("b35a")                    # mov bl, 0x5a
+                + bytes.fromhex("c0c303")                  # rol bl, 3
+                + bytes.fromhex("f6d3")                    # not bl
+                + bytes.fromhex("f6c30f")                  # test bl, 0x0f
+                + bytes([0xF4]))
+        self.run_all(code, steps=50)
+
     def test_random_register_programs_match(self):
         generator = random.Random(2024)
         registers = ["rax", "rcx", "rdx", "rbx", "rsi", "rdi", "r8", "r11"]

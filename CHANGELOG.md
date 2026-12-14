@@ -22,6 +22,16 @@ All notable changes to Xpider are documented here.
   `PSHUFD`, `MOVD`/`MOVQ` (both directions) and `PMOVMSKB`. They are lanewise
   and touch no flags, which is what a vectorised integer loop is built from.
 
+- `ROL`/`ROR` (0xC0/0xC1/0xD0/0xD1/0xD2/0xD3 with /0 and /1) in both engines,
+  with the interpreter's flag rule: only CF changes, plus OF for a count of
+  one, and ZF/SF/PF keep their previous values. `TEST r/m8, imm8` (0xF6 /0)
+  in the block recompiler, which the core already had.
+
+- `scripts/gap_suite.py` compiles six programs of different shape (byte
+  loops, switches, bit tricks, 64-bit arithmetic, sorting, struct copies) and
+  reports where each backend gives up. All six now run with zero fallbacks in
+  both engines.
+
 - Floating-point conversions in both engines: `CVTPS2PD`, `CVTSD2SS`,
   `CVTSS2SD`, `CVTDQ2PS`, `CVTSI2SD`/`CVTSI2SS` and
   `CVTTSD2SI`/`CVTTSS2SI`, with the interpreter's NaN canonicalization and its
