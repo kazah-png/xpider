@@ -106,21 +106,44 @@ CASES = (
 
 
 def build(work: Path, name: str, body: str) -> Path:
+    """Compile and link one fixture, retrying a toolchain flake once."""
     source = work / f"{name}.c"
     obj = work / f"{name}.obj"
     exe = work / f"{name}.exe"
     source.write_text(TEMPLATE.format(body=body), encoding="ascii")
-    result = msvc_run(["cl.exe", "/nologo", "/c", "/O2", "/GS-", "/Zl",
-                       "/arch:AVX2", f"/Fo{obj}", str(source)], cwd=work)
-    if result.returncode != 0:
-        raise SystemExit(f"compile failed for {name}:" + chr(10) + result.stdout)
-    result = msvc_run(["link.exe", "/nologo", "/ENTRY:entry",
-                       "/SUBSYSTEM:CONSOLE", "/NODEFAULTLIB", "/FIXED:NO",
-                       "/DYNAMICBASE", "/MACHINE:X64", f"/OUT:{exe}",
-                       str(obj)], cwd=work)
-    if result.returncode != 0:
-        raise SystemExit(f"link failed for {name}:" + chr(10) + result.stdout)
-    return exe
+    for attempt in range(3):
+        compiled = msvc_run(["cl.exe", "/nologo", "/c", "/O2", "/GS-", "/Zl",
+                             "/arch:AVX2", f"/Fo{obj}", str(source)], cwd=work)
+        if compiled.returncode != 0:
+            if attempt < 2 and not compiled.stdout.strip():
+                continue      # a launcher flake leaves no compiler output
+            raise SystemExit(f"compile failed for {name}:" + chr(10)
+                             + compiled.stdout)
+        linked = msvc_run(["link.exe", "/nologo", "/ENTRY:entry",
+                           "/SUBSYSTEM:CONSOLE", "/NODEFAULTLIB",
+                           "/FIXED:NO", "/DYNAMICBASE", "/MACHINE:X64",
+                           f"/OUT:{exe}", str(obj)], cwd=work)
+        if linked.returncode == 0:
+            return exe
+        if attempt < 2 and not linked.stdout.strip():
+            continue
+        raise SystemExit(f"link failed for {name}:" + chr(10) + linked.stdout)
+    raise AssertionError("unreachable")
+
+
+def run_native(exe: Path, attempts: int = 3) -> int:
+    """Exit status of the fixture as Windows executes it.
+
+    A busy host occasionally refuses to start a process (``WinError 5``); that
+    is a launcher flake, so the run is retried.
+    """
+    for attempt in range(attempts):
+        try:
+            return subprocess.run([str(exe)], capture_output=True).returncode
+        except PermissionError:
+            if attempt + 1 == attempts:
+                raise
+    raise AssertionError("unreachable")
 
 
 def main() -> int:
@@ -129,7 +152,7 @@ def main() -> int:
         work = Path(directory)
         for name, body in CASES:
             exe = build(work, name, body)
-            native = subprocess.run([str(exe)], capture_output=True).returncode
+            native = run_native(exe)
             try:
                 cpu = create_pe_cpu(parse_pe(exe.read_bytes()),
                                     return_from_entry=True)

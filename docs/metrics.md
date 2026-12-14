@@ -60,14 +60,16 @@ wrong rather than merely slow.
 | Metric | Value |
 | --- | --- |
 | Intrinsics exercised | 56 |
-| Identical to the real machine | 48 |
+| Identical to the real machine | 56 |
 | Different | 0 |
-| Unsupported instruction | 8 |
+| Unsupported instruction | 0 |
 
-The eight the interpreter cannot execute yet are `VPMADDWD`, `VPCMPGTD`,
-`VPMULUDQ`, `VPADDSB`, `VPAVGB`, `VCVTDQ2PS`, `VCVTPS2DQ`/`VCVTTPS2DQ` and
-`VPERMQ`. Every one of them is common in compiler output, which is why the
-list is in the changelog as the next work item rather than in a footnote.
+The first run of this sweep found eight instructions the interpreter could not
+execute (`VPMADDWD`, `VPCMPGTD`, `VPMULUDQ`, `VPADDSB`, `VPAVGB`,
+`VCVTDQ2PS`, `VCVTPS2DQ`/`VCVTTPS2DQ` and `VPERMQ`), all of them ordinary
+compiler output. With them in, the whole list matches the machine lane for
+lane. The sweep is a sample, not a proof: it says nothing about the
+instructions it does not list.
 
 ## How fast
 
@@ -110,7 +112,7 @@ is the closest thing this project has to a hardware oracle: on this host all
 
 ## Distance to an emulator
 
-`python -m xpider_emu.progress` prints the weighted estimate: **24.1%**. The
+`python -m xpider_emu.progress` prints the weighted estimate: **24.2%**. The
 weights, the per-subsystem completions and the rule that a subsystem only
 counts as done when code and tests exist are in
 [xpider_emu/progress.py](../xpider_emu/progress.py) and

@@ -1721,6 +1721,79 @@ class CPU:
         high = function((left >> 128) & mask, (right >> 128) & mask)
         return (low & mask) | ((high & mask) << 128)
 
+    @staticmethod
+    def _xmm_lane_compare(target: int, source: int, bits: int,
+                          operation: str) -> int:
+        """Compare 128-bit lanes and produce all-ones masks for matches."""
+        mask = (1 << bits) - 1
+        sign = 1 << (bits - 1)
+        result = 0
+        for shift in range(0, 128, bits):
+            left = (target >> shift) & mask
+            right = (source >> shift) & mask
+            if operation == "gt":
+                left = left - (1 << bits) if left & sign else left
+                right = right - (1 << bits) if right & sign else right
+                matched = left > right
+            elif operation == "gtu":
+                matched = left > right
+            else:
+                matched = left == right
+            result |= (mask if matched else 0) << shift
+        return result
+
+    @staticmethod
+    def _xmm_lane_saturate(target: int, source: int, bits: int,
+                           operation: str) -> int:
+        """Saturating lane add or subtract, signed or unsigned."""
+        mask = (1 << bits) - 1
+        sign = 1 << (bits - 1)
+        signed = operation in ("add", "sub")
+        result = 0
+        for shift in range(0, 128, bits):
+            left = (target >> shift) & mask
+            right = (source >> shift) & mask
+            if operation in ("add", "sub"):
+                left_value = left - (1 << bits) if left & sign else left
+                right_value = right - (1 << bits) if right & sign else right
+                value = (left_value + right_value if operation == "add"
+                         else left_value - right_value)
+                low, high = -(1 << (bits - 1)), (1 << (bits - 1)) - 1
+                value = max(low, min(high, value))
+            else:
+                value = (left + right if operation == "addu"
+                         else left - right)
+                value = max(0, min(mask, value))
+            result |= (value & mask) << shift
+        return result
+
+    @staticmethod
+    def _xmm_madd_words(target: int, source: int) -> int:
+        """PMADDWD: multiply signed words and add pairs into dwords."""
+        result = 0
+        for lane in range(4):
+            total = 0
+            for pair in range(2):
+                index = lane * 2 + pair
+                left = (target >> (16 * index)) & 0xFFFF
+                right = (source >> (16 * index)) & 0xFFFF
+                left = left - 0x10000 if left & 0x8000 else left
+                right = right - 0x10000 if right & 0x8000 else right
+                total += left * right
+            total = max(-(1 << 31), min((1 << 31) - 1, total))
+            result |= (total & 0xFFFFFFFF) << (32 * lane)
+        return result
+
+    @staticmethod
+    def _xmm_multiply_unsigned_dwords(target: int, source: int) -> int:
+        """PMULUDQ: the low dword of each qword lane, multiplied into 64 bits."""
+        result = 0
+        for lane in range(2):
+            left = (target >> (64 * lane)) & 0xFFFFFFFF
+            right = (source >> (64 * lane)) & 0xFFFFFFFF
+            result |= ((left * right) & ((1 << 64) - 1)) << (64 * lane)
+        return result
+
     def _step_vex(self, prefix_byte: int, start: int) -> None:
         """Decode a VEX prefix and dispatch the supported AVX subset."""
         if prefix_byte == 0xC5:
@@ -1872,6 +1945,71 @@ class CPU:
                 lane_mask = (1 << lane_bits) - 1
                 merged = (self.xmm[f"xmm{reg}"] & ~lane_mask) | (left ^ source)
                 self._write_vector(reg, merged, 128)
+                return
+            if prefix == 1 and opcode in (0x64, 0x65, 0x66, 0x67):
+                # VPCMPGT compares signed lanes and produces all-ones masks.
+                lane_bits = {0x64: 8, 0x65: 16, 0x66: 32, 0x67: 64}[opcode]
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=False)
+                left = self._read_vector(vvvv, bits)
+                result = self._lane128_binary(
+                    lambda dest, src: self._xmm_lane_compare(
+                        dest, src, lane_bits, "gt"),
+                    left, source, bits)
+                self._write_vector(reg, result, bits)
+                return
+            if prefix == 1 and opcode in (0xEC, 0xED, 0xDC, 0xDD,
+                                          0xE8, 0xE9, 0xD8, 0xD9):
+                # VPADDSB/W, VPADDUSB/W, VPSUBSB/W and VPSUBUSB/W saturate.
+                lane_bits = 8 if opcode in (0xEC, 0xDC, 0xE8, 0xD8) else 16
+                operation = {0xEC: "add", 0xED: "add", 0xDC: "addu",
+                             0xDD: "addu", 0xE8: "sub", 0xE9: "sub",
+                             0xD8: "subu", 0xD9: "subu"}[opcode]
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=False)
+                left = self._read_vector(vvvv, bits)
+                result = self._lane128_binary(
+                    lambda dest, src: self._xmm_lane_saturate(
+                        dest, src, lane_bits, operation),
+                    left, source, bits)
+                self._write_vector(reg, result, bits)
+                return
+            if prefix == 1 and opcode in (0xE0, 0xE3):
+                # VPAVGB/PAVGW round lane averages up.
+                lane_bits = 8 if opcode == 0xE0 else 16
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=False)
+                left = self._read_vector(vvvv, bits)
+                result = self._lane128_binary(
+                    lambda dest, src: self._xmm_average(dest, src, lane_bits),
+                    left, source, bits)
+                self._write_vector(reg, result, bits)
+                return
+            if prefix == 1 and opcode in (0xF5, 0xF4):
+                # VPMADDWD multiplies signed words in pairs; VPMULUDQ widens
+                # the low dword of each qword lane.
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=False)
+                left = self._read_vector(vvvv, bits)
+                combine = (self._xmm_madd_words if opcode == 0xF5
+                           else self._xmm_multiply_unsigned_dwords)
+                result = self._lane128_binary(combine, left, source, bits)
+                self._write_vector(reg, result, bits)
+                return
+            if opcode == 0x5B and prefix in (0, 1, 2):
+                # VCVTDQ2PS, VCVTPS2DQ and VCVTTPS2DQ convert dword lanes.
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, bits, aligned=False)
+                result = 0
+                for lane in range(bits // 32):
+                    part = (source >> (32 * lane)) & 0xFFFFFFFF
+                    if prefix == 0:
+                        value = self._int_to_fp_bits(
+                            part - (1 << 32) if part & 0x80000000 else part, 32)
+                    else:
+                        value = self._fp_to_int(part, 32, 32, prefix == 2)
+                    result |= (value & 0xFFFFFFFF) << (32 * lane)
+                self._write_vector(reg, result, bits)
                 return
             if prefix in (0, 1) and opcode in (0x2E, 0x2F):
                 if bits != 128:
@@ -2580,6 +2718,20 @@ class CPU:
                 result = self._lane128_binary(permil, left, mask, bits)
                 self._write_vector(reg, result, bits)
                 return
+        if map_id == 3 and prefix == 1 and opcode in (0x00, 0x01):
+            # VPERMQ/VPERMPD permute the 64-bit lanes across the whole
+            # register; each 2-bit field of the immediate selects a source
+            # lane, and the 128-bit form only has two lanes to choose from.
+            _, reg, rm = self._modrm(rex)
+            immediate = self._fetch(1)
+            source = self._read_vex_operand(rm, bits, aligned=False)
+            lanes = bits // 64
+            result = 0
+            for lane in range(lanes):
+                index = (immediate >> (2 * lane)) & (lanes - 1)
+                result |= ((source >> (64 * index)) & ((1 << 64) - 1)) << (64 * lane)
+            self._write_vector(reg, result, bits)
+            return
         if map_id == 3 and prefix == 1:
             if opcode in (0x10, 0x14, 0x15):
                 # VPBLENDVB/VBLENDVPS/VBLENDVPD read their mask from is4.

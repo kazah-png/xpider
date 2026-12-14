@@ -16,9 +16,13 @@ All notable changes to Xpider are documented here.
 ### Added
 
 - `scripts/avx2_sweep.py` compiles one fixture per AVX2 intrinsic and compares
-  the interpreter with the binary Windows runs. 48 of 56 match exactly, none
-  differ, and 8 are unsupported: `VPMADDWD`, `VPCMPGTD`, `VPMULUDQ`,
-  `VPADDSB`, `VPAVGB`, `VCVTDQ2PS`, `VCVTPS2DQ`/`VCVTTPS2DQ` and `VPERMQ`.
+  the interpreter with the binary Windows runs. The first run found eight
+  unsupported instructions out of 56; all 56 now match the machine exactly.
+
+- `VPCMPGTB/W/D/Q`, the saturating `VPADDS*`/`VPADDUS*`/`VPSUBS*`/`VPSUBUS*`
+  forms, `VPAVGB`/`VPAVGW`, `VPMADDWD`, `VPMULUDQ`, `VCVTDQ2PS`,
+  `VCVTPS2DQ`/`VCVTTPS2DQ` and `VPERMQ`/`VPERMPD` in the interpreter, with
+  per-128-bit-lane helpers so the 256-bit forms share the 128-bit rules.
 
 - `BSF`/`BSR`, `POPCNT`/`TZCNT`/`LZCNT`, the four `BT` variants and
   `SHLD`/`SHRD` in the native core, and `SHLD`/`SHRD` in the block recompiler.

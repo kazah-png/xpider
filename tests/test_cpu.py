@@ -4506,8 +4506,9 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.xmm["xmm0"], 0)
         self.assertEqual(cpu.ymm_high[0], 0)
 
-        # Unsupported VEX instructions and 256-bit scalar forms are rejected.
-        for code in ("c5 f8 5b c1", "c5 ee 10 c1"):
+        # Unsupported VEX forms are rejected: a 256-bit scalar move has no
+        # encoding this runtime models (VCVTDQ2PS and friends are supported).
+        for code in ("c5 ee 10 c1",):
             with self.subTest(code=code):
                 cpu = cpu_for(bytes.fromhex(code))
                 with self.assertRaises(UnsupportedInstruction):
@@ -4683,6 +4684,44 @@ class CPUTests(unittest.TestCase):
         cpu.run()
         self.assertEqual(cpu.xmm["xmm0"], qwords(11, 22))
         self.assertEqual(cpu.ymm_high[0], 0)
+
+    def test_vex_compare_saturate_and_permute(self):
+        def dwords(*values):
+            return sum((value & 0xFFFFFFFF) << (32 * index)
+                       for index, value in enumerate(values))
+
+        def qwords(*values):
+            return sum((value & ((1 << 64) - 1)) << (64 * index)
+                       for index, value in enumerate(values))
+
+        # VPCMPGTD ymm0, ymm1, ymm2 produces all-ones masks for greater lanes.
+        cpu = cpu_for(bytes.fromhex("c5 f5 66 c2 f4"))
+        cpu.xmm["xmm1"] = dwords(3, 1, 4, 1)
+        cpu.ymm_high[1] = dwords(5, 9, 2, 6)
+        cpu.xmm["xmm2"] = dwords(2, 7, 1, 8)
+        cpu.ymm_high[2] = dwords(2, 8, 1, 8)
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"],
+                         dwords(0xFFFFFFFF, 0, 0xFFFFFFFF, 0))
+        self.assertEqual(cpu.ymm_high[0],
+                         dwords(0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0))
+
+        # VPADDSB saturates at the signed byte limits.
+        cpu = cpu_for(bytes.fromhex("c5 f1 ec c2 f4"))
+        cpu.xmm["xmm1"] = 0x7F7F7F7F7F7F7F7F7F7F7F7F7F7F7F7F
+        cpu.xmm["xmm2"] = 0x01010101010101010101010101010101
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], 0x7F7F7F7F7F7F7F7F7F7F7F7F7F7F7F7F)
+
+        # VPERMQ selects 64-bit lanes with two bits of the immediate each.
+        cpu = cpu_for(bytes.fromhex("c4 e3 fd 00 c2 1b f4"))
+        cpu.xmm["xmm1"] = qwords(1, 2)
+        cpu.ymm_high[1] = qwords(3, 4)
+        cpu.xmm["xmm2"] = cpu.xmm["xmm1"]
+        cpu.ymm_high[2] = cpu.ymm_high[1]
+        cpu.run()
+        self.assertEqual(cpu.xmm["xmm0"], qwords(4, 3))
+        self.assertEqual(cpu.ymm_high[0], qwords(2, 1))
 
     def test_vex_lane_local_and_256bit_operations(self):
         def dwords(*values):
