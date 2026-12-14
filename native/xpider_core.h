@@ -68,6 +68,14 @@ XPIDER_API void xpider_get_xmm(const xpider_cpu *cpu, unsigned index,
                                uint64_t *low, uint64_t *high);
 XPIDER_API void xpider_load_xmm(xpider_cpu *cpu, const uint64_t *values);
 XPIDER_API void xpider_save_xmm(const xpider_cpu *cpu, uint64_t *values);
+/* The 128-bit upper half of each YMM register, same layout as XMM: the low
+ * 128 bits live in the XMM file and this is what a 256-bit VEX form adds. */
+XPIDER_API void xpider_set_ymm(xpider_cpu *cpu, unsigned index, uint64_t low,
+                               uint64_t high);
+XPIDER_API void xpider_get_ymm(const xpider_cpu *cpu, unsigned index,
+                               uint64_t *low, uint64_t *high);
+XPIDER_API void xpider_load_ymm(xpider_cpu *cpu, const uint64_t *values);
+XPIDER_API void xpider_save_ymm(const xpider_cpu *cpu, uint64_t *values);
 XPIDER_API int xpider_is_halted(const xpider_cpu *cpu);
 XPIDER_API void xpider_clear_halted(xpider_cpu *cpu);
 XPIDER_API uint64_t xpider_get_tsc(const xpider_cpu *cpu);

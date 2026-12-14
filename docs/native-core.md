@@ -68,6 +68,17 @@ machine state after every step is identical. The direction flag does not live
 in the flag word the runtime syncs, so the runner hands it over with
 `xpider_set_df` on every state load; `CLD`/`STD` stay with the interpreter.
 
+VEX is partly in as well. The core decodes the `C5` and `C4` prefixes, keeps
+the 128-bit upper half of every YMM register beside the XMM file, and executes
+the vector moves (`VMOVUPS`/`VMOVAPS`/`VMOVDQU`/`VMOVDQA`, 128 and 256 bits),
+the packed and scalar floating-point arithmetic, the bitwise forms
+(`VANDPS`/`VANDNPS`/`VORPS`/`VXORPS` and `VPAND`/`VPANDN`/`VPOR`/`VPXOR`),
+`VPADDD`/`VPADDQ`/`VPSUBD`/`VPSUBQ` and `VZEROUPPER`/`VZEROALL`. A VEX.128
+write clears the upper half, as the interpreter does. Conversion forms
+(`VCVTSI2SS`, `VCVTTSS2SI`), `VSHUFPS`, the shift-immediate group and
+`VEXTRACTF128` still fall back: the AVX2 fixture goes from 84 fallback sites
+to 27.
+
 `scripts/gap_suite.py` goes further: it compiles ten programs of different
 shape (byte loops, a dense switch, bit tricks with rotations and popcount,
 64-bit arithmetic, an insertion sort, a struct-returning helper, bit scans and
@@ -76,8 +87,7 @@ each backend gives up. It also runs every program on the interpreter and
 compares registers, flags, RIP, the direction flag and the contents of every
 mapped region with the other two engines, so a coverage number cannot hide a
 wrong answer. Nine of the ten run with zero fallbacks in both engines; the
-AVX2 one runs with zero in the recompiler and 84 in the core, because the C
-side has no VEX decode yet.
+AVX2 one runs with zero in the recompiler and 27 in the core.
 
 The core computes in host doubles and rounds once when it packs, which is what
 the interpreter documents, and it reproduces the NaN canonicalization, the
@@ -153,9 +163,10 @@ contract nobody has tested.
 
 - No code generation: the core is a compiled interpreter, so the next step is
   a block recompiler with register allocation, not more opcodes.
-- No VEX/AVX decoding, no `x87`, no legacy MMX and no system instructions;
-  anything else falls back to Python, which is correct but slow. The AVX2
-  program in the measurement suite is the visible cost of that gap.
+- VEX covers moves, arithmetic, logic and the integer adds and subtracts, but
+  not the conversions, the shuffles, the shift-immediate group or
+  `VEXTRACTF128`; there is no `x87`, no legacy MMX and no system instruction.
+  Anything else falls back to Python, which is correct but slow.
 
 - No hypervisor, no virtual memory and no interrupt delivery: the fault path
   models a permission check, not a page table walk.

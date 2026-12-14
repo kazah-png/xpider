@@ -110,6 +110,12 @@ class NativeRunner:
                 self._writing = False
 
     @staticmethod
+    def _upper_vectors(cpu):
+        """The YMM upper halves as ``(low, high)`` pairs."""
+        return [(value & 0xFFFFFFFFFFFFFFFF, value >> 64)
+                for value in (cpu.ymm_high[index] for index in range(16))]
+
+    @staticmethod
     def _vectors(cpu):
         """The guest's XMM file as ``(low, high)`` pairs."""
         return [(value & 0xFFFFFFFFFFFFFFFF, value >> 64)
@@ -120,6 +126,7 @@ class NativeRunner:
         self.core.load_state(cpu.regs, cpu.rip, cpu.tsc, cpu.flags)
         self.core.set_df(cpu.df)
         self.core.load_xmm(self._vectors(cpu))
+        self.core.load_ymm(self._upper_vectors(cpu))
         if not cpu.halted:
             self.core.clear_halted()
 
@@ -128,6 +135,8 @@ class NativeRunner:
         regs, rip, tsc, flags = self.core.save_state()
         for index, (low, high) in enumerate(self.core.save_xmm()):
             cpu.xmm[f"xmm{index}"] = low | (high << 64)
+        for index, (low, high) in enumerate(self.core.save_ymm()):
+            cpu.ymm_high[index] = low | (high << 64)
         cpu.regs.update(regs)
         cpu.flags.update(flags)
         cpu.rip = rip

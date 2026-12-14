@@ -16,6 +16,7 @@ struct segment {
 struct xpider_cpu {
     uint64_t regs[16];
     uint64_t xmm[16][2];
+    uint64_t ymm[16][2];
     uint64_t rip;
     uint64_t tsc;
     unsigned flags;
@@ -122,6 +123,30 @@ void xpider_save_xmm(const xpider_cpu *cpu, uint64_t *values) {
     for (index = 0; index < 16; index++)
         for (half = 0; half < 2; half++)
             values[index * 2 + half] = cpu->xmm[index][half];
+}
+void xpider_set_ymm(xpider_cpu *cpu, unsigned index, uint64_t low,
+                    uint64_t high) {
+    if (index >= 16) return;
+    cpu->ymm[index][0] = low;
+    cpu->ymm[index][1] = high;
+}
+void xpider_get_ymm(const xpider_cpu *cpu, unsigned index, uint64_t *low,
+                    uint64_t *high) {
+    if (index >= 16) return;
+    *low = cpu->ymm[index][0];
+    *high = cpu->ymm[index][1];
+}
+void xpider_load_ymm(xpider_cpu *cpu, const uint64_t *values) {
+    int index, half;
+    for (index = 0; index < 16; index++)
+        for (half = 0; half < 2; half++)
+            cpu->ymm[index][half] = values[index * 2 + half];
+}
+void xpider_save_ymm(const xpider_cpu *cpu, uint64_t *values) {
+    int index, half;
+    for (index = 0; index < 16; index++)
+        for (half = 0; half < 2; half++)
+            values[index * 2 + half] = cpu->ymm[index][half];
 }
 void xpider_load_state(xpider_cpu *cpu, const uint64_t *registers, uint64_t rip,
                        uint64_t tsc, unsigned flags) {
@@ -1605,6 +1630,295 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
 
 /* One instruction. Returns 1 when it completed, 0 after a fault and -1 when
  * the instruction is outside the subset (the caller then restores RIP). */
+/* --- VEX (AVX) ---------------------------------------------------------- */
+
+/* The subset mirrors the interpreter's: vector moves, packed arithmetic that
+ * the interpreter also implements, the bitwise forms and VZEROUPPER. Anything
+ * else stays unsupported and is handed back, which the hybrid runner already
+ * handles by stepping the instruction in Python. */
+struct vex_prefix {
+    unsigned rex;
+    unsigned map;
+    unsigned vvvv;
+    unsigned bits;
+    unsigned pp;
+};
+
+static int decode_vex(xpider_cpu *cpu, uint8_t first, struct vex_prefix *out) {
+    uint8_t second, third;
+    if (first == 0xC5) {
+        if (!fetch8(cpu, &second)) return 0;
+        out->rex = (second & 0x80) ? 0 : 4;
+        out->map = 1;
+        out->vvvv = (unsigned)((~(second >> 3)) & 0xF);
+        out->bits = (second & 4) ? 256 : 128;
+        out->pp = second & 3;
+        return 1;
+    }
+    if (!fetch8(cpu, &second)) return 0;
+    if (!fetch8(cpu, &third)) return 0;
+    out->rex = ((second & 0x80) ? 0 : 4) | ((second & 0x40) ? 0 : 2)
+               | ((second & 0x20) ? 0 : 1) | ((third & 0x80) ? 8 : 0);
+    out->map = second & 0x1F;
+    out->vvvv = (unsigned)((~(third >> 3)) & 0xF);
+    out->bits = (third & 4) ? 256 : 128;
+    out->pp = third & 3;
+    return 1;
+}
+
+/* A 128- or 256-bit value as four 64-bit words, little endian. The low 128
+ * bits live in the XMM file and the upper half in the YMM one. */
+static void read_vec(const xpider_cpu *cpu, int index, unsigned bits,
+                     uint64_t *words) {
+    words[0] = cpu->xmm[index][0];
+    words[1] = cpu->xmm[index][1];
+    if (bits == 256) {
+        words[2] = cpu->ymm[index][0];
+        words[3] = cpu->ymm[index][1];
+    } else {
+        words[2] = 0;
+        words[3] = 0;
+    }
+}
+
+/* A VEX.128 write clears the upper half, exactly like the interpreter. */
+static void write_vec(xpider_cpu *cpu, int index, unsigned bits,
+                      const uint64_t *words) {
+    cpu->xmm[index][0] = words[0];
+    cpu->xmm[index][1] = words[1];
+    if (bits == 256) {
+        cpu->ymm[index][0] = words[2];
+        cpu->ymm[index][1] = words[3];
+    } else {
+        cpu->ymm[index][0] = 0;
+        cpu->ymm[index][1] = 0;
+    }
+}
+
+static int read_vec_operand(xpider_cpu *cpu, const struct operand *op,
+                            unsigned bits, int aligned, uint64_t next_rip,
+                            uint64_t *words) {
+    uint64_t address;
+    unsigned index;
+    if (op->kind == OP_REG) {
+        read_vec(cpu, op->reg, bits, words);
+        return 1;
+    }
+    address = address_of(cpu, op, next_rip);
+    if (aligned && (address & (uint64_t)(bits / 8 - 1))) {
+        raise_fault(cpu, XPIDER_FAULT_READ, address);
+        return 0;
+    }
+    for (index = 0; index < bits / 64; index++)
+        if (!load_n(cpu, address + index * 8, 8, &words[index])) return 0;
+    return 1;
+}
+
+static int write_vec_operand(xpider_cpu *cpu, const struct operand *op,
+                             unsigned bits, int aligned, uint64_t next_rip,
+                             const uint64_t *words) {
+    uint64_t address;
+    unsigned index;
+    if (op->kind == OP_REG) {
+        write_vec(cpu, op->reg, bits, words);
+        return 1;
+    }
+    address = address_of(cpu, op, next_rip);
+    if (aligned && (address & (uint64_t)(bits / 8 - 1))) {
+        raise_fault(cpu, XPIDER_FAULT_WRITE, address);
+        return 0;
+    }
+    for (index = 0; index < bits / 64; index++)
+        if (!store_n(cpu, address + index * 8, 8, words[index])) return 0;
+    return 1;
+}
+
+static void packed_fp(unsigned opcode, const uint64_t *left,
+                      const uint64_t *source, unsigned words,
+                      unsigned lane_bits, uint64_t *out) {
+    unsigned index, lane;
+    if (lane_bits == 32) {
+        for (index = 0; index < words; index++) {
+            out[index] = 0;
+            for (lane = 0; lane < 2; lane++) {
+                uint64_t a = (left[index] >> (32 * lane)) & 0xFFFFFFFFu;
+                uint64_t b = (source[index] >> (32 * lane)) & 0xFFFFFFFFu;
+                out[index] |= (uint64_t)fp_operation(opcode, a, b, 32)
+                              << (32 * lane);
+            }
+        }
+        return;
+    }
+    for (index = 0; index < words; index++)
+        out[index] = fp_operation(opcode, left[index], source[index], 64);
+}
+
+static int run_vex(xpider_cpu *cpu, uint8_t first) {
+    struct vex_prefix vex;
+    struct operand op;
+    uint64_t next_rip, words, left[4], source[4], result[4];
+    uint8_t opcode;
+    unsigned index, aligned, lane_bits;
+    int reg;
+    if (!decode_vex(cpu, first, &vex)) return 0;
+    if (!fetch8(cpu, &opcode)) return 0;
+    words = vex.bits / 64;
+    if (vex.map == 1 && vex.pp == 0 && opcode == 0x77) {
+        for (index = 0; index < 16; index++) {
+            if (vex.bits == 256) {
+                cpu->xmm[index][0] = 0;
+                cpu->xmm[index][1] = 0;
+            }
+            cpu->ymm[index][0] = 0;
+            cpu->ymm[index][1] = 0;
+        }
+        return 1;
+    }
+    if (vex.map != 1) return -1;
+    if (!decode_modrm(cpu, vex.rex, &reg, &op)) return 0;
+    next_rip = cpu->rip;
+    if (vex.pp == 0 && (opcode == 0x10 || opcode == 0x28)) {
+        aligned = opcode == 0x28;
+        if (!read_vec_operand(cpu, &op, vex.bits, aligned, next_rip, source))
+            return 0;
+        write_vec(cpu, reg, vex.bits, source);
+        return 1;
+    }
+    if (vex.pp == 0 && (opcode == 0x11 || opcode == 0x29)) {
+        aligned = opcode == 0x29;
+        read_vec(cpu, reg, vex.bits, source);
+        return write_vec_operand(cpu, &op, vex.bits, aligned, next_rip,
+                                 source) ? 1 : 0;
+    }
+    if ((vex.pp == 1 || vex.pp == 2) && (opcode == 0x6F || opcode == 0x7F)) {
+        aligned = vex.pp == 1;
+        if (opcode == 0x6F) {
+            if (!read_vec_operand(cpu, &op, vex.bits, aligned, next_rip,
+                                  source)) return 0;
+            write_vec(cpu, reg, vex.bits, source);
+            return 1;
+        }
+        read_vec(cpu, reg, vex.bits, source);
+        return write_vec_operand(cpu, &op, vex.bits, aligned, next_rip,
+                                 source) ? 1 : 0;
+    }
+    if ((vex.pp == 2 || vex.pp == 3) && (opcode == 0x10 || opcode == 0x11)) {
+        /* VMOVSS/VMOVSD: a memory operand replaces the low lane and zeroes the
+         * rest, a register operand merges into vvvv, as the interpreter does. */
+        unsigned lane_bits = vex.pp == 2 ? 32 : 64;
+        uint64_t lane_mask;
+        uint64_t value;
+        if (vex.bits != 128) return -1;
+        lane_mask = lane_bits == 32 ? 0xFFFFFFFFu : ~(uint64_t)0;
+        if (opcode == 0x10) {
+            if (op.kind == OP_REG) {
+                read_vec(cpu, op.reg, 128, source);
+                value = source[0] & lane_mask;
+                read_vec(cpu, (int)vex.vvvv, 128, left);
+                result[0] = (left[0] & ~lane_mask) | value;
+                result[1] = left[1];
+            } else {
+                if (!load_n(cpu, address_of(cpu, &op, next_rip),
+                            lane_bits / 8, &value)) return 0;
+                result[0] = value;
+                result[1] = 0;
+            }
+            write_vec(cpu, reg, 128, result);
+            return 1;
+        }
+        read_vec(cpu, reg, 128, source);
+        if (op.kind == OP_REG) {
+            read_vec(cpu, op.reg, 128, left);
+            result[0] = (left[0] & ~lane_mask) | (source[0] & lane_mask);
+            result[1] = left[1];
+            write_vec(cpu, op.reg, 128, result);
+            return 1;
+        }
+        return store_n(cpu, address_of(cpu, &op, next_rip), lane_bits / 8,
+                       source[0] & lane_mask) ? 1 : 0;
+    }
+    if ((vex.pp == 2 || vex.pp == 3)
+            && (opcode == 0x58 || opcode == 0x59 || opcode == 0x5C
+                || opcode == 0x5D || opcode == 0x5E || opcode == 0x5F)) {
+        /* Scalar arithmetic keeps one lane and clears the rest. */
+        unsigned lane_bits = vex.pp == 2 ? 32 : 64;
+        if (vex.bits != 128) return -1;
+        if (!read_vec_operand(cpu, &op, 128, 0, next_rip, source)) return 0;
+        read_vec(cpu, (int)vex.vvvv, 128, left);
+        result[0] = fp_operation(opcode, left[0], source[0], lane_bits);
+        result[1] = 0;
+        write_vec(cpu, reg, 128, result);
+        return 1;
+    }
+    if ((vex.pp == 0 || vex.pp == 1)
+            && (opcode == 0x51 || opcode == 0x58 || opcode == 0x59
+                || opcode == 0x5C || opcode == 0x5D || opcode == 0x5E
+                || opcode == 0x5F)) {
+        lane_bits = vex.pp == 0 ? 32 : 64;
+        if (!read_vec_operand(cpu, &op, vex.bits, 0, next_rip, source))
+            return 0;
+        read_vec(cpu, (int)vex.vvvv, vex.bits, left);
+        packed_fp(opcode, left, source, words, lane_bits, result);
+        write_vec(cpu, reg, vex.bits, result);
+        return 1;
+    }
+    if (vex.pp == 1 && (opcode == 0xFE || opcode == 0xD4
+                        || opcode == 0xFA || opcode == 0xFB)) {
+        /* VPADDD/VPADDQ (0xFE/0xD4) and VPSUBD/VPSUBQ (0xFA/0xFB). */
+        unsigned lane_bits = (opcode == 0xD4 || opcode == 0xFB) ? 64 : 32;
+        int subtract = opcode == 0xFA || opcode == 0xFB;
+        if (!read_vec_operand(cpu, &op, vex.bits, 0, next_rip, source))
+            return 0;
+        read_vec(cpu, (int)vex.vvvv, vex.bits, left);
+        for (index = 0; index < words; index++) {
+            if (lane_bits == 64) {
+                result[index] = subtract ? left[index] - source[index]
+                                         : left[index] + source[index];
+            } else {
+                uint64_t low = (((left[index] & 0xFFFFFFFFu)
+                                 + (source[index] & 0xFFFFFFFFu)) & 0xFFFFFFFFu);
+                uint64_t high = ((left[index] >> 32) + (source[index] >> 32))
+                                & 0xFFFFFFFFu;
+                if (subtract) {
+                    low = (((left[index] & 0xFFFFFFFFu)
+                            - (source[index] & 0xFFFFFFFFu)) & 0xFFFFFFFFu);
+                    high = ((left[index] >> 32) - (source[index] >> 32))
+                           & 0xFFFFFFFFu;
+                }
+                result[index] = (high << 32) | low;
+            }
+        }
+        write_vec(cpu, reg, vex.bits, result);
+        return 1;
+    }
+    if (vex.pp == 2 && opcode == 0x7E) {
+        /* VMOVQ moves the low qword and clears the rest of the register. */
+        if (vex.bits != 128) return -1;
+        if (!read_vec_operand(cpu, &op, 128, 0, next_rip, source)) return 0;
+        result[0] = source[0];
+        result[1] = 0;
+        write_vec(cpu, reg, 128, result);
+        return 1;
+    }
+    if ((vex.pp == 0 && (opcode == 0x54 || opcode == 0x55
+                         || opcode == 0x56 || opcode == 0x57))
+            || (vex.pp == 1 && (opcode == 0xDB || opcode == 0xDF
+                                || opcode == 0xEB || opcode == 0xEF))) {
+        if (!read_vec_operand(cpu, &op, vex.bits, 0, next_rip, source))
+            return 0;
+        read_vec(cpu, (int)vex.vvvv, vex.bits, left);
+        for (index = 0; index < words; index++) {
+            if (opcode == 0x54 || opcode == 0xDB) result[index] = left[index] & source[index];
+            else if (opcode == 0x55 || opcode == 0xDF) result[index] = ~left[index] & source[index];
+            else if (opcode == 0x56 || opcode == 0xEB) result[index] = left[index] | source[index];
+            else result[index] = left[index] ^ source[index];
+        }
+        write_vec(cpu, reg, vex.bits, result);
+        return 1;
+    }
+    return -1;
+}
+
 /* ---- bit scans, bit strings and string primitives -------------------- */
 
 static unsigned count_set_bits(uint64_t value) {
@@ -1945,6 +2259,7 @@ static int run_one(xpider_cpu *cpu) {
         write_reg(cpu, (int)((opcode & 7) | ((rex & 1) ? 8 : 0)), value, width);
         return 1;
     }
+    if (opcode == 0xC4 || opcode == 0xC5) return run_vex(cpu, opcode);
     if (opcode == 0x0F) return run_escaped(cpu, rex, width, mandatory);
     if (opcode == 0xA4 || opcode == 0xA5 || opcode == 0xA6
             || opcode == 0xA7 || opcode == 0xAA || opcode == 0xAB

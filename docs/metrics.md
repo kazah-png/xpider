@@ -40,14 +40,15 @@ same state:
 | bitops | 13 462 | 0 | 0 | yes |
 | memops | 13 490 | 0 | 0 | yes |
 | shifts128 | 120 014 | 0 | 0 | yes |
-| avx2 | 2 020 | 0 | 84 | yes |
+| avx2 | 2 020 | 0 | 27 | yes |
 
 That is a statement about these ten programs, not about real software: they
 were written alongside the subset and are small enough to check by hand. The
-AVX2 row is the honest next gap: the block recompiler now runs VEX code
-without falling back, because those instructions delegate to the interpreter's
-own decoder instead of duplicating it, while the C core still has no VEX
-decode at all.
+AVX2 row is where the two engines still differ: the block recompiler runs VEX
+code without falling back because those instructions delegate to the
+interpreter's own decoder, and the C core implements the VEX moves,
+arithmetic, logic and integer lanes itself but hands the conversions, the
+shuffles, the shift-immediate group and `VEXTRACTF128` back to Python.
 
 ## How fast
 
@@ -90,7 +91,7 @@ is the closest thing this project has to a hardware oracle: on this host all
 
 ## Distance to an emulator
 
-`python -m xpider_emu.progress` prints the weighted estimate: **23.9%**. The
+`python -m xpider_emu.progress` prints the weighted estimate: **24.1%**. The
 weights, the per-subsystem completions and the rule that a subsystem only
 counts as done when code and tests exist are in
 [xpider_emu/progress.py](../xpider_emu/progress.py) and

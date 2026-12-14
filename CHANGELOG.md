@@ -42,6 +42,14 @@ All notable changes to Xpider are documented here.
   The C core still has no VEX decode: the same fixture reports 84 fallback
   sites there, which is the next measured gap.
 
+- VEX execution in the native core: `C5`/`C4` decoding, the 128-bit YMM upper
+  halves with `xpider_set_ymm`/`xpider_get_ymm`/`xpider_load_ymm`/
+  `xpider_save_ymm`, vector moves at 128 and 256 bits, packed and scalar
+  floating-point arithmetic, the bitwise forms, `VPADDD`/`VPADDQ`/`VPSUBD`/
+  `VPSUBQ` and `VZEROUPPER`/`VZEROALL`. The AVX2 fixture drops from 84 to 27
+  fallback sites; the conversions, `VSHUFPS`, the shift-immediate group and
+  `VEXTRACTF128` are still interpreted.
+
 - `xpider_emu/toolchain.py` locates the MSVC toolchain through `vswhere` and
   sources `vcvars64` for every command, with a retry for the occasional
   `WinError 5` from the launcher. The 41 differential tests that compare a

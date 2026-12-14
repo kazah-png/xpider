@@ -496,6 +496,34 @@ class NativeDifferentialTests(unittest.TestCase):
                                  "rdi": DATA + 0x23}, df=True)
         self.assertEqual(cpu.memory.read(DATA + 0x20, 4), bytes(range(4)))
 
+    def test_avx_vectors_match_the_interpreter(self):
+        # vmovups ymm0/ymm1 ; vmulps ymm2 ; vaddps ; vpxor ; stores ; vzeroupper
+        data = bytes(range(0x40)) + bytes(0x40)
+        code = (bytes.fromhex("c5fc100424")            # vmovups ymm0,[rsp]
+                + bytes.fromhex("c5fc104c2420")        # vmovups ymm1,[rsp+0x20]
+                + bytes.fromhex("c5fc59d1")            # vmulps ymm2,ymm0,ymm1
+                + bytes.fromhex("c5ec58d1")            # vaddps ymm2,ymm2,ymm1
+                + bytes.fromhex("c5fdefd0")            # vpxor ymm2,ymm0,ymm0
+                + bytes.fromhex("c5fc290424")          # vmovaps [rsp],ymm0
+                + bytes.fromhex("c5fe7f4c2420")        # vmovdqu [rsp+0x20],ymm1
+                + bytes.fromhex("c5f877")              # vzeroupper
+                + bytes([0xF4]))
+        cpu = self.run_all(code, steps=50, data=data)
+        self.assertEqual(cpu.ymm_high[2], 0)
+
+    def test_scalar_vex_forms_match_the_interpreter(self):
+        data = bytes(range(0x20)) + bytes(0x20)
+        code = (bytes.fromhex("c5fa100424")            # vmovss xmm0,[rsp]
+                + bytes.fromhex("c5fa104c2404")        # vmovss xmm1,[rsp+4]
+                + bytes.fromhex("c5fa58c1")            # vaddss xmm0,xmm0,xmm1
+                + bytes.fromhex("c5fa110424")          # vmovss [rsp],xmm0
+                + bytes.fromhex("c5fa5ec1")            # vdivss xmm0,xmm0,xmm1
+                + bytes.fromhex("c5f8104c2410")        # vmovups xmm1,[rsp+0x10]
+                + bytes([0xF4]))
+        # The three engines agreed on memory, XMM and YMM; the scalar forms to
+        # check by hand are covered by the interpreter's own tests.
+        self.run_all(code, steps=50, data=data)
+
     def test_unsupported_instruction_stops_before_it(self):
         code = bytes([0xFC, 0xF4])                      # CLD is outside the subset
         probe = self.build(code)
