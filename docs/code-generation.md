@@ -45,37 +45,75 @@ chasing opcodes first.
 - **Self-modifying code stays correct.** A guest write that touches cached code
   invalidates the affected blocks; the write hook already exists.
 
-## First slice: done
+## The block emitter: done
 
-`native/xpider_emit.c` owns the two pieces that are risky to get wrong:
-executable memory (`VirtualAlloc` on Windows, `mmap` elsewhere) and the calling
-convention between the emulator and the code it runs. The emitted function
-reads one register of the emulator's own file, adds an immediate and writes it
-back, which exercises the allocation, the encoder, the argument register on
-both platforms and the return path. `xpider_codegen_selfcheck()` runs it and
-`codegen_available()` reports the result, so a platform that forbids executable
-memory fails at startup rather than at the first compiled block. A test in
-`tests/test_native.py` asserts it on every run.
+`native/xpider_emit.c` compiles a list of operations over the guest register
+file into host code. It owns the two pieces that are risky to get wrong:
+executable memory (`VirtualAlloc` on Windows, `mmap` elsewhere) and the
+calling convention between the emulator and the code it runs.
+
+### The block contract
+
+A block is a flat array of four-word operations, `(code, destination, source,
+immediate)`. `xpider_block_compile` validates the whole list and refuses it if
+any operation is outside the subset, so a rejected block returns to the
+interpreter as a unit: there is never a half-compiled block to reason about.
+The emitted function takes the core's register file and its flags word and
+returns the number of operations it retired.
+
+The operations covered today are the register and immediate forms of add, sub,
+and, or, xor and cmp, the moves, the three shifts by a literal count, and inc,
+dec and not, in both 32-bit and 64-bit operand sizes. `xpider_emu/codegen.py`
+is the Python face: it validates the list, caches one block per distinct list,
+and refuses anything the emitter does not cover.
+
+### What the tests taught the emitter
+
+The differential runs one operation list twice, as guest instructions through
+the core's own decoder and as a block, and compares registers and flags. It
+found three things that the design alone did not:
+
+- **A 32-bit store does not zero the upper half.** The guest rule that a 32-bit
+  write zeroes the upper half is a rule about registers; `mov [memory], eax`
+  writes four bytes and leaves the rest alone. The emitter now loads with the
+  operand size, because a 32-bit load does zero-extend the host register, and
+  always stores all eight bytes.
+- **A shift leaves the overflow flag alone unless its count is one.** The host
+  shift by any other count leaves some value in OF while the guest keeps the
+  old one, so the emitter saves OF in a scratch register around the shift and
+  merges it back with pushfq/popfq.
+- **The carry, zero, sign and parity flags of a shift do agree** with the
+  guest's model for every count, so only OF needs the save and restore.
+
+`test_random_blocks_match_the_core` generates operation lists, register
+contents and initial flags and compares the two engines; three thousand such
+blocks agree, and the 200 that CI runs are a slice of the same generator.
+
+### Cost
+
+`scripts/native_bench.py` measures three engines on the same machine:
+
+    counting loop    interpreter 0.24 M/s   recompiler 0.76 M/s   core 59 M/s
+    emitted block    compiled 356 M ops/s
+
+The block has no memory access and no branches, so that figure is the best
+case: it measures what the emitter costs per operation, not what a real guest
+loop would cost through it. It is 2.8 ns per operation against 17 ns for the
+core's decode-and-run loop, which is the headroom that makes the next slices
+worth writing.
 
 ## What to build next
 
-A first slice that is small enough to review and still proves the plumbing:
-
-1. An executable-memory allocator behind a platform check, with a clear
-   refusal when the platform cannot provide it.
-2. An encoder for a handful of operations on the state struct: register moves,
-   add/sub/and/or/xor/cmp with immediates and registers, and shifts.
-3. The block entry and exit: save the host flags, load the guest's, run, store
-   them back, and return the number of instructions retired.
-4. A benchmark in `scripts/native_bench.py` and a differential test that runs
-   the same block through both engines.
-
-Everything else — memory operands, vector operations, register allocation
-across a block — follows in later slices, and the fallback keeps the engine
-correct in the meantime.
+1. Memory operands: the checked load and store paths as operations of their
+   own, reporting faults the way the interpreter does.
+2. Branches and chaining: a conditional jump ends a block, and the entry takes
+   the guest's RIP so a chained block does not come back to Python.
+3. Register allocation across a block, so a value that stays in a host register
+   does not make a round trip through the register file.
+4. Only then the vector operations.
 
 ## What this is not
 
 This is emulation of the console CPU, not a compatibility layer. Guest code
 never runs on the host CPU with its own memory model; the emitted code operates
-on the emulator's state and its checked memory accessors. .NET
+on the emulator's state and its checked memory accessors.

@@ -98,13 +98,46 @@ def rate(steps, seconds):
     return f"{seconds * 1000:.1f} ms ({steps / seconds / 1e6:.2f} M instructions/s)"
 
 
-def report(name, steps, plain, fast, native=None):
+def report(name, steps, plain, fast, native=None, block=None):
     print(f"{name}: {steps} instructions")
     print(f"  interpreter: {rate(steps, plain)}")
     print(f"  recompiler:  {rate(steps, fast)}  ({plain / fast:.2f}x)")
     if native is not None:
         print(f"  native core: {rate(steps, native)}  ({plain / native:.2f}x)")
+    if block is not None:
+        print(f"  emitted:     {rate(*block)}  ({plain / block[1]:.2f}x)")
     print()
+
+def block_program(repeat=64):
+    """A block with no branches: the arithmetic a loop body would do."""
+    from xpider_emu import codegen
+    make = codegen.operation
+    operations = [make(codegen.MOV_IMM, dst=1, immediate=ITERATIONS)]
+    for _ in range(repeat):
+        operations.append(make(codegen.ADD_REG, dst=0, src=1))
+        operations.append(make(codegen.DEC, dst=1, width=32))
+    return operations
+
+
+def measure_block(operations, runs=20000):
+    """Run one compiled block many times; returns retired operations and time."""
+    from xpider_emu import codegen
+    library = load_library()
+    if library is None or not codegen.available(library):
+        return None
+    core = NativeCore(library)
+    core.load_regs({name: 0 for name in codegen.REGISTERS})
+    block = codegen.compile_block(operations, library)
+    best = None
+    for _ in range(TRIALS):
+        start = time.perf_counter()
+        for _ in range(runs):
+            block.run(core)
+        elapsed = time.perf_counter() - start
+        best = elapsed if best is None else min(best, elapsed)
+    block.close()
+    core.close()
+    return len(operations) * runs, best
 
 
 def main():
@@ -126,6 +159,11 @@ def main():
     _, fast = measure(True, code, data, check)
     native = measure_native(code, data, check)[1] if has_native else None
     report("array sum loop", steps, plain, fast, native)
+    compiled = measure_block(block_program())
+    if compiled is not None:
+        print(f"emitted block, {compiled[0] // 20000} operations per run")
+        print(f"  compiled:    {rate(*compiled)}")
+        print()
     if not has_native:
         print("native core skipped: build it with scripts/build_native.py")
     return 0

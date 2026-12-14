@@ -15,6 +15,22 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Blocks of register operations are now compiled into host machine code.
+  `native/xpider_emit.c` emits an entry that installs the guest's five flags,
+  the operations themselves and an exit that translates the flags back, so a
+  compiled block is invisible to its caller. `xpider_block_compile` refuses a
+  block as a whole when it names an operation outside the covered subset, and
+  `xpider_emu/codegen.py` is the Python face with a per-block cache. The
+  covered operations are the register and immediate forms of add, sub, and, or,
+  xor and cmp, the moves, the three shifts by a literal count, and inc, dec and
+  not, at 32 and 64 bits. Measured at 356 M operations per second against 59 M
+  for the core on the same machine. The differential runs one operation list
+  through the core's decoder and through a block and compares registers and
+  flags, which caught three semantic errors before they could ship: a 32-bit
+  store does not zero the upper half of a register in memory, a shift leaves
+  the overflow flag alone unless its count is one, and the guest's 32-bit
+  immediates are the signed ones the 0x81 group carries.
+
 - The first slice of code generation: `native/xpider_emit.c` allocates
   executable memory (`VirtualAlloc` or `mmap`) and emits a small function that
   operates on the emulator's own register file, with the argument register

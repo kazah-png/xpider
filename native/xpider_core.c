@@ -98,6 +98,15 @@ uint64_t xpider_get_reg(const xpider_cpu *cpu, unsigned index) {
 }
 void xpider_set_flags(xpider_cpu *cpu, unsigned flags) { cpu->flags = flags; }
 
+/* The register file and the flags word, for the code generator. A block reads
+ * and writes these directly, so nothing else may cache them across a call. */
+uint64_t *xpider_register_file(xpider_cpu *cpu) {
+    return cpu == NULL ? NULL : cpu->regs;
+}
+unsigned *xpider_flags_word(xpider_cpu *cpu) {
+    return cpu == NULL ? NULL : &cpu->flags;
+}
+
 /* String instructions walk backwards when DF is set. The flag only changes
  * through CLD/STD, which the interpreter owns, so the runner passes it here. */
 void xpider_set_df(xpider_cpu *cpu, int df) { cpu->df = df != 0; }

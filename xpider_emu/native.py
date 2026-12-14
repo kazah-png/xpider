@@ -164,6 +164,11 @@ class NativeCore:
         except Exception:
             pass
 
+    @property
+    def handle(self):
+        """The core's own handle, which the code generator passes to a block."""
+        return self._cpu
+
     def map_span(self, start: int, end: int, data, permissions: str = "rwx") -> bool:
         """Back the guest range [start, end) with the writable buffer ``data``."""
         if not isinstance(data, (bytearray, memoryview)):

@@ -170,8 +170,11 @@ contract nobody has tested.
 
 ## What is still missing
 
-- No code generation: the core is a compiled interpreter, so the next step is
-  a block recompiler with register allocation, not more opcodes.
+- Code generation covers registers, not memory: `native/xpider_emit.c` compiles
+  blocks of register arithmetic into host code, but a block cannot load or
+  store guest memory, branch, or reach the vector file yet, so the core is
+  still the fastest complete engine. Register allocation across a block is the
+  step after memory operands.
 - VEX covers what the suite and the intrinsic sweep exercise, not every
   form: every one of the 92 fixtures in the sweep now runs entirely in the
   core, VSIB gathers included, but that is a sample and not the whole ISA.

@@ -87,6 +87,24 @@ XPIDER_API int xpider_fault(const xpider_cpu *cpu);
 XPIDER_API uint64_t xpider_fault_address(const xpider_cpu *cpu);
 XPIDER_API uint64_t xpider_last_instruction(const xpider_cpu *cpu);
 XPIDER_API uint64_t xpider_fault_rip(const xpider_cpu *cpu);
+/* Code generation: a block is a list of operations over the guest register
+ * file, compiled once into host code and run any number of times. Each
+ * operation is four words: (operation, destination, source, immediate). A
+ * block that names an operation the emitter does not cover is refused as a
+ * whole, and the caller keeps it on the interpreter. */
+typedef struct xpider_block xpider_block;
+
+XPIDER_API xpider_block *xpider_block_create(void);
+XPIDER_API void xpider_block_destroy(xpider_block *block);
+XPIDER_API long xpider_block_compile(xpider_block *block, const uint64_t *ops,
+                                     size_t count);
+XPIDER_API long xpider_block_run(xpider_cpu *cpu, const xpider_block *block);
+XPIDER_API size_t xpider_block_code_size(const xpider_block *block);
+XPIDER_API long xpider_block_instructions(const xpider_block *block);
+/* The two pieces of state an emitted block operates on. */
+XPIDER_API uint64_t *xpider_register_file(xpider_cpu *cpu);
+XPIDER_API unsigned *xpider_flags_word(xpider_cpu *cpu);
+
 /* Code generation: 1 when the platform can allocate executable memory and
  * run the emitted sample, 0 when it cannot, negative on a wrong result. */
 XPIDER_API int xpider_codegen_selfcheck(void);

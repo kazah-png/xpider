@@ -9,6 +9,7 @@ skips instead of failing.
 import random
 import unittest
 
+from xpider_emu import codegen
 from xpider_emu.cpu import CPU, StepLimitExceeded
 from xpider_emu.jit import BlockJit
 from xpider_emu.memory import Memory, MemoryFault
@@ -585,6 +586,201 @@ class NativeDifferentialTests(unittest.TestCase):
         self.assertEqual(core.run(10), 0)
         self.assertEqual(core.fault(), FAULT_FETCH)
         self.assertEqual(core.fault_address(), 0x9000)
+
+# --- the code generator ---------------------------------------------------
+#
+# The differential at the bottom of this file runs one list of operations
+# twice: once as guest instructions through the core's own decoder, and once
+# as a compiled block. Both encode the same arithmetic from independent
+# tables, so a mistake in either shows up as a difference in the final state.
+
+GUEST_ALU_IMMEDIATE = {3: 0, 9: 1, 7: 4, 5: 5, 11: 6, 13: 7}
+GUEST_ALU_REGISTER = {4: 0x01, 10: 0x09, 8: 0x21, 6: 0x29, 12: 0x31, 14: 0x39}
+GUEST_SHIFT = {15: 4, 16: 5, 17: 7}
+GUEST_UNARY = {18: (0xFF, 0), 19: (0xFF, 1), 20: (0xF7, 2)}
+
+
+def guest_operation(item):
+    """Encode one operation as the guest instruction with the same meaning."""
+    code_id = item[0] & 0xFF
+    width32 = bool(item[0] & codegen.WIDTH_32)
+    dst, src, immediate = item[1], item[2], item[3]
+    wide = not width32
+    rex = 0x40 | (8 if wide else 0)
+    out = bytearray()
+
+    if code_id == codegen.MOV_IMM:
+        out.append(rex | (1 if dst >= 8 else 0))
+        out.append((0xB8 if wide else 0xB8) + (dst & 7))
+        out += (immediate & (0xFFFFFFFFFFFFFFFF if wide else 0xFFFFFFFF)).to_bytes(
+            8 if wide else 4, "little")
+        return out
+    if code_id == codegen.MOV_REG:
+        out.append(rex | (4 if src >= 8 else 0) | (1 if dst >= 8 else 0))
+        out.append(0x89)
+        out.append(0xC0 | ((src & 7) << 3) | (dst & 7))
+        return out
+    if code_id in GUEST_ALU_IMMEDIATE:
+        if wide:
+            assert -2 ** 31 <= immediate < 2 ** 31, "the guest form sign-extends"
+        else:
+            assert 0 <= immediate <= 0xFFFFFFFF, "a 32-bit immediate"
+        out.append(rex | (1 if dst >= 8 else 0))
+        out.append(0x81)
+        out.append(0xC0 | (GUEST_ALU_IMMEDIATE[code_id] << 3) | (dst & 7))
+        out += (immediate & 0xFFFFFFFF).to_bytes(4, "little")
+        return out
+    if code_id in GUEST_ALU_REGISTER:
+        out.append(rex | (4 if src >= 8 else 0) | (1 if dst >= 8 else 0))
+        out.append(GUEST_ALU_REGISTER[code_id])
+        out.append(0xC0 | ((src & 7) << 3) | (dst & 7))
+        return out
+    if code_id in GUEST_SHIFT:
+        out.append(rex | (1 if dst >= 8 else 0))
+        out.append(0xC1)
+        out.append(0xC0 | (GUEST_SHIFT[code_id] << 3) | (dst & 7))
+        out.append(immediate & 0xFF)
+        return out
+    if code_id in GUEST_UNARY:
+        opcode, group = GUEST_UNARY[code_id]
+        out.append(rex | (1 if dst >= 8 else 0))
+        out.append(opcode)
+        out.append(0xC0 | (group << 3) | (dst & 7))
+        return out
+    raise AssertionError(f"no guest form for operation {code_id}")
+
+
+def guest_code(operations):
+    """The whole block as guest bytes, ending in HLT."""
+    code = bytearray()
+    for item in operations:
+        code += guest_operation(item)
+    code.append(0xF4)
+    return bytes(code)
+
+
+SKIP_CODEGEN = "this platform cannot run emitted code"
+
+
+@unittest.skipIf(LIBRARY is None, SKIP)
+class EmittedBlockTests(unittest.TestCase):
+    """The compiled block against the core's own decoding of the same work."""
+
+    def setUp(self):
+        if not codegen.available(LIBRARY):
+            self.skipTest(SKIP_CODEGEN)
+        self.core = NativeCore(LIBRARY)
+
+    def tearDown(self):
+        self.core.close()
+
+    def start(self, regs=None, flags=None):
+        state = {name: 0 for name in codegen.REGISTERS}
+        state.update(regs or {})
+        self.core.load_regs(state)
+        self.core.set_flags(dict(flags or {}))
+
+    def check(self, operations, regs=None, flags=None):
+        """Run the block and the same guest code; both must end the same."""
+        code = guest_code(operations)
+        memory = Memory()
+        memory.map(CODE, 0x1000, "rwx", code)
+        guest, _regions = build_core(memory)
+        self.start(regs, flags)
+        guest.load_regs(self.core.regs())
+        guest.set_flags(self.core.flags())
+        guest.set_rip(CODE)
+        self.assertEqual(guest.run(len(operations) + 1), len(operations) + 1)
+        expected_regs = guest.regs()
+        expected_flags = guest.flags()
+        guest.close()
+
+        block = codegen.compile_block(operations, LIBRARY)
+        self.assertEqual(block.run(self.core), len(operations))
+        self.assertEqual(self.core.regs(), expected_regs)
+        self.assertEqual(self.core.flags(), expected_flags)
+        return self.core
+
+    def test_arithmetic_matches_the_core(self):
+        make = codegen.operation
+        operations = [
+            make(codegen.MOV_IMM, dst=0, immediate=0x1000),
+            make(codegen.ADD_IMM, dst=0, immediate=0x234),
+            make(codegen.SUB_IMM, dst=0, immediate=0x34),
+            make(codegen.MOV_IMM, dst=1, immediate=0x0F0F),
+            make(codegen.AND_REG, dst=0, src=1),
+            make(codegen.OR_IMM, dst=0, immediate=0xF0),
+            make(codegen.XOR_REG, dst=0, src=1),
+            make(codegen.CMP_REG, dst=0, src=1),
+            make(codegen.SHL_IMM, dst=0, immediate=3),
+            make(codegen.SHR_IMM, dst=0, immediate=1),
+            make(codegen.SAR_IMM, dst=2, immediate=4),
+            make(codegen.INC, dst=3),
+            make(codegen.DEC, dst=3),
+            make(codegen.NOT, dst=3),
+            make(codegen.MOV_REG, dst=4, src=0),
+        ]
+        core = self.check(operations, regs={"rax": 7, "rcx": 0x1234, "rdx": 0xFFFFFFF0})
+        self.assertNotEqual(core.get_reg(0), 7)
+
+    def test_32_bit_operations_truncate_like_the_guest(self):
+        make = codegen.operation
+        operations = [
+            make(codegen.MOV_IMM, dst=0, immediate=0x1122334455667788),
+            make(codegen.ADD_IMM, dst=0, immediate=0x80000000, width=32),
+            make(codegen.MOV_IMM, dst=1, immediate=0x7FFFFFFF, width=32),
+            make(codegen.CMP_REG, dst=0, src=1, width=32),
+            make(codegen.SUB_REG, dst=2, src=1, width=32),
+            make(codegen.SAR_IMM, dst=2, immediate=1, width=32),
+            make(codegen.INC, dst=3, width=32),
+        ]
+        core = self.check(operations, regs={"rax": 0xFFFF_FFFF_FFFF_FFFF})
+        self.assertEqual(core.get_reg(0) >> 32, 0)
+
+    def test_flags_survive_a_block_that_does_not_touch_them(self):
+        make = codegen.operation
+        block = codegen.compile_block(
+            [make(codegen.MOV_IMM, dst=5, immediate=9)], LIBRARY)
+        self.start(regs={"r8": 3}, flags={"cf": True, "of": True, "sf": True})
+        before = self.core.flags()
+        self.assertEqual(block.run(self.core), 1)
+        self.assertEqual(self.core.flags(), before)
+
+    def test_an_unknown_operation_is_refused(self):
+        with self.assertRaises(codegen.BlockRejected):
+            codegen.EmittedBlock(LIBRARY, [(99, 0, 0, 0)])
+
+    def test_the_block_is_compiled_once(self):
+        make = codegen.operation
+        operations = [make(codegen.ADD_IMM, dst=0, immediate=1)]
+        first = codegen.compile_block(operations, LIBRARY)
+        self.assertIs(first, codegen.compile_block(operations, LIBRARY))
+
+    def test_random_blocks_match_the_core(self):
+        rng = random.Random(0x58504944)
+        codes = [codegen.MOV_IMM, codegen.MOV_REG, codegen.ADD_IMM,
+                 codegen.ADD_REG, codegen.SUB_IMM, codegen.SUB_REG,
+                 codegen.AND_IMM, codegen.AND_REG, codegen.OR_IMM,
+                 codegen.OR_REG, codegen.XOR_IMM, codegen.XOR_REG,
+                 codegen.CMP_IMM, codegen.CMP_REG, codegen.SHL_IMM,
+                 codegen.SHR_IMM, codegen.SAR_IMM, codegen.INC,
+                 codegen.DEC, codegen.NOT]
+        shifts = (codegen.SHL_IMM, codegen.SHR_IMM, codegen.SAR_IMM)
+        for _ in range(200):
+            operations = []
+            for _ in range(rng.randint(1, 10)):
+                code = rng.choice(codes)
+                immediate = (rng.randint(0, 70) if code in shifts
+                             else rng.randrange(1 << 31))
+                operations.append(codegen.operation(
+                    code, dst=rng.randrange(16), src=rng.randrange(16),
+                    immediate=immediate, width=rng.choice((32, 64))))
+            regs = {name: rng.getrandbits(64)
+                    for name in rng.sample(codegen.REGISTERS, 6)}
+            flags = {name: bool(rng.getrandbits(1))
+                     for name in ("cf", "pf", "zf", "sf", "of")}
+            with self.subTest(operations=operations):
+                self.check(operations, regs=regs, flags=flags)
 
 
 if __name__ == "__main__":
