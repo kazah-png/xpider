@@ -41,11 +41,16 @@ def build_fixture(directory: Path) -> Path:
 
 
 def sites(runner) -> set:
-    """Fallback addresses for either runner."""
-    rejected = getattr(runner, "rejected", None)
-    if rejected is not None:
-        return set(rejected)
-    return set(getattr(runner, "fallback_sites", set()))
+    """Every address a backend handed back to the interpreter.
+
+    Both runners keep ``fallback_sites``; ``rejected`` only holds the addresses
+    no block could *start* with, which hides an instruction that merely ends a
+    block early.
+    """
+    found = getattr(runner, "fallback_sites", None)
+    if found is None:
+        found = getattr(runner, "rejected", set())
+    return set(found)
 
 
 def report(image, steps):

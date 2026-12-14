@@ -59,6 +59,7 @@ class BlockJit:
         self.cpu = cpu
         self.blocks = {}
         self.rejected = set()
+        self.fallback_sites = set()
         self.executed = 0
         self.compiled = 0
         self.fallbacks = 0
@@ -160,6 +161,10 @@ class BlockJit:
             if block is None or steps + len(block[0]) > max_steps:
                 self.fallbacks += 1
                 self.stepped += 1
+                if block is None:
+                    # An instruction no block could start with is the honest
+                    # coverage gap; the step budget is not.
+                    self.fallback_sites.add(cpu.rip)
                 cpu.step()
                 steps += 1
                 continue
@@ -447,7 +452,13 @@ def _decode(window, address):
             return decoded[0], _nop, False
         return None
     if mandatory and opcode not in (0x0F, 0x90):
-        return None
+        # The string instructions are the only non-0F opcodes that carry a
+        # meaningful legacy prefix: REP, REPE and REPNE.
+        if not (mandatory in (0xF2, 0xF3) and opcode in _STRING_OPCODES):
+            return None
+    if opcode in _STRING_OPCODES:
+        return length, _string(opcode, rex, mandatory, address,
+                             address + length), False
     if opcode == 0x90:
         return length, _nop, False
     if opcode == 0xF4:
@@ -573,6 +584,37 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
         if reg & 7:
             return None
         return length, _nop, False
+    if mandatory == 0xF3 and second in (0xB8, 0xBC, 0xBD):
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        return length, _count_bits(second, reg, operand, width,
+                                   address + length), False
+    if second in (0xBC, 0xBD) and not mandatory:
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        return length, _bit_scan(second, reg, operand, width,
+                                 address + length), False
+    if second in (0xA3, 0xAB, 0xB3, 0xBB, 0xBA) and not mandatory:
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        if second == 0xBA:
+            if (reg & 7) < 4 or length + 1 > len(window):
+                return None
+            operation = ("bt", "bts", "btr", "btc")[(reg & 7) - 4]
+            offset = ("imm", window[length])
+            length += 1
+        else:
+            operation = {0xA3: "bt", 0xAB: "bts",
+                         0xB3: "btr", 0xBB: "btc"}[second]
+            offset = ("reg", reg)
+        return length, _bit_test(operation, operand, offset, width,
+                                 address + length), False
     if second in (0xA4, 0xA5, 0xAC, 0xAD):
         decoded = _decode_modrm(window, length, rex)
         if decoded is None:
@@ -887,6 +929,165 @@ def _shift(kind, destination, count, width, next_rip):
         else:
             result = cpu._shift(_kind, value, counted, _w)
         _write(cpu, _d, result, _w, _n)
+        return False
+    return handler
+
+
+_STRING_OPCODES = (0xA4, 0xA5, 0xA6, 0xA7, 0xAA, 0xAB,
+                   0xAC, 0xAD, 0xAE, 0xAF)
+
+
+def _string(opcode, rex, prefix, start, next_rip):
+    """MOVS/STOS/LODS/SCAS/CMPS, with REP/REPE/REPNE.
+
+    A repeated form runs one element and leaves RIP on the instruction while
+    the count is non-zero, exactly like the interpreter, so the step budget
+    bounds the work and every differential test keeps comparing the same
+    quantities: the block is cached, so a repetition costs a dispatch per
+    element instead of a full decode.
+    """
+    byte_form = opcode in (0xA4, 0xA6, 0xAA, 0xAC, 0xAE)
+    size = 1 if byte_form else (8 if rex & 8 else 4)
+    bits = size * 8
+    compares = opcode in (0xA6, 0xA7, 0xAE, 0xAF)
+    repeat = prefix in (0xF2, 0xF3)
+
+    def element(cpu, _o=opcode, _s=size, _b=bits, _byte=byte_form,
+                _rex=rex):
+        delta = -_s if cpu.df else _s
+        if _o in (0xA4, 0xA5):                       # MOVS
+            data = cpu.memory.read(cpu.regs["rsi"], _s)
+            cpu.memory.write(cpu.regs["rdi"], data)
+            cpu.regs["rsi"] = (cpu.regs["rsi"] + delta) & MASK64
+            cpu.regs["rdi"] = (cpu.regs["rdi"] + delta) & MASK64
+        elif _o in (0xAA, 0xAB):                     # STOS
+            value = cpu._read_reg(0, _b)
+            cpu.memory.write(cpu.regs["rdi"], value.to_bytes(_s, "little"))
+            cpu.regs["rdi"] = (cpu.regs["rdi"] + delta) & MASK64
+        elif _o in (0xAC, 0xAD):                     # LODS
+            value = int.from_bytes(cpu.memory.read(cpu.regs["rsi"], _s),
+                                   "little")
+            if _byte:
+                cpu._write_byte_reg(0, value, _rex)
+            else:
+                cpu._write_reg(0, value, _b)
+            cpu.regs["rsi"] = (cpu.regs["rsi"] + delta) & MASK64
+        elif _o in (0xAE, 0xAF):                     # SCAS
+            value = int.from_bytes(cpu.memory.read(cpu.regs["rdi"], _s),
+                                   "little")
+            cpu._arithmetic("cmp", cpu._read_reg(0, _b), value, _b)
+            cpu.regs["rdi"] = (cpu.regs["rdi"] + delta) & MASK64
+        else:                                        # CMPS
+            source = int.from_bytes(cpu.memory.read(cpu.regs["rsi"], _s),
+                                    "little")
+            target = int.from_bytes(cpu.memory.read(cpu.regs["rdi"], _s),
+                                    "little")
+            cpu._arithmetic("cmp", source, target, _b)
+            cpu.regs["rsi"] = (cpu.regs["rsi"] + delta) & MASK64
+            cpu.regs["rdi"] = (cpu.regs["rdi"] + delta) & MASK64
+
+    def handler(cpu, _repeat=repeat, _prefix=prefix, _compares=compares,
+                _n=next_rip, _element=element, _start=start):
+        if not _repeat or cpu.regs["rcx"] == 0:
+            cpu.rip = _n
+            if _repeat:
+                return False
+            _element(cpu)
+            return False
+        _element(cpu)
+        cpu.regs["rcx"] = (cpu.regs["rcx"] - 1) & MASK64
+        repeat_more = True
+        if cpu.regs["rcx"] == 0:
+            repeat_more = False
+        elif _compares:
+            matched = cpu.flags["zf"]
+            if ((_prefix == 0xF3 and not matched)
+                    or (_prefix == 0xF2 and matched)):
+                repeat_more = False
+        cpu.rip = _start if repeat_more else _n
+        return repeat_more
+    return handler
+
+
+def _bit_scan(second, destination, source, width, next_rip):
+    """BSF/BSR. A zero source sets ZF and leaves the destination alone."""
+    def handler(cpu, _s=second, _d=destination, _o=source, _w=width, _n=next_rip):
+        cpu.rip = _n
+        value = _read(cpu, _o, _w, _n)
+        if value == 0:
+            cpu.flags["zf"] = True
+            return False
+        if _s == 0xBC:
+            result = (value & -value).bit_length() - 1
+        else:
+            result = value.bit_length() - 1
+        cpu._write_reg(_d, result, _w)
+        cpu.flags["zf"] = False
+        return False
+    return handler
+
+
+def _count_bits(second, destination, source, width, next_rip):
+    """POPCNT, TZCNT and LZCNT: the F3 forms of B8, BC and BD."""
+    def handler(cpu, _s=second, _d=destination, _o=source, _w=width, _n=next_rip):
+        cpu.rip = _n
+        value = _read(cpu, _o, _w, _n) & ((1 << _w) - 1)
+        if _s == 0xB8:
+            result = value.bit_count()
+            cpu.flags["cf"] = False
+            cpu.flags["of"] = False
+            cpu.flags["sf"] = False
+            cpu.flags["pf"] = False
+            cpu.flags["zf"] = result == 0
+        elif _s == 0xBC:
+            result = _w if value == 0 else (value & -value).bit_length() - 1
+            cpu.flags["cf"] = value == 0
+            cpu.flags["zf"] = result == 0
+        else:
+            result = _w if value == 0 else _w - value.bit_length()
+            cpu.flags["cf"] = value == 0
+            cpu.flags["zf"] = result == 0
+        cpu._write_reg(_d, result, _w)
+        return False
+    return handler
+
+
+def _bit_test(operation, destination, offset, width, next_rip):
+    """BT/BTS/BTR/BTC on a register or on a memory bit string."""
+    def handler(cpu, _k=operation, _d=destination, _o=offset, _w=width,
+                _n=next_rip):
+        cpu.rip = _n
+        if _o[0] == "imm":
+            offset_value = _o[1]
+        else:
+            offset_value = cpu._read_reg(_o[1], _w)
+            if offset_value & (1 << (_w - 1)):
+                offset_value -= 1 << _w
+        size = _w // 8
+        if _d[0] == "reg":
+            address = None
+            bit = offset_value & (_w - 1)
+            value = cpu._read_reg(_d[1], _w)
+        else:
+            block, bit = divmod(offset_value, _w)
+            address = (_address(cpu, _d, _n) + block * size) & MASK64
+            value = int.from_bytes(cpu.memory.read(address, size), "little")
+            if _k != "bt":
+                cpu.memory.check_write(address, size)
+        cpu.flags["cf"] = bool((value >> bit) & 1)
+        if _k == "bt":
+            return False
+        if _k == "bts":
+            value |= 1 << bit
+        elif _k == "btr":
+            value &= ~(1 << bit)
+        else:
+            value ^= 1 << bit
+        value &= (1 << _w) - 1
+        if address is None:
+            cpu._write_reg(_d[1], value, _w)
+        else:
+            cpu.memory.write(address, value.to_bytes(size, "little"))
         return False
     return handler
 

@@ -243,11 +243,21 @@ any specific processor's undefined behavior.
   AH/BH/CH/DH encodings that only exist without a REX prefix.
 - Indirect control flow is supported too: `CALL r/m64` (0xFF /2),
   `JMP r/m64` (0xFF /4), `PUSH r/m64` (0xFF /6) and `POP r/m64` (0x8F /0).
-- Segment overrides, string instructions, `rep` prefixes and every vector
-  instruction stay outside the subset and fall back.
+- The bit and string families are compiled too: `BSF`/`BSR`, the `F3` forms
+  `POPCNT`/`TZCNT`/`LZCNT`, `BT`/`BTS`/`BTR`/`BTC` with a register or imm8
+  offset, `SHLD`/`SHRD`, and `MOVS`/`STOS`/`LODS`/`SCAS`/`CMPS` with
+  `REP`/`REPE`/`REPNE`. A repeated form executes one element and leaves RIP on
+  the instruction while the count is non-zero — the same rule the interpreter
+  follows — so a step limit bounds the work, the timestamp advances once per
+  element, and a differential test compares the two engines step for step.
+- Segment overrides and every vector instruction outside the SSE subset stay
+  outside the recompiler and fall back.
 - `--jit-stats` prints how many instructions ran from compiled blocks
   and how many were interpreted, which is how coverage of a real program is
-  measured.
+  measured. `BlockJit.fallback_sites` holds every address that ended up in the
+  interpreter, which is what `scripts/gap_suite.py` reports: `rejected` alone
+  only lists addresses no block could start with and hides an instruction that
+  merely ends a block early.
 - Anything else ends the block at that instruction and the run loop falls back
   to the interpreter for it, so unsupported code still executes correctly.
 - Self-modifying code stays correct: guest memory invokes a write hook, and a

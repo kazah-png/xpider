@@ -22,6 +22,18 @@ All notable changes to Xpider are documented here.
   direction flag and every mapped region across the interpreter, the
   recompiler and the core. All nine end in the same state with zero fallbacks.
 
+- The block recompiler gained the same families: `BSF`/`BSR`,
+  `POPCNT`/`TZCNT`/`LZCNT`, the `BT` group and `SHLD`/`SHRD`, plus
+  `MOVS`/`STOS`/`LODS`/`SCAS`/`CMPS` with `REP`/`REPE`/`REPNE`. A repeated
+  form runs one element and rewinds RIP, so step counts, timestamps and faults
+  stay identical to the interpreter.
+
+- `BlockJit.fallback_sites` lists every address that reached the interpreter.
+  The published coverage figure used `rejected`, which only holds addresses no
+  block could start with, so an instruction that merely ended a block early
+  looked covered. With the honest list the nine-program suite showed eight
+  gaps and now shows none.
+
 - `scripts/msvc.py` wraps `cl.exe`/`link.exe` calls through vcvars64, so the
   measurement scripts work from a plain shell instead of only from a developer
   prompt.

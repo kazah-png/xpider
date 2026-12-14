@@ -28,8 +28,20 @@ def command(command_line: str) -> str:
     return f'call "{vcvars()}" >nul && {command_line}'
 
 
-def run(args: list[str], cwd: Path, timeout: int = 120) -> subprocess.CompletedProcess:
-    """Run one toolchain command, returns the completed process."""
-    return subprocess.run(command(subprocess.list2cmdline(args)), cwd=cwd,
-                          shell=True, capture_output=True, text=True,
-                          timeout=timeout)
+def run(args: list[str], cwd: Path, timeout: int = 120,
+        attempts: int = 3) -> subprocess.CompletedProcess:
+    """Run one toolchain command, returns the completed process.
+
+    A busy host occasionally refuses to start the shell that wraps vcvars
+    (``WinError 5``). That is a launcher flake, not a compiler error, so the
+    command is retried before it is reported.
+    """
+    line = command(subprocess.list2cmdline(args))
+    for attempt in range(attempts):
+        try:
+            return subprocess.run(line, cwd=cwd, shell=True, capture_output=True,
+                                  text=True, timeout=timeout)
+        except PermissionError:
+            if attempt + 1 == attempts:
+                raise
+    raise AssertionError("unreachable")
