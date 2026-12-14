@@ -32,8 +32,8 @@ TRACKS = (
           "broad interpreter, structured handlers, cooperative threads, no JIT"),
     Track("Recompiler / performance engine", 12, 0,
           "no JIT, no block cache, no cycle or TSC modelling beyond a counter"),
-    Track("GPU (RDNA2 command processing and shaders)", 25, 9,
-          "synthetic device with rasteriser, scissor, culling, depth buffer, shading, textures, blending and queues"),
+    Track("GPU (RDNA2 command processing and shaders)", 25, 11,
+          "synthetic device with rasteriser, scissor, culling, depth buffer, perspective texturing, shading and queues"),
     Track("Audio", 3, 0, "no audio device or codecs"),
     Track("Kernel and OS services", 15, 6,
           "KernelX experiment, threads, sync, heap, files and a deterministic clock"),
@@ -44,7 +44,7 @@ TRACKS = (
     Track("Input and peripherals", 3, 0, "no controllers, keyboard or audio endpoints"),
     Track("Boot, hypervisor and platform security", 8, 0,
           "explicitly out of scope for this research project"),
-    Track("Tooling, tests and documentation", 10, 46,
+    Track("Tooling, tests and documentation", 10, 47,
           "inspector, preflight, tracing, differential fixtures and CI"),
 )
 

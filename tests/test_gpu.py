@@ -1,4 +1,6 @@
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,12 +9,13 @@ from pe_loader import parse_pe
 from tests.test_cli import run_cli
 from tests.test_pe_loader import make_pe
 from xpider_emu.gpu import (CMD_CLEAR, CMD_CLEAR_DEPTH, CMD_DRAW_INDEXED,
-                            CMD_DRAW_TEXTURED_QUAD, CMD_DRAW_TRIANGLE,
+                            CMD_DRAW_TEXTURED_QUAD, CMD_DRAW_TEXTURED_TRIANGLES,
+                            CMD_DRAW_TRIANGLE,
                             CMD_DRAW_TRIANGLE_Z, CMD_DRAW_SHADED_TRIANGLE, CMD_END,
                             CMD_FENCE, CMD_SET_BLEND, CMD_SET_CULL, CMD_SET_FILTER,
-                            CMD_SET_SCISSOR, CMD_SET_TEXTURE,
+                            CMD_SET_SCISSOR, CMD_SET_TEXTURE, CMD_SET_WRAP,
                             BLEND_ALPHA, CULL_BACK, CULL_FRONT, DEPTH_MAX,
-                            FILTER_BILINEAR,
+                            FILTER_BILINEAR, WRAP_REPEAT,
                             CMD_FILL_RECT, CMD_NOP, CMD_SET_VIEWPORT,
                             FRAMEBUFFER_HEIGHT, FRAMEBUFFER_WIDTH, VRAM_BASE,
                             GpuDevice, gpu_services)
@@ -22,12 +25,57 @@ from xpider_emu.pe_runner import create_pe_cpu
 
 
 BUFFER = VRAM_BASE + 0x100
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def make_memory():
     memory = Memory()
     memory.map(VRAM_BASE, 0x8000, "rw")
     return memory
+
+
+TEXTURE_OFFSET = 0x6000
+TEXTURE_ADDRESS = VRAM_BASE + TEXTURE_OFFSET
+VERTEX_OFFSET = 0x4000
+INDEX_OFFSET = 0x5000
+
+
+def write_texels(memory, address, width, height, texels):
+    assert len(texels) == width * height
+    memory.write(address, b"".join(struct.pack("<I", value & 0xFFFFFFFF)
+                                   for value in texels))
+
+
+def put_vertices(memory, offset, vertices):
+    memory.write(VRAM_BASE + offset, b"".join(
+        struct.pack("<iiIiII", *vertex) for vertex in vertices))
+
+
+def put_indices(memory, offset, indices):
+    memory.write(VRAM_BASE + offset, b"".join(
+        struct.pack("<I", index) for index in indices))
+
+
+def perspective_texel(x, y, vertices, size):
+    """Reference perspective-correct texel index for a pixel centre."""
+    from fractions import Fraction
+    (ax, ay, _az, au, _av, aw) = vertices[0]
+    (bx, by, _bz, bu, _bv, bw) = vertices[1]
+    (cx, cy, _cz, cu, _cv, cw) = vertices[2]
+    px = Fraction(2 * x + 1, 2) - ax
+    py = Fraction(2 * y + 1, 2) - ay
+    bx_step, by_step = bx - ax, by - ay
+    cx_step, cy_step = cx - ax, cy - ay
+    area = bx_step * cy_step - by_step * cx_step
+    lam_b = (px * cy_step - py * cx_step) / area
+    lam_c = (bx_step * py - by_step * px) / area
+    lam_a = 1 - lam_b - lam_c
+    wa, wb, wc = (Fraction(aw, 256), Fraction(bw, 256), Fraction(cw, 256))
+    weighted = (lam_a * Fraction(au, 256) / wa + lam_b * Fraction(bu, 256) / wb
+                + lam_c * Fraction(cu, 256) / wc)
+    total = lam_a / wa + lam_b / wb + lam_c / wc
+    texel = weighted / total
+    return int(texel + Fraction(1, 2))
 
 
 def write_commands(memory, words, address=BUFFER):
@@ -548,6 +596,162 @@ class GpuDeviceTests(unittest.TestCase):
         device.fill_rect(0, 0, 1, 1, 0xFF0000FF)
         self.assertEqual(device.present()[:4], b"\xff\x00\x00\xff")
         self.assertEqual(image[:4], b"\x44\x33\x22\x11")   # a copy
+
+
+    def test_textured_triangle_samples_the_texture(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        device.clear(0)
+        color = 0xFF336699
+        write_texels(memory, TEXTURE_ADDRESS, 4, 4, [color] * 16)
+        self.assertTrue(device.set_texture(TEXTURE_OFFSET, 4, 4))
+        put_vertices(memory, VERTEX_OFFSET,
+                     [(0, 0, 0, 0, 0, 256),
+                      (8, 0, 0, 4 * 256, 0, 256),
+                      (0, 8, 0, 0, 4 * 256, 256)])
+        put_indices(memory, INDEX_OFFSET, [0, 1, 2])
+        self.assertTrue(device.draw_textured_triangles(VERTEX_OFFSET,
+                                                       INDEX_OFFSET, 3))
+        self.assertEqual(device.pixel(1, 1), color)
+        self.assertEqual(device.pixel(5, 1), color)
+        self.assertEqual(device.pixel(7, 7), 0)          # outside the triangle
+        # Without a bound texture the batch is rejected.
+        self.assertFalse(GpuDevice(make_memory()).draw_textured_triangles(
+            VERTEX_OFFSET, INDEX_OFFSET, 3))
+
+    def test_textured_triangle_is_perspective_correct(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        device.clear(0)
+        texels = [(0xFF << 24) | index for index in range(16)]
+        write_texels(memory, TEXTURE_ADDRESS, 16, 1, texels)
+        self.assertTrue(device.set_texture(TEXTURE_OFFSET, 16, 1))
+        size = 16
+        vertices = [(0, 0, 0, 0, 0, 256),
+                    (size, 0, 0, size * 256, 0, 1024),
+                    (0, size, 0, 0, 0, 256)]
+        put_vertices(memory, VERTEX_OFFSET, vertices)
+        put_indices(memory, INDEX_OFFSET, [0, 1, 2])
+        self.assertTrue(device.draw_textured_triangles(VERTEX_OFFSET,
+                                                       INDEX_OFFSET, 3))
+        expected = perspective_texel(2, 2, vertices, size)
+        self.assertEqual(device.pixel(2, 2) & 0xFF, expected)
+        # Linear interpolation would sample texel 2 here, so the correction is
+        # visible rather than incidental.
+        self.assertEqual(expected, 1)
+
+    def test_texture_wrap_modes(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        device.clear(0)
+        red, blue = 0xFF0000FF, 0xFFFF0000
+        write_texels(memory, TEXTURE_ADDRESS, 2, 1, [red, blue])
+        self.assertTrue(device.set_texture(TEXTURE_OFFSET, 2, 1))
+        self.assertTrue(device.set_filter(FILTER_BILINEAR))
+        self.assertTrue(device.draw_textured_quad(0, 0, 4, 1))
+        self.assertEqual(device.pixel(0, 0), red)        # clamped to texel 0
+        self.assertEqual(device.pixel(3, 0), blue)       # clamped to texel 1
+        self.assertTrue(device.set_wrap(WRAP_REPEAT))
+        device.fill_rect(0, 0, 4, 1, 0)
+        self.assertTrue(device.draw_textured_quad(0, 0, 4, 1))
+        left = device.pixel(0, 0)
+        self.assertNotEqual(left, red)
+        self.assertGreater((left >> 16) & 0xFF, 0x20)    # wraps onto texel 1
+        right = device.pixel(3, 0)
+        self.assertNotEqual(right, blue)
+        self.assertGreater(right & 0xFF, 0x20)           # wraps onto texel 0
+        self.assertFalse(device.set_wrap(2))
+
+    def test_textured_triangle_depth_and_culling(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        device.clear(0)
+        write_texels(memory, TEXTURE_ADDRESS, 1, 1, [0xFF00FF00])
+        self.assertTrue(device.set_texture(TEXTURE_OFFSET, 1, 1))
+        near = [(0, 0, 10, 0, 0, 256), (8, 0, 10, 0, 0, 256), (0, 8, 10, 0, 0, 256)]
+        far = [(0, 0, 20, 0, 0, 256), (8, 0, 20, 0, 0, 256), (0, 8, 20, 0, 0, 256)]
+        put_vertices(memory, VERTEX_OFFSET, near)
+        put_indices(memory, INDEX_OFFSET, [0, 1, 2])
+        self.assertTrue(device.draw_textured_triangles(VERTEX_OFFSET,
+                                                       INDEX_OFFSET, 3))
+        self.assertEqual(device.pixel(1, 1), 0xFF00FF00)
+        self.assertEqual(device.depth[1 * FRAMEBUFFER_WIDTH + 1], 10)
+        put_vertices(memory, VERTEX_OFFSET, far)
+        self.assertTrue(device.draw_textured_triangles(VERTEX_OFFSET,
+                                                       INDEX_OFFSET, 3))
+        self.assertEqual(device.depth[1 * FRAMEBUFFER_WIDTH + 1], 10)
+        device.set_cull(CULL_BACK)
+        put_vertices(memory, VERTEX_OFFSET,
+                     [(0, 8, 1, 0, 0, 256), (8, 0, 1, 0, 0, 256),
+                      (0, 0, 1, 0, 0, 256)])
+        self.assertTrue(device.draw_textured_triangles(VERTEX_OFFSET,
+                                                       INDEX_OFFSET, 3))
+        self.assertEqual(device.depth[1 * FRAMEBUFFER_WIDTH + 1], 10)
+
+    def test_textured_triangles_reject_bad_buffers(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        device.clear(0)
+        write_texels(memory, TEXTURE_ADDRESS, 1, 1, [0xFF112233])
+        self.assertTrue(device.set_texture(TEXTURE_OFFSET, 1, 1))
+        put_indices(memory, INDEX_OFFSET, [0, 1, 2])
+        good = [(0, 0, 0, 0, 0, 256), (8, 0, 0, 0, 0, 256), (0, 8, 0, 0, 0, 256)]
+        put_vertices(memory, VERTEX_OFFSET, good)
+        self.assertTrue(device.draw_textured_triangles(VERTEX_OFFSET,
+                                                       INDEX_OFFSET, 3))
+        self.assertFalse(device.draw_textured_triangles(VERTEX_OFFSET,
+                                                        INDEX_OFFSET, 4))
+        self.assertFalse(device.draw_textured_triangles(VERTEX_OFFSET,
+                                                        INDEX_OFFSET, 0))
+        self.assertFalse(device.draw_textured_triangles(VERTEX_OFFSET,
+                                                        0x7FFC, 3))
+        put_vertices(memory, VERTEX_OFFSET,
+                     [(0, 0, 0, 0, 0, 0)] + good[1:])
+        self.assertFalse(device.draw_textured_triangles(VERTEX_OFFSET,
+                                                        INDEX_OFFSET, 3))
+        put_vertices(memory, VERTEX_OFFSET, good)
+        put_indices(memory, INDEX_OFFSET, [0, 1, 9000])
+        self.assertFalse(device.draw_textured_triangles(VERTEX_OFFSET,
+                                                        INDEX_OFFSET, 3))
+
+    def test_textured_triangle_command(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        device.clear(0)
+        write_texels(memory, TEXTURE_ADDRESS, 1, 1, [0xFF112233])
+        put_vertices(memory, VERTEX_OFFSET,
+                     [(0, 0, 0, 0, 0, 256), (8, 0, 0, 0, 0, 256),
+                      (0, 8, 0, 0, 0, 256)])
+        put_indices(memory, INDEX_OFFSET, [0, 1, 2])
+        write_commands(memory, [CMD_SET_TEXTURE, TEXTURE_OFFSET, 1, 1,
+                                CMD_DRAW_TEXTURED_TRIANGLES, VERTEX_OFFSET,
+                                INDEX_OFFSET, 3, CMD_END])
+        self.assertEqual(device.submit(BUFFER, 9), 1)
+        self.assertEqual(device.pixel(1, 1), 0xFF112233)
+        write_commands(memory, [CMD_DRAW_TEXTURED_TRIANGLES, VERTEX_OFFSET,
+                                INDEX_OFFSET])
+        self.assertEqual(device.submit(BUFFER, 3), 0)
+        write_commands(memory, [CMD_SET_WRAP, 3, CMD_END])
+        self.assertEqual(device.submit(BUFFER, 3), 0)
+        write_commands(memory, [CMD_SET_WRAP, WRAP_REPEAT, CMD_END])
+        self.assertEqual(device.submit(BUFFER, 3), 1)
+
+
+    def test_documented_sample_frame_is_reproducible(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "sample.png"
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "render_gpu_sample.py"),
+                 str(output)],
+                cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rendered = output.read_bytes()
+        committed = (ROOT / "docs" / "gpu-sample.png").read_bytes()
+        self.assertEqual(rendered, committed)
+        width, height, _pixels = decode_png(committed)
+        self.assertEqual((width, height), (FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT))
 
 
 class GpuServiceTests(unittest.TestCase):

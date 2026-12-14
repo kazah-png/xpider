@@ -6,6 +6,17 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Perspective-correct textured triangles: `DRAW_TEXTURED_TRIANGLES` reads
+  `(x, y, z, u, v, w)` vertex buffers and interpolates `u/w`, `v/w` and `1/w`
+  with integer arithmetic, so textures stay correct under perspective, with a
+  depth test, culling, scissor and the existing blend modes.
+
+- Texture wrap modes: `SET_WRAP` selects clamped or repeating addressing for
+  both quads and triangles, including wrapping bilinear taps across the seam.
+
+- A documented sample frame rendered by `scripts/render_gpu_sample.py`, with a
+  test that re-renders it and requires byte-identical PNG output.
+
 - Framebuffer presentation: `GpuDevice.present()` returns the image as RGBA
   rows and `xpider run-pe --gpu --framebuffer frame.png` writes it with the
   new dependency-free PNG encoder in `xpider_emu/image.py` (8-bit RGBA, one

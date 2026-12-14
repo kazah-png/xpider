@@ -380,11 +380,16 @@ any specific processor's undefined behavior.
   `10` SET_FILTER(mode), `11` DRAW_SHADED_TRIANGLE(x0, y0, color0, x1, y1,
   color1, x2, y2, color2), `12` SET_SCISSOR(x, y, w, h), `13` SET_CULL(mode),
   `14` CLEAR_DEPTH(value), `15` DRAW_TRIANGLE_Z(x0, y0, z0, x1, y1, z1, x2,
-  y2, z2, color) and `0xFFFFFFFF` END.
+  y2, z2, color), `16` DRAW_TEXTURED_TRIANGLES(vertex offset, index offset,
+  index count), `17` SET_WRAP(mode) and `0xFFFFFFFF` END.
 - Textures are RGBA8888 pixel arrays inside video memory, at most 256x256.
   Drawing samples them with the current filter: nearest-neighbour by default,
   or bilinear with integer 1/256 weights so the result is exact and
   deterministic. A texel with zero alpha leaves the destination untouched.
+- `SET_WRAP(0)` clamps sampling to the texel at the edge and `SET_WRAP(1)`
+  repeats the texture, addressing every fetched texel modulo its size, so
+  bilinear samples blend across the seam. Clamping is the default and applies
+  to both quads and triangles.
 - Blending is copy by default or alpha-over after `SET_BLEND(1)`: straight
   (non-premultiplied) channels are mixed with integer rounding and the
   destination alpha is forced opaque. There is no other blend mode, no
@@ -419,6 +424,20 @@ any specific processor's undefined behavior.
   follow the vertex swap the rasteriser performs for clockwise input. An unknown or truncated
   buffer is rejected without side effects, and a successful submission can
   signal an event so a waiter wakes.
+- `DRAW_TEXTURED_TRIANGLES` reads vertices and indices from video memory
+  like an indexed draw, with six int32 words per vertex: `x`, `y`, `z`, `u`,
+  `v` and `w`. `u` and `v` are texture coordinates in 1/256 texel units and
+  `w` is a homogeneous distance in 1/256 units that must be positive.
+  Coverage uses the same edge functions as the other triangles; `u/w`, `v/w`
+  and `1/w` are interpolated and divided per pixel, so the texture is
+  perspective correct, and `z` is interpolated linearly and tested exactly as
+  in `DRAW_TRIANGLE_Z`. Pixels whose texel has zero alpha write neither colour
+  nor depth. Culling, scissor and blending apply as they do elsewhere.
+- `scripts/render_gpu_sample.py` renders [gpu-sample.png](gpu-sample.png), the
+  frame the documentation shows: a gradient, a tiled texture drawn as a quad
+  with nearest sampling, a perspective-correct textured triangle with repeat
+  addressing and bilinear filtering, a depth-tested solid triangle and a
+  translucent bar. A test re-renders it and requires byte-identical output.
 - `--framebuffer out.png` presents the image after a successful run: the
   64x64 framebuffer is written as an 8-bit RGBA PNG by this project's own
   encoder (one zlib-compressed `IDAT`, filter 0, level 9), so identical frames

@@ -33,6 +33,8 @@ CMD_SET_SCISSOR = 12
 CMD_SET_CULL = 13
 CMD_CLEAR_DEPTH = 14
 CMD_DRAW_TRIANGLE_Z = 15
+CMD_DRAW_TEXTURED_TRIANGLES = 16
+CMD_SET_WRAP = 17
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -42,10 +44,14 @@ BLEND_COPY = 0
 BLEND_ALPHA = 1
 FILTER_NEAREST = 0
 FILTER_BILINEAR = 1
+WRAP_CLAMP = 0
+WRAP_REPEAT = 1
 MAX_COMMAND_WORDS = 4096
 MAX_VERTICES = 4096
 MAX_INDICES = 4096
 MAX_TEXTURE_SIZE = 256
+TEXTURED_VERTEX_WORDS = 6              # x, y, z, u, v, w
+TEXTURED_VERTEX_BYTES = TEXTURED_VERTEX_WORDS * 4
 MAX_QUEUES = 4
 
 
@@ -60,6 +66,7 @@ class GpuDevice:
         self.texture = None          # (offset from VRAM_BASE, width, height)
         self.blend = BLEND_COPY
         self.filter = FILTER_NEAREST
+        self.wrap = WRAP_CLAMP
         # One default queue plus up to MAX_QUEUES - 1 created ones, each with
         # its own fence; submissions run in order within a queue.
         self.queues = [{"fence": 0, "buffers": 0}]
@@ -283,6 +290,19 @@ class GpuDevice:
         self.filter = mode
         return True
 
+    def set_wrap(self, mode: int) -> bool:
+        """Select clamped or repeating texture addressing."""
+        if mode not in (WRAP_CLAMP, WRAP_REPEAT):
+            return False
+        self.wrap = mode
+        return True
+
+    def _wrap(self, value: int, size: int) -> int:
+        """Resolve one texel index according to the wrap mode."""
+        if self.wrap == WRAP_REPEAT:
+            return value % size
+        return 0 if value < 0 else (size - 1 if value >= size else value)
+
     def _texel(self, offset: int, width: int, u: int, v: int) -> int:
         address = VRAM_BASE + offset + (v * width + u) * PIXEL_BYTES
         return int.from_bytes(self.memory.read(address, PIXEL_BYTES), "little")
@@ -292,12 +312,12 @@ class GpuDevice:
         """Map a destination pixel centre to texel indices and a fraction.
 
         Coordinates stay in 1/256 texel units so bilinear weights remain
-        integer and deterministic, and are clamped to the texture.
+        integer and deterministic; addressing outside the texture is resolved
+        by the wrap mode when the texel is fetched.
         """
         coordinate = ((2 * position + 1) * texture * 256) // (2 * destination) - 128
-        coordinate = max(0, min((texture - 1) * 256, coordinate))
         base = coordinate >> 8
-        return base, min(base + 1, texture - 1), coordinate & 0xFF
+        return base, base + 1, coordinate & 0xFF
 
     @staticmethod
     def _blend_channel(source: int, destination: int, alpha: int) -> int:
@@ -307,9 +327,11 @@ class GpuDevice:
                         u0: int, u1: int, fu: int,
                         v0: int, v1: int, fv: int) -> int:
         if self.filter == FILTER_NEAREST:
-            u = min(width - 1, (u0 * 256 + fu + 128) >> 8) if fu else u0
-            v = min(height - 1, (v0 * 256 + fv + 128) >> 8) if fv else v0
+            u = self._wrap((u0 * 256 + fu + 128) >> 8, width)
+            v = self._wrap((v0 * 256 + fv + 128) >> 8, height)
             return self._texel(offset, width, u, v)
+        u0, u1 = self._wrap(u0, width), self._wrap(u1, width)
+        v0, v1 = self._wrap(v0, height), self._wrap(v1, height)
         top_left = self._texel(offset, width, u0, v0)
         top_right = self._texel(offset, width, u1, v0)
         bottom_left = self._texel(offset, width, u0, v1)
@@ -401,6 +423,108 @@ class GpuDevice:
             first, second, third = indices[position:position + 3]
             self.draw_triangle(*vertices[first], *vertices[second],
                                *vertices[third], color)
+        return True
+
+    def _draw_textured_triangle(self, vertices) -> None:
+        """Draw one perspective-correct textured triangle.
+
+        A vertex is ``(x, y, z, u, v, w)`` with ``u`` and ``v`` in 1/256 texel
+        units and ``w`` in 1/256 units. Coverage comes from the usual integer
+        edge functions; ``u/w``, ``v/w`` and ``1/w`` are interpolated linearly
+        and divided per pixel, so the texture stays correct under perspective.
+        Depth is interpolated linearly and tested as in the solid triangle.
+        """
+        offset, width, height = self.texture
+        (ax, ay, az, au, av, aw) = vertices[0]
+        (bx, by, bz, bu, bv, bw) = vertices[1]
+        (cx, cy, cz, cu, cv, cw) = vertices[2]
+        # The rasteriser keeps the edge maths positive by swapping the second
+        # and third vertices *after* its culling test, so only the attributes
+        # follow that swap here and the coordinates reach it untouched.
+        if (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) < 0:
+            (bz, bu, bv, bw), (cz, cu, cv, cw) = ((cz, cu, cv, cw),
+                                                  (bz, bu, bv, bw))
+
+        def shade(x: int, y: int, w0: int, w1: int, w2: int, area: int) -> None:
+            scale = 4 * area
+            depth = (w0 * cz + w1 * az + w2 * bz + scale // 2) // scale
+            depth = 0 if depth < 0 else min(DEPTH_MAX, depth)
+            index = self._depth_index(x, y)
+            if depth >= self.depth[index]:
+                return
+            # w1 weights the first vertex, w2 the second and w0 the third, so
+            # every term is scaled by the other two homogeneous weights.
+            denominator = w0 * aw * bw + w1 * cw * bw + w2 * aw * cw
+            if denominator <= 0:
+                return
+            u = (w0 * cu * aw * bw + w1 * au * cw * bw + w2 * bu * aw * cw
+                 + denominator // 2) // denominator
+            v = (w0 * cv * aw * bw + w1 * av * cw * bw + w2 * bv * aw * cw
+                 + denominator // 2) // denominator
+            u0, v0 = u >> 8, v >> 8
+            texel = self._sample_texture(offset, width, height,
+                                         u0, u0 + 1, u & 0xFF,
+                                         v0, v0 + 1, v & 0xFF)
+            alpha = (texel >> 24) & 0xFF
+            if alpha == 0:
+                return
+            if self.blend == BLEND_COPY:
+                result = texel
+            else:
+                destination = self.pixel(x, y)
+                result = 0xFF << 24
+                for shift in (0, 8, 16):
+                    result |= self._blend_channel((texel >> shift) & 0xFF,
+                                                  (destination >> shift) & 0xFF,
+                                                  alpha) << shift
+            self.depth[index] = depth
+            self._write_pixel(x, y, result)
+
+        self._rasterize(ax, ay, bx, by, cx, cy, shade)
+
+    def draw_textured_triangles(self, vertex_offset: int, index_offset: int,
+                                index_count: int) -> bool:
+        """Draw textured triangles from vertex and index buffers in VRAM.
+
+        Vertices are six little-endian int32 words (x, y, z, u, v, w) and
+        indices one uint32, both addressed from `VRAM_BASE`. The buffers are
+        read once; a missing texture, a bad count, an out-of-range index, a
+        homogeneous ``w`` that is not positive or an unreadable buffer rejects
+        the whole batch so the caller can drop it.
+        """
+        if self.texture is None:
+            return False
+        if not 0 < index_count <= MAX_INDICES or index_count % 3:
+            return False
+        if not (0 <= vertex_offset < VRAM_SIZE and 0 <= index_offset < VRAM_SIZE):
+            return False
+        try:
+            raw_indices = self.memory.read(VRAM_BASE + index_offset, index_count * 4)
+        except MemoryFault:
+            return False
+        indices = [int.from_bytes(raw_indices[at:at + 4], "little")
+                   for at in range(0, len(raw_indices), 4)]
+        highest = max(indices)
+        if highest >= MAX_VERTICES:
+            return False
+        size = (highest + 1) * TEXTURED_VERTEX_BYTES
+        if vertex_offset + size > VRAM_SIZE:
+            return False
+        try:
+            raw_vertices = self.memory.read(VRAM_BASE + vertex_offset, size)
+        except MemoryFault:
+            return False
+        vertices = []
+        for at in range(0, len(raw_vertices), TEXTURED_VERTEX_BYTES):
+            words = [int.from_bytes(raw_vertices[at + index * 4:at + index * 4 + 4],
+                                    "little", signed=index in (0, 1, 3, 4))
+                     for index in range(TEXTURED_VERTEX_WORDS)]
+            if words[5] <= 0:
+                return False
+            vertices.append(tuple(words))
+        for position in range(0, index_count, 3):
+            self._draw_textured_triangle([vertices[index]
+                                          for index in indices[position:position + 3]])
         return True
 
     def pixel(self, x: int, y: int) -> int:
@@ -521,6 +645,21 @@ class GpuDevice:
                     return 0
                 self.draw_triangle_z(*commands[position + 1:position + 11])
                 position += 11
+                continue
+            if opcode == CMD_DRAW_TEXTURED_TRIANGLES:
+                if position + 3 >= len(commands):
+                    return 0
+                if not self.draw_textured_triangles(
+                        *commands[position + 1:position + 4]):
+                    return 0
+                position += 4
+                continue
+            if opcode == CMD_SET_WRAP:
+                if position + 1 >= len(commands):
+                    return 0
+                if not self.set_wrap(commands[position + 1]):
+                    return 0
+                position += 2
                 continue
             if opcode == CMD_FENCE:
                 if position + 1 >= len(commands):
