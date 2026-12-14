@@ -57,7 +57,7 @@ XPIDER_API void xpider_set_df(xpider_cpu *cpu, int df);
  * call per register. ``registers`` holds 16 values in XPIDER_REG_* order. */
 XPIDER_API void xpider_load_state(xpider_cpu *cpu, const uint64_t *registers,
                                   uint64_t rip, uint64_t tsc, unsigned flags);
-XPIDER_API void xpider_save_state(xpider_cpu *cpu, uint64_t *registers,
+XPIDER_API void xpider_save_state(const xpider_cpu *cpu, uint64_t *registers,
                                   uint64_t *rip, uint64_t *tsc,
                                   unsigned *flags);
 /* XMM registers as pairs of 64-bit halves, low half first. The bulk forms

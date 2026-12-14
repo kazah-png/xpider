@@ -36,17 +36,29 @@ def build_windows() -> int:
 
 
 def build_posix() -> int:
-    """Compile both sources into build/libxpider_core.so with the system cc."""
-    compiler = os.environ.get("CC", "cc")
+    """Compile both sources into build/libxpider_core.so with a system compiler."""
     target = OUTPUT / "libxpider_core.so"
-    result = subprocess.run(
-        [compiler, "-O2", "-fPIC", "-shared", "-o", str(target),
-         str(SOURCE), str(EMITTER), "-lm"],
-        cwd=ROOT, capture_output=True, text=True, timeout=300)
+    candidates = [os.environ.get("CC")] if os.environ.get("CC") else []
+    candidates += ["cc", "gcc", "clang"]
+    result = None
+    compiler = None
+    for candidate in candidates:
+        try:
+            result = subprocess.run(
+                [candidate, "-O2", "-fPIC", "-shared", "-o", str(target),
+                 str(SOURCE), str(EMITTER), "-lm"],
+                cwd=ROOT, capture_output=True, text=True, timeout=300)
+        except FileNotFoundError:
+            continue
+        compiler = candidate
+        if result.returncode == 0:
+            break
+    if compiler is None:
+        raise SystemExit("no C compiler found; set CC")
     if result.returncode != 0:
         print(result.stdout)
         print(result.stderr, file=sys.stderr)
-        raise SystemExit("native build failed")
+        raise SystemExit(f"native build failed with {compiler}")
     print(target)
     return 0
 
