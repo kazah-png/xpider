@@ -37,6 +37,7 @@ MAX_COMMAND_WORDS = 4096
 MAX_VERTICES = 4096
 MAX_INDICES = 4096
 MAX_TEXTURE_SIZE = 256
+MAX_QUEUES = 4
 
 
 class GpuDevice:
@@ -50,6 +51,21 @@ class GpuDevice:
         self.texture = None          # (offset from VRAM_BASE, width, height)
         self.blend = BLEND_COPY
         self.filter = FILTER_NEAREST
+        # One default queue plus up to MAX_QUEUES - 1 created ones, each with
+        # its own fence; submissions run in order within a queue.
+        self.queues = [{"fence": 0, "buffers": 0}]
+
+    def create_queue(self) -> int:
+        """Create an extra command queue; return its 1-based handle or 0."""
+        if len(self.queues) >= MAX_QUEUES:
+            return 0
+        self.queues.append({"fence": 0, "buffers": 0})
+        return len(self.queues) - 1
+
+    def queue_fence(self, handle: int = 0) -> int | None:
+        if not 0 <= handle < len(self.queues):
+            return None
+        return self.queues[handle]["fence"]
 
     def _write_pixel(self, x: int, y: int, color: int) -> None:
         if not (0 <= x < FRAMEBUFFER_WIDTH and 0 <= y < FRAMEBUFFER_HEIGHT):
@@ -280,8 +296,10 @@ class GpuDevice:
         return int.from_bytes(self.memory.read(offset, PIXEL_BYTES), "little")
 
     def submit(self, address: int, words: int, event_handle: int = 0,
-               events=None) -> int:
-        """Run a command buffer; return 1 on success and 0 on a bad buffer."""
+               events=None, queue: int = 0) -> int:
+        """Run a command buffer on a queue; return 1 on success, 0 otherwise."""
+        if not 0 <= queue < len(self.queues):
+            return 0
         if not 0 < words <= MAX_COMMAND_WORDS:
             return 0
         try:
@@ -361,16 +379,19 @@ class GpuDevice:
                 if position + 1 >= len(commands):
                     return 0
                 self.fence = commands[position + 1]
+                self.queues[queue]["fence"] = self.fence
                 position += 2
                 continue
             return 0                       # unknown command: drop the buffer
         self.buffers += 1
+        self.queues[queue]["buffers"] += 1
         if events is not None and event_handle:
             events.set(event_handle)
         return 1
 
 
-GPU_SYMBOLS = ("SubmitCommands", "GetFenceValue")
+GPU_SYMBOLS = ("SubmitCommands", "GetFenceValue", "CreateQueue",
+               "SubmitCommandsToQueue", "GetQueueFence")
 
 
 def gpu_services(device: GpuDevice, events=None):
@@ -378,12 +399,25 @@ def gpu_services(device: GpuDevice, events=None):
     def submit_commands(buffer=0, words=0, event_handle=0, _unused=0, *_rest):
         return device.submit(buffer, words, event_handle, events)
 
+    def create_queue(*_args):
+        return device.create_queue()
+
+    def submit_commands_to_queue(queue=0, buffer=0, words=0, event_handle=0, *_rest):
+        return device.submit(buffer, words, event_handle, events, queue)
+
+    def get_queue_fence(queue=0, *_args):
+        fence = device.queue_fence(queue)
+        return 0xFFFFFFFF if fence is None else fence
+
     def get_fence_value(*_args):
         return device.fence
 
     return {
         ("gpu.dll", "SubmitCommands"): submit_commands,
         ("gpu.dll", "GetFenceValue"): get_fence_value,
+        ("gpu.dll", "CreateQueue"): create_queue,
+        ("gpu.dll", "SubmitCommandsToQueue"): submit_commands_to_queue,
+        ("gpu.dll", "GetQueueFence"): get_queue_fence,
     }
 
 

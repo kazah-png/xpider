@@ -401,6 +401,12 @@ any specific processor's undefined behavior.
   signal an event so a waiter wakes.
 - `gpu.dll!GetFenceValue()` returns the last fence value, and the guest reads
   pixels straight out of video memory.
+- `gpu.dll!CreateQueue()` adds a command queue (four in total, queue 0 is the
+  default), `SubmitCommandsToQueue(queue, buffer, words, event)` runs a buffer
+  on it and `GetQueueFence(queue)` reports that queue's own fence. Submissions
+  within a queue run in order and every queue has an independent fence; there
+  is no overlap between queues because the interpreter executes one buffer at a
+  time.
 - This is **not** RDNA2 and not a graphics API. There is no shader compiler, no
   rasterizer, no display output and no console interface; the encoding is
   specific to this project and exists to model a device, a command stream and a

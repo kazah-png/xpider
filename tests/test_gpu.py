@@ -291,6 +291,39 @@ class GpuDeviceTests(unittest.TestCase):
         write_commands(memory, [CMD_SET_BLEND, 5, CMD_END])
         self.assertEqual(device.submit(BUFFER, 3), 0)
 
+    def test_queues_have_independent_fences(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        self.assertEqual(device.queue_fence(0), 0)
+        first = device.create_queue()
+        second = device.create_queue()
+        self.assertEqual((first, second), (1, 2))
+        self.assertEqual(device.create_queue(), 3)
+        self.assertEqual(device.create_queue(), 0)          # limit reached
+        write_commands(memory, [CMD_CLEAR, 0x11111111, CMD_FENCE, 5, CMD_END])
+        self.assertEqual(device.submit(BUFFER, 5), 1)
+        write_commands(memory, [CMD_CLEAR, 0x22222222, CMD_FENCE, 9, CMD_END])
+        self.assertEqual(device.submit(BUFFER, 5, queue=first), 1)
+        self.assertEqual(device.queue_fence(0), 5)
+        self.assertEqual(device.queue_fence(first), 9)
+        self.assertEqual(device.queue_fence(second), 0)
+        self.assertEqual(device.fence, 9)
+        self.assertEqual(device.pixel(0, 0), 0x22222222)
+        self.assertIsNone(device.queue_fence(9))
+        self.assertEqual(device.submit(BUFFER, 5, queue=9), 0)
+
+    def test_queue_services(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        services = gpu_services(device)
+        queue = services[("gpu.dll", "CreateQueue")]()
+        self.assertEqual(queue, 1)
+        write_commands(memory, [CMD_FENCE, 4, CMD_END])
+        submit = services[("gpu.dll", "SubmitCommandsToQueue")]
+        self.assertEqual(submit(queue, BUFFER, 3, 0), 1)
+        self.assertEqual(services[("gpu.dll", "GetQueueFence")](queue), 4)
+        self.assertEqual(services[("gpu.dll", "GetQueueFence")](7), 0xFFFFFFFF)
+
 class GpuServiceTests(unittest.TestCase):
     def test_services_drive_the_device(self):
         memory = make_memory()

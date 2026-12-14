@@ -8,6 +8,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Command queues for the synthetic GPU: `CreateQueue`, 
+  `SubmitCommandsToQueue` and `GetQueueFence`, up to four queues with
+  independent fences and in-order submissions.
+
 - `--win32-all` enables every synthetic Windows service set at once, and the
   README now documents each opt-in flag with its limits in one table.
 
