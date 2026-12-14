@@ -57,6 +57,17 @@ body of work is the one the design has been pointing at since the start:
   Compiling larger, independent programs and comparing them with the machine is
   how the next gap gets chosen instead of guessed.
 
+## What this project is, and is not
+
+Xpider **emulates the hardware**: it interprets and, from here on, compiles the
+guest's instructions itself, with its own memory model, timers and synthetic
+devices. It is deliberately *not* a compatibility layer of the kind used by XCL,
+VIctory, larp or VODKA, which run a title's x86-64 code natively on Windows and
+reimplement the console system libraries and shaders around it. That route is
+shorter to a playable title, but it is a different project with a different
+license and a different relationship to the hardware; this one stays an
+emulator, keeps its MIT license, and does not accept code from GPL projects.
+
 ## Longer-term research areas
 
 - More user-mode process and thread model work for controlled test binaries.
