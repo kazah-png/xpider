@@ -22,27 +22,32 @@ back, with their addresses and bytes, so the gap is measured rather than
 guessed. Both fixtures report none: the integer one and a floating-point one,
 which runs in 133 ms interpreted against 0.6 ms on the core.
 
-`python scripts/gap_suite.py` widens the question to nine programs of
+`python scripts/gap_suite.py` widens the question to ten programs of
 different shape — byte loops, a dense 16-way switch, bit tricks with
 rotations, 64-bit arithmetic, an insertion sort, a struct-returning helper,
-bit scans and counts, string copies with `REP` and 128-bit shifts — and
+bit scans and counts, string copies with `REP`, 128-bit shifts and AVX2 — and
 reports the same thing for each, plus whether the three engines end in the
 same state:
 
-| Program | Instructions | Interpreted (both engines) | State matches |
-| --- | ---: | ---: | --- |
-| bytes | 73 808 | 0 | yes |
-| switches | 53 008 | 0 | yes |
-| bits | 53 798 | 0 | yes |
-| wide | 42 678 | 0 | yes |
-| sorting | 38 188 | 0 | yes |
-| structs | 28 888 | 0 | yes |
-| bitops | 13 462 | 0 | yes |
-| memops | 13 490 | 0 | yes |
-| shifts128 | 120 014 | 0 | yes |
+| Program | Instructions | Recompiler fallbacks | Native fallbacks | State matches |
+| --- | ---: | ---: | ---: | --- |
+| bytes | 73 808 | 0 | 0 | yes |
+| switches | 53 008 | 0 | 0 | yes |
+| bits | 53 798 | 0 | 0 | yes |
+| wide | 42 678 | 0 | 0 | yes |
+| sorting | 38 188 | 0 | 0 | yes |
+| structs | 28 888 | 0 | 0 | yes |
+| bitops | 13 462 | 0 | 0 | yes |
+| memops | 13 490 | 0 | 0 | yes |
+| shifts128 | 120 014 | 0 | 0 | yes |
+| avx2 | 2 020 | 0 | 84 | yes |
 
-That is a statement about these nine programs, not about real software: they
-were written alongside the subset and are small enough to check by hand.
+That is a statement about these ten programs, not about real software: they
+were written alongside the subset and are small enough to check by hand. The
+AVX2 row is the honest next gap: the block recompiler now runs VEX code
+without falling back, because those instructions delegate to the interpreter's
+own decoder instead of duplicating it, while the C core still has no VEX
+decode at all.
 
 ## How fast
 
@@ -85,7 +90,7 @@ is the closest thing this project has to a hardware oracle: on this host all
 
 ## Distance to an emulator
 
-`python -m xpider_emu.progress` prints the weighted estimate: **23.7%**. The
+`python -m xpider_emu.progress` prints the weighted estimate: **23.9%**. The
 weights, the per-subsystem completions and the rule that a subsystem only
 counts as done when code and tests exist are in
 [xpider_emu/progress.py](../xpider_emu/progress.py) and

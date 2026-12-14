@@ -420,6 +420,8 @@ def _decode(window, address):
     rex = 0
     mandatory = 0
     blocking = False
+    if window and window[0] in (0xC4, 0xC5):
+        return _decode_vex(window, address)
     while length < len(window):
         byte = window[length]
         if 0x40 <= byte <= 0x4F:
@@ -568,6 +570,91 @@ def _store_immediate(operand, value, width, next_rip):
         _write(cpu, _o, _v, _w, _n)
         return False
     return handler
+
+
+def _decode_vex(window, address):
+    """Decode the VEX forms the interpreter also implements.
+
+    Register allocation is not in yet, so each handler delegates to the same
+    interpreter helper the scalar path uses: the point of compiling these is
+    that a vector instruction no longer ends the block, which is what used to
+    cost a dispatch per AVX instruction in a hot loop.
+    """
+    if window[0] == 0xC5:
+        if len(window) < 2:
+            return None
+        byte1 = window[1]
+        rex = 0 if byte1 & 0x80 else 4
+        map_id = 1
+        vvvv = (~(byte1 >> 3)) & 0xF
+        bits = 256 if byte1 & 4 else 128
+        prefix = byte1 & 3
+        length = 2
+    else:
+        if len(window) < 3:
+            return None
+        first, second = window[1], window[2]
+        rex = ((0 if first & 0x80 else 4) | (0 if first & 0x40 else 2)
+               | (0 if first & 0x20 else 1) | (8 if second & 0x80 else 0))
+        map_id = first & 0x1F
+        vvvv = (~(second >> 3)) & 0xF
+        bits = 256 if second & 4 else 128
+        prefix = second & 3
+        length = 3
+    if length >= len(window):
+        return None
+    opcode = window[length]
+    length += 1
+    if map_id == 1 and prefix == 0 and opcode == 0x77:
+        return length, _vex_zero(bits), False
+    decoded = _decode_modrm(window, length, rex)
+    if decoded is None:
+        return None
+    length, reg, operand = decoded
+    next_rip = address + length
+    if map_id == 3:
+        # The 0F 3A map is the immediate map: every form there ends in an imm8.
+        if length + 1 > len(window):
+            return None
+        return length + 1, _vex_delegate(window[0], address,
+                                         next_rip + 1), False
+    if map_id != 1:
+        return None
+    if prefix == 0 and opcode in (0x10, 0x28):
+        return length, _vex_move(reg, operand, bits, opcode == 0x28, True,
+                                 next_rip), False
+    if prefix == 0 and opcode in (0x11, 0x29):
+        return length, _vex_move(reg, operand, bits, opcode == 0x29, False,
+                                 next_rip), False
+    if prefix in (1, 2) and opcode in (0x6F, 0x7F):
+        load = opcode == 0x6F
+        return length, _vex_move(reg, operand, bits, prefix == 1, load,
+                                 next_rip), False
+    if prefix in (0, 1) and opcode in (0x51, 0x58, 0x59, 0x5C, 0x5D, 0x5E,
+                                       0x5F):
+        lane_bits = 32 if prefix == 0 else 64
+        return length, _vex_fp(opcode, vvvv, reg, operand, bits, lane_bits,
+                               next_rip), False
+    lane_ops = {0xFC: (8, "add"), 0xFD: (16, "add"), 0xFE: (32, "add"),
+                0xD4: (64, "add"), 0xF8: (8, "sub"), 0xF9: (16, "sub"),
+                0xFA: (32, "sub"), 0xFB: (64, "sub"), 0x74: (8, "eq"),
+                0x75: (16, "eq"), 0x76: (32, "eq"), 0xDB: (128, "and"),
+                0xDF: (128, "andn"), 0xEB: (128, "or"), 0xEF: (128, "xor")}
+    if prefix == 1 and opcode in lane_ops:
+        lane_bits, operation = lane_ops[opcode]
+        return length, _vex_lane(lane_bits, operation, vvvv, reg, operand,
+                                 bits, next_rip), False
+    if opcode in _VEX_IMMEDIATE_FORMS:
+        # These carry one imm8, which the ModRM decode above does not read.
+        if length + 1 > len(window):
+            return None
+        return length + 1, _vex_delegate(window[0], address,
+                                         next_rip + 1), False
+    # Everything else in map 1 encodes its length with the ModRM byte alone.
+    # Instead of duplicating each semantic, the handler runs the interpreter's
+    # own decoder for it: the block keeps going, which is what the recompiler
+    # needs, and the result cannot drift from the interpreter's.
+    return length, _vex_delegate(window[0], address, next_rip), False
 
 
 def _decode_escaped(window, address, length, rex, width, mandatory=0):
@@ -1713,6 +1800,86 @@ def _fp_arithmetic(operation, operand, reg, width, scalar, next_rip):
             cpu._scalar_fp_arithmetic(_op, guest, _r, _w)
         else:
             cpu._packed_fp_arithmetic(_op, guest, _r, _w)
+        return False
+    return handler
+
+
+_VEX_IMMEDIATE_FORMS = (0x70, 0x71, 0x72, 0x73, 0xC2, 0xC4, 0xC5, 0xC6)
+
+
+def _vex_delegate(prefix_byte, start, next_rip):
+    """Run one VEX instruction through the interpreter's own decoder."""
+    def handler(cpu, _p=prefix_byte, _s=start, _n=next_rip):
+        # _step_vex is entered with RIP already past the prefix byte, and it
+        # resolves a RIP-relative operand against that same position, so the
+        # delegate starts one byte in and restores the instruction start only
+        # when it faults.
+        cpu.rip = _s + 1
+        try:
+            cpu._step_vex(_p, _s)
+        except Exception:
+            cpu.rip = _s
+            raise
+        cpu.rip = _n
+        return False
+    return handler
+
+
+def _vex_zero(bits):
+    """VZEROUPPER and VZEROALL."""
+    def handler(cpu, _b=bits):
+        if _b == 256:
+            for index in range(16):
+                cpu.xmm[f"xmm{index}"] = 0
+                cpu.ymm_high[index] = 0
+        else:
+            for index in range(16):
+                cpu.ymm_high[index] = 0
+        return False
+    return handler
+
+
+def _vex_move(register, operand, bits, aligned, load, next_rip):
+    """VMOVUPS/VMOVAPS/VMOVDQU/VMOVDQA, 128 or 256 bits."""
+    def handler(cpu, _r=register, _o=operand, _b=bits, _a=aligned,
+                _l=load, _n=next_rip):
+        cpu.rip = _n
+        guest = _guest_operand(cpu, _o, _n)
+        if _l:
+            cpu._write_vector(_r, cpu._read_vex_operand(guest, _b, _a), _b)
+        else:
+            cpu._write_vex_operand(guest, cpu._read_vector(_r, _b), _b, _a)
+        return False
+    return handler
+
+
+def _vex_fp(opcode, vvvv, register, operand, bits, lane_bits, next_rip):
+    """VADD/VMUL/VSUB/VDIV/VMAX/VMIN/VSQRT, packed, lane by lane."""
+    def handler(cpu, _op=opcode, _v=vvvv, _r=register, _o=operand,
+                _b=bits, _w=lane_bits, _n=next_rip):
+        cpu.rip = _n
+        source = cpu._read_vex_operand(_guest_operand(cpu, _o, _n), _b, False)
+        left = cpu._read_vector(_v, _b)
+        lane_mask = (1 << _w) - 1
+        result = 0
+        for shift in range(0, _b, _w):
+            result |= cpu._fp_operation(_op, (left >> shift) & lane_mask,
+                                        (source >> shift) & lane_mask,
+                                        _w) << shift
+        cpu._write_vector(_r, result, _b)
+        return False
+    return handler
+
+
+def _vex_lane(lane_bits, operation, vvvv, register, operand, bits, next_rip):
+    """Integer lane operations and the bitwise VEX forms."""
+    def handler(cpu, _k=operation, _v=vvvv, _r=register, _o=operand,
+                _b=bits, _w=lane_bits, _n=next_rip):
+        cpu.rip = _n
+        source = cpu._read_vex_operand(_guest_operand(cpu, _o, _n), _b, False)
+        result = cpu._xmm_lane_combine(cpu._read_vector(_v, _b), source, _w,
+                                       _k, total_bits=_b)
+        cpu._write_vector(_r, result, _b)
         return False
     return handler
 

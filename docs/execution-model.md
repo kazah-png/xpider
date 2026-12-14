@@ -250,8 +250,18 @@ any specific processor's undefined behavior.
   the instruction while the count is non-zero — the same rule the interpreter
   follows — so a step limit bounds the work, the timestamp advances once per
   element, and a differential test compares the two engines step for step.
-- Segment overrides and every vector instruction outside the SSE subset stay
-  outside the recompiler and fall back.
+- VEX is compiled too. The recompiler decodes the `C5`/`C4` prefixes, builds
+  direct handlers for the hot forms (256- and 128-bit `VMOVUPS`/`VMOVAPS`/
+  `VMOVDQU`/`VMOVDQA`, the packed `VADD`/`VSUB`/`VMUL`/`VDIV`/`VMAX`/`VMIN`/
+  `VSQRT` forms, the integer lanes and `VZEROUPPER`/`VZEROALL`), and delegates
+  everything else in the `0F` and `0F 3A` maps to `CPU._step_vex`. Delegating
+  instead of re-implementing is deliberate: the interpreter already implements
+  AVX2, BMI1 and BMI2, and a second copy of that much semantic surface would
+  drift. The instruction length is still decoded here, including the imm8 that
+  the `0F 3A` map and the shift-immediate forms carry, because the block length
+  depends on it. A block therefore no longer ends at a vector instruction,
+  which is what used to cost a dispatch per AVX instruction in a hot loop.
+- Segment overrides stay outside the recompiler and fall back.
 - `--jit-stats` prints how many instructions ran from compiled blocks
   and how many were interpreted, which is how coverage of a real program is
   measured. `BlockJit.fallback_sites` holds every address that ended up in the

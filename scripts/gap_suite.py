@@ -192,6 +192,38 @@ unsigned int entry(void) {
 }
 """,
 
+    "avx2": """
+#include <intrin.h>
+int _fltused = 1;
+unsigned int entry(void) {
+    volatile float a[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    volatile float b[8] = {8, 7, 6, 5, 4, 3, 2, 1};
+    volatile int ia[8] = {3, 1, 4, 1, 5, 9, 2, 6};
+    volatile int ib[8] = {2, 7, 1, 8, 2, 8, 1, 8};
+    __m256 va = _mm256_loadu_ps((const float *)a);
+    __m256 vb = _mm256_loadu_ps((const float *)b);
+    __m256i vi = _mm256_loadu_si256((const __m256i *)ia);
+    __m256i vj = _mm256_loadu_si256((const __m256i *)ib);
+    float total = 0;
+    for (unsigned int round = 0; round < 24; round++) {
+        __m256 product = _mm256_mul_ps(va, vb);
+        __m256 sum = _mm256_add_ps(product, _mm256_set1_ps(0.5f));
+        __m256i lanes = _mm256_xor_si256(_mm256_add_epi32(vi, vj),
+                                         _mm256_sub_epi32(vi, vj));
+        float out[8];
+        int packed[8];
+        _mm256_storeu_ps(out, sum);
+        _mm256_storeu_si256((__m256i *)packed, lanes);
+        for (int i = 0; i < 8; i++) total += out[i] + (float)(packed[i] & 7);
+        va = _mm256_add_ps(va, _mm256_set1_ps(0.25f));
+        vb = _mm256_sub_ps(vb, _mm256_set1_ps(0.125f));
+        vi = _mm256_add_epi32(vi, vj);
+    }
+    _mm256_zeroupper();
+    return (unsigned int)(total * 4.0f) & 0xffff;
+}
+""",
+
 }
 
 

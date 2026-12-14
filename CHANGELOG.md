@@ -34,6 +34,14 @@ All notable changes to Xpider are documented here.
   looked covered. With the honest list the nine-program suite showed eight
   gaps and now shows none.
 
+- VEX decoding in the block recompiler, with direct handlers for the hot
+  forms (256- and 128-bit vector moves, packed float arithmetic, integer lanes
+  and `VZEROUPPER`) and delegation to `CPU._step_vex` for the rest of the `0F`
+  and `0F 3A` maps. An AVX2 fixture now runs in the recompiler with zero
+  fallbacks, where it previously broke the block at every vector instruction.
+  The C core still has no VEX decode: the same fixture reports 84 fallback
+  sites there, which is the next measured gap.
+
 - `xpider_emu/toolchain.py` locates the MSVC toolchain through `vswhere` and
   sources `vcvars64` for every command, with a retry for the occasional
   `WinError 5` from the launcher. The 41 differential tests that compare a

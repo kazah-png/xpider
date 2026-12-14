@@ -307,7 +307,7 @@ class JitMemoryTests(unittest.TestCase):
         fast.jit_runner = BlockJit(fast)
         return plain, fast
 
-    def run_both(self, code, data=b"", steps=500, stack=True):
+    def run_both(self, code, data=b"", steps=500, stack=True, size=0x40):
         plain, fast = self.machines(code, data, stack)
         plain_steps = plain.run(steps)
         fast_steps = fast.run(steps)
@@ -315,8 +315,10 @@ class JitMemoryTests(unittest.TestCase):
         self.assertEqual(dict(plain.regs), dict(fast.regs))
         self.assertEqual(dict(plain.flags), dict(fast.flags))
         self.assertEqual(plain.tsc, fast.tsc)
-        self.assertEqual(plain.memory.read(self.DATA, 0x40),
-                         fast.memory.read(self.DATA, 0x40))
+        self.assertEqual(plain.xmm, fast.xmm)
+        self.assertEqual(plain.ymm_high, fast.ymm_high)
+        self.assertEqual(plain.memory.read(self.DATA, size),
+                         fast.memory.read(self.DATA, size))
         return plain, fast
 
     def test_absolute_memory_operands(self):
@@ -431,6 +433,36 @@ class JitMemoryTests(unittest.TestCase):
         self.assertEqual(plain.regs["rax"], self.DATA)
         self.assertEqual(plain.regs["rbx"], 0)
         self.assertTrue(plain.halted and fast.halted and fast.rip == end_address + 1)
+
+    def test_avx_vectors_match_the_interpreter(self):
+        # ymm0 = [DATA] ; ymm1 = [DATA+0x20] ; ymm2 = ymm0 * ymm1 ; store ;
+        # ymm3 = xor(ymm2, ymm0) ; store ; vzeroupper ; hlt
+        data = bytes(range(0x40))
+        code = (bytes.fromhex("c5fc100424")            # vmovups ymm0,[rsp]
+                + bytes.fromhex("c5fc104c2420")        # vmovups ymm1,[rsp+0x20]
+                + bytes.fromhex("c5fc59d1")            # vmulps ymm2,ymm0,ymm1
+                + bytes.fromhex("c5fc290424")          # vmovaps [rsp],ymm0
+                + bytes.fromhex("c5fdefd0")            # vpxor ymm2,ymm0,ymm0
+                + bytes.fromhex("c5fe7f4c2420")        # vmovdqu [rsp+0x20],ymm1
+                + bytes.fromhex("c5f877")              # vzeroupper
+                + bytes([0xF4]))
+        plain, fast = self.run_both(code, data, steps=50, size=0x40)
+        self.assertEqual(fast.jit_runner.fallback_sites, set())
+        self.assertEqual(plain.xmm["xmm2"], 0)
+
+    def test_scalar_vex_forms_match_the_interpreter(self):
+        # vmovss/vaddss through the delegate path, then a 128-bit vmovups.
+        data = bytes(range(0x20))
+        code = (bytes.fromhex("c5fa100424")            # vmovss xmm0,[rsp]
+                + bytes.fromhex("c5fa104c2404")        # vmovss xmm1,[rsp+4]
+                + bytes.fromhex("c5fa58c1")            # vaddss xmm0,xmm0,xmm1
+                + bytes.fromhex("c5fa110424")          # vmovss [rsp],xmm0
+                + bytes.fromhex("c5f8104c2410")        # vmovups xmm1,[rsp+0x10]
+                + bytes([0xF4]))
+        plain, fast = self.run_both(code, data, steps=50, size=0x20)
+        self.assertEqual(fast.jit_runner.fallback_sites, set())
+        self.assertEqual(plain.memory.read(self.DATA, 4),
+                         fast.memory.read(self.DATA, 4))
 
     def test_random_memory_programs_match(self):
         generator = random.Random(99)
