@@ -28,6 +28,15 @@ All notable changes to Xpider are documented here.
   stack. A store into the guest's own code still diverges, which is the
   invalidation work that comes next.
 
+- The core builds with the system compiler on POSIX, so CI now compiles and
+  runs the suite on Linux as well as Windows, and the emitted blocks are
+  checked against the same differential under both calling conventions. The
+  first Linux build failed for two reasons worth recording: `xpider_save_state`
+  declared its cpu `const` in the definition and not in the header, which MSVC
+  reports as C4028 and clang rejects, and the memory accessors called the
+  static helpers before their definitions, which newer compilers treat as an
+  error rather than a warning.
+
 - Blocks of register operations are now compiled into host machine code.
   `native/xpider_emit.c` emits an entry that installs the guest's five flags,
   the operations themselves and an exit that translates the flags back, so a
