@@ -145,6 +145,8 @@ class CPU:
         self._fault: Exception | None = None
         # Optional block recompiler; the runner installs one for --jit.
         self.jit_runner = None
+        # Optional native backend; installed for --backend native.
+        self.native_runner = None
 
     @property
     def fault(self) -> Exception | None:
@@ -4200,6 +4202,8 @@ class CPU:
         raise UnsupportedInstruction(f"unsupported opcode {opcode:#x} at {start:#x}")
 
     def run(self, max_steps: int = 100_000) -> int:
+        if self.native_runner is not None:
+            return self.native_runner.run(max_steps)
         if self.jit_runner is not None:
             if not isinstance(max_steps, int) or isinstance(max_steps, bool) or max_steps <= 0:
                 raise ValueError("max_steps must be positive")

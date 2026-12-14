@@ -1,0 +1,186 @@
+"""Run a CPU's supported instructions on the native core.
+
+The C core works over one host buffer per guest region, so this runner mirrors
+every mapped region into its own bytearray, keeps both sides in sync, and hands
+each instruction it does not implement back to the Python interpreter one step
+at a time. Guest-visible behavior therefore stays the interpreter's: the same
+flags, the same timestamp on every executed instruction, the same faults.
+
+The mirror is rebuilt whenever the guest maps or unmaps a region. Writes made
+by Python code (device services, imported callbacks, fallback steps) are
+tracked with the memory write hook and pushed in before the next segment.
+"""
+
+from .cpu import MASK64, REGISTERS, StepLimitExceeded
+from .memory import MemoryFault
+from .native import FAULT_NONE, FAULT_UNSUPPORTED, NativeCore, load_library
+
+
+class _Region:
+    """One guest mapping, mirrored into ``data`` and compared with ``saved``."""
+
+    __slots__ = ("start", "end", "data", "saved")
+
+    def __init__(self, start: int, end: int, data: bytearray) -> None:
+        self.start = start
+        self.end = end
+        self.data = data
+        self.saved = bytearray(data)
+
+    def contains(self, address: int, size: int) -> bool:
+        return self.start <= address and address + size <= self.end
+
+
+class NativeRunner:
+    def __init__(self, cpu, path=None) -> None:
+        self.cpu = cpu
+        self.library = load_library() if path is None else load_library(path)
+        if self.library is None:
+            raise RuntimeError("the native core is not built")
+        self.core = None
+        self.regions = []
+        self._ranges = ()
+        self._dirty = []
+        self._writing = False
+        self._hooked = False
+        self.executed = 0
+        self.fallbacks = 0
+        self.segments = 0
+        self.last_fallback = 0
+        cpu.memory.add_write_hook(self._on_write)
+        self._hooked = True
+        self._rebuild()
+
+    # -- memory mirror ---------------------------------------------------
+    def _on_write(self, address: int, size: int) -> None:
+        if not self._writing:
+            self._dirty.append((address, size))
+
+    def _read(self, address: int, size: int) -> bytes:
+        """Read guest bytes for the mirror, ignoring the permission letter."""
+        try:
+            return self.cpu.memory.read(address, size)
+        except MemoryFault:
+            return self.cpu.memory.read(address, size, execute=True)
+
+    def _rebuild(self) -> None:
+        if self.core is not None:
+            self.core.close()
+        self.core = NativeCore(self.library)
+        self.regions = []
+        ranges = self.cpu.memory.mapped_ranges()
+        for start, end in ranges:
+            data = bytearray(self._read(start, end - start))
+            region = _Region(start, end, data)
+            permissions = self.cpu.memory.permissions_at(start)
+            if not self.core.map_span(start, end, data, permissions):
+                raise RuntimeError(f"native core rejected the span at {start:#x}")
+            self.regions.append(region)
+        self._ranges = ranges
+        self._dirty.clear()
+        self._sync_registers()
+
+    def _sync_in(self) -> None:
+        """Push guest writes made outside the core into the mirrored buffers."""
+        for address, size in self._dirty:
+            for region in self.regions:
+                if not region.contains(address, size):
+                    continue
+                offset = address - region.start
+                chunk = self._read(address, size)
+                region.data[offset:offset + size] = chunk
+                region.saved[offset:offset + size] = chunk
+                break
+        self._dirty.clear()
+
+    def _sync_out(self) -> None:
+        """Copy back the regions the native core changed."""
+        for region in self.regions:
+            if region.data == region.saved:
+                continue
+            data = bytes(region.data)
+            region.saved[:] = data
+            self._writing = True
+            try:
+                self.cpu.memory.write(region.start, data)
+            finally:
+                self._writing = False
+
+    def _sync_registers(self) -> None:
+        cpu = self.cpu
+        self.core.load_regs(dict(cpu.regs))
+        self.core.set_flags(dict(cpu.flags))
+        self.core.set_rip(cpu.rip)
+        self.core.set_tsc(cpu.tsc)
+        if not cpu.halted:
+            self.core.clear_halted()
+
+    def _adopt(self) -> None:
+        cpu = self.cpu
+        for index, name in enumerate(REGISTERS):
+            cpu.regs[name] = self.core.get_reg(index)
+        cpu.flags.update(self.core.flags())
+        cpu.rip = self.core.get_rip()
+        cpu.tsc = self.core.get_tsc()
+        cpu.last_instruction_address = self.core.last_instruction()
+        if self.core.halted():
+            cpu.halted = True
+
+    # -- execution -------------------------------------------------------
+    def _refresh(self) -> None:
+        if self.cpu.memory.mapped_ranges() != self._ranges:
+            self._rebuild()
+
+    def _hand_back(self) -> None:
+        """Restore the faulting instruction so the interpreter can run it."""
+        cpu = self.cpu
+        start = self.core.last_instruction()
+        cpu.rip = start
+        cpu.tsc = (self.core.get_tsc() - 1) & MASK64
+        cpu.last_instruction_address = start
+        self.last_fallback = start
+
+    def run(self, max_steps: int = 100_000) -> int:
+        if not isinstance(max_steps, int) or isinstance(max_steps, bool) or max_steps <= 0:
+            raise ValueError("max_steps must be positive")
+        cpu = self.cpu
+        steps = 0
+        while not cpu.halted and steps < max_steps:
+            cpu._raise_if_terminal()
+            self._refresh()
+            self._sync_in()
+            self._sync_registers()
+            executed = self.core.run(max_steps - steps)
+            self.segments += 1
+            self.executed += executed
+            self._sync_out()
+            self._adopt()
+            steps += executed
+            if cpu.halted:
+                break
+            if self.core.fault() == FAULT_NONE:
+                continue                       # the step limit ended the segment
+            # A memory fault or an instruction outside the subset: the
+            # interpreter runs it, which either executes it or raises.
+            self._hand_back()
+            steps += 1
+            self.fallbacks += 1
+            cpu.step()
+        if not cpu.halted:
+            raise StepLimitExceeded(f"execution exceeded {max_steps} instructions")
+        return steps
+
+    def summary(self) -> str:
+        total = self.executed + self.fallbacks
+        share = 100.0 * self.fallbacks / total if total else 0.0
+        return (f"Native core: {self.executed} instructions in "
+                f"{self.segments} segments, {self.fallbacks} interpreted "
+                f"({share:.1f}%)")
+
+    def close(self) -> None:
+        if self._hooked:
+            self.cpu.memory.remove_write_hook(self._on_write)
+            self._hooked = False
+        if self.core is not None:
+            self.core.close()
+            self.core = None

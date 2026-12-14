@@ -115,6 +115,16 @@ class Memory:
         raise MemoryFault(f"unmapped memory at {address:#x} ({size} bytes)",
                           address=address, size=size)
 
+    def permissions_at(self, address: int) -> str:
+        """Return the permission string of the mapping holding ``address``."""
+        if (not isinstance(address, int) or isinstance(address, bool)
+                or address < 0):
+            raise ValueError("invalid address")
+        for region in self._regions:
+            if region.start <= address < region.end:
+                return region.permissions
+        raise MemoryFault(f"unmapped memory at {address:#x}", address=address)
+
     def read(self, address: int, size: int, *, execute: bool = False) -> bytes:
         region, offset = self._locate(address, size, "x" if execute else "r")
         return bytes(region.data[offset:offset + size])

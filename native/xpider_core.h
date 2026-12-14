@@ -1,8 +1,11 @@
 /* Experimental native execution core for Xpider.
  *
- * This is a skeleton, not an Xbox CPU: it executes a deliberately small
- * integer subset over a caller-supplied flat memory buffer. The C ABI is the
- * contract the Python runtime will speak once the core grows.
+ * This is not an Xbox CPU: it executes a deliberately small integer subset
+ * over a caller-supplied memory window. Memory is a flat host buffer plus a
+ * guest base address and optional mapped spans, so an access outside them
+ * fails instead of silently reading host bytes. The ABI is the contract the
+ * Python runtime speaks; anything outside the subset is reported as a fault
+ * and left to the interpreter.
  */
 #ifndef XPIDER_CORE_H
 #define XPIDER_CORE_H
@@ -18,16 +21,48 @@
 
 typedef struct xpider_cpu xpider_cpu;
 
+#define XPIDER_MAX_SEGMENTS 64
+
+#define XPIDER_PERM_READ 1u
+#define XPIDER_PERM_WRITE 2u
+#define XPIDER_PERM_EXEC 4u
+
+#define XPIDER_FAULT_NONE 0
+#define XPIDER_FAULT_FETCH 1
+#define XPIDER_FAULT_READ 2
+#define XPIDER_FAULT_WRITE 3
+#define XPIDER_FAULT_UNSUPPORTED 4
+
 XPIDER_API xpider_cpu *xpider_create(uint8_t *memory, size_t size);
+XPIDER_API xpider_cpu *xpider_create_at(uint8_t *memory, size_t size, uint64_t base);
 XPIDER_API void xpider_destroy(xpider_cpu *cpu);
+/* A CPU with no segments; map guest regions explicitly with xpider_map_span. */
+XPIDER_API xpider_cpu *xpider_create_empty(void);
+/* Map [start, end) onto a host buffer of exactly that length, with
+ * XPIDER_PERM_* rights. Every access must fall inside a segment that grants it.
+ * Returns 1 on success. */
+XPIDER_API int xpider_map_span(xpider_cpu *cpu, uint64_t start, uint64_t end,
+                               uint8_t *host, size_t length,
+                               unsigned permissions);
+XPIDER_API void xpider_reset_fault(xpider_cpu *cpu);
 XPIDER_API void xpider_set_rip(xpider_cpu *cpu, uint64_t rip);
 XPIDER_API uint64_t xpider_get_rip(const xpider_cpu *cpu);
 XPIDER_API void xpider_set_reg(xpider_cpu *cpu, unsigned index, uint64_t value);
 XPIDER_API uint64_t xpider_get_reg(const xpider_cpu *cpu, unsigned index);
+XPIDER_API void xpider_set_flags(xpider_cpu *cpu, unsigned flags);
+XPIDER_API int xpider_is_halted(const xpider_cpu *cpu);
+XPIDER_API void xpider_clear_halted(xpider_cpu *cpu);
 XPIDER_API uint64_t xpider_get_tsc(const xpider_cpu *cpu);
+XPIDER_API void xpider_set_tsc(xpider_cpu *cpu, uint64_t tsc);
+/* Compatibility aliases used by the first skeleton. */
 XPIDER_API int xpider_halted(const xpider_cpu *cpu);
 XPIDER_API unsigned xpider_flags(const xpider_cpu *cpu);
-/* Returns the instructions executed, or -1 for an unsupported opcode. */
+XPIDER_API int xpider_fault(const xpider_cpu *cpu);
+XPIDER_API uint64_t xpider_fault_address(const xpider_cpu *cpu);
+XPIDER_API uint64_t xpider_last_instruction(const xpider_cpu *cpu);
+XPIDER_API uint64_t xpider_fault_rip(const xpider_cpu *cpu);
+/* Returns the instructions that completed. Stops on HLT, on the step limit or
+ * on the first fault, which xpider_fault() then reports. */
 XPIDER_API long xpider_run(xpider_cpu *cpu, long max_steps);
 
 #define XPIDER_FLAG_CF 1u

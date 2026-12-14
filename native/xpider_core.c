@@ -1,28 +1,82 @@
 #include "xpider_core.h"
 
 #include <stdlib.h>
+#include <string.h>
+
+/* One guest region backed by its own host buffer. Regions are independent, so
+ * the image, the stack and the heap can sit anywhere in the guest address
+ * space without the core assuming they are contiguous. */
+struct segment {
+    uint64_t start;
+    uint64_t end;
+    unsigned permissions;
+    uint8_t *host;
+};
 
 struct xpider_cpu {
-    uint8_t *memory;
-    size_t size;
     uint64_t regs[16];
     uint64_t rip;
     uint64_t tsc;
     unsigned flags;
     int halted;
+    int fault;
+    uint64_t fault_address;
+    uint64_t fault_rip;
+    uint64_t last_instruction;
+    int nsegments;
+    int cached;
+    struct segment segments[XPIDER_MAX_SEGMENTS];
 };
 
+static uint64_t width_mask(unsigned width) {
+    return width >= 64 ? ~(uint64_t)0 : (((uint64_t)1 << width) - 1);
+}
+
+static void reset_cached(xpider_cpu *cpu) { cpu->cached = -1; }
+
+xpider_cpu *xpider_create_empty(void) {
+    xpider_cpu *cpu = (xpider_cpu *)calloc(1, sizeof(*cpu));
+    if (cpu == NULL) return NULL;
+    reset_cached(cpu);
+    return cpu;
+}
+
+int xpider_map_span(xpider_cpu *cpu, uint64_t start, uint64_t end,
+                    uint8_t *host, size_t length, unsigned permissions) {
+    struct segment *segment;
+    if (cpu == NULL || host == NULL || permissions == 0) return 0;
+    if (end <= start) return 0;
+    if (end - start != (uint64_t)length) return 0;
+    if (cpu->nsegments >= XPIDER_MAX_SEGMENTS) return 0;
+    segment = &cpu->segments[cpu->nsegments];
+    segment->start = start;
+    segment->end = end;
+    segment->permissions = permissions;
+    segment->host = host;
+    cpu->nsegments += 1;
+    reset_cached(cpu);
+    return 1;
+}
+
 xpider_cpu *xpider_create(uint8_t *memory, size_t size) {
+    return xpider_create_at(memory, size, 0);
+}
+
+xpider_cpu *xpider_create_at(uint8_t *memory, size_t size, uint64_t base) {
     xpider_cpu *cpu;
     if (memory == NULL || size == 0) return NULL;
-    cpu = (xpider_cpu *)calloc(1, sizeof(*cpu));
+    cpu = xpider_create_empty();
     if (cpu == NULL) return NULL;
-    cpu->memory = memory;
-    cpu->size = size;
+    if (!xpider_map_span(cpu, base, base + (uint64_t)size, memory, size,
+                         XPIDER_PERM_READ | XPIDER_PERM_WRITE | XPIDER_PERM_EXEC)) {
+        free(cpu);
+        return NULL;
+    }
     return cpu;
 }
 
 void xpider_destroy(xpider_cpu *cpu) { free(cpu); }
+
 void xpider_set_rip(xpider_cpu *cpu, uint64_t rip) { cpu->rip = rip; }
 uint64_t xpider_get_rip(const xpider_cpu *cpu) { return cpu->rip; }
 void xpider_set_reg(xpider_cpu *cpu, unsigned index, uint64_t value) {
@@ -31,30 +85,246 @@ void xpider_set_reg(xpider_cpu *cpu, unsigned index, uint64_t value) {
 uint64_t xpider_get_reg(const xpider_cpu *cpu, unsigned index) {
     return index < 16 ? cpu->regs[index] : 0;
 }
+void xpider_set_flags(xpider_cpu *cpu, unsigned flags) { cpu->flags = flags; }
+int xpider_is_halted(const xpider_cpu *cpu) { return cpu->halted; }
+void xpider_clear_halted(xpider_cpu *cpu) { cpu->halted = 0; }
 uint64_t xpider_get_tsc(const xpider_cpu *cpu) { return cpu->tsc; }
+void xpider_set_tsc(xpider_cpu *cpu, uint64_t tsc) { cpu->tsc = tsc; }
 int xpider_halted(const xpider_cpu *cpu) { return cpu->halted; }
 unsigned xpider_flags(const xpider_cpu *cpu) { return cpu->flags; }
+int xpider_fault(const xpider_cpu *cpu) { return cpu->fault; }
+uint64_t xpider_fault_address(const xpider_cpu *cpu) { return cpu->fault_address; }
+uint64_t xpider_last_instruction(const xpider_cpu *cpu) { return cpu->last_instruction; }
+uint64_t xpider_fault_rip(const xpider_cpu *cpu) { return cpu->fault_rip; }
+
+void xpider_reset_fault(xpider_cpu *cpu) {
+    cpu->fault = XPIDER_FAULT_NONE;
+    cpu->fault_address = 0;
+    cpu->fault_rip = 0;
+}
+
+/* The segment holding [address, address+length) with the needed rights, or
+ * NULL. A one-entry cache keeps the current code or data region cheap. */
+static struct segment *find_segment(xpider_cpu *cpu, uint64_t address,
+                                    size_t length, unsigned need) {
+    struct segment *segment;
+    int index;
+    if (cpu->cached >= 0) {
+        segment = &cpu->segments[cpu->cached];
+        if (address >= segment->start && address < segment->end
+                && segment->end - address >= (uint64_t)length
+                && (segment->permissions & need) == need)
+            return segment;
+    }
+    for (index = 0; index < cpu->nsegments; index++) {
+        segment = &cpu->segments[index];
+        if (address < segment->start || address >= segment->end) continue;
+        if (segment->end - address < (uint64_t)length) continue;
+        if ((segment->permissions & need) != need) continue;
+        cpu->cached = index;
+        return segment;
+    }
+    return NULL;
+}
+
+static void raise_fault(xpider_cpu *cpu, int code, uint64_t address) {
+    cpu->fault = code;
+    cpu->fault_address = address;
+    cpu->fault_rip = cpu->rip;
+}
+
+static int fetch8(xpider_cpu *cpu, uint8_t *out) {
+    struct segment *segment = find_segment(cpu, cpu->rip, 1, XPIDER_PERM_EXEC);
+    if (segment == NULL) {
+        raise_fault(cpu, XPIDER_FAULT_FETCH, cpu->rip);
+        return 0;
+    }
+    *out = segment->host[cpu->rip - segment->start];
+    cpu->rip += 1;
+    return 1;
+}
+
+static int fetch_n(xpider_cpu *cpu, unsigned count, uint64_t *out) {
+    unsigned index;
+    uint8_t byte;
+    uint64_t value = 0;
+    for (index = 0; index < count; index++) {
+        if (!fetch8(cpu, &byte)) return 0;
+        value |= (uint64_t)byte << (8 * index);
+    }
+    *out = value;
+    return 1;
+}
+
+static int fetch_signed(xpider_cpu *cpu, unsigned count, int64_t *out) {
+    uint64_t raw;
+    if (!fetch_n(cpu, count, &raw)) return 0;
+    if (count == 1) *out = (int8_t)raw;
+    else if (count == 2) *out = (int16_t)raw;
+    else if (count == 4) *out = (int32_t)(uint32_t)raw;
+    else *out = (int64_t)raw;
+    return 1;
+}
+
+static int load_n(xpider_cpu *cpu, uint64_t address, unsigned count, uint64_t *out) {
+    struct segment *segment = find_segment(cpu, address, (size_t)count,
+                                           XPIDER_PERM_READ);
+    const uint8_t *host;
+    unsigned index;
+    uint64_t value = 0;
+    if (segment == NULL) {
+        raise_fault(cpu, XPIDER_FAULT_READ, address);
+        return 0;
+    }
+    host = segment->host + (address - segment->start);
+    for (index = 0; index < count; index++)
+        value |= (uint64_t)host[index] << (8 * index);
+    *out = value;
+    return 1;
+}
+
+static int store_n(xpider_cpu *cpu, uint64_t address, unsigned count, uint64_t value) {
+    struct segment *segment = find_segment(cpu, address, (size_t)count,
+                                           XPIDER_PERM_WRITE);
+    uint8_t *host;
+    unsigned index;
+    if (segment == NULL) {
+        raise_fault(cpu, XPIDER_FAULT_WRITE, address);
+        return 0;
+    }
+    host = segment->host + (address - segment->start);
+    for (index = 0; index < count; index++)
+        host[index] = (uint8_t)(value >> (8 * index));
+    return 1;
+}
+
+/* Integer registers. A 32-bit result zero-extends; 8- and 16-bit writes only
+ * replace the addressed byte or word. */
+static void write_reg(xpider_cpu *cpu, int index, uint64_t value, unsigned width) {
+    if (width >= 64) cpu->regs[index] = value;
+    else if (width == 32) cpu->regs[index] = value & 0xFFFFFFFFu;
+    else if (width == 16)
+        cpu->regs[index] = (cpu->regs[index] & ~(uint64_t)0xFFFF) | (value & 0xFFFF);
+    else cpu->regs[index] = (cpu->regs[index] & ~(uint64_t)0xFF) | (value & 0xFF);
+}
+
+static unsigned read_byte_reg(const xpider_cpu *cpu, int index, unsigned rex) {
+    if (rex == 0 && index >= 4 && index <= 7)
+        return (unsigned)((cpu->regs[index - 4] >> 8) & 0xFF);
+    return (unsigned)(cpu->regs[index] & 0xFF);
+}
+
+static void write_byte_reg(xpider_cpu *cpu, int index, unsigned rex, unsigned value) {
+    value &= 0xFF;
+    if (rex == 0 && index >= 4 && index <= 7)
+        cpu->regs[index - 4] = (cpu->regs[index - 4] & ~(uint64_t)0xFF00)
+                               | ((uint64_t)value << 8);
+    else
+        cpu->regs[index] = (cpu->regs[index] & ~(uint64_t)0xFF) | (uint64_t)value;
+}
+
+static void set_flag(xpider_cpu *cpu, unsigned mask, int on) {
+    if (on) cpu->flags |= mask;
+    else cpu->flags &= ~mask;
+}
+
+static int get_flag(const xpider_cpu *cpu, unsigned mask) {
+    return (cpu->flags & mask) != 0;
+}
 
 static void set_result_flags(xpider_cpu *cpu, uint64_t result, unsigned width) {
-    uint64_t mask = width == 64 ? ~(uint64_t)0 : 0xFFFFFFFFu;
-    uint64_t sign = (uint64_t)1 << (width - 1);
-    unsigned parity = 0, bit;
-    result &= mask;
-    if (result == 0) cpu->flags |= XPIDER_FLAG_ZF;
-    else cpu->flags &= ~XPIDER_FLAG_ZF;
-    if (result & sign) cpu->flags |= XPIDER_FLAG_SF;
-    else cpu->flags &= ~XPIDER_FLAG_SF;
+    unsigned bit, parity = 0;
+    result &= width_mask(width);
+    set_flag(cpu, XPIDER_FLAG_ZF, result == 0);
+    set_flag(cpu, XPIDER_FLAG_SF, (result & ((uint64_t)1 << (width - 1))) != 0);
     for (bit = 0; bit < 8; bit++) parity ^= (unsigned)((result >> bit) & 1);
-    if (!parity) cpu->flags |= XPIDER_FLAG_PF;
-    else cpu->flags &= ~XPIDER_FLAG_PF;
+    set_flag(cpu, XPIDER_FLAG_PF, parity == 0);
+}
+
+#define ARITH_ADD 0
+#define ARITH_OR 1
+#define ARITH_AND 2
+#define ARITH_SUB 3
+#define ARITH_XOR 4
+#define ARITH_CMP 5
+#define ARITH_TEST 6
+
+/* The interpreter's flag model, reproduced exactly: CF is the unsigned carry
+ * or borrow, OF the signed overflow, ZF/SF/PF describe the truncated result. */
+static uint64_t arith(xpider_cpu *cpu, int kind, uint64_t left, uint64_t right,
+                      unsigned width) {
+    uint64_t mask = width_mask(width);
+    uint64_t sign = (uint64_t)1 << (width - 1);
+    uint64_t result;
+    left &= mask;
+    right &= mask;
+    if (kind == ARITH_ADD) {
+        result = (left + right) & mask;
+        set_flag(cpu, XPIDER_FLAG_CF, result < left);
+        set_flag(cpu, XPIDER_FLAG_OF,
+                 ((~(left ^ right) & (left ^ result)) & sign) != 0);
+    } else if (kind == ARITH_SUB || kind == ARITH_CMP) {
+        result = (left - right) & mask;
+        set_flag(cpu, XPIDER_FLAG_CF, left < right);
+        set_flag(cpu, XPIDER_FLAG_OF,
+                 (((left ^ right) & (left ^ result)) & sign) != 0);
+    } else {
+        if (kind == ARITH_AND || kind == ARITH_TEST) result = left & right;
+        else if (kind == ARITH_OR) result = left | right;
+        else result = left ^ right;
+        result &= mask;
+        set_flag(cpu, XPIDER_FLAG_CF, 0);
+        set_flag(cpu, XPIDER_FLAG_OF, 0);
+    }
+    set_result_flags(cpu, result, width);
+    return result;
+}
+
+#define SHIFT_SHL 4
+#define SHIFT_SHR 5
+#define SHIFT_SAR 7
+
+static uint64_t shift_value(xpider_cpu *cpu, int kind, uint64_t value,
+                            unsigned count, unsigned width) {
+    uint64_t mask = width_mask(width);
+    uint64_t sign = (uint64_t)1 << (width - 1);
+    uint64_t result;
+    int carry;
+    value &= mask;
+    if (count >= width) {
+        /* The runtime documents its own answer for an over-long shift. */
+        result = (kind == SHIFT_SAR && (value & sign) != 0) ? mask : 0;
+        set_result_flags(cpu, result, width);
+        return result;
+    }
+    if (kind == SHIFT_SHL) {
+        carry = (int)((value >> (width - count)) & 1);
+        result = (value << count) & mask;
+        if (count == 1)
+            set_flag(cpu, XPIDER_FLAG_OF, ((result & sign) != 0) != (carry != 0));
+    } else if (kind == SHIFT_SHR) {
+        carry = (int)((value >> (count - 1)) & 1);
+        result = value >> count;
+        if (count == 1) set_flag(cpu, XPIDER_FLAG_OF, (value & sign) != 0);
+    } else {
+        int64_t signed_value;
+        carry = (int)((value >> (count - 1)) & 1);
+        if (value & sign) signed_value = (int64_t)(value | ~mask);
+        else signed_value = (int64_t)value;
+        result = (uint64_t)(signed_value >> count) & mask;
+        if (count == 1) set_flag(cpu, XPIDER_FLAG_OF, 0);
+    }
+    set_flag(cpu, XPIDER_FLAG_CF, carry);
+    set_result_flags(cpu, result, width);
+    return result;
 }
 
 static int condition_met(const xpider_cpu *cpu, unsigned code) {
-    int cf = (cpu->flags & XPIDER_FLAG_CF) != 0;
-    int pf = (cpu->flags & XPIDER_FLAG_PF) != 0;
-    int zf = (cpu->flags & XPIDER_FLAG_ZF) != 0;
-    int sf = (cpu->flags & XPIDER_FLAG_SF) != 0;
-    int of = (cpu->flags & XPIDER_FLAG_OF) != 0;
+    int cf = get_flag(cpu, XPIDER_FLAG_CF);
+    int pf = get_flag(cpu, XPIDER_FLAG_PF);
+    int zf = get_flag(cpu, XPIDER_FLAG_ZF);
+    int sf = get_flag(cpu, XPIDER_FLAG_SF);
+    int of = get_flag(cpu, XPIDER_FLAG_OF);
     switch (code & 0xF) {
     case 0x0: return of;
     case 0x1: return !of;
@@ -75,81 +345,630 @@ static int condition_met(const xpider_cpu *cpu, unsigned code) {
     }
 }
 
-static int fetch(xpider_cpu *cpu, uint8_t *out) {
-    if (cpu->rip >= cpu->size) return 0;
-    *out = cpu->memory[cpu->rip];
-    cpu->rip += 1;
+/* INC/DEC keep the carry flag, unlike ADD/SUB. */
+static uint64_t inc_dec(xpider_cpu *cpu, uint64_t value, unsigned width, int increment) {
+    unsigned carry = cpu->flags & XPIDER_FLAG_CF;
+    uint64_t result = arith(cpu, increment ? ARITH_ADD : ARITH_SUB, value, 1, width);
+    set_flag(cpu, XPIDER_FLAG_CF, carry != 0);
+    return result;
+}
+
+/* Full 64x64 to 128-bit unsigned product without platform intrinsics. */
+static void mul_u64(uint64_t left, uint64_t right, uint64_t *high, uint64_t *low) {
+    uint64_t a0 = left & 0xFFFFFFFFu, a1 = left >> 32;
+    uint64_t b0 = right & 0xFFFFFFFFu, b1 = right >> 32;
+    uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+    uint64_t middle = (p00 >> 32) + (p01 & 0xFFFFFFFFu) + (p10 & 0xFFFFFFFFu);
+    *low = (p00 & 0xFFFFFFFFu) | (middle << 32);
+    *high = p11 + (p01 >> 32) + (p10 >> 32) + (middle >> 32);
+}
+
+static uint64_t imul_product(xpider_cpu *cpu, uint64_t left_raw, uint64_t right_raw,
+                             unsigned width) {
+    uint64_t mask = width_mask(width);
+    uint64_t sign = (uint64_t)1 << (width - 1);
+    uint64_t high, low;
+    int64_t left = (int64_t)(left_raw & mask);
+    int64_t right = (int64_t)(right_raw & mask);
+    int overflow;
+    if (width < 64) {
+        if ((uint64_t)left & sign) left -= (int64_t)(sign << 1);
+        if ((uint64_t)right & sign) right -= (int64_t)(sign << 1);
+    }
+    mul_u64((uint64_t)left, (uint64_t)right, &high, &low);
+    if (width < 64) {
+        int64_t product = left * right;
+        int64_t limit = (int64_t)sign;
+        overflow = !(product >= -limit && product <= limit - 1);
+    } else {
+        int negative = (left < 0) != (right < 0);
+        if (!negative) overflow = !(high == 0 && (low >> 63) == 0);
+        else overflow = !(high == ~(uint64_t)0 && (low >> 63) == 1);
+    }
+    set_flag(cpu, XPIDER_FLAG_CF, overflow);
+    set_flag(cpu, XPIDER_FLAG_OF, overflow);
+    return low & mask;
+}
+
+#define OP_REG 0
+#define OP_MEM 1
+#define OP_RIP 2
+
+struct operand {
+    int kind;
+    int reg;
+    int base;
+    int index;
+    unsigned scale;
+    int64_t displacement;
+};
+
+/* Decode a ModRM byte plus its SIB and displacement, exactly as the Python
+ * recompiler does, including RIP-relative addressing. Returns 0 on a fault. */
+static int decode_modrm(xpider_cpu *cpu, unsigned rex, int *reg_out,
+                        struct operand *op) {
+    uint8_t modrm, sib;
+    unsigned mod, rm_bits, index_bits, base_bits;
+    int64_t displacement = 0, extra;
+    if (!fetch8(cpu, &modrm)) return 0;
+    mod = (unsigned)(modrm >> 6);
+    *reg_out = (int)((modrm >> 3) & 7) | ((rex & 4) ? 8 : 0);
+    rm_bits = (unsigned)(modrm & 7);
+    op->base = -1;
+    op->index = -1;
+    op->scale = 1;
+    op->displacement = 0;
+    if (mod == 3) {
+        op->kind = OP_REG;
+        op->reg = (int)rm_bits | ((rex & 1) ? 8 : 0);
+        return 1;
+    }
+    op->kind = OP_MEM;
+    if (rm_bits == 4) {
+        if (!fetch8(cpu, &sib)) return 0;
+        op->scale = (unsigned)1 << (sib >> 6);
+        index_bits = (unsigned)((sib >> 3) & 7);
+        base_bits = (unsigned)(sib & 7);
+        if (index_bits != 4 || (rex & 2))
+            op->index = (int)index_bits | ((rex & 2) ? 8 : 0);
+        if (mod == 0 && base_bits == 5) {
+            if (!fetch_signed(cpu, 4, &displacement)) return 0;
+        } else {
+            op->base = (int)base_bits | ((rex & 1) ? 8 : 0);
+        }
+    } else if (mod == 0 && rm_bits == 5) {
+        if (!fetch_signed(cpu, 4, &displacement)) return 0;
+        op->kind = OP_RIP;
+        op->displacement = displacement;
+        return 1;
+    } else {
+        op->base = (int)rm_bits | ((rex & 1) ? 8 : 0);
+    }
+    if (mod == 1) {
+        if (!fetch_signed(cpu, 1, &extra)) return 0;
+        displacement += extra;
+    } else if (mod == 2) {
+        if (!fetch_signed(cpu, 4, &extra)) return 0;
+        displacement += extra;
+    }
+    op->displacement = displacement;
     return 1;
+}
+
+static uint64_t address_of(const xpider_cpu *cpu, const struct operand *op,
+                           uint64_t next_rip) {
+    uint64_t address;
+    if (op->kind == OP_RIP) return next_rip + (uint64_t)op->displacement;
+    address = (uint64_t)op->displacement;
+    if (op->base >= 0) address += cpu->regs[op->base];
+    if (op->index >= 0) address += cpu->regs[op->index] * (uint64_t)op->scale;
+    return address;
+}
+
+static int read_operand(xpider_cpu *cpu, const struct operand *op, unsigned width,
+                        uint64_t next_rip, uint64_t *out) {
+    if (op->kind == OP_REG) {
+        *out = cpu->regs[op->reg] & width_mask(width);
+        return 1;
+    }
+    return load_n(cpu, address_of(cpu, op, next_rip), width / 8, out);
+}
+
+static int write_operand(xpider_cpu *cpu, const struct operand *op, unsigned width,
+                         uint64_t next_rip, uint64_t value) {
+    if (op->kind == OP_REG) {
+        write_reg(cpu, op->reg, value, width);
+        return 1;
+    }
+    return store_n(cpu, address_of(cpu, op, next_rip), width / 8, value);
+}
+
+/* Validate a memory destination before any flag changes, like the CPU does. */
+static int guard_operand(xpider_cpu *cpu, const struct operand *op, unsigned width,
+                         uint64_t next_rip) {
+    if (op->kind == OP_REG) return 1;
+    if (find_segment(cpu, address_of(cpu, op, next_rip), width / 8,
+                     XPIDER_PERM_WRITE) == NULL) {
+        raise_fault(cpu, XPIDER_FAULT_WRITE, address_of(cpu, op, next_rip));
+        return 0;
+    }
+    return 1;
+}
+
+static int read_byte_operand(xpider_cpu *cpu, const struct operand *op,
+                             unsigned rex, uint64_t next_rip, unsigned *out) {
+    uint64_t value = 0;
+    if (op->kind == OP_REG) {
+        *out = read_byte_reg(cpu, op->reg, rex);
+        return 1;
+    }
+    if (!load_n(cpu, address_of(cpu, op, next_rip), 1, &value)) return 0;
+    *out = (unsigned)(value & 0xFF);
+    return 1;
+}
+
+static int write_byte_operand(xpider_cpu *cpu, const struct operand *op,
+                              unsigned rex, uint64_t next_rip, unsigned value) {
+    if (op->kind == OP_REG) {
+        write_byte_reg(cpu, op->reg, rex, value);
+        return 1;
+    }
+    return store_n(cpu, address_of(cpu, op, next_rip), 1, value & 0xFF);
+}
+
+static int push_value(xpider_cpu *cpu, uint64_t value) {
+    uint64_t rsp = cpu->regs[4] - 8;
+    cpu->regs[4] = rsp;
+    return store_n(cpu, rsp, 8, value);
+}
+
+static int pop_value(xpider_cpu *cpu, uint64_t *out) {
+    uint64_t rsp = cpu->regs[4];
+    if (!load_n(cpu, rsp, 8, out)) return 0;
+    cpu->regs[4] = rsp + 8;
+    return 1;
+}
+
+static int alu_kind(unsigned extension) {
+    switch (extension & 7) {
+    case 0: return ARITH_ADD;
+    case 1: return ARITH_OR;
+    case 4: return ARITH_AND;
+    case 5: return ARITH_SUB;
+    case 6: return ARITH_XOR;
+    case 7: return ARITH_CMP;
+    default: return -1;
+    }
+}
+
+/* ADD/OR/AND/SUB/XOR/CMP/TEST in both the r/m,r and r,r/m directions. */
+static int run_alu_form(xpider_cpu *cpu, unsigned opcode, unsigned rex,
+                        unsigned width) {
+    struct operand op;
+    uint64_t next_rip, result;
+    int reg;
+    int kind = (opcode == 0x84 || opcode == 0x85) ? ARITH_TEST : alu_kind(opcode >> 3);
+    int source_is_reg = (opcode & 2) != 0;
+    int byte_form = (opcode & 1) == 0;
+    if (kind < 0) return -1;
+    if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+    next_rip = cpu->rip;
+    if (byte_form) {
+        unsigned left = 0, right = 0;
+        if (source_is_reg) {
+            if (!read_byte_operand(cpu, &op, rex, next_rip, &right)) return 0;
+            left = read_byte_reg(cpu, reg, rex);
+        } else {
+            if (!read_byte_operand(cpu, &op, rex, next_rip, &left)) return 0;
+            right = read_byte_reg(cpu, reg, rex);
+        }
+        result = arith(cpu, kind, left, right, 8);
+        if (kind != ARITH_CMP && kind != ARITH_TEST) {
+            if (source_is_reg) write_byte_reg(cpu, reg, rex, (unsigned)result);
+            else if (!write_byte_operand(cpu, &op, rex, next_rip,
+                                         (unsigned)result)) return 0;
+        }
+        return 1;
+    }
+    {
+        uint64_t left, right;
+        if (source_is_reg) {
+            if (!read_operand(cpu, &op, width, next_rip, &right)) return 0;
+            left = cpu->regs[reg] & width_mask(width);
+        } else {
+            if (!read_operand(cpu, &op, width, next_rip, &left)) return 0;
+            right = cpu->regs[reg] & width_mask(width);
+        }
+        result = arith(cpu, kind, left, right, width);
+        if (kind != ARITH_CMP && kind != ARITH_TEST) {
+            if (source_is_reg) write_reg(cpu, reg, result, width);
+            else if (!write_operand(cpu, &op, width, next_rip, result)) return 0;
+        }
+        return 1;
+    }
+}
+/* The ModRM groups: immediate arithmetic, shifts, NOT/NEG, INC/DEC, PUSH/POP,
+ * indirect CALL/JMP and MOV r/m, imm32. */
+static int run_group(xpider_cpu *cpu, unsigned opcode, unsigned rex,
+                     unsigned width) {
+    struct operand op;
+    uint64_t next_rip, left = 0, result;
+    int reg, extension;
+    int64_t immediate;
+    if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+    extension = reg & 7;
+    next_rip = cpu->rip;
+
+    if (opcode == 0x80 || opcode == 0x81 || opcode == 0x83) {
+        int kind = alu_kind((unsigned)extension);
+        unsigned size = opcode == 0x81 ? 4 : 1;
+        if (kind < 0) return -1;
+        if (!fetch_signed(cpu, size, &immediate)) return 0;
+        next_rip = cpu->rip;
+        if (opcode == 0x80) {
+            unsigned current;
+            if (!read_byte_operand(cpu, &op, rex, next_rip, &current)) return 0;
+            result = arith(cpu, kind, current, (uint64_t)immediate & 0xFF, 8);
+            if (kind != ARITH_CMP
+                    && !write_byte_operand(cpu, &op, rex, next_rip,
+                                           (unsigned)result)) return 0;
+            return 1;
+        }
+        if (!read_operand(cpu, &op, width, next_rip, &left)) return 0;
+        result = arith(cpu, kind, left, (uint64_t)immediate & width_mask(width),
+                       width);
+        if (kind != ARITH_CMP
+                && !write_operand(cpu, &op, width, next_rip, result)) return 0;
+        return 1;
+    }
+
+    if (opcode == 0xC0 || opcode == 0xC1 || opcode == 0xD0 || opcode == 0xD1
+            || opcode == 0xD2 || opcode == 0xD3) {
+        int byte_form = opcode == 0xC0 || opcode == 0xD0 || opcode == 0xD2;
+        unsigned count;
+        if (extension != SHIFT_SHL && extension != SHIFT_SHR
+                && extension != SHIFT_SAR) return -1;
+        if (opcode == 0xC0 || opcode == 0xC1) {
+            uint8_t raw = 0;
+            if (!fetch8(cpu, &raw)) return 0;
+            count = raw;
+        } else if (opcode == 0xD0 || opcode == 0xD1) {
+            count = 1;
+        } else {
+            count = (unsigned)(cpu->regs[1] & 0xFF);
+        }
+        next_rip = cpu->rip;
+        count &= byte_form ? 0x1F : (width == 64 ? 0x3F : 0x1F);
+        if (byte_form) {
+            unsigned current;
+            if (!read_byte_operand(cpu, &op, rex, next_rip, &current)) return 0;
+            if (!guard_operand(cpu, &op, 8, next_rip)) return 0;
+            result = count ? shift_value(cpu, extension, current, count, 8)
+                           : current;
+            if (!write_byte_operand(cpu, &op, rex, next_rip,
+                                    (unsigned)result)) return 0;
+            return 1;
+        }
+        if (!read_operand(cpu, &op, width, next_rip, &left)) return 0;
+        if (!guard_operand(cpu, &op, width, next_rip)) return 0;
+        result = count ? shift_value(cpu, extension, left, count, width) : left;
+        if (!write_operand(cpu, &op, width, next_rip, result)) return 0;
+        return 1;
+    }
+
+    if (opcode == 0xF6 || opcode == 0xF7) {
+        unsigned operand_width = opcode == 0xF6 ? 8 : width;
+        unsigned current;
+        if (extension != 2 && extension != 3) return -1;
+        if (operand_width == 8) {
+            if (!read_byte_operand(cpu, &op, rex, next_rip, &current)) return 0;
+            if (extension == 2) {
+                if (!write_byte_operand(cpu, &op, rex, next_rip,
+                                        ~current & 0xFF)) return 0;
+                return 1;
+            }
+            result = (uint64_t)(-(int)current) & 0xFF;
+            if (!write_byte_operand(cpu, &op, rex, next_rip,
+                                    (unsigned)result)) return 0;
+            set_flag(cpu, XPIDER_FLAG_CF, current != 0);
+            set_flag(cpu, XPIDER_FLAG_OF, current == 0x80);
+            set_result_flags(cpu, result, 8);
+            return 1;
+        }
+        if (!read_operand(cpu, &op, operand_width, next_rip, &left)) return 0;
+        if (!guard_operand(cpu, &op, operand_width, next_rip)) return 0;
+        if (extension == 2) {
+            result = ~left & width_mask(operand_width);
+            if (!write_operand(cpu, &op, operand_width, next_rip,
+                               result)) return 0;
+            return 1;
+        }
+        result = (uint64_t)(-(int64_t)left) & width_mask(operand_width);
+        if (!write_operand(cpu, &op, operand_width, next_rip, result)) return 0;
+        set_flag(cpu, XPIDER_FLAG_CF, left != 0);
+        set_flag(cpu, XPIDER_FLAG_OF,
+                 left == ((uint64_t)1 << (operand_width - 1)));
+        set_result_flags(cpu, result, operand_width);
+        return 1;
+    }
+
+    if (opcode == 0xFE) {
+        unsigned current;
+        if (extension != 0 && extension != 1) return -1;
+        if (!read_byte_operand(cpu, &op, rex, next_rip, &current)) return 0;
+        result = inc_dec(cpu, current, 8, extension == 0);
+        if (!write_byte_operand(cpu, &op, rex, next_rip,
+                                (unsigned)result)) return 0;
+        return 1;
+    }
+
+    if (opcode == 0x8F) {
+        uint64_t rsp = cpu->regs[4];
+        if (extension != 0) return -1;
+        if (!load_n(cpu, rsp, 8, &left)) return 0;
+        if (!guard_operand(cpu, &op, 64, next_rip)) return 0;
+        cpu->regs[4] = rsp + 8;
+        if (!write_operand(cpu, &op, 64, next_rip, left)) return 0;
+        return 1;
+    }
+
+    if (opcode == 0xFF) {
+        if (extension == 0 || extension == 1) {
+            if (!read_operand(cpu, &op, width, next_rip, &left)) return 0;
+            result = inc_dec(cpu, left, width, extension == 0);
+            if (!write_operand(cpu, &op, width, next_rip, result)) return 0;
+            return 1;
+        }
+        if (extension == 2) {
+            if (!read_operand(cpu, &op, 64, next_rip, &left)) return 0;
+            if (!push_value(cpu, next_rip)) return 0;
+            cpu->rip = left;
+            return 1;
+        }
+        if (extension == 4) {
+            if (!read_operand(cpu, &op, 64, next_rip, &left)) return 0;
+            cpu->rip = left;
+            return 1;
+        }
+        if (extension == 6) {
+            if (!read_operand(cpu, &op, 64, next_rip, &left)) return 0;
+            if (!push_value(cpu, left)) return 0;
+            return 1;
+        }
+        return -1;
+    }
+
+    if (opcode == 0xC7) {
+        if (extension != 0) return -1;
+        if (!fetch_signed(cpu, 4, &immediate)) return 0;
+        next_rip = cpu->rip;
+        if (!write_operand(cpu, &op, width, next_rip,
+                           (uint64_t)immediate & width_mask(width))) return 0;
+        return 1;
+    }
+    return -1;
+}
+
+/* The 0F escape: MOVZX/MOVSX, IMUL, SETcc, CMOVcc and the multi-byte NOP. */
+static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width) {
+    struct operand op;
+    uint64_t next_rip, value, source;
+    uint8_t second;
+    unsigned source_width;
+    int reg;
+    if (!fetch8(cpu, &second)) return 0;
+    if (second == 0x1F) {
+        if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+        if ((reg & 7) != 0) return -1;
+        return 1;
+    }
+    if (second == 0xB6 || second == 0xB7 || second == 0xBE || second == 0xBF) {
+        int signed_source = second == 0xBE || second == 0xBF;
+        source_width = (second == 0xB6 || second == 0xBE) ? 8 : 16;
+        if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+        next_rip = cpu->rip;
+        /* Without a REX prefix the byte encodings 4..7 mean AH..BH. */
+        if (source_width == 8 && op.kind == OP_REG && rex == 0
+                && op.reg >= 4 && op.reg <= 7) return -1;
+        if (!read_operand(cpu, &op, source_width, next_rip, &source)) return 0;
+        if (signed_source && (source & ((uint64_t)1 << (source_width - 1))))
+            source |= ~width_mask(source_width);
+        write_reg(cpu, reg, source, width);
+        return 1;
+    }
+    if (second == 0xAF) {
+        if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+        next_rip = cpu->rip;
+        if (!read_operand(cpu, &op, width, next_rip, &source)) return 0;
+        value = imul_product(cpu, cpu->regs[reg] & width_mask(width),
+                             source, width);
+        write_reg(cpu, reg, value, width);
+        return 1;
+    }
+    if (second >= 0x90 && second <= 0x9F) {
+        unsigned taken;
+        if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+        next_rip = cpu->rip;
+        if (!guard_operand(cpu, &op, 8, next_rip)) return 0;
+        taken = condition_met(cpu, second & 0xF) ? 1u : 0u;
+        if (!write_byte_operand(cpu, &op, rex, next_rip, taken)) return 0;
+        return 1;
+    }
+    if (second >= 0x40 && second <= 0x4F) {
+        if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+        next_rip = cpu->rip;
+        if (!read_operand(cpu, &op, width, next_rip, &source)) return 0;
+        if (condition_met(cpu, second & 0xF))
+            write_reg(cpu, reg, source, width);
+        return 1;
+    }
+    return -1;
+}
+
+/* One instruction. Returns 1 when it completed, 0 after a fault and -1 when
+ * the instruction is outside the subset (the caller then restores RIP). */
+static int run_one(xpider_cpu *cpu) {
+    uint64_t start = cpu->rip;
+    uint64_t next_rip, value, left, result, target;
+    uint8_t opcode;
+    unsigned rex = 0, width = 32;
+    int reg;
+    int64_t offset;
+    struct operand op;
+    cpu->last_instruction = start;
+    cpu->tsc += 1;
+    if (!fetch8(cpu, &opcode)) return 0;
+    if (opcode >= 0x40 && opcode <= 0x4F) {
+        rex = opcode;
+        if (!fetch8(cpu, &opcode)) return 0;
+    }
+    if (rex & 8) width = 64;
+    next_rip = cpu->rip;
+
+    if (opcode == 0x90) return 1;
+    if (opcode == 0xF4) { cpu->halted = 1; return 1; }
+    if (opcode == 0xC3) {
+        if (!load_n(cpu, cpu->regs[4], 8, &target)) return 0;
+        cpu->regs[4] += 8;
+        cpu->rip = target;
+        return 1;
+    }
+    if (opcode >= 0xB0 && opcode <= 0xB7) {
+        uint8_t immediate = 0;
+        if (!fetch8(cpu, &immediate)) return 0;
+        write_byte_reg(cpu, (int)(opcode & 7) | ((rex & 1) ? 8 : 0), rex, immediate);
+        return 1;
+    }
+    if (opcode >= 0x50 && opcode <= 0x57)
+        return push_value(cpu, cpu->regs[(opcode & 7) | ((rex & 1) ? 8 : 0)]) ? 1 : 0;
+    if (opcode >= 0x58 && opcode <= 0x5F) {
+        if (!pop_value(cpu, &value)) return 0;
+        write_reg(cpu, (int)((opcode & 7) | ((rex & 1) ? 8 : 0)), value, 64);
+        return 1;
+    }
+    if (opcode == 0x68 || opcode == 0x6A) {
+        unsigned size = opcode == 0x68 ? 4 : 1;
+        if (!fetch_signed(cpu, size, &offset)) return 0;
+        return push_value(cpu, (uint64_t)offset) ? 1 : 0;
+    }
+    if (opcode == 0xEB) {
+        if (!fetch_signed(cpu, 1, &offset)) return 0;
+        cpu->rip += (uint64_t)offset;
+        return 1;
+    }
+    if (opcode == 0xE9 || opcode == 0xE8) {
+        if (!fetch_signed(cpu, 4, &offset)) return 0;
+        next_rip = cpu->rip;
+        target = next_rip + (uint64_t)offset;
+        if (opcode == 0xE8 && !push_value(cpu, next_rip)) return 0;
+        cpu->rip = target;
+        return 1;
+    }
+    if (opcode >= 0x70 && opcode <= 0x7F) {
+        if (!fetch_signed(cpu, 1, &offset)) return 0;
+        next_rip = cpu->rip;
+        if (condition_met(cpu, opcode & 0xF))
+            cpu->rip = next_rip + (uint64_t)offset;
+        return 1;
+    }
+    if (opcode >= 0xB8 && opcode <= 0xBF) {
+        unsigned size = width == 64 ? 8 : 4;
+        if (!fetch_n(cpu, size, &value)) return 0;
+        write_reg(cpu, (int)((opcode & 7) | ((rex & 1) ? 8 : 0)), value, width);
+        return 1;
+    }
+    if (opcode == 0x0F) return run_escaped(cpu, rex, width);
+    if (opcode == 0x8D) {
+        if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+        if (op.kind == OP_REG) return -1;
+        next_rip = cpu->rip;
+        write_reg(cpu, reg, address_of(cpu, &op, next_rip), width);
+        return 1;
+    }
+    if (opcode == 0x88 || opcode == 0x8A) {
+        unsigned immediate;
+        if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+        next_rip = cpu->rip;
+        if (opcode == 0x8A) {
+            if (!read_byte_operand(cpu, &op, rex, next_rip, &immediate)) return 0;
+            write_byte_reg(cpu, reg, rex, immediate);
+        } else if (!write_byte_operand(cpu, &op, rex, next_rip,
+                                       read_byte_reg(cpu, reg, rex))) return 0;
+        return 1;
+    }
+    if (opcode == 0x89 || opcode == 0x8B) {
+        if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+        next_rip = cpu->rip;
+        if (opcode == 0x8B) {
+            if (!read_operand(cpu, &op, width, next_rip, &value)) return 0;
+            write_reg(cpu, reg, value, width);
+        } else if (!write_operand(cpu, &op, width, next_rip,
+                                  cpu->regs[reg])) return 0;
+        return 1;
+    }
+    if (opcode == 0x63) {
+        if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+        next_rip = cpu->rip;
+        if (!read_operand(cpu, &op, 32, next_rip, &value)) return 0;
+        if (value & 0x80000000u) value |= ~(uint64_t)0xFFFFFFFFu;
+        write_reg(cpu, reg, value, width);
+        return 1;
+    }
+    if (opcode == 0x69 || opcode == 0x6B) {
+        unsigned size = opcode == 0x69 ? 4 : 1;
+        if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+        if (!fetch_signed(cpu, size, &offset)) return 0;
+        next_rip = cpu->rip;
+        if (!read_operand(cpu, &op, width, next_rip, &left)) return 0;
+        result = imul_product(cpu, left, (uint64_t)offset, width);
+        write_reg(cpu, reg, result, width);
+        return 1;
+    }
+    if ((opcode & 0xC0) == 0 && ((opcode & 7) == 4 || (opcode & 7) == 5)) {
+        /* ADD/OR/AND/SUB/XOR/CMP with an immediate, accumulator form. */
+        int kind = alu_kind((unsigned)(opcode >> 3));
+        int byte_form = (opcode & 1) == 0;
+        if (kind < 0) return -1;
+        if (!fetch_signed(cpu, byte_form ? 1 : 4, &offset)) return 0;
+        next_rip = cpu->rip;
+        if (byte_form) {
+            unsigned current = read_byte_reg(cpu, 0, rex);
+            result = arith(cpu, kind, current, (uint64_t)offset & 0xFF, 8);
+            if (kind != ARITH_CMP)
+                write_byte_reg(cpu, 0, rex, (unsigned)result);
+            return 1;
+        }
+        left = cpu->regs[0] & width_mask(width);
+        result = arith(cpu, kind, left, (uint64_t)offset & width_mask(width),
+                       width);
+        if (kind != ARITH_CMP) write_reg(cpu, 0, result, width);
+        return 1;
+    }
+    if ((opcode & 0xC4) == 0 || opcode == 0x84 || opcode == 0x85)
+        return run_alu_form(cpu, opcode, rex, width);
+    if (opcode == 0x80 || opcode == 0x81 || opcode == 0x83 || opcode == 0xC0
+            || opcode == 0xC1 || opcode == 0xD0 || opcode == 0xD1
+            || opcode == 0xD2 || opcode == 0xD3 || opcode == 0xF6
+            || opcode == 0xF7 || opcode == 0xFE || opcode == 0xFF
+            || opcode == 0x8F || opcode == 0xC7)
+        return run_group(cpu, opcode, rex, width);
+    return -1;
 }
 
 long xpider_run(xpider_cpu *cpu, long max_steps) {
     long steps = 0;
+    if (cpu == NULL || cpu->nsegments == 0) return 0;
+    xpider_reset_fault(cpu);
     while (!cpu->halted && steps < max_steps) {
-        uint8_t opcode, modrm, immediate;
-        unsigned width = 32, size, reg, extension;
-        uint64_t mask, left, right, result;
-        if (!fetch(cpu, &opcode)) return -1;
-        if (opcode == 0x48) {
-            width = 64;
-            if (!fetch(cpu, &opcode)) return -1;
+        int outcome = run_one(cpu);
+        if (outcome < 0) {
+            uint64_t start = cpu->last_instruction;
+            /* Leave RIP on the instruction so the interpreter can retry it. */
+            cpu->rip = start;
+            raise_fault(cpu, XPIDER_FAULT_UNSUPPORTED, start);
+            break;
         }
-        if (opcode == 0x90) {
-            /* nop */
-        } else if (opcode == 0xF4) {
-            cpu->halted = 1;
-        } else if (opcode >= 0xB8 && opcode <= 0xBF) {
-            size = width == 64 ? 8 : 4;
-            if (cpu->rip + size > cpu->size) return -1;
-            result = 0;
-            for (reg = 0; reg < size; reg++)
-                result |= (uint64_t)cpu->memory[cpu->rip + reg] << (8 * reg);
-            cpu->rip += size;
-            cpu->regs[opcode & 7] = width == 64 ? result : (result & 0xFFFFFFFFu);
-        } else if (opcode == 0xEB) {
-            if (!fetch(cpu, &immediate)) return -1;
-            cpu->rip = (uint64_t)((int64_t)cpu->rip + (int8_t)immediate);
-        } else if (opcode >= 0x70 && opcode <= 0x7F) {
-            if (!fetch(cpu, &immediate)) return -1;
-            if (condition_met(cpu, opcode & 0xF))
-                cpu->rip = (uint64_t)((int64_t)cpu->rip + (int8_t)immediate);
-        } else if (opcode == 0xFF) {
-            if (!fetch(cpu, &modrm)) return -1;
-            if ((modrm >> 6) != 3) return -1;
-            extension = (modrm >> 3) & 7;
-            reg = modrm & 7;
-            if (extension > 1) return -1;
-            mask = width == 64 ? ~(uint64_t)0 : 0xFFFFFFFFu;
-            left = cpu->regs[reg] & mask;
-            result = extension == 0 ? (left + 1) & mask : (left - 1) & mask;
-            cpu->regs[reg] = width == 64 ? result : (result & 0xFFFFFFFFu);
-            cpu->flags &= ~XPIDER_FLAG_OF;
-            set_result_flags(cpu, result, width);
-        } else if (opcode == 0x83) {
-            if (!fetch(cpu, &modrm) || !fetch(cpu, &immediate)) return -1;
-            if ((modrm >> 6) != 3) return -1;
-            extension = (modrm >> 3) & 7;
-            reg = modrm & 7;
-            if (extension != 0 && extension != 5 && extension != 7) return -1;
-            mask = width == 64 ? ~(uint64_t)0 : 0xFFFFFFFFu;
-            left = cpu->regs[reg] & mask;
-            right = (uint64_t)(int64_t)(int8_t)immediate & mask;
-            if (extension == 0) {
-                result = (left + right) & mask;
-                if (result < left) cpu->flags |= XPIDER_FLAG_CF;
-                else cpu->flags &= ~XPIDER_FLAG_CF;
-            } else {
-                result = (left - right) & mask;
-                if (left < right) cpu->flags |= XPIDER_FLAG_CF;
-                else cpu->flags &= ~XPIDER_FLAG_CF;
-            }
-            cpu->flags &= ~XPIDER_FLAG_OF;
-            if (extension != 7)
-                cpu->regs[reg] = width == 64 ? result : (result & 0xFFFFFFFFu);
-            set_result_flags(cpu, result, width);
-        } else {
-            return -1;
-        }
-        cpu->tsc += 1;
+        if (outcome == 0) break;
         steps += 1;
     }
     return steps;

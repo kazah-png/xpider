@@ -52,6 +52,12 @@ def main() -> int:
         assert fast.regs["rax"] == plain.regs["rax"]
         print(f"instructions: {steps}")
         print(fast.jit_runner.summary())
+        native = create_pe_cpu(image, return_from_entry=True,
+                               ignore_exception_directory=True,
+                               backend="native")
+        assert native.run(max_steps=2_000_000) == steps
+        assert native.regs["rax"] == plain.regs["rax"]
+        print(native.native_runner.summary())
     return 0
 
 

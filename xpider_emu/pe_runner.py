@@ -214,6 +214,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                   input_device: bool = False,
                   input_script=None,
                   jit: bool = False,
+                  backend: str = "interpreter",
                   files=None) -> HostServiceCPU:
     """Map a PE using explicitly registered services and optional relocation.
 
@@ -433,8 +434,16 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         # reserves 0x28 bytes before a call is aligned for Windows x64.
         stack_pointer = STACK_BASE + STACK_SIZE - 8
     cpu = HostServiceCPU(memory, rip=start)
+    if backend not in ("interpreter", "jit", "native"):
+        raise ValueError("backend must be interpreter, jit or native")
     if jit:
+        backend = "jit"
+    if backend == "jit":
         cpu.jit_runner = BlockJit(cpu)
+    elif backend == "native":
+        from .native_runner import NativeRunner
+
+        cpu.native_runner = NativeRunner(cpu)
     cpu.regs["rsp"] = stack_pointer
     # Windows x64 keeps the thread environment block at the GS base.
     cpu.gs_base = TEB_BASE

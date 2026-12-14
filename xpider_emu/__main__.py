@@ -217,7 +217,7 @@ def run_pe(path: Path, max_steps: int, load_base: int | None = None,
            audio: bool = False, framebuffer: Path | None = None,
            audio_wav: Path | None = None, input_device: bool = False,
            input_script: Path | None = None, jit: bool = False,
-           jit_stats: bool = False) -> int:
+           jit_stats: bool = False, backend: str = "interpreter") -> int:
     validate_run_limit(max_steps, trace)
     if framebuffer is not None and not gpu:
         raise ValueError("--framebuffer requires --gpu")
@@ -239,7 +239,8 @@ def run_pe(path: Path, max_steps: int, load_base: int | None = None,
                         win32_sync=win32_sync, gpu=gpu, files=files,
                         win32_memory=win32_memory, win32_clock=win32_clock,
                         audio=audio, input_device=input_device,
-                        input_script=input_events, jit=jit)
+                        input_script=input_events, jit=jit,
+                        backend=backend)
     if ignore_exception_directory:
         print("Warning: exception metadata is not validated; guest exception "
               "handling is unsupported.", file=sys.stderr)
@@ -266,7 +267,7 @@ def run_pe(path: Path, max_steps: int, load_base: int | None = None,
     if audio_wav is not None:
         write_audio(cpu, audio_wav)
     if jit_stats:
-        runner = getattr(cpu, "jit_runner", None)
+        runner = getattr(cpu, "native_runner", None) or getattr(cpu, "jit_runner", None)
         if runner is not None:
             print(runner.summary())
     return 0
@@ -401,6 +402,9 @@ def main(argv: list[str] | None = None) -> int:
                      help="enable the synthetic audio device with voices and a mixer")
     run.add_argument("--jit", action="store_true",
                      help="run supported integer blocks through the block recompiler")
+    run.add_argument("--backend", choices=("interpreter", "jit", "native"),
+                     default="interpreter",
+                     help="execution engine: interpreter, Python recompiler or the native core")
     run.add_argument("--jit-stats", action="store_true",
                      help="report how many instructions ran compiled")
     run.add_argument("--audio-wav", type=Path, metavar="WAV",
@@ -439,7 +443,8 @@ def main(argv: list[str] | None = None) -> int:
                           input_device=args.input,
                           input_script=args.input_script,
                           jit=getattr(args, "jit", False),
-                          jit_stats=getattr(args, "jit_stats", False))
+                          jit_stats=getattr(args, "jit_stats", False),
+                          backend=getattr(args, "backend", "interpreter"))
         if args.command == "check-pe":
             return check_pe(args.path, args.load_base, return_from_entry=args.return_from_entry,
                             experimental_kernelx=args.experimental_kernelx,

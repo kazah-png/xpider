@@ -4,6 +4,41 @@ All notable changes to Xpider are documented here.
 
 ## [Unreleased]
 
+## [0.1.0a13] - 2026-12-14
+
+### Added
+
+- `--backend native` runs guest code on the C core, with the Python runtime
+  underneath it: the native runner mirrors every mapped region into its own
+  host buffer, pushes guest writes across with the memory write hook, and hands
+  unsupported instructions and faults back to the interpreter one step at a
+  time. Covered by `tests/test_native_runner.py` on a real PE image.
+
+- The native core reaches parity with the block recompiler: memory operands
+  (base, index, scale, displacement, RIP-relative), byte forms, PUSH/POP,
+  CALL/RET, the 0x80/0x81/0x83 immediate groups, IMUL, shifts, NOT/NEG,
+  MOVZX/MOVSX/MOVSXD, SETcc/CMOVcc, indirect CALL/JMP/PUSH, the 0x0F escape and
+  the accumulator-immediate forms. `tests/test_native.py` runs every program
+  through the interpreter, the Python recompiler and the core.
+
+- Segmented guest memory in the core: one host buffer per region, checked
+  against per-region read/write/execute permissions, so the image, the stack
+  and the heap no longer have to be contiguous. `Memory.permissions_at()`
+  exposes the permission letter the runner needs.
+
+- The block recompiler and the native core both handle the accumulator
+  immediate forms (0x04/0x05, 0x0C/0x0D, 0x24/0x25, 0x2C/0x2D, 0x34/0x35,
+  0x3C/0x3D). The MSVC coverage fixture now runs with **zero** interpreted
+  instructions in either engine, and `scripts/jit_coverage.py` reports both.
+
+### Changed
+
+- `scripts/native_bench.py` compares the interpreter, the recompiler and the
+  native core on the same two programs.
+
+- Estimated progress moves to 23.0%: the performance-engine track goes from
+  32% to 45% now that compiled guest code runs without falling back.
+
 ## [0.1.0a12] - 2026-12-14
 
 ### Added

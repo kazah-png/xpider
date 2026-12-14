@@ -1,39 +1,88 @@
-# Native execution core (planned)
+# Native execution core
 
 Python is the right host for the tooling, the PE loader, the tests and the
 device models, but it is the wrong place for the instruction loop: a
-console-scale x86-64 core needs to be compiled. The decision is to grow a
-native core in **C** (no dependencies, builds with the MSVC toolchain the
-repository already uses, and with clang/gcc on the CI runners), loaded from
-Python through `ctypes`.
+console-scale x86-64 core has to be compiled. The core is written in **C** (no
+dependencies, builds with the MSVC toolchain the repository already uses, and
+with clang/gcc elsewhere) and loaded from Python through `ctypes`.
+
+## Status
+
+| Stage | State | What it means |
+| --- | --- | --- |
+| 1. Skeleton | done | ABI, DLL build, `ctypes` loader, first differential test |
+| 2. Subset parity | done | the same instruction set as the Python block recompiler, byte for byte |
+| 3. Switch | done | `--backend native` runs the core with Python only for what it does not implement |
+| 4. Native memory model | done | segmented guest memory with permission checks and a documented fault path |
+
+A complete `-O2` MSVC program (34 007 instructions, four basic blocks) now
+runs **entirely** in the core: zero fallbacks, and the register, flag and
+timestamp state matches the interpreter exactly. `scripts/jit_coverage.py`
+prints both coverage numbers and `scripts/native_bench.py` the timings.
+
+Measured on the development machine for that same program:
+
+| Backend | Time | Throughput |
+| --- | ---: | ---: |
+| interpreter | 198 ms | 0.17 M instr/s |
+| Python recompiler | 33 ms | 1.04 M instr/s |
+| native core | 0.9 ms | 37.6 M instr/s |
+
+The gap to the interpreter is roughly 220x on integer code; a real emulator
+still needs register allocation, SIMD and everything the subset leaves out.
 
 ## Contract
 
-`native/xpider_core.h` is the ABI the Python runtime will speak:
+`native/xpider_core.h` is the ABI the Python runtime speaks:
 
-- the caller owns one flat guest memory buffer and hands it to
-  `xpider_create`, so nothing in the core allocates guest memory;
+- a CPU starts empty (`xpider_create_empty`) and the caller maps guest regions
+  with `xpider_map_span(start, end, host, length, permissions)`. Each region
+  keeps its own host buffer, so the image, the stack and the heap may sit
+  anywhere in the 64-bit address space; nothing assumes they are contiguous.
+- permissions are `XPIDER_PERM_READ`, `_WRITE`, `_EXEC`. An access outside a
+  region, or without the needed right, stops the core and records the fault
+  address, exactly where the interpreter would raise.
 - `xpider_run` executes at most `max_steps` instructions and returns how many
-  it ran, or `-1` for an opcode the core does not implement, which asks the
-  Python side to fall back to the interpreter;
+  it **completed**. It stops on `HLT`, on the step limit, or on the first fault;
+  `xpider_fault` then reports `none`, `fetch`, `read`, `write` or `unsupported`.
+- an unsupported instruction leaves `rip` on the instruction itself, so the
+  caller can execute it on the Python path and continue from there;
 - registers, `rip`, the timestamp counter and the flag word are plain getters
   and setters, so the existing Python tests keep working unchanged.
 
-## Staging
+## How it is used
 
-1. **Skeleton** — done: the ABI header plus `xpider_core.c`, built by
-   `scripts/build_native.py` into `build/xpider_core.dll`. It runs `NOP`, `HLT`,
-   `MOV` from an immediate, `INC`/`DEC`, the `0x83` group and `JMP`/`Jcc`
-   rel8, is loaded through `xpider_emu/native.py`, and
-   `tests/test_native.py` requires the same steps, registers, flags and
-   timestamp counter as the interpreter.
-2. **Subset parity**: the core grows to the instruction set the Python block
-   recompiler already covers, with the same differential tests
-   (`tests/test_jit.py`) reused against the native core.
-3. **Switch**: `create_pe_cpu(..., backend="native")` runs the core, keeps the
-   Python services for imports, devices and faults, and falls back per block.
-4. **Beyond Python**: memory protection, page tables and the fault path move to
-   the core once it owns the loop, which is also where a real JIT would plug in.
+`xpider_emu/native_runner.py` mirrors every mapped region into its own
+bytearray and maps it into the core:
+
+1. the guest's registers, flags, `rip` and timestamp are pushed in;
+2. the core runs until `HLT`, the step limit or a fault;
+3. changed regions are copied back into guest memory (a comparison per region,
+   so untouched regions cost nothing) and the CPU state is adopted;
+4. if the core stopped on a fault or an unsupported instruction, the
+   instruction is handed back: `rip` and the timestamp are rewound and
+   `CPU.step()` runs it, which either executes it or raises the interpreter's
+   own `MemoryFault`.
+
+Guest writes made by Python code (device services, imported callbacks, the
+fallback path) are tracked with the memory write hook and pushed into the
+mirror before the next segment.
+
+## Staging history
+
+1. **Skeleton**: `NOP`, `HLT`, `MOV` immediate, `INC`/`DEC`, the `0x83` group
+   and `JMP`/`Jcc` rel8, built by `scripts/build_native.py`.
+2. **Parity**: memory operands (base, index, scale, displacement and
+   RIP-relative), byte forms, `PUSH`/`POP`, `CALL`/`RET`, the `0x81` group,
+   `IMUL`, shifts, `MOVZX`/`MOVSX`/`MOVSXD`, `SETcc`/`CMOVcc`, and the
+   accumulator-immediate forms that closed the last gap in compiled code.
+   `tests/test_native.py` runs every program through the interpreter, the
+   Python recompiler and the core.
+3. **Switch**: `create_pe_cpu(..., backend="native")` and
+   `xpider run-pe --backend native`, with `tests/test_native_runner.py`
+   covering a real PE image, a fallback instruction and a fault.
+4. **Memory model**: one host buffer per region, permission checks in the core,
+   and `Memory.permissions_at()` to describe them.
 
 ## Why C and not Rust
 
@@ -42,6 +91,15 @@ no external build dependency, and the C ABI is what `ctypes` speaks without
 glue. Rust would be a better long-term language for safety; it is a smaller
 step from here once the boundary is stable than it would be to start with a
 contract nobody has tested.
+
+## What is still missing
+
+- No code generation: the core is a compiled interpreter, so the next step is
+  a block recompiler with register allocation, not more opcodes.
+- No SIMD, no division, no system instructions; anything else falls back to
+  Python, which is correct but slow.
+- No hypervisor, no virtual memory and no interrupt delivery: the fault path
+  models a permission check, not a page table walk.
 
 Nothing in this plan claims Xbox compatibility: the core is another
 implementation of the same documented, deliberately small subset.

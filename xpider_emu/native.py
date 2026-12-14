@@ -1,8 +1,8 @@
 """Load the optional native core (build/xpider_core.dll) through ctypes.
 
-The core is an experiment: it runs a small integer subset over one flat memory
-buffer. Everything else stays on the Python path, so a missing DLL only means
-``load_core()`` returns ``None``.
+The core is an experiment: it runs the same integer subset as the Python
+recompiler over one flat memory window. Everything else stays on the Python
+path, so a missing DLL only means ``load_core()`` returns ``None``.
 """
 
 import ctypes
@@ -12,53 +12,197 @@ ROOT = Path(__file__).resolve().parents[1]
 DLL_PATH = ROOT / "build" / "xpider_core.dll"
 
 FLAGS = ("cf", "pf", "zf", "sf", "of")
+FLAG_BITS = {name: 1 << index for index, name in enumerate(FLAGS)}
+
+FAULT_NONE = 0
+FAULT_FETCH = 1
+FAULT_READ = 2
+FAULT_WRITE = 3
+FAULT_UNSUPPORTED = 4
+
+PERMISSION_BITS = {"r": 1, "w": 2, "x": 4}
 
 
-class NativeCore:
-    def __init__(self, library, memory: bytearray) -> None:
-        self._lib = library
-        self.memory = memory
-        self._buffer = (ctypes.c_uint8 * len(memory)).from_buffer(memory)
-        self._cpu = library.xpider_create(ctypes.cast(self._buffer, ctypes.c_void_p),
-                                          len(memory))
-
-    def run(self, max_steps: int = 100_000) -> int:
-        return self._lib.xpider_run(self._cpu, max_steps)
-
-    def get_reg(self, index: int) -> int:
-        return self._lib.xpider_get_reg(self._cpu, index)
-
-    def get_rip(self) -> int:
-        return self._lib.xpider_get_rip(self._cpu)
-
-    def get_tsc(self) -> int:
-        return self._lib.xpider_get_tsc(self._cpu)
-
-    def halted(self) -> bool:
-        return bool(self._lib.xpider_halted(self._cpu))
-
-    def flags(self) -> dict:
-        word = self._lib.xpider_flags(self._cpu)
-        return {name: bool(word & (1 << index)) for index, name in enumerate(FLAGS)}
+def permission_bits(permissions: str) -> int:
+    """Translate a guest permission string into the core's bit mask."""
+    bits = 0
+    for letter in permissions:
+        bits |= PERMISSION_BITS.get(letter, 0)
+    return bits
 
 
-def load_core(memory: bytearray, path: Path = DLL_PATH):
-    """Return a NativeCore over ``memory``, or None when the DLL is missing."""
+FAULT_NAMES = {
+    FAULT_NONE: "none",
+    FAULT_FETCH: "fetch",
+    FAULT_READ: "read",
+    FAULT_WRITE: "write",
+    FAULT_UNSUPPORTED: "unsupported",
+}
+
+REGISTERS = ("rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
+             "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15")
+
+_U64 = ctypes.c_uint64
+_LONG = ctypes.c_long
+
+
+def load_library(path: Path = DLL_PATH):
+    """Return the loaded library, or None when it has not been built."""
+    path = Path(path)
     if not path.is_file():
         return None
     library = ctypes.CDLL(str(path))
+    library.xpider_create_at.restype = ctypes.c_void_p
+    library.xpider_create_at.argtypes = [ctypes.c_void_p, ctypes.c_size_t, _U64]
+    library.xpider_create_empty.restype = ctypes.c_void_p
+    library.xpider_create_empty.argtypes = []
     library.xpider_create.restype = ctypes.c_void_p
     library.xpider_create.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
-    library.xpider_run.restype = ctypes.c_long
-    library.xpider_run.argtypes = [ctypes.c_void_p, ctypes.c_long]
-    library.xpider_get_reg.restype = ctypes.c_uint64
+    library.xpider_destroy.argtypes = [ctypes.c_void_p]
+    library.xpider_map_span.restype = ctypes.c_int
+    library.xpider_map_span.argtypes = [ctypes.c_void_p, _U64, _U64,
+                                        ctypes.c_void_p, ctypes.c_size_t,
+                                        ctypes.c_uint]
+    library.xpider_run.restype = _LONG
+    library.xpider_run.argtypes = [ctypes.c_void_p, _LONG]
+    for name in ("xpider_set_rip", "xpider_set_reg", "xpider_set_flags"):
+        getattr(library, name).restype = None
+    library.xpider_set_rip.argtypes = [ctypes.c_void_p, _U64]
+    library.xpider_set_reg.argtypes = [ctypes.c_void_p, ctypes.c_uint, _U64]
+    library.xpider_set_flags.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    library.xpider_set_tsc.restype = None
+    library.xpider_set_tsc.argtypes = [ctypes.c_void_p, _U64]
+    for name in ("xpider_get_rip", "xpider_get_tsc", "xpider_fault_address",
+                 "xpider_last_instruction", "xpider_fault_rip"):
+        getattr(library, name).restype = _U64
+        getattr(library, name).argtypes = [ctypes.c_void_p]
+    library.xpider_get_reg.restype = _U64
     library.xpider_get_reg.argtypes = [ctypes.c_void_p, ctypes.c_uint]
-    library.xpider_get_rip.restype = ctypes.c_uint64
-    library.xpider_get_rip.argtypes = [ctypes.c_void_p]
-    library.xpider_get_tsc.restype = ctypes.c_uint64
-    library.xpider_get_tsc.argtypes = [ctypes.c_void_p]
-    library.xpider_halted.restype = ctypes.c_int
-    library.xpider_halted.argtypes = [ctypes.c_void_p]
+    for name in ("xpider_halted", "xpider_is_halted", "xpider_fault"):
+        getattr(library, name).restype = ctypes.c_int
+        getattr(library, name).argtypes = [ctypes.c_void_p]
     library.xpider_flags.restype = ctypes.c_uint
     library.xpider_flags.argtypes = [ctypes.c_void_p]
-    return NativeCore(library, memory)
+    library.xpider_reset_fault.argtypes = [ctypes.c_void_p]
+    library.xpider_clear_halted.argtypes = [ctypes.c_void_p]
+    return library
+
+
+class NativeCore:
+    """A guest CPU backed by the C core over one host buffer per region."""
+
+    def __init__(self, library) -> None:
+        self.library = library
+        self._cpu = library.xpider_create_empty()
+        if not self._cpu:
+            raise MemoryError("native core could not allocate a CPU")
+        self._buffers = []
+        self.spans = []
+
+    def close(self) -> None:
+        if getattr(self, "_cpu", None):
+            self.library.xpider_destroy(self._cpu)
+            self._cpu = None
+            self._buffers.clear()
+
+    def __del__(self):  # pragma: no cover - best-effort cleanup
+        try:
+            self.close()
+        except Exception:
+            pass
+
+    def map_span(self, start: int, end: int, data, permissions: str = "rwx") -> bool:
+        """Back the guest range [start, end) with the writable buffer ``data``."""
+        if not isinstance(data, (bytearray, memoryview)):
+            raise TypeError("native memory must be a writable bytearray")
+        if memoryview(data).readonly:
+            raise TypeError("native memory must be writable")
+        if end - start != len(memoryview(data)):
+            raise ValueError("span size must match the buffer length")
+        buffer = (ctypes.c_uint8 * (end - start)).from_buffer(data)
+        pointer = ctypes.cast(buffer, ctypes.c_void_p)
+        if not self.library.xpider_map_span(self._cpu, start, end, pointer,
+                                            end - start,
+                                            permission_bits(permissions)):
+            return False
+        self._buffers.append(buffer)
+        self.spans.append((start, end))
+        return True
+
+    def run(self, max_steps: int = 100_000) -> int:
+        return int(self.library.xpider_run(self._cpu, max_steps))
+
+    def reset_fault(self) -> None:
+        self.library.xpider_reset_fault(self._cpu)
+
+    def get_rip(self) -> int:
+        return int(self.library.xpider_get_rip(self._cpu))
+
+    def set_rip(self, rip: int) -> None:
+        self.library.xpider_set_rip(self._cpu, rip)
+
+    def get_reg(self, index: int) -> int:
+        return int(self.library.xpider_get_reg(self._cpu, index))
+
+    def set_reg(self, index: int, value: int) -> None:
+        self.library.xpider_set_reg(self._cpu, index, value)
+
+    def regs(self) -> dict:
+        return {name: self.get_reg(index)
+                for index, name in enumerate(REGISTERS)}
+
+    def load_regs(self, regs: dict) -> None:
+        for index, name in enumerate(REGISTERS):
+            if name in regs:
+                self.set_reg(index, regs[name])
+
+    def get_tsc(self) -> int:
+        return int(self.library.xpider_get_tsc(self._cpu))
+
+    def set_tsc(self, tsc: int) -> None:
+        self.library.xpider_set_tsc(self._cpu, tsc & 0xFFFFFFFFFFFFFFFF)
+
+    def flags(self) -> dict:
+        word = self.library.xpider_flags(self._cpu)
+        return {name: bool(word & (1 << index))
+                for index, name in enumerate(FLAGS)}
+
+    def set_flags(self, flags: dict) -> None:
+        word = 0
+        for name, bit in FLAG_BITS.items():
+            if flags.get(name):
+                word |= bit
+        self.library.xpider_set_flags(self._cpu, word)
+
+    def halted(self) -> bool:
+        return bool(self.library.xpider_halted(self._cpu))
+
+    def clear_halted(self) -> None:
+        self.library.xpider_clear_halted(self._cpu)
+
+    def fault(self) -> int:
+        return int(self.library.xpider_fault(self._cpu))
+
+    def fault_name(self) -> str:
+        return FAULT_NAMES.get(self.fault(), "unknown")
+
+    def fault_address(self) -> int:
+        return int(self.library.xpider_fault_address(self._cpu))
+
+    def fault_rip(self) -> int:
+        return int(self.library.xpider_fault_rip(self._cpu))
+
+    def last_instruction(self) -> int:
+        return int(self.library.xpider_last_instruction(self._cpu))
+
+
+def load_core(memory, path: Path = DLL_PATH, base: int = 0):
+    """Return a NativeCore over one flat ``memory`` buffer, or None."""
+    library = load_library(path)
+    if library is None:
+        return None
+    core = NativeCore(library)
+    if not core.map_span(base, base + len(memory), memory):
+        core.close()
+        raise MemoryError("native core rejected the memory buffer")
+    return core

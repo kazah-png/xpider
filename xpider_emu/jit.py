@@ -444,6 +444,25 @@ def _decode(window, address):
                                    signed=True) & MASK64
         return length + size, _push(("imm", immediate),
                                     address + length + size), False
+    if (opcode & 0xC0) == 0 and (opcode & 7) in (4, 5):
+        # ADD/OR/AND/SUB/XOR/CMP with an immediate, accumulator form.
+        kind = _GROUP_IMM8.get((opcode >> 3) & 7)
+        if kind is None:
+            return None
+        size = 1 if opcode & 1 == 0 else 4
+        if length + size > len(window):
+            return None
+        immediate = int.from_bytes(window[length:length + size], "little",
+                                   signed=True)
+        length += size
+        next_rip = address + length
+        if size == 1:
+            handler = _alu_immediate_byte(kind, ("reg", 0), immediate, rex,
+                                          next_rip)
+        else:
+            handler = _alu_immediate(kind, ("reg", 0), immediate, width,
+                                     next_rip)
+        return length, handler, False
     if opcode == 0xEB:
         if length + 1 > len(window):
             return None
