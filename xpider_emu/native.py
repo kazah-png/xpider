@@ -85,6 +85,7 @@ def load_library(path: Path = DLL_PATH):
     library.xpider_set_rip.argtypes = [ctypes.c_void_p, _U64]
     library.xpider_set_reg.argtypes = [ctypes.c_void_p, ctypes.c_uint, _U64]
     library.xpider_set_flags.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    library.xpider_set_df.argtypes = [ctypes.c_void_p, ctypes.c_int]
     library.xpider_set_tsc.restype = None
     library.xpider_set_tsc.argtypes = [ctypes.c_void_p, _U64]
     for name in ("xpider_set_xmm", "xpider_get_xmm", "xpider_load_xmm",
@@ -246,6 +247,10 @@ class NativeCore:
             if flags.get(name):
                 word |= bit
         self.library.xpider_set_flags(self._cpu, word)
+
+    def set_df(self, df: bool) -> None:
+        """Tell the core which way the string instructions walk."""
+        self.library.xpider_set_df(self._cpu, 1 if df else 0)
 
     def halted(self) -> bool:
         return bool(self.library.xpider_halted(self._cpu))

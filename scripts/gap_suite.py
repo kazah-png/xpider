@@ -7,7 +7,6 @@ is a better guide than any single fixture.
 """
 
 import collections
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -15,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pe_loader import parse_pe  # noqa: E402
+from scripts.msvc import run as msvc_run  # noqa: E402
 from scripts.opcode_gap import sites  # noqa: E402
 from xpider_emu.pe_runner import create_pe_cpu  # noqa: E402
 
@@ -135,6 +135,63 @@ unsigned int entry(void) {
     return (acc.a ^ acc.b ^ acc.c ^ acc.d) & 0xffff;
 }
 """,
+    "bitops": """
+#include <intrin.h>
+static unsigned int table[128];
+unsigned int entry(void) {
+    unsigned long long acc = 0x9e3779b97f4a7c15ull;
+    for (unsigned int i = 0; i < 512; i++) {
+        unsigned long long value = acc | (1ull << (i & 63));
+        unsigned long index = 0, reverse = 0;
+        _BitScanForward64(&index, value);
+        _BitScanReverse64(&reverse, value);
+        unsigned long long bits = __popcnt64(value ^ (value >> 7));
+        table[i & 127] = (unsigned int)(index * 3 + reverse + bits);
+        acc ^= value >> 13;
+        acc = _rotl64(acc, (int)(i & 63));
+    }
+    unsigned int sum = 0;
+    for (unsigned int i = 0; i < 128; i++) sum += table[i] ^ (i * 7);
+    return sum & 0xffff;
+}
+""",
+    "memops": """
+#include <intrin.h>
+static unsigned char scratch[1024];
+static unsigned int words[256];
+unsigned int entry(void) {
+    volatile unsigned int length = 192;
+    for (unsigned int i = 0; i < 256; i++) words[i] = i * 2654435761u;
+    unsigned int acc = 0;
+    for (unsigned int round = 0; round < 24; round++) {
+        __movsd(words + 64, words, length / 4);
+        __stosd(words + 200, acc, length / 8);
+        __movsb(scratch + 128, (unsigned char *)words, length);
+        __stosb(scratch, (unsigned char)(round * 13), length - 64);
+        for (unsigned int i = 0; i < 32; i++) acc += scratch[i * 7] ^ words[i + 40];
+        acc = (acc << 5) | (acc >> 27);
+    }
+    return acc & 0xffff;
+}
+""",
+    "shifts128": """
+#include <intrin.h>
+unsigned int entry(void) {
+    unsigned long long lo = 0x0123456789abcdefull;
+    unsigned long long hi = 0xfedcba9876543210ull;
+    unsigned long long acc = 0;
+    for (unsigned int i = 0; i < 4000; i++) {
+        unsigned char count = (unsigned char)((i & 63) + 1);
+        lo ^= __shiftleft128(lo, hi, count);
+        hi += __shiftright128(lo, hi, count);
+        acc = _rotl64(acc ^ hi, (int)(i & 63));
+        acc ^= _rotr64(lo, (int)((i * 7) & 63));
+        if ((i & 15) == 0) { unsigned long long swap = lo; lo = hi; hi = swap; }
+    }
+    return (unsigned int)(acc ^ lo ^ hi) & 0xffff;
+}
+""",
+
 }
 
 
@@ -143,43 +200,75 @@ def build(work: Path, name: str, source: str) -> Path:
     source_path.write_text(source, encoding="ascii")
     obj = work / f"{name}.obj"
     exe = work / f"{name}.exe"
-    subprocess.run(["cl.exe", "/nologo", "/c", "/O2", "/GS-", "/Zl",
-                    f"/Fo{obj}", str(source_path)],
-                   cwd=work, check=True, capture_output=True, timeout=120)
-    subprocess.run(["link.exe", "/nologo", "/ENTRY:entry",
-                    "/SUBSYSTEM:CONSOLE", "/NODEFAULTLIB", "/FIXED:NO",
-                    "/DYNAMICBASE", "/OPT:NOREF", "/MACHINE:X64",
-                    f"/OUT:{exe}", str(obj)],
-                   cwd=work, check=True, capture_output=True, timeout=120)
+    result = msvc_run(["cl.exe", "/nologo", "/c", "/O2", "/GS-", "/Zl",
+                       f"/Fo{obj}", str(source_path)], cwd=work)
+    if result.returncode != 0:
+        raise SystemExit(f"compile failed for {name}:\n{result.stdout}")
+    result = msvc_run(["link.exe", "/nologo", "/ENTRY:entry",
+                       "/SUBSYSTEM:CONSOLE", "/NODEFAULTLIB", "/FIXED:NO",
+                       "/DYNAMICBASE", "/OPT:NOREF", "/MACHINE:X64",
+                       f"/OUT:{exe}", str(obj)], cwd=work)
+    if result.returncode != 0:
+        raise SystemExit(f"link failed for {name}:\n{result.stdout}")
     return exe
 
 
 def describe(cpu, address: int) -> str:
-    raw = cpu.memory.read(address, 3, execute=True)
-    if raw[0] == 0x0F:
-        return f"0f {raw[1]:02x}"
-    if raw[0] in (0x66, 0xF2, 0xF3) and raw[1] == 0x0F:
-        extra = cpu.memory.read(address + 3, 1, execute=True)[0]
-        return f"{raw[0]:02x} 0f {extra:02x}"
+    """A readable label for the instruction a backend refused."""
+    raw = cpu.memory.read(address, 8, execute=True)
+    if raw[0] in (0x66, 0xF2, 0xF3, 0xF0):
+        return f"{raw[0]:02x} {raw[1]:02x} {raw[2]:02x}"
     if 0x40 <= raw[0] <= 0x4F:
-        return f"rex {raw[1]:02x}"
-    return f"{raw[0]:02x}"
+        return f"rex {raw[1]:02x} {raw[2]:02x} {raw[3]:02x}"
+    if raw[0] == 0x0F:
+        return f"0f {raw[1]:02x} {raw[2]:02x}"
+    return f"{raw[0]:02x} {raw[1]:02x} {raw[2]:02x}"
+
+
+def fingerprint(cpu):
+    """Everything a backend could get wrong: registers, flags and memory."""
+    regions = []
+    for start, end in cpu.memory.mapped_ranges():
+        if end - start > (1 << 22):
+            continue
+        try:
+            regions.append((start, cpu.memory.read(start, end - start)))
+        except Exception:  # an execute-only region cannot be read back
+            regions.append((start, None))
+    return (tuple(sorted(cpu.regs.items())), cpu.rip,
+            tuple(sorted(cpu.flags.items())), cpu.df, tuple(regions))
 
 
 def main() -> int:
     total = collections.Counter()
+    mismatches = 0
     with tempfile.TemporaryDirectory(prefix="xpider-suite-") as directory:
         work = Path(directory)
         for name, source in PROGRAMS.items():
             exe = build(work, name, source)
             image = parse_pe(exe.read_bytes())
             line = [f"{name:9s}"]
-            for backend, options in (("recompiler", {"jit": True}),
+            reference = None
+            for backend, options in (("interpreter", {}),
+                                     ("recompiler", {"jit": True}),
                                      ("native", {"backend": "native"})):
                 cpu = create_pe_cpu(image, return_from_entry=True,
                                     ignore_exception_directory=True, **options)
                 steps = cpu.run(max_steps=5_000_000)
-                runner = getattr(cpu, "jit_runner", None) or cpu.native_runner
+                state = fingerprint(cpu)
+                if reference is None:
+                    reference = state
+                    line.append(f"{steps:7d} steps")
+                elif state != reference:
+                    mismatches += 1
+                    line.append(f"{backend.upper()} DIFFERS")
+                    for field, (left, right) in enumerate(zip(reference, state)):
+                        if left != right:
+                            print(f"  {name}: field {field} differs")
+                runner = getattr(cpu, "jit_runner", None) or getattr(
+                    cpu, "native_runner", None)
+                if runner is None:
+                    continue
                 found = sites(runner)
                 line.append(f"{backend} {len(found):3d} sites")
                 for address in found:
@@ -187,8 +276,9 @@ def main() -> int:
             print("  ".join(line))
     print()
     for (backend, form), count in total.most_common():
-        print(f"{form:10s} {backend:11s} {count:3d}")
-    return 0
+        print(f"{form:12s} {backend:11s} {count:3d}")
+    print(f"{mismatches} backend mismatches")
+    return 0 if mismatches == 0 else 1
 
 
 if __name__ == "__main__":

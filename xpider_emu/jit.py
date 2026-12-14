@@ -573,6 +573,22 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
         if reg & 7:
             return None
         return length, _nop, False
+    if second in (0xA4, 0xA5, 0xAC, 0xAD):
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        if length + (1 if second in (0xA4, 0xAC) else 0) > len(window):
+            return None
+        if second in (0xA4, 0xAC):
+            count = window[length]
+            length += 1
+        else:
+            count = lambda cpu: cpu.regs["rcx"] & 0xFF
+        kind = "shld" if second in (0xA4, 0xA5) else "shrd"
+        handler = _double_shift(kind, reg, operand, count, width,
+                                address + length)
+        return length, handler, False
     if second in (0x10, 0x11, 0x28, 0x29, 0x57, 0x6F, 0x7F, 0x6E, 0x7E,
                   0xD7, 0xEF, 0xFE, 0x76, 0x70, 0x58, 0x59, 0x5C, 0x5E,
                   0x2E, 0x2F, 0x5A, 0x5B, 0x2A, 0x2C, 0x2D):
@@ -836,6 +852,7 @@ def _decode_operand_forms(window, address, length, rex, opcode, width, mandatory
         return length, handler, False
     return None
 
+
 def _read_byte(cpu, operand, rex, next_rip):
     if operand[0] == "reg":
         return cpu._read_byte_reg(operand[1], rex)
@@ -870,6 +887,42 @@ def _shift(kind, destination, count, width, next_rip):
         else:
             result = cpu._shift(_kind, value, counted, _w)
         _write(cpu, _d, result, _w, _n)
+        return False
+    return handler
+
+
+def _double_shift(kind, register, operand, count, width, next_rip):
+    """SHLD/SHRD: shift in bits of ``register`` behind the destination.
+
+    A zero count leaves the destination and the flags alone; OF is defined
+    only when the count is one. The formulas mirror the interpreter so the two
+    engines cannot disagree about the result.
+    """
+    def handler(cpu, _k=kind, _r=register, _o=operand, _c=count, _w=width,
+                _n=next_rip):
+        cpu.rip = _n
+        bits = (_c(cpu) if callable(_c) else _c) & (0x3F if _w == 64 else 0x1F)
+        value = _read(cpu, _o, _w, _n)
+        _guard_write(cpu, _o, _w, _n)
+        if bits == 0:
+            _write(cpu, _o, value, _w, _n)
+            return False
+        source = cpu._read_reg(_r, _w)
+        mask = (1 << _w) - 1
+        if _k == "shld":
+            carry_bit = _w - bits
+            result = ((value << bits) | (source >> carry_bit)) & mask
+        else:
+            carry_bit = bits - 1
+            result = ((value >> bits) | (source << (_w - bits))) & mask
+        sign = 1 << (_w - 1)
+        cpu.flags["cf"] = bool((value >> carry_bit) & 1)
+        cpu.flags["zf"] = result == 0
+        cpu.flags["sf"] = bool(result & sign)
+        cpu.flags["pf"] = (result & 0xFF).bit_count() % 2 == 0
+        if bits == 1:
+            cpu.flags["of"] = bool(result & sign) ^ bool(value & sign)
+        _write(cpu, _o, result, _w, _n)
         return False
     return handler
 

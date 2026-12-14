@@ -36,7 +36,8 @@ def build_core(memory):
 
 @unittest.skipIf(LIBRARY is None, SKIP)
 class NativeDifferentialTests(unittest.TestCase):
-    def build(self, code, data=b"", stack=True, regs=None, jit=False):
+    def build(self, code, data=b"", stack=True, regs=None, jit=False,
+              df=False):
         memory = Memory()
         memory.map(CODE, 0x1000, "rwx", code)
         memory.map(DATA, 0x1000, "rw", data)
@@ -46,22 +47,25 @@ class NativeDifferentialTests(unittest.TestCase):
         cpu.regs["rsp"] = STACK + 0x800
         for name, value in (regs or {}).items():
             cpu.regs[name] = value
+        cpu.df = df
         if jit:
             cpu.jit_runner = BlockJit(cpu)
         return cpu
 
-    def run_all(self, code, steps=500, data=b"", stack=True, regs=None):
+    def run_all(self, code, steps=500, data=b"", stack=True, regs=None,
+                df=False):
         """Run the three backends and assert that they end in the same state."""
-        probe = self.build(code, data, stack, regs)
+        probe = self.build(code, data, stack, regs, df=df)
         core, regions = build_core(probe.memory)
         core.set_rip(probe.rip)
         core.load_regs(dict(probe.regs))
         core.set_flags(dict(probe.flags))
+        core.set_df(probe.df)
         native_steps = core.run(steps)
 
-        plain = self.build(code, data, stack, regs)
+        plain = self.build(code, data, stack, regs, df=df)
         plain_steps = plain.run(steps)
-        fast = self.build(code, data, stack, regs, jit=True)
+        fast = self.build(code, data, stack, regs, jit=True, df=df)
         fast_steps = fast.run(steps)
 
         self.assertEqual(native_steps, plain_steps)
@@ -407,6 +411,90 @@ class NativeDifferentialTests(unittest.TestCase):
         self.assertEqual(core.get_rip(), plain.rip)
         self.assertEqual(core.last_instruction(), plain.last_instruction_address)
         self.assertEqual(core.get_tsc(), plain.tsc)
+
+    def test_bit_scan_and_count_instructions_match(self):
+        # bsf/bsr, then the F3 forms: popcnt, tzcnt and lzcnt over the same
+        # source, including a zero source where the results differ.
+        code = bytes.fromhex(
+            "48c7c300c00000"      # mov rbx, 0xc000
+            "480fbcc3"            # bsf rax, rbx
+            "480fbdc3"            # bsr rax, rbx
+            "f3480fb8c3"          # popcnt rax, rbx
+            "f3480fbcc3"          # tzcnt rax, rbx
+            "f3480fbdc3"          # lzcnt rax, rbx
+            "4831db"              # xor rbx, rbx
+            "f3480fbcc3"          # tzcnt rax, rbx  (the width when zero)
+            "f3480fbdc3"          # lzcnt rax, rbx  (the width when zero)
+            "f3480fb8c3"          # popcnt rax, rbx (a zero source sets ZF)
+            "f4")
+        cpu = self.run_all(code, steps=50)
+        self.assertEqual(cpu.regs["rax"], 0)
+
+    def test_double_shift_matches(self):
+        # shld/shrd with an immediate count and with CL, at both widths.
+        code = bytes.fromhex(
+            "48b811223344556677 88"   # mov rax, 0x8877665544332211
+            "48bbffeeddccbbaa9988"    # mov rbx, 0x8899aabbccddeeff
+            "480fa4d803"              # shld rax, rbx, 3
+            "b905000000"              # mov ecx, 5
+            "480fadd8"                # shrd rax, rbx, cl
+            "b840000000"              # mov eax, 0x40
+            "0fa4d81f"                # shld eax, ebx, 0x1f
+            "0facd81f"                # shrd eax, ebx, 0x1f
+            "0fa5d8"                  # shld eax, ebx, cl
+            "f4")
+        self.run_all(code, steps=60)
+
+    def test_bit_test_instructions_match(self):
+        # bt/bts/btr/btc with a register offset and with an imm8, on a
+        # register destination and on a memory bit string.
+        data = bytes(range(8)) + bytes(8)
+        code = bytes.fromhex(
+            "48c7c308000000"          # mov rbx, 8
+            "480fa3d8"                # bt rax, rbx
+            "480fabd8"                # bts rax, rbx
+            "480fb3d8"                # btr rax, rbx
+            "480fbbd8"                # btc rax, rbx
+            "480fbae005"              # bt rax, 5
+            "480fbae805"              # bts rax, 5
+            "480fbaf005"              # btr rax, 5
+            "480fbaf805"              # btc rax, 5
+            "48c7c300300000"          # mov rbx, 0x3000
+            "48c7c109000000"          # mov rcx, 9
+            "480fa30b"                # bt [rbx], rcx
+            "480fab0b"                # bts [rbx], rcx
+            "480fb30b"                # btr [rbx], rcx
+            "480fbb0b"                # btc [rbx], rcx
+            "480fba3303"              # btr [rbx], 3
+            "f4")
+        self.run_all(code, steps=80, data=data)
+
+    def test_string_instructions_match(self):
+        data = bytes(range(16)) + b"abcdef" + b"abcdef" + bytes(12)
+        cases = {
+            "rep movsb": ("f3a4", {"rcx": 8, "rsi": DATA, "rdi": DATA + 0x20}),
+            "rep stosd": ("f3ab", {"rcx": 4, "rax": 0x11223344,
+                                   "rdi": DATA + 0x40}),
+            "rep lodsb": ("f3ac", {"rcx": 6, "rsi": DATA + 0x10}),
+            "rep lodsq": ("f348ad", {"rcx": 2, "rsi": DATA}),
+            "repe cmpsb": ("f3a6", {"rcx": 6, "rsi": DATA + 0x10,
+                                    "rdi": DATA + 0x16}),
+            "repne scasb": ("f2ae", {"rcx": 6, "rax": 0x63,
+                                     "rdi": DATA + 0x10}),
+            "scasb once": ("ae", {"rax": 0x00, "rdi": DATA}),
+        }
+        for label, (opcode, regs) in cases.items():
+            with self.subTest(case=label):
+                self.run_all(bytes.fromhex(opcode) + bytes([0xF4]),
+                             steps=40, data=data, regs=regs)
+
+    def test_string_instructions_walk_backwards_with_df(self):
+        data = bytes(range(16)) + bytes(48)
+        code = bytes.fromhex("f3a4" "f4")   # rep movsb ; hlt
+        cpu = self.run_all(code, steps=40, data=data,
+                           regs={"rcx": 4, "rsi": DATA + 3,
+                                 "rdi": DATA + 0x23}, df=True)
+        self.assertEqual(cpu.memory.read(DATA + 0x20, 4), bytes(range(4)))
 
     def test_unsupported_instruction_stops_before_it(self):
         code = bytes([0xFC, 0xF4])                      # CLD is outside the subset

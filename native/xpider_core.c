@@ -19,6 +19,7 @@ struct xpider_cpu {
     uint64_t rip;
     uint64_t tsc;
     unsigned flags;
+    int df;
     int halted;
     int fault;
     uint64_t fault_address;
@@ -94,6 +95,10 @@ uint64_t xpider_get_reg(const xpider_cpu *cpu, unsigned index) {
     return index < 16 ? cpu->regs[index] : 0;
 }
 void xpider_set_flags(xpider_cpu *cpu, unsigned flags) { cpu->flags = flags; }
+
+/* String instructions walk backwards when DF is set. The flag only changes
+ * through CLD/STD, which the interpreter owns, so the runner passes it here. */
+void xpider_set_df(xpider_cpu *cpu, int df) { cpu->df = df != 0; }
 void xpider_set_xmm(xpider_cpu *cpu, unsigned index, uint64_t low,
                     uint64_t high) {
     if (index >= 16) return;
@@ -1035,7 +1040,18 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
             || second == 0x5C || second == 0x5E || second == 0x2E
             || second == 0x2F)
         return run_sse(cpu, rex, mandatory, second);
+    if (mandatory == 0xF3 && (second == 0xB8 || second == 0xBC
+            || second == 0xBD))
+        return run_count_bits(cpu, rex, width, second);
     if (mandatory) return -1;
+    if (second == 0xBC || second == 0xBD)
+        return run_bit_scan(cpu, rex, width, second);
+    if (second == 0xA4 || second == 0xA5
+            || second == 0xAC || second == 0xAD)
+        return run_double_shift(cpu, rex, width, second);
+    if (second == 0xA3 || second == 0xAB
+            || second == 0xB3 || second == 0xBB || second == 0xBA)
+        return run_bit_test(cpu, rex, width, second, 0);
     if (second >= 0x80 && second <= 0x8F) {
         if (!fetch_signed(cpu, 4, &offset)) return 0;
         next_rip = cpu->rip;
@@ -1589,6 +1605,241 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
 
 /* One instruction. Returns 1 when it completed, 0 after a fault and -1 when
  * the instruction is outside the subset (the caller then restores RIP). */
+/* ---- bit scans, bit strings and string primitives -------------------- */
+
+static unsigned count_set_bits(uint64_t value) {
+    unsigned count = 0;
+    while (value) {
+        value &= value - 1;
+        count += 1;
+    }
+    return count;
+}
+
+static int run_bit_scan(xpider_cpu *cpu, unsigned rex, unsigned width,
+                        unsigned second) {
+    struct operand op;
+    uint64_t next_rip, source;
+    unsigned result = 0, index;
+    int reg;
+    if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+    next_rip = cpu->rip;
+    if (!read_operand(cpu, &op, width, next_rip, &source)) return 0;
+    source &= width_mask(width);
+    if (source == 0) {
+        /* On a zero source the destination is architecturally undefined and
+         * the interpreter keeps whatever it held, so nothing is written. */
+        set_flag(cpu, XPIDER_FLAG_ZF, 1);
+        return 1;
+    }
+    if (second == 0xBC) {
+        for (index = 0; index < width; index++)
+            if (source & ((uint64_t)1 << index)) { result = index; break; }
+    } else {
+        for (index = width; index > 0; index--)
+            if (source & ((uint64_t)1 << (index - 1))) {
+                result = index - 1;
+                break;
+            }
+    }
+    write_reg(cpu, reg, result, width);
+    set_flag(cpu, XPIDER_FLAG_ZF, 0);
+    return 1;
+}
+
+/* POPCNT, TZCNT and LZCNT: the F3-prefixed forms of B8, BC and BD. */
+static int run_count_bits(xpider_cpu *cpu, unsigned rex, unsigned width,
+                          unsigned second) {
+    struct operand op;
+    uint64_t next_rip, source;
+    unsigned result = 0, index;
+    int reg;
+    if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+    next_rip = cpu->rip;
+    if (!read_operand(cpu, &op, width, next_rip, &source)) return 0;
+    source &= width_mask(width);
+    if (second == 0xB8) {
+        result = count_set_bits(source);
+        set_flag(cpu, XPIDER_FLAG_CF, 0);
+        set_flag(cpu, XPIDER_FLAG_OF, 0);
+        set_flag(cpu, XPIDER_FLAG_SF, 0);
+        set_flag(cpu, XPIDER_FLAG_PF, 0);
+        set_flag(cpu, XPIDER_FLAG_ZF, result == 0);
+    } else if (second == 0xBC) {
+        result = width;
+        for (index = 0; index < width; index++)
+            if (source & ((uint64_t)1 << index)) { result = index; break; }
+        set_flag(cpu, XPIDER_FLAG_CF, source == 0);
+        set_flag(cpu, XPIDER_FLAG_ZF, result == 0);
+    } else {
+        result = width;
+        for (index = width; index > 0; index--)
+            if (source & ((uint64_t)1 << (index - 1))) {
+                result = width - index;
+                break;
+            }
+        set_flag(cpu, XPIDER_FLAG_CF, source == 0);
+        set_flag(cpu, XPIDER_FLAG_ZF, result == 0);
+    }
+    write_reg(cpu, reg, result, width);
+    return 1;
+}
+
+/* SHLD and SHRD: the count shifts the destination in from the source. A zero
+ * count leaves the destination and the flags untouched, as on hardware. */
+static int run_double_shift(xpider_cpu *cpu, unsigned rex, unsigned width,
+                            unsigned second) {
+    struct operand op;
+    uint64_t next_rip, value, source, result;
+    uint64_t mask = width_mask(width);
+    uint64_t sign = (uint64_t)1 << (width - 1);
+    unsigned count;
+    int reg;
+    if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+    if (second == 0xA4 || second == 0xAC) {
+        uint64_t immediate;
+        if (!fetch_n(cpu, 1, &immediate)) return 0;
+        count = (unsigned)immediate;
+    } else {
+        count = (unsigned)(cpu->regs[1] & 0xFF);
+    }
+    next_rip = cpu->rip;
+    if (!read_operand(cpu, &op, width, next_rip, &value)) return 0;
+    if (!guard_operand(cpu, &op, width, next_rip)) return 0;
+    source = cpu->regs[reg] & mask;
+    count &= (width == 64) ? 0x3F : 0x1F;
+    if (count == 0) return write_operand(cpu, &op, width, next_rip, value);
+    if (second == 0xA4 || second == 0xA5) {
+        unsigned carry_bit = width - count;
+        result = ((value << count) | (source >> carry_bit)) & mask;
+        set_flag(cpu, XPIDER_FLAG_CF, (value >> carry_bit) & 1);
+    } else {
+        unsigned carry_bit = count - 1;
+        result = ((value >> count) | (source << (width - count))) & mask;
+        set_flag(cpu, XPIDER_FLAG_CF, (value >> carry_bit) & 1);
+    }
+    set_result_flags(cpu, result, width);
+    if (count == 1)
+        set_flag(cpu, XPIDER_FLAG_OF,
+                 ((result & sign) != 0) != ((value & sign) != 0));
+    return write_operand(cpu, &op, width, next_rip, result);
+}
+
+/* BT/BTS/BTR/BTC. A memory destination addresses a bit string, so a negative
+ * offset reaches into the width-sized word before the operand address. */
+static int run_bit_test(xpider_cpu *cpu, unsigned rex, unsigned width,
+                        unsigned second, int64_t offset) {
+    struct operand op;
+    uint64_t next_rip, value, mask, address = 0;
+    int64_t block, remainder;
+    unsigned bit;
+    int reg, operation;
+    if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+    if (second == 0xA3 || second == 0xAB
+            || second == 0xB3 || second == 0xBB) {
+        offset = signed_of(cpu->regs[reg] & width_mask(width), width);
+    } else {
+        uint64_t immediate;
+        if (!fetch_n(cpu, 1, &immediate)) return 0;
+        offset = (int64_t)immediate;
+    }
+    next_rip = cpu->rip;
+    /* 0xBA is the imm8 form of all four: the ModRM extension picks which. */
+    operation = second == 0xAB ? 1 : second == 0xB3 ? 2
+                : second == 0xBB ? 3 : 0;
+    if (second == 0xBA) {
+        if ((reg & 7) < 4) return -1;
+        operation = (reg & 7) - 4;
+    }
+    if (op.kind == OP_REG) {
+        bit = (unsigned)((uint64_t)offset & (uint64_t)(width - 1));
+        value = cpu->regs[op.reg] & width_mask(width);
+    } else {
+        block = offset / (int64_t)width;
+        remainder = offset % (int64_t)width;
+        if (remainder < 0) {
+            remainder += (int64_t)width;
+            block -= 1;
+        }
+        bit = (unsigned)remainder;
+        address = address_of(cpu, &op, next_rip)
+                  + (uint64_t)block * (uint64_t)(width / 8);
+        if (!load_n(cpu, address, width / 8, &value)) return 0;
+        if (operation != 0
+                && find_segment(cpu, address, width / 8,
+                                XPIDER_PERM_WRITE) == NULL) {
+            raise_fault(cpu, XPIDER_FAULT_WRITE, address);
+            return 0;
+        }
+    }
+    set_flag(cpu, XPIDER_FLAG_CF, (value >> bit) & 1);
+    if (operation == 0) return 1;
+    mask = (uint64_t)1 << bit;
+    if (operation == 1) value |= mask;
+    else if (operation == 2) value &= ~mask;
+    else value ^= mask;
+    value &= width_mask(width);
+    if (op.kind == OP_REG) {
+        write_reg(cpu, op.reg, value, width);
+        return 1;
+    }
+    return store_n(cpu, address, width / 8, value);
+}
+
+/* MOVS, STOS, LODS, SCAS and CMPS. A repeated form runs exactly one element
+ * per instruction and rewinds RIP, so a step limit bounds the work and the
+ * machine state after every step matches the interpreter. */
+static int run_string(xpider_cpu *cpu, uint64_t start, unsigned opcode,
+                      unsigned rex, unsigned mandatory) {
+    unsigned size = 1, bits;
+    uint64_t delta, value = 0, other = 0;
+    int repeat = mandatory == 0xF3 || mandatory == 0xF2;
+    int byte_form = opcode == 0xA4 || opcode == 0xA6 || opcode == 0xAA
+                    || opcode == 0xAC || opcode == 0xAE;
+    int compares = opcode == 0xA6 || opcode == 0xA7
+                   || opcode == 0xAE || opcode == 0xAF;
+    if (!byte_form) size = (rex & 8) ? 8 : 4;
+    bits = size * 8;
+    if (repeat && cpu->regs[1] == 0) return 1;
+    delta = cpu->df ? (uint64_t)0 - (uint64_t)size : (uint64_t)size;
+    if (opcode == 0xA4 || opcode == 0xA5) {
+        if (!load_n(cpu, cpu->regs[6], size, &value)) return 0;
+        if (!store_n(cpu, cpu->regs[7], size, value)) return 0;
+        cpu->regs[6] += delta;
+        cpu->regs[7] += delta;
+    } else if (opcode == 0xAA || opcode == 0xAB) {
+        value = byte_form ? (uint64_t)read_byte_reg(cpu, 0, rex)
+                          : cpu->regs[0] & width_mask(bits);
+        if (!store_n(cpu, cpu->regs[7], size, value)) return 0;
+        cpu->regs[7] += delta;
+    } else if (opcode == 0xAC || opcode == 0xAD) {
+        if (!load_n(cpu, cpu->regs[6], size, &value)) return 0;
+        if (byte_form) write_byte_reg(cpu, 0, rex, (unsigned)(value & 0xFF));
+        else write_reg(cpu, 0, value, bits);
+        cpu->regs[6] += delta;
+    } else if (opcode == 0xAE || opcode == 0xAF) {
+        if (!load_n(cpu, cpu->regs[7], size, &value)) return 0;
+        other = byte_form ? (uint64_t)read_byte_reg(cpu, 0, rex)
+                          : cpu->regs[0] & width_mask(bits);
+        arith(cpu, ARITH_CMP, other, value, bits);
+        cpu->regs[7] += delta;
+    } else {
+        if (!load_n(cpu, cpu->regs[6], size, &value)) return 0;
+        if (!load_n(cpu, cpu->regs[7], size, &other)) return 0;
+        arith(cpu, ARITH_CMP, value, other, bits);
+        cpu->regs[6] += delta;
+        cpu->regs[7] += delta;
+    }
+    if (!repeat) return 1;
+    cpu->regs[1] -= 1;
+    if (cpu->regs[1] != 0 && compares) {
+        int matched = get_flag(cpu, XPIDER_FLAG_ZF);
+        if ((mandatory == 0xF3 && !matched) || (mandatory == 0xF2 && matched))
+            return 1;
+    }
+    if (cpu->regs[1] != 0) cpu->rip = start;
+    return 1;
+}
 static int run_one(xpider_cpu *cpu) {
     uint64_t start = cpu->rip;
     uint64_t next_rip, value, left, result, target;
@@ -1634,7 +1885,10 @@ static int run_one(xpider_cpu *cpu) {
             if (reg & 7) return -1;
             return 1;
         }
-        if (mandatory && opcode != 0x0F && opcode != 0x90) return -1;
+        if (mandatory && opcode != 0x0F && opcode != 0x90
+                && !(opcode >= 0xA4 && opcode <= 0xAF
+                     && opcode != 0xA8 && opcode != 0xA9))
+            return -1;
     }
     if (rex & 8) width = 64;
     next_rip = cpu->rip;
@@ -1692,6 +1946,11 @@ static int run_one(xpider_cpu *cpu) {
         return 1;
     }
     if (opcode == 0x0F) return run_escaped(cpu, rex, width, mandatory);
+    if (opcode == 0xA4 || opcode == 0xA5 || opcode == 0xA6
+            || opcode == 0xA7 || opcode == 0xAA || opcode == 0xAB
+            || opcode == 0xAC || opcode == 0xAD || opcode == 0xAE
+            || opcode == 0xAF)
+        return run_string(cpu, start, opcode, rex, mandatory);
     if (opcode == 0xA8 || opcode == 0xA9) {
         /* TEST AL/eAX/rAX with an immediate, accumulator form. */
         int byte_form = opcode == 0xA8;

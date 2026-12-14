@@ -118,6 +118,7 @@ class NativeRunner:
     def _sync_registers(self) -> None:
         cpu = self.cpu
         self.core.load_state(cpu.regs, cpu.rip, cpu.tsc, cpu.flags)
+        self.core.set_df(cpu.df)
         self.core.load_xmm(self._vectors(cpu))
         if not cpu.halted:
             self.core.clear_halted()

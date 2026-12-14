@@ -22,13 +22,27 @@ back, with their addresses and bytes, so the gap is measured rather than
 guessed. Both fixtures report none: the integer one and a floating-point one,
 which runs in 133 ms interpreted against 0.6 ms on the core.
 
-`python scripts/gap_suite.py` widens the question to six programs of different
-shape — byte loops, a dense 16-way switch, bit tricks with rotations, 64-bit
-arithmetic, an insertion sort and a struct-returning helper — and reports the
-same thing for each. All six currently run with zero interpreted instructions
-in both engines. That is a statement about these six programs, not about real
-software: they were written alongside the subset and are small enough to check
-by hand.
+`python scripts/gap_suite.py` widens the question to nine programs of
+different shape — byte loops, a dense 16-way switch, bit tricks with
+rotations, 64-bit arithmetic, an insertion sort, a struct-returning helper,
+bit scans and counts, string copies with `REP` and 128-bit shifts — and
+reports the same thing for each, plus whether the three engines end in the
+same state:
+
+| Program | Instructions | Interpreted (both engines) | State matches |
+| --- | ---: | ---: | --- |
+| bytes | 73 808 | 0 | yes |
+| switches | 53 008 | 0 | yes |
+| bits | 53 798 | 0 | yes |
+| wide | 42 678 | 0 | yes |
+| sorting | 38 188 | 0 | yes |
+| structs | 28 888 | 0 | yes |
+| bitops | 13 462 | 0 | yes |
+| memops | 13 490 | 0 | yes |
+| shifts128 | 120 014 | 0 | yes |
+
+That is a statement about these nine programs, not about real software: they
+were written alongside the subset and are small enough to check by hand.
 
 ## How fast
 
@@ -63,7 +77,7 @@ divide error).
 
 ## Distance to an emulator
 
-`python -m xpider_emu.progress` prints the weighted estimate: **23.0%**. The
+`python -m xpider_emu.progress` prints the weighted estimate: **23.7%**. The
 weights, the per-subsystem completions and the rule that a subsystem only
 counts as done when code and tests exist are in
 [xpider_emu/progress.py](../xpider_emu/progress.py) and

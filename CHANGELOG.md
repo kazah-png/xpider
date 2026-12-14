@@ -6,6 +6,26 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- `BSF`/`BSR`, `POPCNT`/`TZCNT`/`LZCNT`, the four `BT` variants and
+  `SHLD`/`SHRD` in the native core, and `SHLD`/`SHRD` in the block recompiler.
+  The `0xBA` immediate form picks the operation from its ModRM extension, so
+  `BT`, `BTS`, `BTR` and `BTC` no longer decode as one another.
+
+- `MOVS`, `STOS`, `LODS`, `SCAS` and `CMPS` with `REP`/`REPE`/`REPNE` in the
+  native core, one element per instruction with RIP rewound, exactly like the
+  interpreter, so a step limit still bounds the work. The direction flag is
+  handed to the core with `xpider_set_df` on every state load because it is
+  not part of the flag word the runtime syncs.
+
+- `scripts/gap_suite.py` now compiles nine programs (bit scans, string copies,
+  128-bit shifts added) and, for each, compares registers, flags, RIP, the
+  direction flag and every mapped region across the interpreter, the
+  recompiler and the core. All nine end in the same state with zero fallbacks.
+
+- `scripts/msvc.py` wraps `cl.exe`/`link.exe` calls through vcvars64, so the
+  measurement scripts work from a plain shell instead of only from a developer
+  prompt.
+
 - XMM state in the native core, with `xpider_set_xmm`, `xpider_get_xmm` and
   bulk `xpider_load_xmm`/`xpider_save_xmm`; the runner mirrors the guest's
   vector file in both directions.
