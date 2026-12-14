@@ -877,6 +877,20 @@ class EmittedBlockTests(unittest.TestCase):
         self.assertEqual(core.fault(), FAULT_WRITE)
         self.assertEqual(core.get_reg(1), 7)
 
+    def test_a_warm_window_gives_the_same_answers(self):
+        # The second and later accesses in a block take the inlined path, so
+        # repeating one read-modify-write exercises it against the guest's own
+        # sequence and against the data region.
+        make = codegen.operation
+        step = [
+            make(codegen.MOV_IMM, dst=15, immediate=DATA),
+            codegen.load(0, base="r15", displacement=8),
+            make(codegen.ADD_IMM, dst=0, immediate=1),
+            codegen.store(0, base="r15", displacement=8),
+        ]
+        core = self.check(step * 8, data=bytes(range(64)))
+        self.assertEqual(core.get_reg(0), 0x0F0E0D0C0B0A0908 + 8)
+
     def test_an_unknown_operation_is_refused(self):
         with self.assertRaises(codegen.BlockRejected):
             codegen.EmittedBlock(LIBRARY, [(99, 0, 0, 0)])

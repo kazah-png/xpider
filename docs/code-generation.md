@@ -94,70 +94,38 @@ found three things that the design alone did not:
 contents and initial flags and compares the two engines; three thousand such
 blocks agree, and the 200 that CI runs are a slice of the same generator.
 
-### Cost
+### The inlined path, and what it cost
 
-`scripts/native_bench.py` measures three engines on the same machine:
+The first version called the accessor for every access and ran a memory-shaped
+block at 57 M operations per second, which is the core's own speed: the call
+and the byte-by-byte copy inside it ate the whole gain. Two changes fixed that.
 
-    counting loop    interpreter 0.24 M/s   recompiler 0.76 M/s   core 59 M/s
-    emitted block    compiled 356 M ops/s
+**The core publishes a window.** `xpider_window` (start, end, host pointer,
+permissions, valid) describes the data segment the last checked access used,
+and `xpider_window_offset()` says where it lives inside the core's state, which
+is all the block needs to know about that layout. A block starts an access by
+checking the window: valid, address inside, width inside, permission present.
+When all four hold it reads or writes the host bytes itself; otherwise it
+branches to the accessor, which is still the only place a fault is reported.
 
-The block has no memory access and no branches, so that figure is the best
-case: it measures what the emitter costs per operation, not what a real guest
-loop would cost through it. It is 2.8 ns per operation against 17 ns for the
-core's decode-and-run loop, which is the headroom that makes the next slices
-worth writing.
+**The flags leave the flags register once per run of accesses.** A load or a
+store changes no flags, and the checks inside the fast path do, so the block
+saves the guest's five flags to `r15` before a run of memory operations and
+restores them at the end of it. That was worth more than the inlined access:
+the same memory block went from 88 M to 249 M operations per second.
 
-## Memory operands: done
+    emitted block, 129 register operations per run   344 M operations/s
+    emitted block, 130 memory operations per run     249 M operations/s
 
-A block can now load and store guest memory. The address is
-`base + index*scale + displacement`, the same form the guest uses, and it is
-built with `lea` so that computing an address never disturbs the flags the
-block is carrying.
-
-The access itself is a call into the core's checked accessors
-(`xpider_memory_read`, `xpider_memory_write`). That is deliberate: the block
-does not reimplement the segment lookup, so a fault is reported exactly as the
-interpreter reports it, with the same fault kind and the same address. When an
-access fails the block stops at that operation, restores the guest's flags and
-returns the number of operations it retired before it, so the driver sees the
-same state the interpreter would have left.
-
-### What the tests taught this slice
-
-- **The stack has to stay aligned for the call, and the frame owns the
-  arithmetic.** Six pushes and the saved flags come to fifty-six bytes, so the
-  frame has to be a multiple of sixteen: with forty the callee ran with a
-  misaligned stack, and the first accessor that used an aligned vector move
-  took the process down.
-- **The caller's flags belong in the frame, not at the top of the stack.** The
-  block saves them once and restores them at the exit; keeping them in a frame
-  slot instead of relying on the stack pointer being where the prologue left it
-  removed a class of bug that only showed up under address-space randomisation.
-- **A call clobbers the flags register.** The guest's five flags go to `r15`
-  across an accessor call, and the branch that checks the result runs before
-  they are restored — `test` would otherwise destroy them.
-- **Self-modifying code is still out of reach.** The differential caught it as
-  a divergence: a store that overwrites a following instruction changes what
-  the guest executes, while a block is fixed once compiled. That is the
-  invalidation work the design already calls for, and the random test now keeps
-  its addressing inside the data region until it exists.
-
-### Cost
-
-    emitted block, 129 register operations per run   333 M operations/s
-    emitted block, 130 memory operations per run      57 M operations/s
-
-The second figure is the honest one for a guest that touches memory: a call per
-access costs about what the core's decode-and-run loop costs, so code
-generation only pays once the fast path is inlined (a segment check in the
-block, with the call kept for the slow path). That is the next slice.
+Against the core's 44 M on the same machine, a memory-shaped block now runs at
+about six times its speed, which is what makes this worth extending.
 
 ## What to build next
 
-1. An inlined fast path for memory: check the cached segment in the block and
-   only call the core when the access misses or faults.
-2. Branches and chaining: a conditional jump ends a block, and the entry takes
+1. Branches and chaining: a conditional jump ends a block, and the entry takes
    the guest's RIP so a chained block does not come back to Python.
+2. A decoder that turns guest bytes into these operations, so a block can come
+   from a real function instead of from a test.
 3. Invalidation, so that a store into the guest's own code drops the blocks
    that cover those bytes.
 4. Register allocation across a block, so a value that stays in a host register

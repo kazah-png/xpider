@@ -30,6 +30,7 @@ struct xpider_cpu {
     int nsegments;
     int cached;
     struct segment segments[XPIDER_MAX_SEGMENTS];
+    xpider_window window;
 };
 
 static uint64_t width_mask(unsigned width) {
@@ -66,6 +67,8 @@ int xpider_map_span(xpider_cpu *cpu, uint64_t start, uint64_t end,
     segment->host = host;
     cpu->nsegments += 1;
     reset_cached(cpu);
+    /* A new span can cover addresses the window used to describe. */
+    cpu->window.valid = 0;
     return 1;
 }
 
@@ -185,6 +188,8 @@ uint64_t xpider_fault_address(const xpider_cpu *cpu) { return cpu->fault_address
 uint64_t xpider_last_instruction(const xpider_cpu *cpu) { return cpu->last_instruction; }
 uint64_t xpider_fault_rip(const xpider_cpu *cpu) { return cpu->fault_rip; }
 
+/* drop_window drops the block fast path's view; the next checked access
+ * rebuilds it. */
 void xpider_reset_fault(xpider_cpu *cpu) {
     cpu->fault = XPIDER_FAULT_NONE;
     cpu->fault_address = 0;
@@ -214,6 +219,23 @@ static struct segment *find_segment(xpider_cpu *cpu, uint64_t address,
     }
     return NULL;
 }
+
+/* The window is what a compiled block reads to decide whether it can do an
+ * access itself. Only data accesses touch it: an instruction fetch must not
+ * displace the region a guest's loads and stores are using. */
+static void update_window(xpider_cpu *cpu, const struct segment *segment) {
+    if (segment == NULL) {
+        cpu->window.valid = 0;
+        return;
+    }
+    cpu->window.start = segment->start;
+    cpu->window.end = segment->end;
+    cpu->window.host = segment->host;
+    cpu->window.permissions = segment->permissions;
+    cpu->window.valid = 1;
+}
+
+size_t xpider_window_offset(void) { return offsetof(xpider_cpu, window); }
 
 static void raise_fault(xpider_cpu *cpu, int code, uint64_t address) {
     cpu->fault = code;
@@ -261,9 +283,11 @@ static int load_n(xpider_cpu *cpu, uint64_t address, unsigned count, uint64_t *o
     unsigned index;
     uint64_t value = 0;
     if (segment == NULL) {
+        update_window(cpu, NULL);
         raise_fault(cpu, XPIDER_FAULT_READ, address);
         return 0;
     }
+    update_window(cpu, segment);
     host = segment->host + (address - segment->start);
     for (index = 0; index < count; index++)
         value |= (uint64_t)host[index] << (8 * index);
@@ -277,9 +301,11 @@ static int store_n(xpider_cpu *cpu, uint64_t address, unsigned count, uint64_t v
     uint8_t *host;
     unsigned index;
     if (segment == NULL) {
+        update_window(cpu, NULL);
         raise_fault(cpu, XPIDER_FAULT_WRITE, address);
         return 0;
     }
+    update_window(cpu, segment);
     host = segment->host + (address - segment->start);
     for (index = 0; index < count; index++)
         host[index] = (uint8_t)(value >> (8 * index));
@@ -1322,7 +1348,12 @@ static uint64_t fp_operation(unsigned operation, uint64_t destination,
         value = left * right;
     } else if (operation == 0x5C) {
         value = left - right;
-    } else if (operation == 0x5E) {
+    } else {
+        /* Division is all that is left: the decode above sends this function
+         * SQRT, MIN, MAX, add, multiply, subtract and divide and nothing else.
+         * Dividing here rather than leaving the value to whatever the compiler
+         * put on the stack keeps an unexpected operand from turning into a
+         * silently wrong result. */
         if (right == 0.0) {
             uint64_t negative;
             if (left == 0.0) return fp_indefinite(width);
@@ -1340,9 +1371,13 @@ static uint64_t fp_operation(unsigned operation, uint64_t destination,
     }
 }
 
-/* Widen or narrow one lane, canonicalizing NaNs the way the interpreter does. */
+/* Widen or narrow one lane, canonicalizing NaNs the way the interpreter does.
+ * The destination width is the other one: a 32-bit source widens to 64 and a
+ * 64-bit source narrows to 32, so the third argument documents the call
+ * rather than steering it. */
 static uint64_t fp_precision_bits(uint64_t source, unsigned from_width,
                                   unsigned to_width) {
+    (void)to_width;
     if (from_width == 32) {
         if (fp_is_nan(source, 32)) {
             uint64_t mantissa = (source & 0x7FFFFFu) << 29;
@@ -1907,8 +1942,8 @@ static int run_vex_lane_transfer(xpider_cpu *cpu, const struct vex_prefix *vex,
 
 /* VPSHUFD shuffles dwords inside each 128-bit lane; the high and low word
  * forms move only one half of the lane. */
-static int run_vex_shuffle_dwords(xpider_cpu *cpu, const struct vex_prefix *vex,
-                                  unsigned opcode) {
+static int run_vex_shuffle_dwords(xpider_cpu *cpu,
+                                  const struct vex_prefix *vex) {
     struct operand op;
     uint64_t next_rip, immediate;
     unsigned index, lane, lane_bits = 32;
@@ -2618,11 +2653,10 @@ static int run_vex_fp_ops2(xpider_cpu *cpu, struct vex_prefix *vex,
 static int run_vex_fp_ops(xpider_cpu *cpu, struct vex_prefix *vex,
                           unsigned opcode) {
     struct operand op;
-    uint64_t next_rip, words, immediate = 0;
+    uint64_t next_rip, immediate = 0;
     uint64_t left[4], source[4], result[4];
     unsigned index, lane_bits;
     int reg;
-    words = vex->bits / 64;
     if (vex->map == 1 && opcode == 0x5B && vex->pp <= 2) {
         /* VCVTDQ2PS, VCVTPS2DQ and VCVTTPS2DQ. */
         if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
@@ -2845,11 +2879,10 @@ static int run_vex_layout2(xpider_cpu *cpu, struct vex_prefix *vex,
 static int run_vex_layout(xpider_cpu *cpu, struct vex_prefix *vex,
                           unsigned opcode) {
     struct operand op;
-    uint64_t next_rip, words, immediate = 0;
-    uint64_t left[4], source[4], result[4];
-    unsigned index, lane_bits, lane;
+    uint64_t next_rip, immediate = 0;
+    uint64_t source[4], result[4];
+    unsigned index, lane;
     int reg;
-    words = vex->bits / 64;
     if (vex->map == 2 && vex->pp == 1 && opcode == 0x18) {
         /* VBROADCASTSS replicates one dword across the register. */
         if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
@@ -2880,9 +2913,9 @@ static int run_vex_layout(xpider_cpu *cpu, struct vex_prefix *vex,
 static int run_vex_more(xpider_cpu *cpu, struct vex_prefix *vex,
                         unsigned opcode) {
     struct operand op;
-    uint64_t next_rip, words, immediate = 0;
+    uint64_t next_rip, words;
     uint64_t left[4], source[4], result[4];
-    unsigned index, lane, element_bits;
+    unsigned index, lane;
     int reg;
     words = vex->bits / 64;
     if (vex->map == 2 && vex->pp == 1
@@ -2947,7 +2980,7 @@ static int run_vex_more(xpider_cpu *cpu, struct vex_prefix *vex,
 static int run_vex_structure(xpider_cpu *cpu, struct vex_prefix *vex,
                              unsigned opcode) {
     struct operand op;
-    uint64_t next_rip, words, immediate = 0;
+    uint64_t next_rip, words;
     uint64_t left[4], source[4], result[4];
     uint64_t lane_out[2];
     unsigned index, lane_bits = 0;
@@ -3117,7 +3150,7 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
     if (vex.map == 3 && vex.pp == 1 && (opcode == 0x16 || opcode == 0x22))
         return run_vex_lane_transfer(cpu, &vex, opcode);
     if (vex.map == 1 && opcode == 0x70 && vex.pp >= 1)
-        return run_vex_shuffle_dwords(cpu, &vex, opcode);
+        return run_vex_shuffle_dwords(cpu, &vex);
     if (vex.map == 2 && vex.pp == 1
             && (opcode == 0x00 || opcode == 0x1C || opcode == 0x1D
                 || opcode == 0x1E || opcode == 0x2B)) {

@@ -173,6 +173,7 @@ struct emitter {
     size_t *patches;
     size_t patch_count;
     size_t patch_capacity;
+    size_t window_offset;
 };
 
 #define XPIDER_BLOCK_NO_MEMORY (-1)
@@ -572,6 +573,112 @@ static void emit_write_arguments(struct emitter *e, unsigned bits,
     emit_call(e, (const void *)&xpider_memory_write);
 }
 
+/* Forward branches whose target is not known when they are emitted: the fast
+ * path emits up to a handful of them before the slow path starts, and one more
+ * before it ends. */
+struct fixups {
+    size_t at[8];
+    unsigned count;
+};
+
+static void emit_conditional(struct emitter *e, unsigned char condition,
+                             struct fixups *f) {
+    emit_byte(e, 0x0F);
+    emit_byte(e, 0x80u | (condition & 0xFu));
+    if (f->count < 8) f->at[f->count++] = e->size;
+    emit_u32(e, 0);
+}
+
+static void emit_jump(struct emitter *e, struct fixups *f) {
+    emit_byte(e, 0xE9);
+    if (f->count < 8) f->at[f->count++] = e->size;
+    emit_u32(e, 0);
+}
+
+static void resolve_fixups(struct emitter *e, struct fixups *f, size_t target) {
+    unsigned index;
+    for (index = 0; index < f->count; index++) {
+        size_t at = f->at[index];
+        int32_t delta = (int32_t)(target - (at + 4));
+        e->code[at + 0] = (unsigned char)(delta & 0xFF);
+        e->code[at + 1] = (unsigned char)((delta >> 8) & 0xFF);
+        e->code[at + 2] = (unsigned char)((delta >> 16) & 0xFF);
+        e->code[at + 3] = (unsigned char)((delta >> 24) & 0xFF);
+    }
+    f->count = 0;
+}
+
+/* The window starts at a byte offset inside the core's state, which is why its
+ * address is a LEA with a full displacement: the core is a few kilobytes. */
+static void emit_window_base(struct emitter *e, size_t window_offset) {
+    emit_byte(e, 0x4D);                      /* REX.WRB */
+    emit_byte(e, 0x8D);                      /* lea */
+    emit_byte(e, 0x9C);                      /* [r12 + disp32] */
+    emit_byte(e, 0x24);
+    emit_u32(e, (uint32_t)window_offset);
+}
+
+/* The window has to be valid, cover [address, address+width) and grant the
+ * permission; anything else goes to the checked accessor, which reports the
+ * fault. */
+static void emit_window_check(struct emitter *e, size_t window_offset,
+                              unsigned bits, unsigned permission,
+                              struct fixups *to_slow) {
+    emit_window_base(e, window_offset);
+    emit_byte(e, 0x41);                      /* cmp byte [r11 + valid], 0 */
+    emit_byte(e, 0x80);
+    emit_byte(e, 0x7B);
+    emit_byte(e, (unsigned)offsetof(xpider_window, valid));
+    emit_byte(e, 0x00);
+    emit_conditional(e, 0x4, to_slow);       /* je slow */
+    emit_byte(e, 0x4D);                      /* cmp r14, [r11 + start] */
+    emit_byte(e, 0x3B);
+    emit_byte(e, 0x33);
+    emit_conditional(e, 0x2, to_slow);       /* jb slow */
+    emit_byte(e, 0x49);                      /* lea rax, [r14 + width] */
+    emit_byte(e, 0x8D);
+    emit_byte(e, 0x46);
+    emit_byte(e, bits / 8);
+    emit_byte(e, 0x49);                      /* cmp rax, [r11 + end] */
+    emit_byte(e, 0x3B);
+    emit_byte(e, 0x43);
+    emit_byte(e, (unsigned)offsetof(xpider_window, end));
+    emit_conditional(e, 0x7, to_slow);       /* ja slow */
+    emit_byte(e, 0x41);                      /* test byte [r11 + permissions] */
+    emit_byte(e, 0xF6);
+    emit_byte(e, 0x43);
+    emit_byte(e, (unsigned)offsetof(xpider_window, permissions));
+    emit_byte(e, permission);
+    emit_conditional(e, 0x4, to_slow);       /* jz slow */
+    emit_byte(e, 0x49);                      /* mov rax, [r11 + host] */
+    emit_byte(e, 0x8B);
+    emit_byte(e, 0x43);
+    emit_byte(e, (unsigned)offsetof(xpider_window, host));
+    emit_byte(e, 0x4C);                      /* mov rcx, r14 */
+    emit_byte(e, 0x89);
+    emit_byte(e, 0xF1);
+    emit_byte(e, 0x49);                      /* sub rcx, [r11 + start] */
+    emit_byte(e, 0x2B);
+    emit_byte(e, 0x0B);
+    emit_byte(e, 0x48);                      /* add rax, rcx */
+    emit_byte(e, 0x01);
+    emit_byte(e, 0xC8);
+}
+
+/* mov rcx, [rax] or mov ecx, [rax]: the host byte the window points at. */
+static void emit_load_through(struct emitter *e, unsigned bits, int reg) {
+    emit_rex(e, bits == 64, reg >> 3, 0, 0);
+    emit_byte(e, 0x8B);
+    emit_byte(e, (unsigned)(reg & 7) << 3);
+}
+
+/* mov [rax], rcx or mov [rax], ecx. */
+static void emit_store_through(struct emitter *e, unsigned bits, int reg) {
+    emit_rex(e, bits == 64, reg >> 3, 0, 0);
+    emit_byte(e, 0x89);
+    emit_byte(e, (unsigned)(reg & 7) << 3);
+}
+
 static int add_patch(struct emitter *e, size_t displacement_position) {
     if (e->patch_count >= e->patch_capacity) return 0;
     e->patches[e->patch_count++] = displacement_position;
@@ -587,7 +694,8 @@ static int add_patch(struct emitter *e, size_t displacement_position) {
  * leave the upper half of the host register cleared: that is the guest's rule
  * that a 32-bit write zeroes the upper half, so storing the whole host
  * register writes the guest's result and never a stale upper half. */
-static int emit_operation(struct emitter *e, const uint64_t *op) {
+static int emit_operation(struct emitter *e, const uint64_t *op,
+                          int flags_in_r15) {
     unsigned id = (unsigned)(op[0] & 0xFFu);
     int wide = (op[0] & OP_WIDTH_32) == 0;
     unsigned dst = (unsigned)op[1];
@@ -599,28 +707,50 @@ static int emit_operation(struct emitter *e, const uint64_t *op) {
     int has_shift = 0, has_unary = 0;
     int from_register, writes = 1;
 
-    if (id == OP_LOAD) {
+    if (id == OP_LOAD || id == OP_STORE) {
+        unsigned bits = wide ? 64u : 32u;
+        unsigned permission = id == OP_LOAD ? XPIDER_PERM_READ
+                                            : XPIDER_PERM_WRITE;
+        struct fixups to_slow, over_slow;
         if (dst >= 16 || !emit_address(e, op)) return 0;
-        emit_save_flags_for_call(e);
-        emit_read_arguments(e, wide ? 64u : 32u);
+        /* The flags only have to leave the flags register once for a run of
+         * accesses: neither a load nor a store changes them, and the next
+         * arithmetic operation is what needs them back. */
+        if (!flags_in_r15) emit_save_flags_for_call(e);
+        to_slow.count = 0;
+        over_slow.count = 0;
+        /* The fast path: the core's window says the address is inside a
+         * segment with the right permission, so the block reads or writes the
+         * host bytes itself. Everything else jumps to the accessor below,
+         * which is where the faults are reported. */
+        emit_window_check(e, e->window_offset, bits, permission, &to_slow);
+        if (id == OP_LOAD) {
+            emit_load_through(e, bits, HOST_OPERAND);
+            emit_store_guest(e, 1, HOST_OPERAND, dst);
+        } else {
+            emit_load_guest(e, 1, HOST_OPERAND, dst);
+            emit_store_through(e, bits, HOST_OPERAND);
+        }
+        emit_count_one(e);
+        emit_jump(e, &over_slow);
+        /* The slow path. The accessor call leaves the flags register dirty,
+         * which does not matter while they are still in R15; the fault path
+         * restores them because that is where the block hands them back. */
+        resolve_fixups(e, &to_slow, e->size);
+        if (id == OP_LOAD) {
+            emit_read_arguments(e, bits);
+        } else {
+            emit_write_arguments(e, bits, dst);
+        }
         emit_access_check(e);
         if (!add_patch(e, e->size)) return 0;
         emit_u32(e, 0);
-        emit_restore_flags_after_call(e);
-        emit_load_frame_value(e, HOST_OPERAND);
-        emit_store_guest(e, 1, HOST_OPERAND, dst);
+        if (id == OP_LOAD) {
+            emit_load_frame_value(e, HOST_OPERAND);
+            emit_store_guest(e, 1, HOST_OPERAND, dst);
+        }
         emit_count_one(e);
-        return 1;
-    }
-    if (id == OP_STORE) {
-        if (dst >= 16 || !emit_address(e, op)) return 0;
-        emit_save_flags_for_call(e);
-        emit_write_arguments(e, wide ? 64u : 32u, dst);
-        emit_access_check(e);
-        if (!add_patch(e, e->size)) return 0;
-        emit_u32(e, 0);
-        emit_restore_flags_after_call(e);
-        emit_count_one(e);
+        resolve_fixups(e, &over_slow, e->size);
         return 1;
     }
     if (id == OP_LEA) {
@@ -725,6 +855,7 @@ long xpider_block_compile(xpider_block *block, const uint64_t *ops,
     unsigned char *memory;
     size_t *patches;
     int status = 0;
+    int flags_in_r15 = 0;
     if (block == NULL || ops == NULL || count == 0)
         return XPIDER_BLOCK_BAD_OPERATION;
     if (block->memory != NULL) {
@@ -734,9 +865,10 @@ long xpider_block_compile(xpider_block *block, const uint64_t *ops,
         block->code_length = 0;
         block->instructions = 0;
     }
-    /* An operation is at most a call plus an address; sixty-four bytes each
-     * leaves room to spare for the vector forms that come later. */
-    capacity = 4096 + count * 64;
+    /* A memory operation carries both paths: the inlined access with its
+     * window checks and the accessor call it falls back to. That is about a
+     * hundred and fifty bytes, so two hundred each leaves room to spare. */
+    capacity = 4096 + count * 200;
     memory = (unsigned char *)executable_memory(capacity);
     if (memory == NULL) return XPIDER_BLOCK_NO_MEMORY;
     patches = (size_t *)calloc(count, sizeof(size_t));
@@ -751,13 +883,25 @@ long xpider_block_compile(xpider_block *block, const uint64_t *ops,
     e.patches = patches;
     e.patch_count = 0;
     e.patch_capacity = count;
+    e.window_offset = xpider_window_offset();
     emit_prologue(&e);
     for (index = 0; index < count && status == 0; index++) {
-        if (!emit_operation(&e, ops + index * OP_WORDS)) {
+        const uint64_t *op = ops + index * OP_WORDS;
+        unsigned id = (unsigned)(op[0] & 0xFFu);
+        int memory = id == OP_LOAD || id == OP_STORE;
+        if (memory && !flags_in_r15) {
+            emit_save_flags_for_call(&e);
+            flags_in_r15 = 1;
+        } else if (!memory && flags_in_r15) {
+            emit_restore_flags_after_call(&e);
+            flags_in_r15 = 0;
+        }
+        if (!emit_operation(&e, op, flags_in_r15)) {
             status = XPIDER_BLOCK_BAD_OPERATION;
             break;
         }
     }
+    if (status == 0 && flags_in_r15) emit_restore_flags_after_call(&e);
     if (status == 0) {
         exit_offset = e.size;
         emit_epilogue(&e);

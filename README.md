@@ -5,7 +5,7 @@
 # Xpider: experimental x86-64 foundation
 
 [![Tests](https://github.com/kazah-png/xpider/actions/workflows/tests.yml/badge.svg)](https://github.com/kazah-png/xpider/actions/workflows/tests.yml)
-[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-26.3%25%20estimated-orange)](docs/progress.md)
+[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-26.7%25%20estimated-orange)](docs/progress.md)
 
 This project is an early research foundation for a future emulator. **It is not yet a functional Xbox One or Xbox Series X emulator and cannot run games for either console.** It runs synthetic programs and a minimal compiler-built test and can inspect certain 64-bit PE32+ files. Successfully inspecting a file does not mean it can be executed.
 
@@ -44,7 +44,7 @@ experiment, the GPU and the virtual file system stay separate.
 Python hosts the tooling, devices and tests, but the instruction loop is meant to be compiled. `native/xpider_core.c` runs the same integer subset as the block recompiler over a segmented guest memory model; `python scripts/build_native.py` builds it with the MSVC toolchain, `xpider_emu/native.py` loads it through `ctypes` and `xpider_emu/native_runner.py` drives it behind `--backend native`, handing every unsupported instruction back to the interpreter.
 
 A complete `-O2` MSVC program (78 779 instructions: byte-buffer loops, an array of structs, a helper call, division by a volatile global, a modulo and a switch) runs entirely in the core, with the same registers, flags and timestamp as the interpreter, about 185x faster than the interpreter and 33x faster than the Python recompiler on the same image. `scripts/native_bench.py` and `scripts/jit_coverage.py` reproduce those numbers. `tests/test_native.py` and `tests/test_native_runner.py` keep all three backends in agreement. See [docs/native-core.md](docs/native-core.md) for the contract and what is still missing.
-`native/xpider_emit.c` turns a block of register operations into host machine code, which is the direction the execution engine is moving in: `xpider_emu/codegen.py` compiles a block once and runs it against a core, at 356 M operations per second on the same machine where the core runs 59 M. Blocks cover register arithmetic and checked memory access; branches, invalidation and register allocation are the next slices, and [docs/code-generation.md](docs/code-generation.md) explains the contract and what the differential tests enforce.
+`native/xpider_emit.c` turns a block of register operations into host machine code, which is the direction the execution engine is moving in: `xpider_emu/codegen.py` compiles a block once and runs it against a core, at 344 M register operations and 249 M memory operations per second on the same machine where the core runs 44 M. Blocks cover register arithmetic and checked memory access; branches, invalidation and register allocation are the next slices, and [docs/code-generation.md](docs/code-generation.md) explains the contract and what the differential tests enforce.
 
 
 ## Requirements and usage

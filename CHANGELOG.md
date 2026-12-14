@@ -15,6 +15,22 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- A block reaches guest memory without calling back into the core. The core
+  publishes `xpider_window`, a description of the data segment its last checked
+  access used, and the block checks it inline: valid, address inside, width
+  inside, permission present, and then reads or writes the host bytes itself.
+  Anything else branches to the accessor, which stays the only place a fault is
+  reported. The guest's flags leave the flags register once per run of memory
+  operations instead of once per access, since a load or a store changes none.
+  A memory-shaped block went from 57 to 249 M operations per second, against
+  44 M for the core.
+
+- The core compiles clean at `-Wall -Wextra` on both toolchains. The warnings
+  were worth following: `fp_operation` could reach its packing step with the
+  result unassigned, which is now an explicit division because that is the only
+  operation the decoder sends it, and a handful of unused declarations in the
+  VEX handlers are gone.
+
 - Blocks can load and store guest memory. The address is
   `base + index*scale + displacement` built with `lea`, so computing it never
   disturbs the guest's flags, and the access itself goes through the core's

@@ -101,6 +101,22 @@ XPIDER_API long xpider_block_compile(xpider_block *block, const uint64_t *ops,
 XPIDER_API long xpider_block_run(xpider_cpu *cpu, const xpider_block *block);
 XPIDER_API size_t xpider_block_code_size(const xpider_block *block);
 XPIDER_API long xpider_block_instructions(const xpider_block *block);
+/* The data segment a block may reach without calling back into the core. The
+ * core refreshes it on every checked access, and a block compares against it
+ * and falls back to the accessor when the address is outside it or the rights
+ * are missing, so a stale window costs a call and nothing else. */
+typedef struct xpider_window {
+    uint64_t start;
+    uint64_t end;
+    uint8_t *host;
+    unsigned permissions;
+    unsigned valid;
+} xpider_window;
+
+/* Where the window lives inside the core's state, which is all a block needs
+ * to know about its layout. */
+XPIDER_API size_t xpider_window_offset(void);
+
 /* The checked memory accessors a block calls. They report faults exactly as an
  * instruction does: the guest fault word and the faulting address are set, and
  * the call returns 0. ``width`` is in bits. */
