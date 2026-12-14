@@ -4,6 +4,8 @@ All notable changes to Xpider are documented here.
 
 ## [Unreleased]
 
+## [0.1.0a12] - 2026-12-14
+
 ### Added
 
 - An opt-in block recompiler (`--jit`): supported integer
