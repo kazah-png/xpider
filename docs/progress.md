@@ -58,6 +58,23 @@ code, not emulator completeness, so the two numbers are not comparable.
 - [Project index](https://decomp.dev/projects)
 
 There is no Xbox Series X decompilation entry, and decomp.dev is winding down:
-project pages and history stay online, but the index and new project
-submissions are closed. Xpider links those pages as related research only and
-does not consume their data, host any game code, or claim any of their results.
+on 2026-10-15 its author published "Sunsetting decomp.dev", which disabled the
+public index and **new project submissions**. Projects that were already
+tracked keep updating (that is why `xkrnl-decomp` still moves); a new project
+cannot be added, whatever account you use.
+
+That also means Xpider can never appear there, and not only for the
+administrative reason:
+
+- a decomp.dev percentage counts functions of **one binary** whose rebuilt
+  source compiles to the identical machine code; Xpider is an emulator, with no
+  target binary and no reconstructed source to compare, so it has no such
+  percentage to raise;
+- those projects are built against firmware or game images, which this project
+  does not host, distribute or work from.
+
+The honest numbers Xpider publishes instead are in
+[docs/metrics.md](metrics.md): how much of a compiler-built program runs
+natively, how fast, and how many tests back it up. Xpider links the decomp.dev
+pages as related research only and does not consume their data, host any game
+code, or claim any of their results.
