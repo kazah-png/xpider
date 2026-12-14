@@ -4,11 +4,6 @@ Every number here is produced by a script in this repository and can be
 reproduced from a checkout. None of them is a compatibility percentage: no
 commercial Xbox One or Xbox Series X title runs.
 
-There is deliberately no [decomp.dev](https://decomp.dev/) entry, and none can
-be added: that site measures matching decompilation of one binary and closed
-new submissions on 2026-10-15. See the note at the end of
-[docs/progress.md](progress.md).
-
 ## How much of compiled code runs natively
 
 `python scripts/jit_coverage.py` compiles a fixture with MSVC `-O2` and runs it
