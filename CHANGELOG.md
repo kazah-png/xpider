@@ -15,6 +15,18 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- VSIB gathers in the native core: the decoder now reads an index vector out of
+  the SIB byte, sign-extends each index and clears the mask lanes as they load,
+  which is what `VPGATHERDD/DQ/QD/QQ` need. Every intrinsic fixture in the
+  sweep now runs entirely in the core.
+
+### Fixed
+
+- A gather whose mask register is also its destination (`vpgatherdd ymm1,
+  [rax+ymm2*4], ymm1`, which compilers emit) lost the loaded values: the mask
+  write erased them. Both engines now write the mask only when it is a
+  different register, and `tests/test_native.py` pins the aliased form.
+
 - The rest of the VEX instruction set in the native core: unpacks, `VPHADDD`,
   `VPERMD`/`VPERMPS`, the per-lane variable shifts, `VBLENDPS/PD/W`,
   `VPBLENDVB`, `VBROADCASTSS`, `VPMOVSXBD`, `VINSERTF128`/`VINSERTI128`,

@@ -173,10 +173,10 @@ contract nobody has tested.
 - No code generation: the core is a compiled interpreter, so the next step is
   a block recompiler with register allocation, not more opcodes.
 - VEX covers what the suite and the intrinsic sweep exercise, not every
-  form. The sweep reports that 91 of its 92 fixtures run entirely in the core;
-  the one that does not is the VSIB gather, which needs an addressing mode the
-  decoder does not have. There is no `x87`, no legacy MMX and no system
-  instruction. Anything else falls back to Python, which is correct but slow.
+  form: every one of the 92 fixtures in the sweep now runs entirely in the
+  core, VSIB gathers included, but that is a sample and not the whole ISA.
+  There is no `x87`, no legacy MMX and no system instruction. Anything else
+  falls back to Python, which is correct but slow.
 
 - No hypervisor, no virtual memory and no interrupt delivery: the fault path
   models a permission check, not a page table walk.

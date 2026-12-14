@@ -70,9 +70,7 @@ down by the ISA, so the runtime computes an exact `1/x` and `1/sqrt(x)` and
 rounds once. Those two are reported separately and only have to run.
 
 The same run also reports how much of each fixture the C core executes itself:
-91 of the 92 run entirely in the core. The exception is the VSIB gather, whose
-index vector needs an addressing mode the core does not decode yet, so the
-interpreter steps it.
+all 92 run entirely in the core, including the VSIB gathers.
 
 The sweep runs both engines by default (name a backend to run only that one).
 The first run found eight instructions the interpreter could not
