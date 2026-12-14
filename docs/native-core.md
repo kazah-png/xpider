@@ -43,10 +43,15 @@ and `XORPS`/`XORPD` — because that is where a compiled function spends its
 spills and its register zeroing. The scalar merges, the alignment faults and
 the "memory source zeroes the upper lanes" rule are the interpreter's.
 
+Lanewise integer vector operations are in as well: `PXOR`, `PADDD`,
+`PCMPEQD`, `PSHUFD`, `MOVD`/`MOVQ` in both directions and `PMOVMSKB`. They are
+bit-exact and flag-free, and they are what a vectorised integer loop is made
+of.
+
 Floating-point arithmetic, comparisons and conversions are next; the remaining
-gap for a floating-point fixture is 41 instructions, all of them arithmetic or
-conversions (`MULPS`, `ADDSD`, `CVTPS2PD`, `CVTDQ2PS`, `COMISD`, `CVTTSD2SI`,
-`MOVD`, `PSHUFD`, `PADDD`).
+gap for a floating-point fixture is 29 instructions in the core and 21 in the
+recompiler, all of them arithmetic or conversions (`MULSD`, `ADDSD`, `MULPS`,
+`CVTPS2PD`, `CVTDQ2PS`, `COMISD`, `CVTTSD2SI`).
 
 ## Contract
 

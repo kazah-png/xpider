@@ -18,6 +18,10 @@ All notable changes to Xpider are documented here.
 - `scripts/native_bench.py` uses the per-region memory API, which it had
   missed when the core moved from one flat buffer to segments.
 
+- Integer vector operations in both engines: `PXOR`, `PADDD`, `PCMPEQD`,
+  `PSHUFD`, `MOVD`/`MOVQ` (both directions) and `PMOVMSKB`. They are lanewise
+  and touch no flags, which is what a vectorised integer loop is built from.
+
 ### Added
 
 - Long conditional branches (`Jcc rel32`, 0x0F 0x80-0x8F) in both the block

@@ -219,8 +219,9 @@ any specific processor's undefined behavior.
   ADD/OR/AND/SUB/XOR/CMP/TEST, the imm8 group and the accumulator-immediate
   forms, MOV r/m8 with an immediate, INC/DEC and MOV immediate. Vector data
   movement (MOVUPS/MOVUPD, MOVAPS/MOVAPD, MOVDQA/MOVDQU, MOVSS/MOVSD, XORPS and
-  XORPD) is supported too, with the interpreter's scalar merge, alignment and
-  upper-lane rules; vector arithmetic is not. Operands may use a base register, an index
+  XORPD) and the lanewise integer operations (PXOR, PADDD, PCMPEQD, PSHUFD,
+  MOVD/MOVQ, PMOVMSKB) are supported too, with the interpreter's scalar merge,
+  alignment and upper-lane rules; vector floating-point arithmetic is not. Operands may use a base register, an index
   register with a scale, an 8- or 32-bit displacement or RIP-relative
   addressing, including the 0Eh-0Fh extended registers through REX.
 - Division follows the interpreter exactly: the implicit RDX:RAX dividend, the
