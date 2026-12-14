@@ -74,8 +74,10 @@ mirror before the next segment.
    and `JMP`/`Jcc` rel8, built by `scripts/build_native.py`.
 2. **Parity**: memory operands (base, index, scale, displacement and
    RIP-relative), byte forms, `PUSH`/`POP`, `CALL`/`RET`, the `0x81` group,
-   `IMUL`, shifts, `MOVZX`/`MOVSX`/`MOVSXD`, `SETcc`/`CMOVcc`, and the
-   accumulator-immediate forms that closed the last gap in compiled code.
+   `IMUL`, shifts, `MOVZX`/`MOVSX`/`MOVSXD`, `SETcc`/`CMOVcc`, the
+   accumulator-immediate forms that closed the last gap in compiled code, and
+   the one-operand `MUL`/`IMUL`/`DIV`/`IDIV` forms, `XCHG`, `TEST` with an
+   immediate and `CDQ`/`CQO`.
    `tests/test_native.py` runs every program through the interpreter, the
    Python recompiler and the core.
 3. **Switch**: `create_pe_cpu(..., backend="native")` and

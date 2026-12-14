@@ -19,6 +19,7 @@ FAULT_FETCH = 1
 FAULT_READ = 2
 FAULT_WRITE = 3
 FAULT_UNSUPPORTED = 4
+FAULT_DIVIDE = 5
 
 PERMISSION_BITS = {"r": 1, "w": 2, "x": 4}
 
@@ -37,6 +38,7 @@ FAULT_NAMES = {
     FAULT_READ: "read",
     FAULT_WRITE: "write",
     FAULT_UNSUPPORTED: "unsupported",
+    FAULT_DIVIDE: "divide",
 }
 
 REGISTERS = ("rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",

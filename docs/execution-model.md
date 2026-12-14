@@ -212,11 +212,16 @@ any specific processor's undefined behavior.
   counter, which advances once per executed instruction.
 - The subset today is integer code with memory: NOP, multi-byte NOP, HLT,
   JMP rel8/rel32, Jcc rel8, CALL rel32, RET, PUSH/POP, MOV, LEA, MOVZX/MOVSX,
-  MOVSXD, SHL/SHR/SAR by immediate, 1 or CL, two- and three-operand IMUL,
-  NOT/NEG, SETcc, CMOVcc and the register and memory forms of
-  ADD/OR/AND/SUB/XOR/CMP/TEST, the imm8 group, INC/DEC and MOV immediate. Operands may use a base register, an index
+  MOVSXD, XCHG, CBW/CWDE/CDQE (0x98) and CWD/CDQ/CQO (0x99), SHL/SHR/SAR by
+  immediate, 1 or CL, two- and three-operand IMUL, the one-operand MUL/IMUL,
+  DIV/IDIV, NOT/NEG, SETcc, CMOVcc and the register and memory forms of
+  ADD/OR/AND/SUB/XOR/CMP/TEST, the imm8 group and the accumulator-immediate
+  forms, INC/DEC and MOV immediate. Operands may use a base register, an index
   register with a scale, an 8- or 32-bit displacement or RIP-relative
   addressing, including the 0Eh-0Fh extended registers through REX.
+- Division follows the interpreter exactly: the implicit RDX:RAX dividend, the
+  same quotient-fit checks and the same `DivideError`, so a faulting divide
+  reports the same `rip`, timestamp and error.
 - Register forms follow the same flag rules as the interpreter, including
   INC/DEC leaving the carry flag untouched, and every operation reuses the
   interpreter's own arithmetic helpers.

@@ -49,17 +49,16 @@ class NativeRunnerTests(unittest.TestCase):
             self.run_pe(counting_fixture(), "turbo")
 
     def test_fallback_instructions_stay_interpreted(self):
-        # XCHG (0x87) is outside the block-recompiler subset.
+        # CLD (0xFC) is outside both the recompiled and the native subset.
         code = bytes.fromhex("b82a000000"      # mov eax, 42
-                             "b901000000"      # mov ecx, 1
-                             "87 c8"           # xchg eax, ecx
+                             "fc"              # cld
                              "f4")
         data = executable_fixture(code)
         plain = self.run_pe(data, "interpreter")
         native = self.run_pe(data, "native")
         self.assertEqual(plain.run(1000), native.run(1000))
         self.assertEqual(state(plain), state(native))
-        self.assertEqual(native.regs["rax"], 1)
+        self.assertEqual(native.regs["rax"], 42)
         self.assertEqual(native.native_runner.fallbacks, 1)
 
     def test_native_run_stops_at_a_fault(self):
@@ -79,6 +78,21 @@ class NativeRunnerTests(unittest.TestCase):
         self.assertEqual(plain.tsc, native.tsc)
         self.assertEqual(plain.last_instruction_address,
                          native.last_instruction_address)
+
+    def test_divide_error_matches(self):
+        from xpider_emu.cpu import DivideError
+
+        code = bytes.fromhex("31c9" "f7f9")      # xor ecx, ecx ; idiv ecx
+        data = executable_fixture(code + bytes([0xF4]))
+        plain = self.run_pe(data, "interpreter")
+        native = self.run_pe(data, "native")
+        with self.assertRaises(DivideError):
+            plain.run(100)
+        with self.assertRaises(DivideError):
+            native.run(100)
+        self.assertEqual(plain.rip, native.rip)
+        self.assertEqual(plain.tsc, native.tsc)
+        self.assertEqual(native.native_runner.fallbacks, 1)
 
 
 if __name__ == "__main__":

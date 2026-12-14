@@ -19,7 +19,7 @@ device registers a write hook on guest memory and drops any cached block whose
 bytes were overwritten.
 """
 
-from .cpu import REGISTERS
+from .cpu import DivideError, REGISTERS
 from .memory import MemoryFault
 
 
@@ -444,6 +444,8 @@ def _decode(window, address):
                                    signed=True) & MASK64
         return length + size, _push(("imm", immediate),
                                     address + length + size), False
+    if opcode in (0x98, 0x99):
+        return length, _accumulator_sign(opcode, width), False
     if (opcode & 0xC0) == 0 and (opcode & 7) in (4, 5):
         # ADD/OR/AND/SUB/XOR/CMP with an immediate, accumulator form.
         kind = _GROUP_IMM8.get((opcode >> 3) & 7)
@@ -552,6 +554,15 @@ def _decode_operand_forms(window, address, length, rex, opcode, width):
     """Decode the ModRM-based instructions and the 0F escape."""
     if opcode == 0x0F:
         return _decode_escaped(window, address, length, rex, width)
+    if opcode in (0x86, 0x87):
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        next_rip = address + length
+        if opcode == 0x86:
+            return length, _xchg_byte(operand, reg, rex, next_rip), False
+        return length, _xchg(operand, reg, width, next_rip), False
     if opcode == 0x8D:
         decoded = _decode_modrm(window, length, rex)
         if decoded is None:
@@ -643,9 +654,21 @@ def _decode_operand_forms(window, address, length, rex, opcode, width):
             return None
         length, reg, operand = decoded
         extension = reg & 7
+        next_rip = address + length
+        if extension == 0:
+            if length + 4 > len(window):
+                return None
+            immediate = int.from_bytes(window[length:length + 4], "little",
+                                       signed=True)
+            length += 4
+            return length, _test_immediate(operand, immediate, width,
+                                           address + length), False
+        if extension in (4, 5, 6, 7):
+            return length, _mul_div(extension, operand, width, rex,
+                                    next_rip), False
         if extension not in (2, 3):
             return None
-        return length, _unary(extension, operand, width, address + length), False
+        return length, _unary(extension, operand, width, next_rip), False
     if opcode in (0x80, 0xC0, 0xD0, 0xD2, 0xF6, 0xFE):
         decoded = _decode_modrm(window, length, rex)
         if decoded is None:
@@ -668,6 +691,9 @@ def _decode_operand_forms(window, address, length, rex, opcode, width):
                                     address + length)
             return length, handler, False
         if opcode == 0xF6:
+            if extension in (4, 5):
+                return length, _mul_div(extension, operand, 8, rex,
+                                        address + length), False
             if extension not in (2, 3):
                 return None
             return length, _unary_byte(extension, operand, rex,
@@ -964,3 +990,109 @@ def _pop_operand(operand, width, next_rip):
         return False
     return handler
 
+
+
+def _accumulator_sign(opcode, width):
+    """CBW/CWDE/CDQE (0x98) and CWD/CDQ/CQO (0x99)."""
+    def handler(cpu, _op=opcode, _w=width):
+        if _op == 0x98:
+            if _w == 64:
+                cpu._write_reg(0, cpu._sign_extend(cpu._read_reg(0, 32), 32, 64), 64)
+            else:
+                cpu._write_reg(0, cpu._sign_extend(cpu._read_reg(0, 16), 16, 32), 32)
+            return False
+        sign = 1 << (_w - 1)
+        filled = ((1 << _w) - 1) if cpu._read_reg(0, _w) & sign else 0
+        cpu._write_reg(2, filled, _w)
+        return False
+    return handler
+
+
+def _test_immediate(destination, immediate, width, next_rip):
+    value = immediate & ((1 << width) - 1)
+
+    def handler(cpu, _d=destination, _v=value, _w=width, _n=next_rip):
+        cpu.rip = _n
+        cpu._arithmetic("test", _read(cpu, _d, _w, _n), _v, _w)
+        return False
+    return handler
+
+
+def _xchg(destination, register, width, next_rip):
+    """XCHG r/m, r reads both operands before writing either of them."""
+    def handler(cpu, _d=destination, _r=register, _w=width, _n=next_rip):
+        cpu.rip = _n
+        memory_value = _read(cpu, _d, _w, _n)
+        register_value = cpu._read_reg(_r, _w)
+        _guard_write(cpu, _d, _w, _n)
+        _write(cpu, _d, register_value, _w, _n)
+        cpu._write_reg(_r, memory_value, _w)
+        return False
+    return handler
+
+
+def _xchg_byte(destination, register, rex, next_rip):
+    def handler(cpu, _d=destination, _r=register, _rex=rex, _n=next_rip):
+        cpu.rip = _n
+        memory_value = _read_byte(cpu, _d, _rex, _n)
+        register_value = cpu._read_byte_reg(_r, _rex)
+        _guard_write(cpu, _d, 8, _n)
+        _write_byte(cpu, _d, register_value, _rex, _n)
+        cpu._write_byte_reg(_r, memory_value, _rex)
+        return False
+    return handler
+
+
+def _mul_div(extension, source, width, rex, next_rip):
+    """One-operand MUL/IMUL and DIV/IDIV with the interpreter's semantics."""
+    def handler(cpu, _e=extension, _s=source, _w=width, _rex=rex, _n=next_rip):
+        cpu.rip = _n
+        value = _read_byte(cpu, _s, _rex, _n) if _w == 8 else _read(cpu, _s, _w, _n)
+        if _w == 8:
+            accumulator = cpu._read_byte_reg(0, _rex)
+            if _e == 4:
+                product = accumulator * value
+                overflow = product > 0xff
+            else:
+                product = (cpu._as_signed(accumulator, 8)
+                           * cpu._as_signed(value, 8))
+                overflow = not -0x80 <= product <= 0x7f
+            cpu.regs["rax"] = (cpu.regs["rax"] & ~0xffff) | (product & 0xffff)
+            cpu.flags["cf"] = cpu.flags["of"] = overflow
+            return False
+        if _e in (4, 5):
+            accumulator = cpu._read_reg(0, _w)
+            if _e == 4:
+                product = accumulator * value
+                overflow = product > (1 << _w) - 1
+            else:
+                product = (cpu._as_signed(accumulator, _w)
+                           * cpu._as_signed(value, _w))
+                overflow = not -(1 << (_w - 1)) <= product <= (1 << (_w - 1)) - 1
+            cpu._write_reg(0, product, _w)
+            cpu._write_reg(2, product >> _w, _w)
+            cpu.flags["cf"] = cpu.flags["of"] = overflow
+            return False
+        dividend = (cpu._read_reg(2, _w) << _w) | cpu._read_reg(0, _w)
+        if _e == 6:
+            if value == 0:
+                raise DivideError("division by zero")
+            quotient, remainder = divmod(dividend, value)
+            if quotient > (1 << _w) - 1:
+                raise DivideError("unsigned quotient does not fit")
+        else:
+            divisor = cpu._as_signed(value, _w)
+            if divisor == 0:
+                raise DivideError("division by zero")
+            if dividend & (1 << (2 * _w - 1)):
+                dividend -= 1 << (2 * _w)
+            magnitude = abs(dividend) // abs(divisor)
+            quotient = (-magnitude if (dividend < 0) != (divisor < 0)
+                        else magnitude)
+            if not -(1 << (_w - 1)) <= quotient <= (1 << (_w - 1)) - 1:
+                raise DivideError("signed quotient does not fit")
+            remainder = dividend - quotient * divisor
+        cpu._write_reg(0, quotient, _w)
+        cpu._write_reg(2, remainder, _w)
+        return False
+    return handler

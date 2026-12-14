@@ -32,6 +32,7 @@ typedef struct xpider_cpu xpider_cpu;
 #define XPIDER_FAULT_READ 2
 #define XPIDER_FAULT_WRITE 3
 #define XPIDER_FAULT_UNSUPPORTED 4
+#define XPIDER_FAULT_DIVIDE 5
 
 XPIDER_API xpider_cpu *xpider_create(uint8_t *memory, size_t size);
 XPIDER_API xpider_cpu *xpider_create_at(uint8_t *memory, size_t size, uint64_t base);

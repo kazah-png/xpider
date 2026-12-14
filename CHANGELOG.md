@@ -31,6 +31,11 @@ All notable changes to Xpider are documented here.
   0x3C/0x3D). The MSVC coverage fixture now runs with **zero** interpreted
   instructions in either engine, and `scripts/jit_coverage.py` reports both.
 
+- XCHG, CBW/CWDE/CDQE, CWD/CDQ/CQO, TEST with an immediate, the one-operand
+  MUL/IMUL and DIV/IDIV in both the block recompiler and the native core, with
+  the interpreter's quotient-fit checks and `DivideError`. A divide error
+  reaches the Python error path with the same `rip` and timestamp.
+
 ### Changed
 
 - `scripts/native_bench.py` compares the interpreter, the recompiler and the

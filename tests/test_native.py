@@ -204,6 +204,33 @@ class NativeDifferentialTests(unittest.TestCase):
                 + bytes([0xF4]))
         self.run_all(code, regs={"rbx": 3, "rcx": 0xFFFFFFFF})
 
+    def test_multiply_divide_and_sign_forms_match(self):
+        code = bytes.fromhex(
+            "b8d2040000"            # mov eax, 1234
+            "b90a000000"            # mov ecx, 10
+            "31d2"                  # xor edx, edx
+            "f7f1"                  # div ecx
+            "99"                    # cdq
+            "f7f9"                  # idiv ecx
+            "f7e1"                  # mul ecx
+            "f7e9"                  # imul ecx
+            "87c1"                  # xchg eax, ecx
+            "86cd"                  # xchg cl, ch
+            "98"                    # cwde
+            "f7c10f000000"          # test ecx, 15
+            "f6c3f0"                # test bl, 0xf0
+            "48f7d1"                # not rcx
+            "48f7d9"                # neg rcx
+            "48c7c0e8030000"        # mov rax, 1000
+            "48c7c200000000"        # mov rdx, 0
+            "48c7c107000000"        # mov rcx, 7
+            "48f7f1"                # div rcx -> rax 142, rdx 6
+            "4899"                  # cqo -> rdx 0
+            "48f7f9"                # idiv rcx -> rax 20, rdx 2
+            "f4")
+        cpu = self.run_all(code, steps=100)
+        self.assertEqual(cpu.regs["rdx"], 2)
+
     def test_random_register_programs_match(self):
         generator = random.Random(2024)
         registers = ["rax", "rcx", "rdx", "rbx", "rsi", "rdi", "r8", "r11"]
