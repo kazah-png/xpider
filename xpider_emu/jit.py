@@ -575,7 +575,7 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
         return length, _nop, False
     if second in (0x10, 0x11, 0x28, 0x29, 0x57, 0x6F, 0x7F, 0x6E, 0x7E,
                   0xD7, 0xEF, 0xFE, 0x76, 0x70, 0x58, 0x59, 0x5C, 0x5E,
-                  0x2E, 0x2F):
+                  0x2E, 0x2F, 0x5A, 0x5B, 0x2A, 0x2C, 0x2D):
         return _decode_sse(window, address, length, rex, width, mandatory, second)
     if 0x40 <= second <= 0x4F or 0x90 <= second <= 0x9F or second == 0xAF:
         decoded = _decode_modrm(window, length, rex)
@@ -1257,6 +1257,41 @@ def _decode_sse(window, address, length, rex, width, mandatory, second):
             return length, _sse_movmskb(reg, operand, width, next_rip), False
         return (length, _sse_movd(reg, operand, width, second == 0x7E,
                                   next_rip), False)
+    if second in (0x5A, 0x5B, 0x2A, 0x2C, 0x2D):
+        if second == 0x5A:
+            if mandatory not in (0, 0xF2, 0xF3):
+                return None
+        elif second == 0x5B:
+            if mandatory != 0:
+                return None
+        elif mandatory not in (0xF2, 0xF3):
+            return None
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        next_rip = address + length
+        if second == 0x5A and mandatory == 0:
+            return (length, _call_method("_convert_packed_fp_precision",
+                                         (operand, reg, True), next_rip), False)
+        if second == 0x5A:
+            widths = (32, 64) if mandatory == 0xF3 else (64, 32)
+            return (length, _call_method("_convert_fp_precision",
+                                         (operand, reg) + widths, next_rip),
+                    False)
+        if second == 0x5B:
+            return (length, _call_method("_convert_packed_int_to_float",
+                                         (operand, reg, 32, 32), next_rip),
+                    False)
+        fp_width = 64 if mandatory == 0xF2 else 32
+        register_width = 64 if rex & 8 else 32
+        if second == 0x2A:
+            return (length, _call_method("_convert_int_to_fp",
+                                         (operand, reg, register_width,
+                                          fp_width), next_rip), False)
+        return (length, _call_method("_convert_fp_to_int",
+                                     (operand, reg, fp_width, register_width,
+                                      second == 0x2C), next_rip), False)
     if second in (0x58, 0x59, 0x5C, 0x5E):
         if mandatory not in (0, 0x66, 0xF2, 0xF3):
             return None
@@ -1424,5 +1459,20 @@ def _fp_compare_handler(operand, reg, width, next_rip):
     def handler(cpu, _o=operand, _r=reg, _w=width, _n=next_rip):
         cpu.rip = _n
         cpu._fp_compare(_guest_operand(cpu, _o, _n), _r, _w)
+        return False
+    return handler
+
+
+def _call_method(name, arguments, next_rip):
+    """Delegate to an interpreter helper with the operand address resolved."""
+    def handler(cpu, _name=name, _args=arguments, _n=next_rip):
+        cpu.rip = _n
+        prepared = []
+        for item in _args:
+            if isinstance(item, tuple) and item and item[0] in ("reg", "mem", "rip"):
+                prepared.append(_guest_operand(cpu, item, _n))
+            else:
+                prepared.append(item)
+        getattr(cpu, _name)(*prepared)
         return False
     return handler

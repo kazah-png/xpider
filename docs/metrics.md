@@ -19,9 +19,8 @@ modulo and a four-way switch.
 
 `python scripts/opcode_gap.py` reports the instructions a backend still hands
 back, with their addresses and bytes, so the gap is measured rather than
-guessed. The integer fixture reports none; a floating-point fixture reports the
-remaining SSE arithmetic and conversions listed in
-[native-core.md](native-core.md).
+guessed. Both fixtures report none: the integer one and a floating-point one,
+which runs in 133 ms interpreted against 0.6 ms on the core.
 
 ## How fast
 

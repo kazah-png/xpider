@@ -48,13 +48,16 @@ Lanewise integer vector operations are in as well: `PXOR`, `PADDD`,
 bit-exact and flag-free, and they are what a vectorised integer loop is made
 of.
 
-Floating-point `ADD`/`MUL`/`SUB`/`DIV` and the `COMI*` compares are in, for
-packed singles, packed doubles and both scalar forms. The core computes in host
-doubles and rounds once when it packs, which is what the interpreter documents,
-and it reproduces the NaN quieting and the indefinite result. The remaining gap
-for a floating-point fixture is 10 instructions in the core and 6 in the
-recompiler, all conversions: `CVTPS2PD`, `CVTDQ2PS` and `CVTTSD2SI`. Those are
-the next block.
+Floating-point arithmetic (`ADD`/`MUL`/`SUB`/`DIV`), the `COMI*` compares and
+the conversions (`CVTPS2PD`, `CVTSD2SS`, `CVTSS2SD`, `CVTDQ2PS`, `CVTSI2SD`,
+`CVTSI2SS`, `CVTTSD2SI`, `CVTTSS2SI`) are in, so a floating-point fixture now
+runs with **no** interpreted instructions in either engine: 17 753
+instructions, 133 ms interpreted against 0.6 ms on the core.
+
+The core computes in host doubles and rounds once when it packs, which is what
+the interpreter documents, and it reproduces the NaN canonicalization, the
+indefinite value for invalid and out-of-range results and the sign rules for
+division by zero.
 
 ## Contract
 

@@ -971,6 +971,8 @@ static int run_group(xpider_cpu *cpu, unsigned opcode, unsigned rex,
 
 static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
                    unsigned second);
+static int run_conversion(xpider_cpu *cpu, unsigned rex,
+                          unsigned mandatory, unsigned second);
 
 /* The 0F escape: MOVZX/MOVSX, IMUL, SETcc, CMOVcc and the multi-byte NOP. */
 static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
@@ -988,6 +990,8 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
         if ((reg & 7) != 0) return -1;
         return 1;
     }
+    if (second == 0x5A || second == 0x5B || second == 0x2A || second == 0x2C)
+        return run_conversion(cpu, rex, mandatory, second);
     if (second == 0x10 || second == 0x11 || second == 0x28 || second == 0x29
             || second == 0x57 || second == 0x6F || second == 0x7F
             || second == 0x6E || second == 0x7E || second == 0xD7
@@ -1201,6 +1205,135 @@ static uint64_t fp_operation(unsigned operation, uint64_t destination,
         if (fp_is_nan(bits, width)) return fp_indefinite(width);
         return bits;
     }
+}
+
+/* Widen or narrow one lane, canonicalizing NaNs the way the interpreter does. */
+static uint64_t fp_precision_bits(uint64_t source, unsigned from_width,
+                                  unsigned to_width) {
+    if (from_width == 32) {
+        if (fp_is_nan(source, 32)) {
+            uint64_t mantissa = (source & 0x7FFFFFu) << 29;
+            return ((source & 0x80000000u) << 32) | 0x7FF0000000000000ull
+                   | mantissa | ((uint64_t)1 << 51);
+        }
+        return fp_to_bits(fp_from_bits(source, 32), 64);
+    }
+    if (fp_is_nan(source, 64)) {
+        uint64_t mantissa = ((source & 0xFFFFFFFFFFFFFull) >> 29) & 0x7FFFFFu;
+        return (((source >> 32) & 0x80000000u) | 0x7F800000u | 0x400000u
+                | mantissa);
+    }
+    return fp_to_bits(fp_from_bits(source, 64), 32);
+}
+
+/* Truncating float-to-integer conversion; out of range and NaN give the
+ * indefinite value, as the interpreter does. */
+static uint64_t fp_to_int_bits(uint64_t bits, unsigned fp_width,
+                               unsigned dest_width) {
+    uint64_t indefinite = (uint64_t)1 << (dest_width - 1);
+    double value;
+    int64_t integer;
+    if (fp_is_nan(bits, fp_width)) return indefinite;
+    value = fp_from_bits(bits, fp_width);
+    if (!(value >= -9223372036854775808.0 && value < 9223372036854775808.0))
+        return indefinite;                      /* also catches either infinity */
+    integer = (int64_t)value;
+    if (dest_width >= 64) return (uint64_t)integer;
+    if (integer < -2147483648LL || integer > 2147483647LL) return indefinite;
+    return (uint64_t)integer & 0xFFFFFFFFu;
+}
+
+/* CVTPS2PD/CVTSD2SS/CVTSS2SD, CVTDQ2PS, CVTTSD2SI and CVTSI2SD. */
+static int run_conversion(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
+                          unsigned second) {
+    struct operand op;
+    uint64_t next_rip, source = 0, low = 0, high = 0;
+    unsigned register_width = (rex & 8) ? 64 : 32;
+    int reg;
+    if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+    next_rip = cpu->rip;
+    if (second == 0x5A) {
+        if (mandatory != 0 && mandatory != 0xF2 && mandatory != 0xF3) return -1;
+        if (mandatory == 0) {
+            /* Two singles in the low half become two doubles. */
+            if (op.kind == OP_REG) {
+                source = cpu->xmm[op.reg][0];
+            } else if (!load_n(cpu, address_of(cpu, &op, next_rip), 8,
+                               &source)) {
+                return 0;
+            }
+            cpu->xmm[reg][0] = fp_precision_bits(source & 0xFFFFFFFFu, 32, 64);
+            cpu->xmm[reg][1] = fp_precision_bits((source >> 32) & 0xFFFFFFFFu,
+                                                 32, 64);
+            return 1;
+        }
+        {
+            unsigned source_width = mandatory == 0xF2 ? 64 : 32;
+            unsigned target_width = source_width == 32 ? 64 : 32;
+            uint64_t source_mask = width_mask(source_width);
+            uint64_t target_mask = width_mask(target_width);
+            uint64_t bits;
+            if (op.kind == OP_REG) {
+                source = cpu->xmm[op.reg][0] & source_mask;
+            } else if (!load_n(cpu, address_of(cpu, &op, next_rip),
+                               source_width / 8, &source)) {
+                return 0;
+            }
+            bits = fp_precision_bits(source, source_width, target_width);
+            cpu->xmm[reg][0] = (cpu->xmm[reg][0] & ~target_mask)
+                               | (bits & target_mask);
+            return 1;
+        }
+    }
+    if (second == 0x5B) {
+        unsigned lane;
+        if (mandatory != 0) return -1;
+        if (!read_vector(cpu, &op, next_rip, 0, &low, &high)) return 0;
+        cpu->xmm[reg][0] = 0;
+        cpu->xmm[reg][1] = 0;
+        for (lane = 0; lane < 4; lane++) {
+            uint32_t raw = (uint32_t)(((lane < 2 ? low : high)
+                                       >> (32 * (lane % 2))) & 0xFFFFFFFFu);
+            float single = (float)(int32_t)raw;
+            uint32_t bits;
+            memcpy(&bits, &single, sizeof bits);
+            if (lane < 2) cpu->xmm[reg][0] |= (uint64_t)bits << (32 * lane);
+            else cpu->xmm[reg][1] |= (uint64_t)bits << (32 * (lane - 2));
+        }
+        return 1;
+    }
+    if (second == 0x2C || second == 0x2A) {
+        unsigned fp_width = mandatory == 0xF2 ? 64 : 32;
+        if (mandatory != 0xF2 && mandatory != 0xF3) return -1;
+        if (second == 0x2C) {
+            if (op.kind == OP_REG) {
+                source = cpu->xmm[op.reg][0] & width_mask(fp_width);
+            } else if (!load_n(cpu, address_of(cpu, &op, next_rip),
+                               fp_width / 8, &source)) {
+                return 0;
+            }
+            write_reg(cpu, reg, fp_to_int_bits(source, fp_width,
+                                               register_width),
+                      register_width);
+            return 1;
+        }
+        {
+            uint64_t bits, mask = width_mask(fp_width);
+            if (!read_operand(cpu, &op, register_width, next_rip, &source))
+                return 0;
+            if (fp_width >= 64) {
+                bits = fp_to_bits((double)signed_of(source, register_width), 64);
+            } else {
+                float single = (float)signed_of(source, register_width);
+                uint32_t raw;
+                memcpy(&raw, &single, sizeof raw);
+                bits = raw;
+            }
+            cpu->xmm[reg][0] = (cpu->xmm[reg][0] & ~mask) | (bits & mask);
+            return 1;
+        }
+    }
+    return -1;
 }
 
 /* SSE moves and bitwise XOR. Only data movement is modeled here: no floating

@@ -221,8 +221,9 @@ any specific processor's undefined behavior.
   movement (MOVUPS/MOVUPD, MOVAPS/MOVAPD, MOVDQA/MOVDQU, MOVSS/MOVSD, XORPS and
   XORPD) and the lanewise integer operations (PXOR, PADDD, PCMPEQD, PSHUFD,
   MOVD/MOVQ, PMOVMSKB) are supported too, with the interpreter's scalar merge,
-  alignment and upper-lane rules, along with floating-point ADD/MUL/SUB/DIV
-  and the COMI compares. Floating-point conversions are still interpreted. Operands may use a base register, an index
+  alignment and upper-lane rules, along with floating-point ADD/MUL/SUB/DIV,
+  the COMI compares and the float conversions (CVTPS2PD, CVTSD2SS, CVTSS2SD,
+  CVTDQ2PS, CVTSI2SD, CVTSI2SS, CVTTSD2SI, CVTTSS2SI). Operands may use a base register, an index
   register with a scale, an 8- or 32-bit displacement or RIP-relative
   addressing, including the 0Eh-0Fh extended registers through REX.
 - Division follows the interpreter exactly: the implicit RDX:RAX dividend, the

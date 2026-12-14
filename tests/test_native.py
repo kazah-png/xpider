@@ -302,6 +302,22 @@ class NativeDifferentialTests(unittest.TestCase):
                 + bytes([0xF4]))
         self.run_all(code, data=data, steps=100)
 
+    def test_floating_point_conversions_match(self):
+        import struct
+
+        data = struct.pack("<f", 1.5) + struct.pack("<f", -2.25) + bytes(8)
+        code = (bytes([0x48, 0xB8]) + DATA.to_bytes(8, "little")
+                + bytes([0x0F, 0x5A, 0xC0])                  # cvtps2pd xmm0, xmm0
+                + bytes([0xF3, 0x0F, 0x10, 0x08])            # movss xmm1, [rax]
+                + bytes([0xF2, 0x0F, 0x2C, 0xC8])            # cvttsd2si ecx, xmm0
+                + bytes([0x66, 0x0F, 0x6F, 0x10])            # movdqa xmm2, [rax]
+                + bytes([0x0F, 0x5B, 0xD2])                  # cvtdq2ps xmm2, xmm2
+                + bytes([0xF2, 0x0F, 0x2A, 0xD3])            # cvtsi2sd xmm2, ebx
+                + bytes([0xF3, 0x0F, 0x2A, 0xDB])            # cvtsi2ss xmm3, ebx
+                + bytes([0xF2, 0x0F, 0x11, 0x50, 0x10])      # movsd [rax+0x10], xmm2
+                + bytes([0xF4]))
+        self.run_all(code, data=data, regs={"rbx": 7}, steps=100)
+
     def test_random_register_programs_match(self):
         generator = random.Random(2024)
         registers = ["rax", "rcx", "rdx", "rbx", "rsi", "rdi", "r8", "r11"]

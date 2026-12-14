@@ -22,6 +22,14 @@ All notable changes to Xpider are documented here.
   `PSHUFD`, `MOVD`/`MOVQ` (both directions) and `PMOVMSKB`. They are lanewise
   and touch no flags, which is what a vectorised integer loop is built from.
 
+- Floating-point conversions in both engines: `CVTPS2PD`, `CVTSD2SS`,
+  `CVTSS2SD`, `CVTDQ2PS`, `CVTSI2SD`/`CVTSI2SS` and
+  `CVTTSD2SI`/`CVTTSS2SI`, with the interpreter's NaN canonicalization and its
+  indefinite value for out-of-range and unordered inputs. A floating-point
+  fixture now runs with no interpreted instructions at all: 17 753
+  instructions, 133 ms interpreted, 29 ms recompiled and 0.6 ms on the core,
+  all three agreeing on registers, flags and timestamp.
+
 - Floating-point `ADD`/`MUL`/`SUB`/`DIV` in the packed single, packed double,
   scalar single and scalar double forms, plus `COMISS`/`COMISD` and their
   unordered variants. The native core computes in host doubles and rounds once
