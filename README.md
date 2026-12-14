@@ -38,6 +38,10 @@ experiment, the GPU and the virtual file system stay separate.
 | `--jit` | the block recompiler for integer code | falls back to the interpreter for everything else |
 | `--jit-stats` | how many instructions ran compiled | needs the recompiler flag |
 
+## Native execution core (experimental)
+
+Python hosts the tooling, devices and tests, but the instruction loop is meant to be compiled. `native/xpider_core.c` is a C skeleton with a small integer subset and a stable ABI; `python scripts/build_native.py` builds it with the MSVC toolchain and `xpider_emu/native.py` loads it through `ctypes`. `tests/test_native.py` requires the same state as the interpreter. See [docs/native-core.md](docs/native-core.md) for the staging plan.
+
 ## Requirements and usage
 
 Python 3.10 or later is required; no additional packages are needed. From a checkout, install the project and use the installed command:
