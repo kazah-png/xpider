@@ -6,6 +6,15 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Export directory parsing in the PE reader: the loader validates the module
+  name, address table, sorted name table and ordinals, marks forwarded entries
+  and exposes the table through `PEImage.exports()`.
+
+- `inspect-pe --exports` lists exports, and `check-pe` validates an export
+  directory instead of reporting it as unsupported.
+
+### Added
+
 - A synthetic controller device behind `--input`: four controllers with a
   32-bit button mask, triggers and stick axes, plus `GetControllerCount`,
   `GetControllerState` and `GetControllerButtons` services.

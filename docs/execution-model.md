@@ -229,6 +229,20 @@ any specific processor's undefined behavior.
   `run-pe --command-line`. The environment block is empty, handles are zero
   and the host command line is never read.
 
+## Export directory
+
+- The export directory (`IMAGE_EXPORT_DIRECTORY`) is parsed and validated: the
+  directory must fit inside the image, the address and name tables must be
+  file-backed, names must be sorted as linkers emit them, every name ordinal
+  must address an entry of the address table, and no two names may share one.
+- An address table entry whose RVA falls inside the export directory is
+  reported as a forwarder string rather than code, which is how forwarded
+  exports are represented.
+- Exports are never resolved or called: the runtime maps a single image and
+  resolves nothing by name. `inspect-pe --exports` lists the module name,
+  ordinals, RVAs and forwarders, and `check-pe` validates the directory instead
+  of reporting it as unsupported.
+
 ## TLS directory
 
 - The TLS directory (`IMAGE_TLS_DIRECTORY64`) is parsed and validated: the

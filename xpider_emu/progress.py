@@ -38,7 +38,7 @@ TRACKS = (
           "deterministic mixer with voices, volume and WAV capture; no codecs, hardware or XAudio2"),
     Track("Kernel and OS services", 15, 6,
           "KernelX experiment, threads, sync, heap, files and a deterministic clock"),
-    Track("Loader, PE runtime metadata and process model", 6, 60,
+    Track("Loader, PE runtime metadata and process model", 6, 63,
           "PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters"),
     Track("Storage and content formats", 6, 3,
           "explicit read-only virtual files; no XVD, packaging or virtual disks"),
@@ -46,7 +46,7 @@ TRACKS = (
           "scripted controllers with buttons, triggers and sticks; no host hooks or force feedback"),
     Track("Boot, hypervisor and platform security", 8, 0,
           "explicitly out of scope for this research project"),
-    Track("Tooling, tests and documentation", 10, 49,
+    Track("Tooling, tests and documentation", 10, 50,
           "inspector, preflight, tracing, differential fixtures and CI"),
 )
 

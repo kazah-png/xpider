@@ -1,8 +1,8 @@
 """Small, defensive PE32+ AMD64 image reader.
 
 This module maps standard PE images and can apply bounded AMD64 relocations.
-It can parse imports but is not an operating-system loader: it does not resolve
-imports or handle TLS, exceptions, signatures or platform formats.
+It can parse imports and exports but is not an operating-system loader: it does
+not resolve imports or handle TLS, exceptions, signatures or platform formats.
 Never treat successful parsing as evidence that a program can be executed.
 """
 
@@ -20,6 +20,8 @@ MAX_IMPORT_MODULES = 4096
 MAX_IMPORT_SYMBOLS = 65536
 MAX_IMPORT_NAME = 1024
 MAX_RELOCATIONS = 1_000_000
+MAX_EXPORTS = 65536
+MAX_EXPORT_NAME = 1024
 IMAGE_FILE_RELOCS_STRIPPED = 0x0001
 
 
@@ -34,6 +36,20 @@ class ImportSymbol:
 class ImportModule:
     name: str
     symbols: tuple[ImportSymbol, ...]
+
+
+@dataclass(frozen=True)
+class ExportSymbol:
+    name: str | None
+    ordinal: int
+    rva: int
+    forwarder: str | None = None
+
+
+@dataclass(frozen=True)
+class ExportTable:
+    module: str | None
+    symbols: tuple[ExportSymbol, ...]
 
 
 @dataclass(frozen=True)
@@ -118,6 +134,20 @@ class PEImage:
         except UnicodeDecodeError as exc:
             raise PEFormatError("non-ASCII import name") from exc
 
+    def _name_at(self, rva, what):
+        """Read a NUL-terminated ASCII string out of file-backed data."""
+        span = self._file_span(rva)
+        raw = bytes(span[:MAX_EXPORT_NAME + 1])
+        end = raw.find(b"\0")
+        if end < 0:
+            raise PEFormatError(f"unterminated or oversized {what}")
+        if end == 0:
+            raise PEFormatError(f"empty {what}")
+        try:
+            return raw[:end].decode("ascii")
+        except UnicodeDecodeError as exc:
+            raise PEFormatError(f"non-ASCII {what}") from exc
+
     def imports(self):
         """Parse bounded PE32+ import descriptors and their lookup tables.
 
@@ -200,6 +230,65 @@ class PEImage:
                 index += 1
             modules.append(ImportModule(name, tuple(symbols)))
         raise PEFormatError("unterminated import directory")
+
+    def exports(self):
+        """Parse the export directory: module name, symbols and forwarders.
+
+        Export names must be sorted (as every linker emits them), ordinals must
+        address an entry of the address table and an entry whose RVA falls
+        inside the export directory itself is reported as a forwarder string.
+        """
+        if not self.data_directories:
+            return ExportTable(None, ())
+        rva, size = self.data_directories[0]
+        if not rva and not size:
+            return ExportTable(None, ())
+        if not rva or size < 40 or rva + size > self.size_of_image:
+            raise PEFormatError("invalid export directory range")
+        (header) = struct.unpack("<IIHHIIIIIII", self._read_rva(rva, 40))
+        (_characteristics, _timestamp, _major, _minor, module_rva, ordinal_base,
+         addresses_count, names_count, addresses_rva, names_rva,
+         ordinals_rva) = header
+        if addresses_count > MAX_EXPORTS or names_count > MAX_EXPORTS:
+            raise PEFormatError("too many exports")
+        if names_count > addresses_count:
+            raise PEFormatError("more export names than export addresses")
+        if addresses_count and not addresses_rva:
+            raise PEFormatError("export address table missing")
+        if names_count and (not names_rva or not ordinals_rva):
+            raise PEFormatError("export name table missing")
+        addresses = (struct.unpack(f"<{addresses_count}I",
+                                   self._read_rva(addresses_rva, addresses_count * 4))
+                     if addresses_count else ())
+        named = {}
+        if names_count:
+            name_rvas = struct.unpack(f"<{names_count}I",
+                                      self._read_rva(names_rva, names_count * 4))
+            ordinals = struct.unpack(f"<{names_count}H",
+                                     self._read_rva(ordinals_rva, names_count * 2))
+            previous = None
+            for symbol_rva, index in zip(name_rvas, ordinals):
+                if index >= addresses_count:
+                    raise PEFormatError("export ordinal out of range")
+                if previous is not None and symbol_rva <= previous:
+                    raise PEFormatError("export names are not sorted")
+                previous = symbol_rva
+                if index in named:
+                    raise PEFormatError("duplicate export ordinal")
+                named[index] = self._name_at(symbol_rva, "export name")
+        module = self._name_at(module_rva, "export module name") if module_rva else None
+        symbols = []
+        for index, address in enumerate(addresses):
+            if not address:
+                continue
+            if address >= self.size_of_image:
+                raise PEFormatError("export address outside the image")
+            forwarder = None
+            if rva <= address < rva + size:
+                forwarder = self._name_at(address, "export forwarder")
+            symbols.append(ExportSymbol(named.get(index), ordinal_base + index,
+                                        address, forwarder))
+        return ExportTable(module, tuple(symbols))
 
     def relocations(self):
         """Return DIR64 target RVAs after validating the base relocation table.

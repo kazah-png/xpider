@@ -68,6 +68,13 @@ def preflight(image: PEImage, services=None, *, load_base=None,
             except PEFormatError as exc:
                 add("exception_directory", str(exc))
             continue
+        if index == 0:
+            # Exports are parsed and validated but never resolved or called.
+            try:
+                image.exports()
+            except PEFormatError as exc:
+                add("export_directory", str(exc))
+            continue
         if index == 9:
             # TLS is described and installed by the runner; callbacks are not
             # invoked and no real thread exists.
