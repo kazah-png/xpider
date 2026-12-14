@@ -8,6 +8,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- 8-bit operand forms in the block recompiler: MOV, the integer operations,
+  the imm8 group, INC/DEC, NOT/NEG, shifts and MOV from an immediate, including
+  the AH/BH/CH/DH encodings used without a REX prefix.
+
+- --jit-stats reports how many instructions ran from compiled blocks and
+  how many fell back to the interpreter.
+
 - The block recompiler covers more integer instructions: SHL/SHR/SAR by
   immediate, 1 or CL, two- and three-operand IMUL, NOT, NEG, SETcc, CMOVcc and
   MOVSXD, all reusing the interpreter's flag helpers.

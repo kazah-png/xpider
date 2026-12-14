@@ -268,6 +268,24 @@ class JitArithmeticTests(unittest.TestCase):
         plain = self.assert_same(code)
         self.assertEqual(plain.regs["rax"] & 0xFFFFFFFF, 0x7FFFFFFF)
 
+    def test_byte_register_forms_match(self):
+        code = (bytes([0xB8, 0x44, 0x33, 0x22, 0x11])     # mov eax, 0x11223344
+                + bytes([0xB4, 0x7F])                     # mov ah, 0x7F
+                + bytes([0x04, 0x10])                     # add al, 0x10
+                + bytes([0xB3, 0x05])                     # mov bl, 5
+                + bytes([0x00, 0xD8])                     # add al, bl
+                + bytes([0xD0, 0xE3])                     # shl bl, 1
+                + bytes([0xD0, 0xFB])                     # sar bl, 1
+                + bytes([0xF6, 0xDB])                     # neg bl
+                + bytes([0xF6, 0xD7])                     # not bh
+                + bytes([0x84, 0xC0])                     # test al, al
+                + bytes([0xF4]))
+        plain = self.assert_same(code)
+        self.assertEqual(plain.regs["rax"] & 0xFF, 0x59)
+        self.assertEqual((plain.regs["rax"] >> 8) & 0xFF, 0x7F)
+        self.assertEqual(plain.regs["rbx"] & 0xFF, 0xFB)
+        self.assertEqual((plain.regs["rbx"] >> 8) & 0xFF, 0xFF)
+
 
 class JitMemoryTests(unittest.TestCase):
     DATA = 0x3000
@@ -375,6 +393,17 @@ class JitMemoryTests(unittest.TestCase):
         self.assertEqual(plain.tsc, fast.tsc)
         self.assertTrue(plain.faulted and fast.faulted)
         self.assertEqual(type(plain.fault), type(fast.fault))
+
+    def test_byte_memory_forms_match(self):
+        data = bytes([0x10, 0x20, 0x30, 0x40, 0xFF, 0x80, 0x00, 0x7F])
+        code = (bytes([0x48, 0xB8]) + self.DATA.to_bytes(8, "little")
+                + bytes([0x80, 0x40, 0x01, 0x05])   # add byte [rax+1], 5
+                + bytes([0xFE, 0x40, 0x04])         # inc byte [rax+4]
+                + bytes([0x8A, 0x50, 0x05])         # mov dl, [rax+5]
+                + bytes([0xF6, 0x50, 0x06])         # not byte [rax+6]
+                + bytes([0xF4]))
+        plain, _fast = self.run_both(code, data)
+        self.assertEqual(plain.regs["rdx"] & 0xFF, 0x80)
 
     def test_random_memory_programs_match(self):
         generator = random.Random(99)

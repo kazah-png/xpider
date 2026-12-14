@@ -226,8 +226,14 @@ any specific processor's undefined behavior.
   timestamp counter advances once per attempted instruction and the error is
   latched exactly as `CPU.step` would. A test compares `rip`,
   `last_instruction_address`, `tsc` and the error type against the interpreter.
-- 8-bit data operands, segment overrides, string instructions, `rep` prefixes
-  and every vector instruction stay outside the subset and fall back.
+- The 8-bit forms are supported too: MOV, the integer operations, the imm8
+  group, INC/DEC, NOT/NEG, shifts and MOV from an immediate, including the
+  AH/BH/CH/DH encodings that only exist without a REX prefix.
+- Segment overrides, string instructions, `rep` prefixes, indirect jumps and
+  calls and every vector instruction stay outside the subset and fall back.
+- `--jit-stats` prints how many instructions ran from compiled blocks
+  and how many were interpreted, which is how coverage of a real program is
+  measured.
 - Anything else ends the block at that instruction and the run loop falls back
   to the interpreter for it, so unsupported code still executes correctly.
 - Self-modifying code stays correct: guest memory invokes a write hook, and a

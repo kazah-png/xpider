@@ -30,8 +30,8 @@ class Track:
 TRACKS = (
     Track("x86-64 execution (scalar, SSE/AVX subsets)", 12, 34,
           "broad interpreter, structured handlers, cooperative threads, no JIT"),
-    Track("Recompiler / performance engine", 12, 26,
-          "template block JIT for integer code with memory operands, calls, shifts, multiplies and fault parity; no native code or register allocation"),
+    Track("Recompiler / performance engine", 12, 30,
+          "template block JIT for 8/32/64-bit integer code with memory operands, calls and fault parity; no native code or register allocation"),
     Track("GPU (RDNA2 command processing and shaders)", 25, 11,
           "synthetic device with rasteriser, scissor, culling, depth buffer, perspective texturing, shading and queues"),
     Track("Audio", 3, 14,

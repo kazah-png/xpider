@@ -37,6 +37,15 @@ _SUPPORTED_BINARY = {
     0x85: ("test", False),
 }
 _GROUP_IMM8 = {0: "add", 1: "or", 4: "and", 5: "sub", 6: "xor", 7: "cmp"}
+_SUPPORTED_BYTE = {
+    0x00: ("add", False), 0x02: ("add", True),
+    0x08: ("or", False), 0x0A: ("or", True),
+    0x20: ("and", False), 0x22: ("and", True),
+    0x28: ("sub", False), 0x2A: ("sub", True),
+    0x30: ("xor", False), 0x32: ("xor", True),
+    0x38: ("cmp", False), 0x3A: ("cmp", True),
+    0x84: ("test", False),
+}
 _EXTEND = {0xB6: (8, False), 0xB7: (16, False), 0xBE: (8, True), 0xBF: (16, True)}
 
 
@@ -50,6 +59,7 @@ class BlockJit:
         self.executed = 0
         self.compiled = 0
         self.fallbacks = 0
+        self.stepped = 0
         cpu.memory.add_write_hook(self._on_write)
         self._hooked = True
 
@@ -121,6 +131,13 @@ class BlockJit:
         self.executed += executed
         return executed
 
+    def summary(self) -> str:
+        """Describe how much of the run came from compiled blocks."""
+        total = self.executed + self.stepped
+        share = 100.0 * self.stepped / total if total else 0.0
+        return (f"Recompiler: {self.executed} instructions in {self.compiled} "
+                f"blocks, {self.stepped} interpreted ({share:.1f}%)")
+
     def run(self, max_steps: int = 100_000) -> int:
         """Run until HLT or the instruction limit, mixing blocks and steps."""
         from .cpu import StepLimitExceeded
@@ -139,6 +156,7 @@ class BlockJit:
                     self.compiled += 1
             if block is None or steps + len(block[0]) > max_steps:
                 self.fallbacks += 1
+                self.stepped += 1
                 cpu.step()
                 steps += 1
                 continue
@@ -407,6 +425,11 @@ def _decode(window, address):
         return length, _hlt(address + length), True
     if opcode == 0xC3:
         return length, _ret(address + length), True
+    if 0xB0 <= opcode <= 0xB7:
+        if length + 1 > len(window):
+            return None
+        register = (opcode & 7) | (8 if rex & 1 else 0)
+        return length + 1, _mov_imm_byte(register, window[length], rex), False
     if 0x50 <= opcode <= 0x57:
         return length, _push(("reg", opcode & 7 | (8 if rex & 1 else 0)),
                              address + length), False
@@ -518,6 +541,29 @@ def _decode_operand_forms(window, address, length, rex, opcode, width):
         if not _is_memory(operand):
             return None
         return length, _lea(reg, operand, width, address + length), False
+    if opcode in (0x88, 0x8A):
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        next_rip = address + length
+        if opcode == 0x88:
+            return length, _mov_byte(operand, ("reg", reg), rex, next_rip), False
+        return length, _mov_byte(("reg", reg), operand, rex, next_rip), False
+    if opcode in _SUPPORTED_BYTE:
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        kind, source_is_reg = _SUPPORTED_BYTE[opcode]
+        next_rip = address + length
+        if kind == "test":
+            return length, _alu_byte("test", operand, ("reg", reg), rex,
+                                     next_rip), False
+        if source_is_reg:
+            return length, _alu_byte(kind, ("reg", reg), operand, rex,
+                                     next_rip), False
+        return length, _alu_byte(kind, operand, ("reg", reg), rex, next_rip), False
     if opcode in (0x89, 0x8B) or opcode in _SUPPORTED_BINARY:
         decoded = _decode_modrm(window, length, rex)
         if decoded is None:
@@ -581,6 +627,45 @@ def _decode_operand_forms(window, address, length, rex, opcode, width):
         if extension not in (2, 3):
             return None
         return length, _unary(extension, operand, width, address + length), False
+    if opcode in (0x80, 0xC0, 0xD0, 0xD2, 0xF6, 0xFE):
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        extension = reg & 7
+        if opcode == 0x80:
+            kind = _GROUP_IMM8.get(extension)
+            if kind is None or length + 1 > len(window):
+                return None
+            immediate = window[length]
+            length += 1
+            handler = _alu_immediate_byte(kind, operand, immediate, rex,
+                                          address + length)
+            return length, handler, False
+        if opcode == 0xFE:
+            if extension not in (0, 1):
+                return None
+            handler = _inc_dec_byte(operand, extension == 0, rex,
+                                    address + length)
+            return length, handler, False
+        if opcode == 0xF6:
+            if extension not in (2, 3):
+                return None
+            return length, _unary_byte(extension, operand, rex,
+                                       address + length), False
+        if extension not in (4, 5, 7):
+            return None
+        if opcode == 0xC0:
+            if length + 1 > len(window):
+                return None
+            count = window[length]
+            length += 1
+        elif opcode == 0xD0:
+            count = 1
+        else:
+            count = lambda cpu: cpu.regs["rcx"] & 0xFF
+        handler = _shift_byte(extension, operand, count, rex, address + length)
+        return length, handler, False
     if opcode in (0x83, 0xFF, 0xC7):
         decoded = _decode_modrm(window, length, rex)
         if decoded is None:
@@ -717,6 +802,86 @@ def _movsxd(register, source, width, next_rip):
         if raw & 0x80000000:
             raw -= 1 << 32
         cpu._write_reg(_r, raw, _w)
+        return False
+    return handler
+
+def _alu_byte(kind, destination, source, rex, next_rip):
+    def handler(cpu, _k=kind, _d=destination, _s=source, _rex=rex, _n=next_rip):
+        cpu.rip = _n
+        result = cpu._arithmetic(_k, _read_byte(cpu, _d, _rex, _n),
+                                 _read_byte(cpu, _s, _rex, _n), 8)
+        if _k != "cmp" and _k != "test":
+            _write_byte(cpu, _d, result, _rex, _n)
+        return False
+    return handler
+
+
+def _mov_byte(destination, source, rex, next_rip):
+    def handler(cpu, _d=destination, _s=source, _rex=rex, _n=next_rip):
+        cpu.rip = _n
+        value = _read_byte(cpu, _s, _rex, _n)
+        _write_byte(cpu, _d, value, _rex, _n)
+        return False
+    return handler
+
+
+def _mov_imm_byte(register, value, rex):
+    def handler(cpu, _r=register, _v=value, _rex=rex):
+        cpu._write_byte_reg(_r, _v, _rex)
+        return False
+    return handler
+
+
+def _alu_immediate_byte(kind, destination, immediate, rex, next_rip):
+    value = immediate & 0xFF
+
+    def handler(cpu, _k=kind, _d=destination, _v=value, _rex=rex, _n=next_rip):
+        cpu.rip = _n
+        result = cpu._arithmetic(_k, _read_byte(cpu, _d, _rex, _n), _v, 8)
+        if _k != "cmp":
+            _write_byte(cpu, _d, result, _rex, _n)
+        return False
+    return handler
+
+
+def _inc_dec_byte(destination, increment, rex, next_rip):
+    def handler(cpu, _d=destination, _i=increment, _rex=rex, _n=next_rip):
+        cpu.rip = _n
+        carry = cpu.flags["cf"]
+        result = cpu._arithmetic("add" if _i else "sub",
+                                 _read_byte(cpu, _d, _rex, _n), 1, 8)
+        cpu.flags["cf"] = carry
+        _write_byte(cpu, _d, result, _rex, _n)
+        return False
+    return handler
+
+
+def _unary_byte(extension, destination, rex, next_rip):
+    def handler(cpu, _e=extension, _d=destination, _rex=rex, _n=next_rip):
+        cpu.rip = _n
+        value = _read_byte(cpu, _d, _rex, _n)
+        if _e == 2:
+            _write_byte(cpu, _d, (~value) & 0xFF, _rex, _n)
+            return False
+        result = (-value) & 0xFF
+        _write_byte(cpu, _d, result, _rex, _n)
+        cpu.flags["cf"] = value != 0
+        cpu.flags["of"] = value == 0x80
+        cpu.flags["zf"] = result == 0
+        cpu.flags["sf"] = bool(result & 0x80)
+        cpu.flags["pf"] = (result & 0xFF).bit_count() % 2 == 0
+        return False
+    return handler
+
+
+def _shift_byte(kind, destination, count, rex, next_rip):
+    def handler(cpu, _kind=kind, _d=destination, _c=count, _rex=rex, _n=next_rip):
+        cpu.rip = _n
+        value = _read_byte(cpu, _d, _rex, _n)
+        raw = _c(cpu) if callable(_c) else _c
+        counted = raw & 0x1F
+        result = cpu._shift(_kind, value, counted, 8) if counted else value
+        _write_byte(cpu, _d, result, _rex, _n)
         return False
     return handler
 
