@@ -992,7 +992,9 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
             || second == 0x57 || second == 0x6F || second == 0x7F
             || second == 0x6E || second == 0x7E || second == 0xD7
             || second == 0xEF || second == 0xFE || second == 0x76
-            || second == 0x70)
+            || second == 0x70 || second == 0x58 || second == 0x59
+            || second == 0x5C || second == 0x5E || second == 0x2E
+            || second == 0x2F)
         return run_sse(cpu, rex, mandatory, second);
     if (mandatory) return -1;
     if (second >= 0x80 && second <= 0x8F) {
@@ -1119,6 +1121,88 @@ static int write_vector(xpider_cpu *cpu, const struct operand *op,
     return store16(cpu, address_of(cpu, op, next_rip), aligned, low, high);
 }
 
+
+/* --- scalar floating point --------------------------------------------- */
+
+static int fp_is_nan(uint64_t bits, unsigned width) {
+    if (width == 32)
+        return (bits & 0x7F800000u) == 0x7F800000u
+               && (bits & 0x007FFFFFu) != 0;
+    return (bits & 0x7FF0000000000000ull) == 0x7FF0000000000000ull
+           && (bits & 0x000FFFFFFFFFFFFFull) != 0;
+}
+
+static uint64_t fp_quiet(uint64_t bits, unsigned width) {
+    return bits | (width == 32 ? 0x00400000u : 0x0008000000000000ull);
+}
+
+static uint64_t fp_indefinite(unsigned width) {
+    return width == 32 ? 0xFFC00000u : 0xFFF8000000000000ull;
+}
+
+static double fp_from_bits(uint64_t bits, unsigned width) {
+    if (width == 32) {
+        uint32_t raw = (uint32_t)bits;
+        float single;
+        memcpy(&single, &raw, sizeof single);
+        return (double)single;
+    }
+    {
+        double value;
+        memcpy(&value, &bits, sizeof value);
+        return value;
+    }
+}
+
+static uint64_t fp_to_bits(double value, unsigned width) {
+    if (width == 32) {
+        uint32_t raw;
+        float single = (float)value;
+        memcpy(&raw, &single, sizeof raw);
+        return raw;
+    }
+    {
+        uint64_t raw;
+        memcpy(&raw, &value, sizeof raw);
+        return raw;
+    }
+}
+
+/* The interpreter computes in host doubles and rounds a single time when it
+ * packs the result, so this does exactly the same: operate on doubles, then
+ * convert once. NaNs propagate the way it documents. */
+static uint64_t fp_operation(unsigned operation, uint64_t destination,
+                             uint64_t source, unsigned width) {
+    double left, right, value;
+    if (fp_is_nan(destination, width) || fp_is_nan(source, width))
+        return fp_quiet(fp_is_nan(destination, width) ? destination : source,
+                        width);
+    left = fp_from_bits(destination, width);
+    right = fp_from_bits(source, width);
+    if (operation == 0x58) {
+        value = left + right;
+    } else if (operation == 0x59) {
+        value = left * right;
+    } else if (operation == 0x5C) {
+        value = left - right;
+    } else {
+        if (right == 0.0) {
+            uint64_t negative;
+            if (left == 0.0) return fp_indefinite(width);
+            negative = ((destination >> (width - 1)) & 1)
+                       ^ ((source >> (width - 1)) & 1);
+            if (width == 32) return negative ? 0xFF800000u : 0x7F800000u;
+            return negative ? 0xFFF0000000000000ull : 0x7FF0000000000000ull;
+        }
+        value = left / right;
+    }
+    {
+        uint64_t bits = fp_to_bits(value, width);
+        if (fp_is_nan(bits, width)) return fp_indefinite(width);
+        return bits;
+    }
+}
+
 /* SSE moves and bitwise XOR. Only data movement is modeled here: no floating
  * point, no flags. Semantic notes copied from the interpreter:
  *   - MOVSS/MOVSD between registers replace the low lane and keep the rest;
@@ -1151,6 +1235,12 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
         if (mandatory != 0 && mandatory != 0x66) return -1;
     } else if (second == 0x6E || second == 0x7E || second == 0xD7) {
         if (mandatory != 0x66) return -1;
+    } else if (second == 0x2E || second == 0x2F) {
+        if (mandatory != 0 && mandatory != 0x66) return -1;
+    } else if (second == 0x58 || second == 0x59 || second == 0x5C
+            || second == 0x5E) {
+        if (mandatory != 0 && mandatory != 0x66 && mandatory != 0xF2
+                && mandatory != 0xF3) return -1;
     } else {
         return -1;
     }
@@ -1179,6 +1269,76 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
             if ((half >> (shift + 7)) & 1) packed |= (unsigned)1 << byte_index;
         }
         write_reg(cpu, reg, packed, width);
+        return 1;
+    }
+    if (second == 0x2E || second == 0x2F) {
+        /* COMISS/COMISD and the unordered variants set the comparison flags. */
+        unsigned fp_width = mandatory == 0x66 ? 64 : 32;
+        uint64_t source_bits = 0, destination_bits;
+        if (op.kind == OP_REG) {
+            source_bits = cpu->xmm[op.reg][0] & width_mask(fp_width);
+        } else if (!load_n(cpu, address_of(cpu, &op, next_rip),
+                           fp_width / 8, &source_bits)) {
+            return 0;
+        }
+        destination_bits = cpu->xmm[reg][0] & width_mask(fp_width);
+        if (fp_is_nan(destination_bits, fp_width)
+                || fp_is_nan(source_bits, fp_width)) {
+            set_flag(cpu, XPIDER_FLAG_ZF, 1);
+            set_flag(cpu, XPIDER_FLAG_PF, 1);
+            set_flag(cpu, XPIDER_FLAG_CF, 1);
+        } else {
+            double left = fp_from_bits(destination_bits, fp_width);
+            double right = fp_from_bits(source_bits, fp_width);
+            set_flag(cpu, XPIDER_FLAG_ZF, left == right);
+            set_flag(cpu, XPIDER_FLAG_PF, 0);
+            set_flag(cpu, XPIDER_FLAG_CF, left < right);
+        }
+        set_flag(cpu, XPIDER_FLAG_SF, 0);
+        set_flag(cpu, XPIDER_FLAG_OF, 0);
+        return 1;
+    }
+    if (second == 0x58 || second == 0x59 || second == 0x5C || second == 0x5E) {
+        /* ADD/MUL/SUB/DIV: packed 32 without a prefix, packed 64 with 66,
+         * scalar 64 with F2 and scalar 32 with F3. */
+        unsigned fp_width = (mandatory == 0x66 || mandatory == 0xF2) ? 64 : 32;
+        int scalar_form = mandatory == 0xF2 || mandatory == 0xF3;
+        if (scalar_form) {
+            uint64_t mask = width_mask(fp_width);
+            uint64_t source_bits;
+            if (op.kind == OP_REG) {
+                source_bits = cpu->xmm[op.reg][0] & mask;
+            } else if (!load_n(cpu, address_of(cpu, &op, next_rip),
+                               fp_width / 8, &source_bits)) {
+                return 0;
+            }
+            {
+                uint64_t result_bits = fp_operation(second,
+                                                    cpu->xmm[reg][0] & mask,
+                                                    source_bits, fp_width);
+                cpu->xmm[reg][0] = (cpu->xmm[reg][0] & ~mask)
+                                   | (result_bits & mask);
+            }
+            return 1;
+        }
+        if (!read_vector(cpu, &op, next_rip, 0, &low, &high)) return 0;
+        if (fp_width >= 64) {
+            cpu->xmm[reg][0] = fp_operation(second, cpu->xmm[reg][0], low, 64);
+            cpu->xmm[reg][1] = fp_operation(second, cpu->xmm[reg][1], high, 64);
+            return 1;
+        }
+        {
+            unsigned lane;
+            for (lane = 0; lane < 4; lane++) {
+                uint64_t *half = &cpu->xmm[reg][lane < 2 ? 0 : 1];
+                unsigned shift = (unsigned)(32 * (lane % 2));
+                uint64_t left = (*half >> shift) & 0xFFFFFFFFu;
+                uint64_t right = ((lane < 2 ? low : high) >> shift) & 0xFFFFFFFFu;
+                uint64_t result_bits = fp_operation(second, left, right, 32);
+                *half = (*half & ~((uint64_t)0xFFFFFFFFu << shift))
+                        | (result_bits << shift);
+            }
+        }
         return 1;
     }
     if (second == 0x57 || second == 0xEF) {

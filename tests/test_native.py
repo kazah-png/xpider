@@ -283,6 +283,25 @@ class NativeDifferentialTests(unittest.TestCase):
                 + bytes([0xF4]))
         self.run_all(code, data=data, steps=100)
 
+    def test_floating_point_arithmetic_matches(self):
+        import struct
+
+        data = struct.pack("<d", 1.5) + struct.pack("<d", -0.25) + bytes(16)
+        code = (bytes([0x48, 0xB8]) + DATA.to_bytes(8, "little")
+                + bytes([0xF2, 0x0F, 0x10, 0x08])            # movsd xmm1, [rax]
+                + bytes([0xF2, 0x0F, 0x58, 0xC8])            # addsd xmm1, xmm0
+                + bytes([0xF2, 0x0F, 0x59, 0xC1])            # mulsd xmm0, xmm1
+                + bytes([0xF2, 0x0F, 0x11, 0x48, 0x08])      # movsd [rax+8], xmm1
+                + bytes([0x66, 0x0F, 0x2F, 0xC8])            # comisd xmm1, xmm0
+                + bytes([0x0F, 0x57, 0xC9])                  # xorps xmm1, xmm1
+                + bytes([0xF2, 0x0F, 0x58, 0xC1])            # addsd xmm0, xmm1
+                + bytes([0xF2, 0x0F, 0x5E, 0xC9])            # divsd 0/0
+                + bytes([0x66, 0x0F, 0x2F, 0xC1])            # comisd, unordered
+                + bytes([0x0F, 0x58, 0x08])                  # addps xmm1, [rax]
+                + bytes([0x66, 0x0F, 0x58, 0x48, 0x10])      # addpd xmm1, [rax+0x10]
+                + bytes([0xF4]))
+        self.run_all(code, data=data, steps=100)
+
     def test_random_register_programs_match(self):
         generator = random.Random(2024)
         registers = ["rax", "rcx", "rdx", "rbx", "rsi", "rdi", "r8", "r11"]

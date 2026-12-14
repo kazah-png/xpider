@@ -48,10 +48,13 @@ Lanewise integer vector operations are in as well: `PXOR`, `PADDD`,
 bit-exact and flag-free, and they are what a vectorised integer loop is made
 of.
 
-Floating-point arithmetic, comparisons and conversions are next; the remaining
-gap for a floating-point fixture is 29 instructions in the core and 21 in the
-recompiler, all of them arithmetic or conversions (`MULSD`, `ADDSD`, `MULPS`,
-`CVTPS2PD`, `CVTDQ2PS`, `COMISD`, `CVTTSD2SI`).
+Floating-point `ADD`/`MUL`/`SUB`/`DIV` and the `COMI*` compares are in, for
+packed singles, packed doubles and both scalar forms. The core computes in host
+doubles and rounds once when it packs, which is what the interpreter documents,
+and it reproduces the NaN quieting and the indefinite result. The remaining gap
+for a floating-point fixture is 10 instructions in the core and 6 in the
+recompiler, all conversions: `CVTPS2PD`, `CVTDQ2PS` and `CVTTSD2SI`. Those are
+the next block.
 
 ## Contract
 

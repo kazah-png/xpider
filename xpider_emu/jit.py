@@ -574,7 +574,8 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
             return None
         return length, _nop, False
     if second in (0x10, 0x11, 0x28, 0x29, 0x57, 0x6F, 0x7F, 0x6E, 0x7E,
-                  0xD7, 0xEF, 0xFE, 0x76, 0x70):
+                  0xD7, 0xEF, 0xFE, 0x76, 0x70, 0x58, 0x59, 0x5C, 0x5E,
+                  0x2E, 0x2F):
         return _decode_sse(window, address, length, rex, width, mandatory, second)
     if 0x40 <= second <= 0x4F or 0x90 <= second <= 0x9F or second == 0xAF:
         decoded = _decode_modrm(window, length, rex)
@@ -1256,6 +1257,27 @@ def _decode_sse(window, address, length, rex, width, mandatory, second):
             return length, _sse_movmskb(reg, operand, width, next_rip), False
         return (length, _sse_movd(reg, operand, width, second == 0x7E,
                                   next_rip), False)
+    if second in (0x58, 0x59, 0x5C, 0x5E):
+        if mandatory not in (0, 0x66, 0xF2, 0xF3):
+            return None
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        fp_width = 64 if mandatory in (0x66, 0xF2) else 32
+        scalar = mandatory in (0xF2, 0xF3)
+        return (length, _fp_arithmetic(second, operand, reg, fp_width, scalar,
+                                       address + length), False)
+    if second in (0x2E, 0x2F):
+        if mandatory not in (0, 0x66):
+            return None
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        fp_width = 64 if mandatory == 0x66 else 32
+        return (length, _fp_compare_handler(operand, reg, fp_width,
+                                            address + length), False)
     if second in _LANEWISE or second == 0x70:
         if mandatory not in (0, 0x66):
             return None
@@ -1365,5 +1387,42 @@ def _sse_movmskb(register, operand, width, next_rip):
             if (source >> (8 * index + 7)) & 1:
                 packed |= 1 << index
         cpu._write_reg(_r, packed, _w)
+        return False
+    return handler
+
+
+def _fp_arithmetic(operation, operand, reg, width, scalar, next_rip):
+    """Floating-point ADD/MUL/SUB/DIV.
+
+    The interpreter's own helpers are reused on purpose: the work is Python
+    float arithmetic in both cases, so sharing the code guarantees the same
+    rounding, NaN and divide-by-zero behavior instead of approximating it.
+    """
+
+    def handler(cpu, _op=operation, _o=operand, _r=reg, _w=width,
+                _s=scalar, _n=next_rip):
+        cpu.rip = _n
+        guest = _guest_operand(cpu, _o, _n)
+        if _s:
+            cpu._scalar_fp_arithmetic(_op, guest, _r, _w)
+        else:
+            cpu._packed_fp_arithmetic(_op, guest, _r, _w)
+        return False
+    return handler
+
+
+def _guest_operand(cpu, operand, next_rip):
+    """Translate a decoded operand into the interpreter's (kind, value) form."""
+    if operand[0] == "reg":
+        return operand
+    return ("mem", _address(cpu, operand, next_rip))
+
+
+def _fp_compare_handler(operand, reg, width, next_rip):
+    """COMISS/UCOMISS and COMISD/UCOMISD."""
+
+    def handler(cpu, _o=operand, _r=reg, _w=width, _n=next_rip):
+        cpu.rip = _n
+        cpu._fp_compare(_guest_operand(cpu, _o, _n), _r, _w)
         return False
     return handler

@@ -22,6 +22,13 @@ All notable changes to Xpider are documented here.
   `PSHUFD`, `MOVD`/`MOVQ` (both directions) and `PMOVMSKB`. They are lanewise
   and touch no flags, which is what a vectorised integer loop is built from.
 
+- Floating-point `ADD`/`MUL`/`SUB`/`DIV` in the packed single, packed double,
+  scalar single and scalar double forms, plus `COMISS`/`COMISD` and their
+  unordered variants. The native core computes in host doubles and rounds once
+  when it packs, which is the interpreter's documented rule, and reproduces its
+  NaN propagation, quieting and indefinite result. The block recompiler reuses
+  the interpreter's own helpers so the two cannot drift apart.
+
 ### Added
 
 - Long conditional branches (`Jcc rel32`, 0x0F 0x80-0x8F) in both the block
