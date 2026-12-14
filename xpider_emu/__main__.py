@@ -14,7 +14,8 @@ from .progress import main as progress_main
 from .tracing import MAX_TRACE_STEPS, run_with_trace
 from .tls import describe_tls, parse_tls
 from .clock import clock_service_placeholders
-from .gpu import gpu_service_placeholders
+from .gpu import FRAMEBUFFER_HEIGHT, FRAMEBUFFER_WIDTH, gpu_service_placeholders
+from .image import encode_png
 from .heap import memory_service_placeholders
 from .sync import sync_service_placeholders
 from .vfs import file_service_placeholders, load_directory
@@ -189,8 +190,11 @@ def run_pe(path: Path, max_steps: int, load_base: int | None = None,
            command_line: str | None = None, win32_tls: bool = False,
            win32_threads: bool = False, win32_sync: bool = False,
            gpu: bool = False, vfs_dir: Path | None = None,
-           win32_memory: bool = False, win32_clock: bool = False) -> int:
+           win32_memory: bool = False, win32_clock: bool = False,
+           framebuffer: Path | None = None) -> int:
     validate_run_limit(max_steps, trace)
+    if framebuffer is not None and not gpu:
+        raise ValueError("--framebuffer requires --gpu")
     files = load_directory(vfs_dir) if vfs_dir is not None else None
     services = resolve_services(experimental_kernelx, win32_tls, win32_threads,
                                 win32_sync, gpu, files is not None, win32_memory,
@@ -223,7 +227,19 @@ def run_pe(path: Path, max_steps: int, load_base: int | None = None,
     print("Test PE executed until HLT")
     print(f"Instructions: {steps}")
     print(f"RAX: {cpu.regs['rax']}")
+    if framebuffer is not None:
+        write_framebuffer(cpu, framebuffer)
     return 0
+
+
+def write_framebuffer(cpu, path: Path) -> None:
+    """Write the synthetic framebuffer to a PNG file after a successful run."""
+    device = getattr(cpu, "gpu", None)
+    if device is None:
+        raise ValueError("--framebuffer requires --gpu")
+    path.write_bytes(encode_png(FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT,
+                                device.present()))
+    print(f"Framebuffer: {path} ({FRAMEBUFFER_WIDTH}x{FRAMEBUFFER_HEIGHT} RGBA)")
 
 
 def print_fault_backtrace(image, load_base: int, cpu) -> None:
@@ -319,6 +335,8 @@ def main(argv: list[str] | None = None) -> int:
                      help="map synthetic video memory and enable the device API")
     run.add_argument("--win32-tls", action="store_true",
                      help="enable synthetic TlsAlloc/TlsFree/TlsSetValue/TlsGetValue services")
+    run.add_argument("--framebuffer", type=Path, metavar="PNG",
+                     help="write the 64x64 synthetic framebuffer to a PNG after the run (needs --gpu)")
     run.add_argument("--ignore-exception-directory", action="store_true", help="ignore exception metadata for controlled tests")
     run.add_argument("--command-line", metavar="TEXT", default=None,
                      help="synthetic command line exposed through PEB.ProcessParameters")
@@ -346,7 +364,8 @@ def main(argv: list[str] | None = None) -> int:
                           gpu=args.gpu,
                           vfs_dir=args.vfs_dir,
                           win32_memory=args.win32_memory,
-                          win32_clock=args.win32_clock)
+                          win32_clock=args.win32_clock,
+                          framebuffer=args.framebuffer)
         if args.command == "check-pe":
             return check_pe(args.path, args.load_base, return_from_entry=args.return_from_entry,
                             experimental_kernelx=args.experimental_kernelx,

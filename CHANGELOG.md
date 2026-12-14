@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Framebuffer presentation: `GpuDevice.present()` returns the image as RGBA
+  rows and `xpider run-pe --gpu --framebuffer frame.png` writes it with the
+  new dependency-free PNG encoder in `xpider_emu/image.py` (8-bit RGBA, one
+  zlib `IDAT`, filter 0, deterministic output).
+
 - Scissor rectangles in the synthetic GPU: `SET_SCISSOR` intersects the
   viewport for fills and triangles, and an empty intersection draws nothing.
 

@@ -16,6 +16,7 @@ from xpider_emu.gpu import (CMD_CLEAR, CMD_CLEAR_DEPTH, CMD_DRAW_INDEXED,
                             CMD_FILL_RECT, CMD_NOP, CMD_SET_VIEWPORT,
                             FRAMEBUFFER_HEIGHT, FRAMEBUFFER_WIDTH, VRAM_BASE,
                             GpuDevice, gpu_services)
+from xpider_emu.image import decode_png
 from xpider_emu.memory import Memory
 from xpider_emu.pe_runner import create_pe_cpu
 
@@ -536,6 +537,19 @@ class GpuDeviceTests(unittest.TestCase):
         self.assertEqual(device.submit(BUFFER, 1), 0)
 
 
+    def test_present_returns_the_framebuffer_rows(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        device.clear(0x11223344)
+        image = device.present()
+        self.assertEqual(len(image), FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT * 4)
+        self.assertEqual(image[:4], b"\x44\x33\x22\x11")
+        self.assertEqual(image[-4:], b"\x44\x33\x22\x11")
+        device.fill_rect(0, 0, 1, 1, 0xFF0000FF)
+        self.assertEqual(device.present()[:4], b"\xff\x00\x00\xff")
+        self.assertEqual(image[:4], b"\x44\x33\x22\x11")   # a copy
+
+
 class GpuServiceTests(unittest.TestCase):
     def test_services_drive_the_device(self):
         memory = make_memory()
@@ -589,6 +603,30 @@ class GpuRunnerTests(unittest.TestCase):
         self.assertEqual(cpu.regs["rax"], 0x11223344)
         self.assertEqual(cpu.gpu.pixel(FRAMEBUFFER_WIDTH - 1,
                                        FRAMEBUFFER_HEIGHT - 1), 0x11223344)
+
+    def test_cli_writes_the_framebuffer_png(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "gpu.exe"
+            path.write_bytes(make_gpu_pe())
+            image = Path(directory) / "frame.png"
+            result = run_cli("run-pe", str(path), "--gpu",
+                             "--framebuffer", str(image))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Framebuffer:", result.stdout)
+            width, height, pixels = decode_png(image.read_bytes())
+        self.assertEqual((width, height), (FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT))
+        self.assertEqual(pixels[:4], b"\x44\x33\x22\x11")
+        self.assertEqual(pixels[-4:], b"\x44\x33\x22\x11")
+
+    def test_framebuffer_requires_the_gpu(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "gpu.exe"
+            path.write_bytes(make_gpu_pe())
+            image = Path(directory) / "frame.png"
+            result = run_cli("run-pe", str(path), "--framebuffer", str(image))
+            self.assertFalse(image.exists())
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("--framebuffer requires --gpu", result.stderr)
 
     def test_cli_flag_maps_video_memory(self):
         with tempfile.TemporaryDirectory() as directory:

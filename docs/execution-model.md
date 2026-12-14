@@ -419,6 +419,11 @@ any specific processor's undefined behavior.
   follow the vertex swap the rasteriser performs for clockwise input. An unknown or truncated
   buffer is rejected without side effects, and a successful submission can
   signal an event so a waiter wakes.
+- `--framebuffer out.png` presents the image after a successful run: the
+  64x64 framebuffer is written as an 8-bit RGBA PNG by this project's own
+  encoder (one zlib-compressed `IDAT`, filter 0, level 9), so identical frames
+  produce byte-identical files. There is no window, no display output and no
+  other image format.
 - `gpu.dll!GetFenceValue()` returns the last fence value, and the guest reads
   pixels straight out of video memory.
 - `gpu.dll!CreateQueue()` adds a command queue (four in total, queue 0 is the

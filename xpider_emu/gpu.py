@@ -407,6 +407,10 @@ class GpuDevice:
         offset = VRAM_BASE + (y * FRAMEBUFFER_WIDTH + x) * PIXEL_BYTES
         return int.from_bytes(self.memory.read(offset, PIXEL_BYTES), "little")
 
+    def present(self) -> bytes:
+        """Return a copy of the framebuffer as top-down R, G, B, A rows."""
+        return bytes(self.memory.read(VRAM_BASE, FRAMEBUFFER_BYTES))
+
     def submit(self, address: int, words: int, event_handle: int = 0,
                events=None, queue: int = 0) -> int:
         """Run a command buffer on a queue; return 1 on success, 0 otherwise."""

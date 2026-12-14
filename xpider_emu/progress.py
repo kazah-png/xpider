@@ -32,7 +32,7 @@ TRACKS = (
           "broad interpreter, structured handlers, cooperative threads, no JIT"),
     Track("Recompiler / performance engine", 12, 0,
           "no JIT, no block cache, no cycle or TSC modelling beyond a counter"),
-    Track("GPU (RDNA2 command processing and shaders)", 25, 8,
+    Track("GPU (RDNA2 command processing and shaders)", 25, 9,
           "synthetic device with rasteriser, scissor, culling, depth buffer, shading, textures, blending and queues"),
     Track("Audio", 3, 0, "no audio device or codecs"),
     Track("Kernel and OS services", 15, 6,
