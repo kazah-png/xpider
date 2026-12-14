@@ -540,6 +540,13 @@ any specific processor's undefined behavior.
   within a queue run in order and every queue has an independent fence; there
   is no overlap between queues because the interpreter executes one buffer at a
   time.
+- Submission has two paths that share one command table. `SubmitCommands` runs
+  a flat buffer; the ring path models how a driver actually feeds a GPU: the
+  guest appends command words at a write pointer, rings a doorbell, and the
+  device consumes whole commands up to that pointer, advancing a read pointer.
+  A command whose words straddle the end of the ring is assembled across the
+  wrap, and one that is not fully written yet waits for the next doorbell
+  rather than being dropped or half-executed.
 - This is **not** RDNA2 and not a graphics API. There is no shader compiler, no
   rasterizer, no display output and no console interface; the encoding is
   specific to this project and exists to model a device, a command stream and a

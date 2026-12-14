@@ -4,6 +4,7 @@ from pe_loader import PEFormatError, PEImage
 from .audio import AUDIO_SYMBOLS, AudioDevice, audio_services
 from .clock import (CLOCK_SYMBOLS, clock_service_placeholders, clock_services)
 from .gpu import (GPU_SYMBOLS, VRAM_BASE, VRAM_SIZE, GpuDevice,
+                   ring_services,
                   gpu_service_placeholders, gpu_services)
 from .heap import (MEMORY_SYMBOLS, GuestHeap, memory_service_placeholders,
                    memory_services)
@@ -491,7 +492,10 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     if gpu:
         device = GpuDevice(memory)
         cpu.gpu = device
-        for key, callback in gpu_services(device, event_table).items():
+        cpu.gpu_rings = []
+        entries = list(gpu_services(device, event_table).items())
+        entries += list(ring_services(device, cpu.gpu_rings).items())
+        for key, callback in entries:
             address = gpu_addresses.get(key[1])
             if address is not None:
                 cpu.replace_service(address, callback)

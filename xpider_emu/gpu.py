@@ -535,6 +535,54 @@ class GpuDevice:
         """Return a copy of the framebuffer as top-down R, G, B, A rows."""
         return bytes(self.memory.read(VRAM_BASE, FRAMEBUFFER_BYTES))
 
+    # How many words each command occupies, counting the opcode, the method
+    # that runs it and whether its return value is a success flag. The ring
+    # buffer uses the same table, so the two submission paths cannot drift.
+    COMMAND_TABLE = {
+        CMD_NOP: (1, None, False),
+        CMD_CLEAR: (2, "clear", False),
+        CMD_FILL_RECT: (6, "fill_rect", False),
+        CMD_SET_VIEWPORT: (5, "set_viewport", False),
+        CMD_DRAW_TRIANGLE: (8, "draw_triangle", False),
+        CMD_DRAW_INDEXED: (5, "draw_indexed", True),
+        CMD_SET_TEXTURE: (4, "set_texture", True),
+        CMD_DRAW_TEXTURED_QUAD: (5, "draw_textured_quad", True),
+        CMD_SET_BLEND: (2, "set_blend", True),
+        CMD_SET_FILTER: (2, "set_filter", True),
+        CMD_DRAW_SHADED_TRIANGLE: (10, "draw_shaded_triangle", False),
+        CMD_SET_SCISSOR: (5, "set_scissor", False),
+        CMD_SET_CULL: (2, "set_cull", True),
+        CMD_CLEAR_DEPTH: (2, "clear_depth", False),
+        CMD_DRAW_TRIANGLE_Z: (11, "draw_triangle_z", False),
+        CMD_DRAW_TEXTURED_TRIANGLES: (4, "draw_textured_triangles", True),
+        CMD_SET_WRAP: (2, "set_wrap", True),
+        CMD_FENCE: (2, None, False),
+    }
+
+    def _execute(self, commands, position: int, queue: int):
+        """Run the command at ``position`` and return the next one.
+
+        None means the command was truncated, unknown, or rejected, which both
+        submission paths treat as a failed buffer.
+        """
+        opcode = commands[position]
+        entry = self.COMMAND_TABLE.get(opcode)
+        if entry is None:
+            return None
+        length, method, status = entry
+        if position + length > len(commands):
+            return None
+        arguments = commands[position + 1:position + length]
+        if opcode == CMD_FENCE:
+            self.fence = arguments[0]
+            self.queues[queue]["fence"] = self.fence
+            return position + length
+        if method is not None:
+            result = getattr(self, method)(*arguments)
+            if status and not result:
+                return None
+        return position + length
+
     def submit(self, address: int, words: int, event_handle: int = 0,
                events=None, queue: int = 0) -> int:
         """Run a command buffer on a queue; return 1 on success, 0 otherwise."""
@@ -550,125 +598,12 @@ class GpuDevice:
                     for index in range(0, len(raw), 4)]
         position = 0
         while position < len(commands):
-            opcode = commands[position]
-            if opcode == CMD_END:
+            if commands[position] == CMD_END:
                 break
-            if opcode == CMD_NOP:
-                position += 1
-                continue
-            if opcode == CMD_CLEAR:
-                if position + 1 >= len(commands):
-                    return 0
-                self.clear(commands[position + 1])
-                position += 2
-                continue
-            if opcode == CMD_FILL_RECT:
-                if position + 5 >= len(commands):
-                    return 0
-                self.fill_rect(*commands[position + 1:position + 6])
-                position += 6
-                continue
-            if opcode == CMD_SET_VIEWPORT:
-                if position + 4 >= len(commands):
-                    return 0
-                self.set_viewport(*commands[position + 1:position + 5])
-                position += 5
-                continue
-            if opcode == CMD_DRAW_TRIANGLE:
-                if position + 7 >= len(commands):
-                    return 0
-                self.draw_triangle(*commands[position + 1:position + 8])
-                position += 8
-                continue
-            if opcode == CMD_DRAW_INDEXED:
-                if position + 4 >= len(commands):
-                    return 0
-                if not self.draw_indexed(*commands[position + 1:position + 5]):
-                    return 0
-                position += 5
-                continue
-            if opcode == CMD_SET_TEXTURE:
-                if position + 3 >= len(commands):
-                    return 0
-                if not self.set_texture(*commands[position + 1:position + 4]):
-                    return 0
-                position += 4
-                continue
-            if opcode == CMD_DRAW_TEXTURED_QUAD:
-                if position + 4 >= len(commands):
-                    return 0
-                if not self.draw_textured_quad(*commands[position + 1:position + 5]):
-                    return 0
-                position += 5
-                continue
-            if opcode == CMD_SET_BLEND:
-                if position + 1 >= len(commands):
-                    return 0
-                if not self.set_blend(commands[position + 1]):
-                    return 0
-                position += 2
-                continue
-            if opcode == CMD_SET_FILTER:
-                if position + 1 >= len(commands):
-                    return 0
-                if not self.set_filter(commands[position + 1]):
-                    return 0
-                position += 2
-                continue
-            if opcode == CMD_DRAW_SHADED_TRIANGLE:
-                if position + 10 >= len(commands):
-                    return 0
-                self.draw_shaded_triangle(*commands[position + 1:position + 10])
-                position += 10
-                continue
-            if opcode == CMD_SET_SCISSOR:
-                if position + 4 >= len(commands):
-                    return 0
-                self.set_scissor(*commands[position + 1:position + 5])
-                position += 5
-                continue
-            if opcode == CMD_SET_CULL:
-                if position + 1 >= len(commands):
-                    return 0
-                if not self.set_cull(commands[position + 1]):
-                    return 0
-                position += 2
-                continue
-            if opcode == CMD_CLEAR_DEPTH:
-                if position + 1 >= len(commands):
-                    return 0
-                self.clear_depth(commands[position + 1])
-                position += 2
-                continue
-            if opcode == CMD_DRAW_TRIANGLE_Z:
-                if position + 10 >= len(commands):
-                    return 0
-                self.draw_triangle_z(*commands[position + 1:position + 11])
-                position += 11
-                continue
-            if opcode == CMD_DRAW_TEXTURED_TRIANGLES:
-                if position + 3 >= len(commands):
-                    return 0
-                if not self.draw_textured_triangles(
-                        *commands[position + 1:position + 4]):
-                    return 0
-                position += 4
-                continue
-            if opcode == CMD_SET_WRAP:
-                if position + 1 >= len(commands):
-                    return 0
-                if not self.set_wrap(commands[position + 1]):
-                    return 0
-                position += 2
-                continue
-            if opcode == CMD_FENCE:
-                if position + 1 >= len(commands):
-                    return 0
-                self.fence = commands[position + 1]
-                self.queues[queue]["fence"] = self.fence
-                position += 2
-                continue
-            return 0                       # unknown command: drop the buffer
+            next_position = self._execute(commands, position, queue)
+            if next_position is None:
+                return 0
+            position = next_position
         self.buffers += 1
         self.queues[queue]["buffers"] += 1
         if events is not None and event_handle:
@@ -676,8 +611,113 @@ class GpuDevice:
         return 1
 
 
+MAX_RING_WORDS = 4096
+MAX_RINGS = 4
+
+
+class CommandRing:
+    """A ring buffer of command words with a doorbell and two pointers.
+
+    The guest appends command words at the write pointer and rings the
+    doorbell; the device consumes whole commands up to the write pointer and
+    advances the read pointer. A command that straddles the end of the ring is
+    assembled word by word, so a producer may write it in two steps, and a
+    command whose words are not all present yet waits for the next doorbell.
+    """
+
+    def __init__(self, device: "GpuDevice", address: int, words: int,
+                 queue: int = 0) -> None:
+        if not 0 < words <= MAX_RING_WORDS:
+            raise ValueError("ring size is out of range")
+        if not 0 <= queue < len(device.queues):
+            raise ValueError("unknown queue")
+        self.device = device
+        self.address = address
+        self.words = words
+        self.queue = queue
+        self.write_pointer = 0
+        self.read_pointer = 0
+        self.doorbells = 0
+        self.commands = 0
+
+    def _word(self, index: int) -> int:
+        raw = self.device.memory.read(self.address + (index % self.words) * 4, 4)
+        return int.from_bytes(raw, "little")
+
+    def pending(self) -> int:
+        """Words written but not consumed yet."""
+        return (self.write_pointer - self.read_pointer) % self.words
+
+    def doorbell(self) -> int:
+        """Consume whole commands up to the write pointer; return the count."""
+        self.doorbells += 1
+        executed = 0
+        while self.pending():
+            opcode = self._word(self.read_pointer)
+            entry = self.device.COMMAND_TABLE.get(opcode)
+            if entry is None or opcode == CMD_END:
+                break
+            length = entry[0]
+            if length > self.pending():
+                break                       # wait for the rest of the command
+            words = [self._word(self.read_pointer + index)
+                     for index in range(length)]
+            if self.device._execute(words, 0, self.queue) is None:
+                break
+            self.read_pointer = (self.read_pointer + length) % self.words
+            executed += 1
+        if executed:
+            self.commands += executed
+            self.device.buffers += 1
+            self.device.queues[self.queue]["buffers"] += 1
+        return executed
+
+
+def ring_services(device: "GpuDevice", rings: list):
+    """Return the ``(dll, symbol)`` mapping for the ring submission API."""
+    def create_ring(address=0, words=0, *_rest):
+        if len(rings) >= MAX_RINGS:
+            return 0
+        try:
+            rings.append(CommandRing(device, address, words))
+        except (ValueError, MemoryFault):
+            return 0
+        return len(rings)
+
+    def set_write_pointer(handle=0, value=0, *_rest):
+        if not 1 <= handle <= len(rings):
+            return 0
+        ring = rings[handle - 1]
+        ring.write_pointer = value % ring.words
+        return 1
+
+    def get_write_pointer(handle=0, *_rest):
+        if not 1 <= handle <= len(rings):
+            return 0
+        return rings[handle - 1].write_pointer
+
+    def get_read_pointer(handle=0, *_rest):
+        if not 1 <= handle <= len(rings):
+            return 0
+        return rings[handle - 1].read_pointer
+
+    def ring_doorbell(handle=0, *_rest):
+        if not 1 <= handle <= len(rings):
+            return 0
+        return rings[handle - 1].doorbell()
+
+    return {
+        ("gpu.dll", "CreateRing"): create_ring,
+        ("gpu.dll", "SetWritePointer"): set_write_pointer,
+        ("gpu.dll", "GetWritePointer"): get_write_pointer,
+        ("gpu.dll", "GetReadPointer"): get_read_pointer,
+        ("gpu.dll", "RingDoorbell"): ring_doorbell,
+    }
+
 GPU_SYMBOLS = ("SubmitCommands", "GetFenceValue", "CreateQueue",
-               "SubmitCommandsToQueue", "GetQueueFence")
+               "SubmitCommandsToQueue", "GetQueueFence", "CreateRing",
+               "SetWritePointer", "GetWritePointer", "GetReadPointer",
+               "RingDoorbell")
 
 
 def gpu_services(device: GpuDevice, events=None):

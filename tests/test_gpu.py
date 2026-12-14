@@ -18,7 +18,7 @@ from xpider_emu.gpu import (CMD_CLEAR, CMD_CLEAR_DEPTH, CMD_DRAW_INDEXED,
                             FILTER_BILINEAR, WRAP_REPEAT,
                             CMD_FILL_RECT, CMD_NOP, CMD_SET_VIEWPORT,
                             FRAMEBUFFER_HEIGHT, FRAMEBUFFER_WIDTH, VRAM_BASE,
-                            GpuDevice, gpu_services)
+                            GpuDevice, gpu_services, ring_services)
 from xpider_emu.image import decode_png
 from xpider_emu.memory import Memory
 from xpider_emu.pe_runner import create_pe_cpu
@@ -796,6 +796,78 @@ def make_gpu_pe():
     code = bytes.fromhex(CODE)
     data[0x200:0x200 + len(code)] = code
     return data
+
+
+class GpuRingTests(unittest.TestCase):
+    """The command ring: a doorbell, two pointers and whole-command timing."""
+
+    # Past the framebuffer, so a clear cannot overwrite the ring itself.
+    RING = VRAM_BASE + 0x5000
+
+    def build(self, words=64):
+        memory = Memory()
+        memory.map(VRAM_BASE, 0x8000, "rw")
+        device = GpuDevice(memory)
+        rings = []
+        services = ring_services(device, rings)
+        for name, callback in services.items():
+            self.assertTrue(name[0] == "gpu.dll")
+        return memory, device, rings, services
+
+    @staticmethod
+    def write(memory, ring, index, values):
+        for offset, value in enumerate(values):
+            memory.write(ring.address + ((index + offset) % ring.words) * 4,
+                         value.to_bytes(4, "little"))
+
+    def test_doorbell_runs_whole_commands_up_to_the_write_pointer(self):
+        memory, device, rings, services = self.build()
+        handle = services[("gpu.dll", "CreateRing")](self.RING, 64)
+        self.assertEqual(handle, 1)
+        ring = rings[0]
+        self.write(memory, ring, 0, [CMD_CLEAR, 0x00FF0000, CMD_NOP])
+        self.assertEqual(services[("gpu.dll", "SetWritePointer")](handle, 3), 1)
+        self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 2)
+        self.assertEqual(services[("gpu.dll", "GetReadPointer")](handle), 3)
+        self.assertEqual(device.pixel(0, 0), 0x00FF0000)
+        self.assertEqual(ring.commands, 2)
+
+    def test_a_command_split_across_the_ring_end_waits(self):
+        memory, device, rings, services = self.build()
+        handle = services[("gpu.dll", "CreateRing")](self.RING, 16)
+        ring = rings[0]
+        ring.read_pointer = ring.write_pointer = 13
+        # A six-word command split by the end of the ring: five words fit
+        # (13..15, 0, 1) and the colour lands at 2.
+        self.write(memory, ring, 13, [CMD_FILL_RECT, 0, 0, 2, 2])
+        ring.write_pointer = 2
+        self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 0)
+        self.assertEqual(ring.read_pointer, 13)
+        self.write(memory, ring, 2, [0x0000FF00])
+        ring.write_pointer = 3
+        self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 1)
+        self.assertEqual(ring.read_pointer, 3)
+        self.assertEqual(device.pixel(1, 1), 0x0000FF00)
+
+    def test_an_unknown_command_stops_the_ring_without_consuming_it(self):
+        memory, device, rings, services = self.build()
+        handle = services[("gpu.dll", "CreateRing")](self.RING, 32)
+        ring = rings[0]
+        self.write(memory, ring, 0, [CMD_NOP, 0xDEADBEEF])
+        ring.write_pointer = 2
+        self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 1)
+        self.assertEqual(ring.read_pointer, 1)
+        # Still stuck on the unknown word, and it is not silently dropped.
+        self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 0)
+        self.assertEqual(ring.read_pointer, 1)
+
+    def test_bad_ring_parameters_are_refused(self):
+        memory, device, rings, services = self.build()
+        create = services[("gpu.dll", "CreateRing")]
+        self.assertEqual(create(self.RING, 0), 0)
+        self.assertEqual(create(self.RING, 100000), 0)
+        self.assertEqual(services[("gpu.dll", "RingDoorbell")](7), 0)
+        self.assertEqual(services[("gpu.dll", "SetWritePointer")](7, 1), 0)
 
 
 class GpuRunnerTests(unittest.TestCase):

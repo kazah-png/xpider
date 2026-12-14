@@ -15,6 +15,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- A command ring for the synthetic GPU: `CreateRing`, `SetWritePointer`,
+  `GetReadPointer` and `RingDoorbell` in the synthetic `gpu.dll`. The guest
+  appends command words at the write pointer and rings the doorbell; the device
+  consumes whole commands up to that pointer and advances the read pointer, so
+  a command split across the end of the ring waits for its remaining words
+  instead of being dropped. `GpuDevice.submit` and the ring share one command
+  table, so a command cannot be one length in one path and another in the other.
+
 - VSIB gathers in the native core: the decoder now reads an index vector out of
   the SIB byte, sign-extends each index and clears the mask lanes as they load,
   which is what `VPGATHERDD/DQ/QD/QQ` need. Every intrinsic fixture in the
