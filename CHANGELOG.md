@@ -34,6 +34,13 @@ All notable changes to Xpider are documented here.
   looked covered. With the honest list the nine-program suite showed eight
   gaps and now shows none.
 
+- `xpider_emu/toolchain.py` locates the MSVC toolchain through `vswhere` and
+  sources `vcvars64` for every command, with a retry for the occasional
+  `WinError 5` from the launcher. The 41 differential tests that compare a
+  compiled fixture against the same binary run by Windows are no longer
+  skipped outside a developer prompt, so a plain `python -m unittest` exercises
+  them: all 513 tests now run and pass on this host.
+
 - `scripts/msvc.py` wraps `cl.exe`/`link.exe` calls through vcvars64, so the
   measurement scripts work from a plain shell instead of only from a developer
   prompt.

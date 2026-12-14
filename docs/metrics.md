@@ -64,8 +64,8 @@ emulators.
 
 | Metric | Value |
 | --- | --- |
-| Tests | 505 |
-| Skipped | 41 (the ones that need the MSVC toolchain) |
+| Tests | 513 |
+| Skipped | 0 when the MSVC toolchain is installed, 41 without it |
 | Differential suites | interpreter vs block recompiler vs native core |
 
 `python -m unittest discover -s tests -t .` runs them. The three-way suites are
@@ -74,6 +74,14 @@ with identical registers, flags, vectors, memory, RIP and timestamp) and
 `tests/test_native_runner.py` (the same for a real PE image through
 `--backend native`, including a fallback instruction, a memory fault and a
 divide error).
+
+Forty-one of those tests compile a fixture with MSVC and compare the emulated
+result against the same binary executed by Windows. They used to be skipped
+outside a developer prompt because they looked for `cl.exe` on `PATH`;
+`xpider_emu/toolchain.py` now finds the toolchain through `vswhere` and
+sources `vcvars64` for each command, so a plain checkout runs them too. That
+is the closest thing this project has to a hardware oracle: on this host all
+41 agree with the real machine.
 
 ## Distance to an emulator
 

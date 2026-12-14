@@ -13,21 +13,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "native" / "xpider_core.c"
 OUTPUT = ROOT / "build"
-VSWHERE = (Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
-           / "Microsoft Visual Studio" / "Installer" / "vswhere.exe")
-
-
-def vcvars() -> Path:
-    result = subprocess.run(
-        [str(VSWHERE), "-latest", "-products", "*", "-property", "installationPath"],
-        capture_output=True, text=True, timeout=60)
-    root = result.stdout.strip().splitlines()
-    if not root:
-        raise SystemExit("vswhere found no Visual Studio installation")
-    script = Path(root[0]) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
-    if not script.is_file():
-        raise SystemExit(f"missing {script}")
-    return script
+sys.path.insert(0, str(ROOT))
+from xpider_emu.toolchain import vcvars  # noqa: E402
 
 
 def main() -> int:

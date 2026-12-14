@@ -11,6 +11,7 @@ import unittest
 
 from examples.msvc_compiler_demo import SOURCE, compiler_available
 from pe_loader import parse_pe
+from xpider_emu import toolchain
 from xpider_emu.pe_runner import create_pe_cpu
 
 
@@ -25,16 +26,16 @@ def check_native_result(program, expected, *, ignore_exception_directory=False,
         # Preserve a pointer fixup so Windows can relocate the fixture
         # when its preferred address is unavailable.
         source.write_text(program + "\nvoid * volatile relocation_anchor = (void *)&entry;\n", encoding="ascii")
-        subprocess.run(
+        for command in (
             ["cl.exe", "/nologo", "/c", "/O2", "/GS-", "/Zl",
              *extra_flags, f"/Fo{obj}", str(source)],
-            cwd=work, check=True, capture_output=True, timeout=30,
-        )
-        subprocess.run(
             ["link.exe", "/nologo", "/ENTRY:entry", "/SUBSYSTEM:CONSOLE",
-             "/NODEFAULTLIB", "/FIXED:NO", "/DYNAMICBASE", "/OPT:NOREF", "/MACHINE:X64", f"/OUT:{exe}", str(obj)],
-            cwd=work, check=True, capture_output=True, timeout=30,
-        )
+             "/NODEFAULTLIB", "/FIXED:NO", "/DYNAMICBASE", "/OPT:NOREF",
+             "/MACHINE:X64", f"/OUT:{exe}", str(obj)],
+        ):
+            result = toolchain.run(command, cwd=work, timeout=60)
+            if result.returncode != 0:
+                raise RuntimeError(result.stdout + result.stderr)
         cpu = create_pe_cpu(parse_pe(exe.read_bytes()), return_from_entry=True,
                             ignore_exception_directory=ignore_exception_directory)
         cpu.run(max_steps=max_steps)

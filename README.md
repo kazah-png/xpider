@@ -74,7 +74,7 @@ The demo runs x86-64 instructions that compute `40 + 2`; it should display `RAX:
 
 The import-service example builds a synthetic PE in memory and calls an invented service which writes `hello` to guest memory. It is not an Xbox executable or API.
 
-With Microsoft x64 `cl.exe` and `link.exe` available on `PATH`, `python -m examples.msvc_compiler_demo` compiles a minimal no-CRT C program into a temporary PE and runs it. Its optional tests also build controlled signed runtime-division and bit-predicate fixtures. Generated binaries stay local and are not Xbox executables. The corresponding tests are skipped when the toolchain is unavailable.
+With Microsoft x64 `cl.exe` and `link.exe` available on `PATH`, `python -m examples.msvc_compiler_demo` compiles a minimal no-CRT C program into a temporary PE and runs it. Its optional tests also build controlled signed runtime-division and bit-predicate fixtures. Generated binaries stay local and are not Xbox executables. The corresponding tests are skipped when the toolchain is unavailable; `xpider_emu/toolchain.py` finds an installed Visual Studio through `vswhere` and sources `vcvars64`, so they also run from a plain shell.
 
 `python -m examples.msvc_kernelx_demo` additionally uses `lib.exe` to build a temporary import library and compile a PE importing `kernelx.dll!GetConsoleType`. An optional test also runs a separate compiler-built fixture natively on Windows and compares its exit status with the emulated result. Generated binaries remain in temporary directories.
 

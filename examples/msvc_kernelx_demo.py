@@ -6,13 +6,12 @@ are generated locally in a temporary directory. Neither is an Xbox binary.
 """
 
 from pathlib import Path
-import shutil
-import subprocess
 import sys
 import tempfile
 
 from examples.msvc_compiler_demo import compiler_available
 from pe_loader import parse_pe
+from xpider_emu import toolchain
 from xpider_emu.experimental_kernelx import CONSOLE_TYPE_XBOX_ONE, kernelx_services
 from xpider_emu.pe_runner import create_pe_cpu
 
@@ -25,7 +24,7 @@ MODULE_DEFINITION = "LIBRARY kernelx.dll\nEXPORTS\n    GetConsoleType\n"
 
 def toolchain_available() -> bool:
     """Require the Windows x64 compiler, linker and import-library tool."""
-    return compiler_available() and bool(shutil.which("lib.exe"))
+    return compiler_available() and toolchain.has_tool("lib.exe")
 
 
 def run_demo() -> tuple[int, int]:
@@ -41,16 +40,18 @@ def run_demo() -> tuple[int, int]:
         executable = work / "fixture.exe"
         source.write_text(SOURCE, encoding="ascii")
         definition.write_text(MODULE_DEFINITION, encoding="ascii")
-        subprocess.run([
-            "lib.exe", "/nologo", "/machine:x64", f"/def:{definition}", f"/out:{library}",
-        ], cwd=work, check=True, capture_output=True, text=True)
-        subprocess.run([
-            "cl.exe", "/nologo", "/c", "/O2", "/GS-", "/Zl", f"/Fo{obj}", str(source),
-        ], cwd=work, check=True, capture_output=True, text=True)
-        subprocess.run([
-            "link.exe", "/nologo", "/ENTRY:entry", "/SUBSYSTEM:CONSOLE", "/NODEFAULTLIB",
-            "/FIXED", "/MACHINE:X64", f"/OUT:{executable}", str(obj), str(library),
-        ], cwd=work, check=True, capture_output=True, text=True)
+        for command in (
+            ["lib.exe", "/nologo", "/machine:x64", f"/def:{definition}",
+             f"/out:{library}"],
+            ["cl.exe", "/nologo", "/c", "/O2", "/GS-", "/Zl", f"/Fo{obj}",
+             str(source)],
+            ["link.exe", "/nologo", "/ENTRY:entry", "/SUBSYSTEM:CONSOLE",
+             "/NODEFAULTLIB", "/FIXED", "/MACHINE:X64",
+             f"/OUT:{executable}", str(obj), str(library)],
+        ):
+            result = toolchain.run(command, cwd=work)
+            if result.returncode != 0:
+                raise RuntimeError(result.stdout + result.stderr)
         image = parse_pe(executable.read_bytes())
         imports = image.imports()
         if not any(module.name.casefold() == "kernelx.dll" and any(

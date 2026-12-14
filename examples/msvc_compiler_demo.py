@@ -6,12 +6,11 @@ imports, and is not an Xbox executable. No binaries are stored in the project.
 """
 
 from pathlib import Path
-import shutil
-import subprocess
 import sys
 import tempfile
 
 from pe_loader import parse_pe
+from xpider_emu import toolchain
 from xpider_emu.pe_runner import create_pe_cpu
 
 
@@ -31,8 +30,8 @@ BYTE_PREDICATE_SOURCE = (
 
 
 def compiler_available() -> bool:
-    """MSVC requires Windows and the x64 compiler and linker on PATH."""
-    return sys.platform == "win32" and bool(shutil.which("cl.exe") and shutil.which("link.exe"))
+    """True when the MSVC x64 toolchain can be reached on this host."""
+    return sys.platform == "win32" and toolchain.available()
 
 
 def _run_source(source_text: str) -> tuple[int, int]:
@@ -45,14 +44,16 @@ def _run_source(source_text: str) -> tuple[int, int]:
         obj = work / "fixture.obj"
         exe = work / "fixture.exe"
         source.write_text(source_text, encoding="ascii")
-        subprocess.run([
-            "cl.exe", "/nologo", "/c", "/O2", "/GS-", "/Zl",
-            f"/Fo{obj}", str(source),
-        ], cwd=work, check=True, capture_output=True, text=True)
-        subprocess.run([
-            "link.exe", "/nologo", "/ENTRY:entry", "/SUBSYSTEM:CONSOLE",
-            "/NODEFAULTLIB", "/FIXED", "/MACHINE:X64", f"/OUT:{exe}", str(obj),
-        ], cwd=work, check=True, capture_output=True, text=True)
+        for command in (
+            ["cl.exe", "/nologo", "/c", "/O2", "/GS-", "/Zl",
+             f"/Fo{obj}", str(source)],
+            ["link.exe", "/nologo", "/ENTRY:entry", "/SUBSYSTEM:CONSOLE",
+             "/NODEFAULTLIB", "/FIXED", "/MACHINE:X64", f"/OUT:{exe}",
+             str(obj)],
+        ):
+            result = toolchain.run(command, cwd=work)
+            if result.returncode != 0:
+                raise RuntimeError(result.stdout + result.stderr)
         image = parse_pe(exe.read_bytes())
         cpu = create_pe_cpu(image, return_from_entry=True)
         steps = cpu.run(max_steps=100)

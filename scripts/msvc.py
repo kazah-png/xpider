@@ -1,47 +1,15 @@
-"""Run MSVC toolchain commands without a prepared environment.
+"""Compatibility shim: the toolchain helpers live in ``xpider_emu.toolchain``.
 
-The measurement scripts compile small C fixtures with ``cl.exe`` and
-``link.exe``. Those live outside the default PATH, so each call goes through a
-shell that first sources vcvars64. When ``cl.exe`` is already on PATH the
-wrapper is skipped, which keeps the scripts usable from a developer prompt.
+The measurement scripts import them from here, which keeps the script and the
+test suite on one implementation.
 """
 
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.build_native import vcvars  # noqa: E402
+from xpider_emu.toolchain import (available, command, has_tool, on_path,  # noqa: E402,F401
+                                  run, vcvars)
 
-
-def ready() -> bool:
-    """True when cl.exe is reachable with the inherited environment."""
-    return shutil.which("cl.exe") is not None
-
-
-def command(command_line: str) -> str:
-    """Prefix ``command_line`` with vcvars64 when the toolchain is not ready."""
-    if ready():
-        return command_line
-    return f'call "{vcvars()}" >nul && {command_line}'
-
-
-def run(args: list[str], cwd: Path, timeout: int = 120,
-        attempts: int = 3) -> subprocess.CompletedProcess:
-    """Run one toolchain command, returns the completed process.
-
-    A busy host occasionally refuses to start the shell that wraps vcvars
-    (``WinError 5``). That is a launcher flake, not a compiler error, so the
-    command is retried before it is reported.
-    """
-    line = command(subprocess.list2cmdline(args))
-    for attempt in range(attempts):
-        try:
-            return subprocess.run(line, cwd=cwd, shell=True, capture_output=True,
-                                  text=True, timeout=timeout)
-        except PermissionError:
-            if attempt + 1 == attempts:
-                raise
-    raise AssertionError("unreachable")
+__all__ = ["available", "command", "has_tool", "on_path", "run", "vcvars"]

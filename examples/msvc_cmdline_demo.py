@@ -6,12 +6,12 @@ All generated files remain in a temporary directory.
 """
 
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 
 from examples.msvc_kernelx_demo import toolchain_available
 from pe_loader import parse_pe
+from xpider_emu import toolchain
 from xpider_emu.experimental_kernelx import CommandLineW, kernelx_services
 from xpider_emu.pe_runner import create_pe_cpu
 from xpider_emu.startup_data import map_startup_data
@@ -39,16 +39,18 @@ def run_demo() -> tuple[int, int]:
         obj, library, executable = work / "fixture.obj", work / "kernelx.lib", work / "fixture.exe"
         source.write_text(SOURCE, encoding="ascii")
         definition.write_text(MODULE_DEFINITION, encoding="ascii")
-        subprocess.run([
-            "lib.exe", "/nologo", "/machine:x64", f"/def:{definition}", f"/out:{library}",
-        ], cwd=work, check=True, capture_output=True, timeout=30)
-        subprocess.run([
-            "cl.exe", "/nologo", "/c", "/O2", "/GS-", "/Zl", f"/Fo{obj}", str(source),
-        ], cwd=work, check=True, capture_output=True, timeout=30)
-        subprocess.run([
-            "link.exe", "/nologo", "/ENTRY:entry", "/SUBSYSTEM:CONSOLE", "/NODEFAULTLIB",
-            "/FIXED", "/MACHINE:X64", f"/OUT:{executable}", str(obj), str(library),
-        ], cwd=work, check=True, capture_output=True, timeout=30)
+        for command in (
+            ["lib.exe", "/nologo", "/machine:x64", f"/def:{definition}",
+             f"/out:{library}"],
+            ["cl.exe", "/nologo", "/c", "/O2", "/GS-", "/Zl", f"/Fo{obj}",
+             str(source)],
+            ["link.exe", "/nologo", "/ENTRY:entry", "/SUBSYSTEM:CONSOLE",
+             "/NODEFAULTLIB", "/FIXED", "/MACHINE:X64",
+             f"/OUT:{executable}", str(obj), str(library)],
+        ):
+            result = toolchain.run(command, cwd=work, timeout=60)
+            if result.returncode != 0:
+                raise RuntimeError(result.stdout + result.stderr)
         image = parse_pe(executable.read_bytes())
         if not any(module.name.casefold() == "kernelx.dll" and any(
                 symbol.name == "GetCommandLineW" for symbol in module.symbols)
