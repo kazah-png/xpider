@@ -87,6 +87,10 @@ XPIDER_API int xpider_fault(const xpider_cpu *cpu);
 XPIDER_API uint64_t xpider_fault_address(const xpider_cpu *cpu);
 XPIDER_API uint64_t xpider_last_instruction(const xpider_cpu *cpu);
 XPIDER_API uint64_t xpider_fault_rip(const xpider_cpu *cpu);
+/* Code generation: 1 when the platform can allocate executable memory and
+ * run the emitted sample, 0 when it cannot, negative on a wrong result. */
+XPIDER_API int xpider_codegen_selfcheck(void);
+
 /* Returns the instructions that completed. Stops on HLT, on the step limit or
  * on the first fault, which xpider_fault() then reports. */
 XPIDER_API long xpider_run(xpider_cpu *cpu, long max_steps);

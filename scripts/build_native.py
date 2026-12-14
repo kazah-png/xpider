@@ -5,25 +5,26 @@ vcvars64 through vswhere, compiles native/xpider_core.c into build/xpider_core.d
 and prints the path. Nothing else in the runtime depends on it yet.
 """
 
-import os
-import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "native" / "xpider_core.c"
+EMITTER = ROOT / "native" / "xpider_emit.c"
 OUTPUT = ROOT / "build"
 sys.path.insert(0, str(ROOT))
-from xpider_emu.toolchain import vcvars  # noqa: E402
+from xpider_emu import toolchain  # noqa: E402
 
 
 def main() -> int:
+    """Compile the core and the emitter into one DLL; print its path."""
     OUTPUT.mkdir(exist_ok=True)
-    command = (f'call "{vcvars()}" >nul && cl /nologo /O2 /W3 /LD '
-               f'/Fe:"{OUTPUT / "xpider_core.dll"}" '
-               f'/Fo:"{OUTPUT}" "{SOURCE}"')
-    result = subprocess.run(command, shell=True, capture_output=True,
-                            text=True, timeout=300)
+    result = toolchain.run(
+        ["cl", "/nologo", "/O2", "/W3", "/LD",
+         f"/Fe:{OUTPUT / 'xpider_core.dll'}",
+         f"/Fo:{OUTPUT}{chr(92)}",
+         str(SOURCE), str(EMITTER)],
+        cwd=ROOT, timeout=300)
     if result.returncode != 0:
         print(result.stdout)
         print(result.stderr, file=sys.stderr)

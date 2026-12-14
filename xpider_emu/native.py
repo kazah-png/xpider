@@ -61,6 +61,19 @@ _U64 = ctypes.c_uint64
 _LONG = ctypes.c_long
 
 
+def codegen_available(library=None) -> bool:
+    """True when the core can allocate executable memory and run emitted code.
+
+    The check emits a three-instruction function, runs it and verifies the
+    result, so a platform that forbids executable memory reports that here
+    instead of failing at the first compiled block.
+    """
+    library = library or load_library()
+    if library is None:
+        return False
+    return int(library.xpider_codegen_selfcheck()) == 1
+
+
 def load_library(path: Path = DLL_PATH):
     """Return the loaded library, or None when it has not been built."""
     path = Path(path)
@@ -80,6 +93,8 @@ def load_library(path: Path = DLL_PATH):
                                         ctypes.c_uint]
     library.xpider_run.restype = _LONG
     library.xpider_run.argtypes = [ctypes.c_void_p, _LONG]
+    library.xpider_codegen_selfcheck.argtypes = []
+    library.xpider_codegen_selfcheck.restype = ctypes.c_int
     for name in ("xpider_set_rip", "xpider_set_reg", "xpider_set_flags"):
         getattr(library, name).restype = None
     library.xpider_set_rip.argtypes = [ctypes.c_void_p, _U64]

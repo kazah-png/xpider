@@ -15,6 +15,15 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The first slice of code generation: `native/xpider_emit.c` allocates
+  executable memory (`VirtualAlloc` or `mmap`) and emits a small function that
+  operates on the emulator's own register file, with the argument register
+  handled for both calling conventions. `xpider_codegen_selfcheck()` runs it and
+  verifies the result; `xpider_emu.native.codegen_available()` exposes that, and
+  a test asserts it, so a platform without executable memory is reported instead
+  of failing later. `scripts/build_native.py` now compiles both sources and goes
+  through the shared toolchain runner.
+
 - A command ring for the synthetic GPU: `CreateRing`, `SetWritePointer`,
   `GetReadPointer` and `RingDoorbell` in the synthetic `gpu.dll`. The guest
   appends command words at the write pointer and rings the doorbell; the device

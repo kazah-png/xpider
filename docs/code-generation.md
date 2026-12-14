@@ -45,7 +45,19 @@ chasing opcodes first.
 - **Self-modifying code stays correct.** A guest write that touches cached code
   invalidates the affected blocks; the write hook already exists.
 
-## What to build first
+## First slice: done
+
+`native/xpider_emit.c` owns the two pieces that are risky to get wrong:
+executable memory (`VirtualAlloc` on Windows, `mmap` elsewhere) and the calling
+convention between the emulator and the code it runs. The emitted function
+reads one register of the emulator's own file, adds an immediate and writes it
+back, which exercises the allocation, the encoder, the argument register on
+both platforms and the return path. `xpider_codegen_selfcheck()` runs it and
+`codegen_available()` reports the result, so a platform that forbids executable
+memory fails at startup rather than at the first compiled block. A test in
+`tests/test_native.py` asserts it on every run.
+
+## What to build next
 
 A first slice that is small enough to review and still proves the plumbing:
 

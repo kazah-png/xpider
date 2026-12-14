@@ -13,7 +13,8 @@ from xpider_emu.cpu import CPU, StepLimitExceeded
 from xpider_emu.jit import BlockJit
 from xpider_emu.memory import Memory, MemoryFault
 from xpider_emu.native import (FAULT_FETCH, FAULT_NONE, FAULT_READ,
-                               FAULT_UNSUPPORTED, NativeCore, load_library)
+                               FAULT_UNSUPPORTED, NativeCore,
+                               codegen_available, load_library)
 
 CODE = 0x1000
 DATA = 0x3000
@@ -560,6 +561,12 @@ class NativeDifferentialTests(unittest.TestCase):
                                     2: (indices, upper)})
         self.assertEqual((cpu.xmm["xmm1"] >> 32) & 0xFFFFFFFF, 0x1001)
         self.assertEqual((cpu.ymm_high[1] >> 32) & 0xFFFFFFFF, 0x1005)
+
+    def test_emitted_code_runs_on_this_platform(self):
+        # The self-check emits a three-instruction function over the register
+        # file, runs it and verifies the result, which proves the executable
+        # memory and the calling convention the code generator will use.
+        self.assertTrue(codegen_available(LIBRARY))
 
     def test_unsupported_instruction_stops_before_it(self):
         code = bytes([0xFC, 0xF4])                      # CLD is outside the subset
