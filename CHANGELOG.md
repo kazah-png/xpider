@@ -6,6 +6,21 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- An opt-in block recompiler (`--jit`): supported integer
+  straight-line blocks are decoded once into closures and executed without the
+  interpreter's dispatch, with identical registers, flags, timestamp counter and
+  step counts, falling back to the interpreter elsewhere. A memory write hook
+  invalidates cached blocks so self-modifying code stays correct.
+
+- `scripts/jit_bench.py` measures the interpreter against the recompiler.
+
+### Fixed
+
+- The interpreter accepts CLC, STC and CMC (opcodes F8, F9 and F5), which
+  previously raised an unsupported-instruction error.
+
+### Added
+
 - Export directory parsing in the PE reader: the loader validates the module
   name, address table, sorted name table and ordinals, marks forwarded entries
   and exposes the table through `PEImage.exports()`.

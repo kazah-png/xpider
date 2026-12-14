@@ -9,6 +9,7 @@ from .heap import (MEMORY_SYMBOLS, GuestHeap, memory_service_placeholders,
                    memory_services)
 from .host_services import HostServiceCPU
 from .input import INPUT_SYMBOLS, InputDevice, input_services
+from .jit import BlockJit
 from .memory import Memory
 from .seh import SEH_BASE, SEH_SIZE, dispatch_fault
 from .startup_data import encode_utf16, map_startup_data
@@ -212,6 +213,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                   audio: bool = False,
                   input_device: bool = False,
                   input_script=None,
+                  jit: bool = False,
                   files=None) -> HostServiceCPU:
     """Map a PE using explicitly registered services and optional relocation.
 
@@ -431,6 +433,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         # reserves 0x28 bytes before a call is aligned for Windows x64.
         stack_pointer = STACK_BASE + STACK_SIZE - 8
     cpu = HostServiceCPU(memory, rip=start)
+    if jit:
+        cpu.jit_runner = BlockJit(cpu)
     cpu.regs["rsp"] = stack_pointer
     # Windows x64 keeps the thread environment block at the GS base.
     cpu.gs_base = TEB_BASE

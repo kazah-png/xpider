@@ -143,6 +143,8 @@ class CPU:
         self.last_instruction_address = rip
         self.halted = False
         self._fault: Exception | None = None
+        # Optional block recompiler; the runner installs one for --jit.
+        self.jit_runner = None
 
     @property
     def fault(self) -> Exception | None:
@@ -3395,6 +3397,13 @@ class CPU:
         if opcode == 0xF4:
             self.halted = True
             return
+        if opcode in (0xF5, 0xF8, 0xF9):
+            # CMC, CLC and STC only touch the carry flag.
+            if opcode == 0xF5:
+                self.flags["cf"] = not self.flags["cf"]
+            else:
+                self.flags["cf"] = opcode == 0xF9
+            return
         if opcode == 0x9B:
             # WAIT/FWAIT has no effect because no x87 state is modeled.
             return
@@ -4191,6 +4200,10 @@ class CPU:
         raise UnsupportedInstruction(f"unsupported opcode {opcode:#x} at {start:#x}")
 
     def run(self, max_steps: int = 100_000) -> int:
+        if self.jit_runner is not None:
+            if not isinstance(max_steps, int) or isinstance(max_steps, bool) or max_steps <= 0:
+                raise ValueError("max_steps must be positive")
+            return self.jit_runner.run(max_steps)
         if max_steps <= 0:
             raise ValueError("max_steps must be positive")
         steps = 0

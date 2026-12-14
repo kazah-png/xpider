@@ -30,8 +30,8 @@ class Track:
 TRACKS = (
     Track("x86-64 execution (scalar, SSE/AVX subsets)", 12, 34,
           "broad interpreter, structured handlers, cooperative threads, no JIT"),
-    Track("Recompiler / performance engine", 12, 0,
-          "no JIT, no block cache, no cycle or TSC modelling beyond a counter"),
+    Track("Recompiler / performance engine", 12, 12,
+          "template block JIT for integer control flow with cache invalidation; no native code, register allocation or cycle modelling"),
     Track("GPU (RDNA2 command processing and shaders)", 25, 11,
           "synthetic device with rasteriser, scissor, culling, depth buffer, perspective texturing, shading and queues"),
     Track("Audio", 3, 14,
@@ -46,7 +46,7 @@ TRACKS = (
           "scripted controllers with buttons, triggers and sticks; no host hooks or force feedback"),
     Track("Boot, hypervisor and platform security", 8, 0,
           "explicitly out of scope for this research project"),
-    Track("Tooling, tests and documentation", 10, 50,
+    Track("Tooling, tests and documentation", 10, 51,
           "inspector, preflight, tracing, differential fixtures and CI"),
 )
 

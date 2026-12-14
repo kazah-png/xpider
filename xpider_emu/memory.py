@@ -45,6 +45,7 @@ class Memory:
         self._max_region_size = max_region_size
         self._max_total_size = max_total_size
         self._mapped_size = 0
+        self._write_hooks: list = []
 
     @property
     def mapped_size(self) -> int:
@@ -122,6 +123,18 @@ class Memory:
         """Verify a write can complete before the CPU changes its flags."""
         self._locate(address, size, "w")
 
+    def add_write_hook(self, hook) -> None:
+        """Register a callback invoked with ``(address, size)`` after a write."""
+        if not callable(hook):
+            raise ValueError("write hook must be callable")
+        self._write_hooks.append(hook)
+
+    def remove_write_hook(self, hook) -> None:
+        """Undo :meth:`add_write_hook`; raises ``ValueError`` if unknown."""
+        self._write_hooks.remove(hook)
+
     def write(self, address: int, data: bytes) -> None:
         region, offset = self._locate(address, len(data), "w")
         region.data[offset:offset + len(data)] = data
+        for hook in self._write_hooks:
+            hook(address, len(data))

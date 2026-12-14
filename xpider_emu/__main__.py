@@ -216,7 +216,7 @@ def run_pe(path: Path, max_steps: int, load_base: int | None = None,
            win32_memory: bool = False, win32_clock: bool = False,
            audio: bool = False, framebuffer: Path | None = None,
            audio_wav: Path | None = None, input_device: bool = False,
-           input_script: Path | None = None) -> int:
+           input_script: Path | None = None, jit: bool = False) -> int:
     validate_run_limit(max_steps, trace)
     if framebuffer is not None and not gpu:
         raise ValueError("--framebuffer requires --gpu")
@@ -238,7 +238,7 @@ def run_pe(path: Path, max_steps: int, load_base: int | None = None,
                         win32_sync=win32_sync, gpu=gpu, files=files,
                         win32_memory=win32_memory, win32_clock=win32_clock,
                         audio=audio, input_device=input_device,
-                        input_script=input_events)
+                        input_script=input_events, jit=jit)
     if ignore_exception_directory:
         print("Warning: exception metadata is not validated; guest exception "
               "handling is unsupported.", file=sys.stderr)
@@ -394,6 +394,8 @@ def main(argv: list[str] | None = None) -> int:
                      help="apply a 'tick controller key=value' timeline (needs --input)")
     run.add_argument("--audio", action="store_true",
                      help="enable the synthetic audio device with voices and a mixer")
+    run.add_argument("--jit", action="store_true",
+                     help="run supported integer blocks through the block recompiler")
     run.add_argument("--audio-wav", type=Path, metavar="WAV",
                      help="write the captured synthetic audio to a WAV after the run (needs --audio)")
     run.add_argument("--ignore-exception-directory", action="store_true", help="ignore exception metadata for controlled tests")
@@ -428,7 +430,8 @@ def main(argv: list[str] | None = None) -> int:
                           framebuffer=args.framebuffer,
                           audio_wav=args.audio_wav,
                           input_device=args.input,
-                          input_script=args.input_script)
+                          input_script=args.input_script,
+                          jit=getattr(args, "jit", False))
         if args.command == "check-pe":
             return check_pe(args.path, args.load_base, return_from_entry=args.return_from_entry,
                             experimental_kernelx=args.experimental_kernelx,

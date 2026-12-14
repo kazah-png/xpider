@@ -203,6 +203,31 @@ any specific processor's undefined behavior.
   a stack overflow, and memory faults reach the structured exception
   dispatcher as `STATUS_ACCESS_VIOLATION` (`0xC0000005`) when a handler exists.
 
+## Block recompiler
+
+- `--jit` (opt-in) runs the interpreter loop through a small template
+  recompiler: a block of supported instructions is decoded once into a tuple of
+  Python closures that the run loop calls directly, skipping the byte-level
+  dispatch. The guest-visible behavior is unchanged, including the timestamp
+  counter, which advances once per executed instruction.
+- The subset today is integer control flow: NOP, HLT, JMP rel8/rel32, Jcc
+  rel8, MOV between registers, MOV from an immediate, the register forms of
+  ADD/OR/AND/SUB/XOR/CMP/TEST, the imm8 group, INC/DEC and MOV immediate to a
+  register. Register forms follow the same flag rules as the interpreter,
+  including INC/DEC leaving the carry flag untouched.
+- Memory operands, stack instructions, calls and every vector instruction stay
+  outside the subset on purpose: a compiled block can then never fault, so
+  faults and their unwind reporting still come from the interpreter.
+- Anything else ends the block at that instruction and the run loop falls back
+  to the interpreter for it, so unsupported code still executes correctly.
+- Self-modifying code stays correct: guest memory invokes a write hook, and a
+  write drops exactly the cached blocks whose bytes it touched.
+- Measured on one counting loop (`scripts/jit_bench.py`, 2,000 iterations,
+  CPython 3.11 on the development machine): about 3.9x more instructions per
+  second than the interpreter. Real programs also execute the unsupported
+  subset, so the end-to-end gain is smaller; there is no register allocation,
+  no native code emission and no cache tuning yet.
+
 ## Synthetic thread and process environment
 
 - `create_pe_cpu` maps a one-page TEB and a one-page PEB and points the GS
