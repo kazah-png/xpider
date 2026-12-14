@@ -70,9 +70,11 @@ down by the ISA, so the runtime computes an exact `1/x` and `1/sqrt(x)` and
 rounds once. Those two are reported separately and only have to run.
 
 The same run also reports how much of each fixture the C core executes itself:
-25 of the 92 run entirely in the core, and the rest hand back a few
-instructions — mostly the packing, absolute-value, blend, permute and gather
-forms, which the interpreter implements and the core does not.
+37 of the 92 run entirely in the core, and the other 55 hand back exactly one
+instruction each — the intrinsic that fixture exists to test. The tail is now
+a list of individual instructions (`VPMULLW`, `VPMADDWD`, the per-lane
+variable shifts, blends, permutations and gathers) rather than a whole class
+of them.
 
 The sweep runs both engines by default (name a backend to run only that one).
 The first run found eight instructions the interpreter could not

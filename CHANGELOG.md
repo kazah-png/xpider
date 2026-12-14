@@ -15,6 +15,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The byte, word, dword and qword add, subtract and compare lanes, `VPSHUFB`,
+  `VPABSB/W/D`, `VPACKSSWB/DW` and `VPACKUSWB/DW` in the native core, at 128
+  and 256 bits. 37 of the 92 intrinsic fixtures now run entirely in the core
+  and the other 55 hand back exactly one instruction each, the intrinsic that
+  fixture tests.
+
 - `VADDSUBPS/PD`, `VHADDPS/PD`, `VHSUBPS/PD`, `VDPPS`, `VRCpps`/`VRSQRTPS`
   (as documented exact approximations), `VCVTPS2PD`, `VCVTPD2PS`,
   `VCVTDQ2PD`, `VCVTPD2DQ`/`VCVTTPD2DQ`, `VPEXTRD/Q` and `VPINSRD/Q`
