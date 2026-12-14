@@ -481,6 +481,24 @@ any specific processor's undefined behavior.
   own writer in `xpider_emu/wav.py`. There is no codec other than PCM, no
   resampling, no effects, no device enumeration and no hardware.
 
+## Synthetic controller device
+
+- `--input` enables an `input.dll` endpoint with four controllers; controller 0
+  is connected and the others are not. Each has a 32-bit button mask, two
+  8-bit triggers and four signed 16-bit stick axes.
+- The state is driven by a timeline keyed on guest time, not on host events:
+  `--input-script FILE` reads lines of `tick controller key=value ...` where
+  `tick` is in microseconds, `buttons` accepts names such as `a+b` or a numeric
+  mask, `lt`/`rt` are triggers and `lx`/`ly`/`rx`/`ry` are stick axes. Lines
+  are sorted by tick and applied in order as the guest executes.
+- `GetControllerCount()` reports connected controllers,
+  `GetControllerState(index, pointer)` writes the 16-byte state (u32 buttons,
+  u8 triggers, four s16 axes, two reserved bytes) and returns 1, and
+  `GetControllerButtons(index)` returns the mask alone. An unknown or
+  disconnected controller and unreadable guest memory return 0.
+- There is no host gamepad, keyboard or mouse hook, no force feedback, no
+  wireless protocol and no XInput compatibility layer.
+
 ## Synthetic identification and time
 
 - CPUID leaf 0 reports the `Xpider` vendor and a maximum basic leaf of 1.

@@ -8,6 +8,7 @@ from .gpu import (GPU_SYMBOLS, VRAM_BASE, VRAM_SIZE, GpuDevice,
 from .heap import (MEMORY_SYMBOLS, GuestHeap, memory_service_placeholders,
                    memory_services)
 from .host_services import HostServiceCPU
+from .input import INPUT_SYMBOLS, InputDevice, input_services
 from .memory import Memory
 from .seh import SEH_BASE, SEH_SIZE, dispatch_fault
 from .startup_data import encode_utf16, map_startup_data
@@ -209,6 +210,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                   win32_memory: bool = False,
                   win32_clock: bool = False,
                   audio: bool = False,
+                  input_device: bool = False,
+                  input_script=None,
                   files=None) -> HostServiceCPU:
     """Map a PE using explicitly registered services and optional relocation.
 
@@ -307,6 +310,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     sync_addresses = {}
     gpu_addresses = {}
     audio_addresses = {}
+    input_addresses = {}
     file_addresses = {}
     memory_addresses = {}
     clock_addresses = {}
@@ -337,6 +341,9 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
             if (module.name.casefold() == "audio.dll"
                     and symbol.name in AUDIO_SYMBOLS):
                 audio_addresses[symbol.name] = address
+            if (module.name.casefold() == "input.dll"
+                    and symbol.name in INPUT_SYMBOLS):
+                input_addresses[symbol.name] = address
             if (module.name.casefold() == "kernel32.dll"
                     and symbol.name in FILE_SYMBOLS):
                 file_addresses[symbol.name] = address
@@ -480,6 +487,13 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         cpu.audio = device
         for key, callback in audio_services(device, memory).items():
             address = audio_addresses.get(key[1])
+            if address is not None:
+                cpu.replace_service(address, callback)
+    if input_device:
+        controller = InputDevice(now=lambda: cpu.tsc, script=input_script)
+        cpu.input = controller
+        for key, callback in input_services(controller, memory).items():
+            address = input_addresses.get(key[1])
             if address is not None:
                 cpu.replace_service(address, callback)
     if win32_clock:

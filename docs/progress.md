@@ -27,11 +27,11 @@ missing code that a title would execute immediately.
 | Kernel and OS services | 15% | 6% | 0.9 | KernelX experiment, threads, sync, heap, files and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 60% | 3.6 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
-| Input and peripherals | 3% | 0% | 0.0 | no controllers, keyboard or audio endpoints |
+| Input and peripherals | 3% | 12% | 0.4 | scripted controllers with buttons, triggers and sticks; no host hooks or force feedback |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
-| Tooling, tests and documentation | 10% | 48% | 4.8 | inspector, preflight, tracing, differential fixtures and CI |
+| Tooling, tests and documentation | 10% | 49% | 4.9 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 16.7% (no commercial title runs yet)
+Total estimated progress: 17.2% (no commercial title runs yet)
 
 ## Keeping it honest
 

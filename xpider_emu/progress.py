@@ -42,10 +42,11 @@ TRACKS = (
           "PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters"),
     Track("Storage and content formats", 6, 3,
           "explicit read-only virtual files; no XVD, packaging or virtual disks"),
-    Track("Input and peripherals", 3, 0, "no controllers, keyboard or audio endpoints"),
+    Track("Input and peripherals", 3, 12,
+          "scripted controllers with buttons, triggers and sticks; no host hooks or force feedback"),
     Track("Boot, hypervisor and platform security", 8, 0,
           "explicitly out of scope for this research project"),
-    Track("Tooling, tests and documentation", 10, 48,
+    Track("Tooling, tests and documentation", 10, 49,
           "inspector, preflight, tracing, differential fixtures and CI"),
 )
 

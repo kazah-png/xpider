@@ -1,0 +1,192 @@
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+from tests.test_cli import run_cli
+from tests.test_pe_loader import make_pe
+from xpider_emu.input import (BUTTON_BITS, INPUT_SYMBOLS, STATE_BYTES,
+                              ControllerState, InputDevice,
+                              input_service_placeholders, input_services,
+                              parse_buttons, parse_script)
+from xpider_emu.memory import Memory
+
+
+BUFFER = 0x2000
+
+
+class Clock:
+    def __init__(self):
+        self.ticks = 0
+
+    def __call__(self):
+        return self.ticks
+
+
+class ButtonParsingTests(unittest.TestCase):
+    def test_names_hex_and_combinations(self):
+        self.assertEqual(parse_buttons("a"), BUTTON_BITS["a"])
+        self.assertEqual(parse_buttons("A+B"), BUTTON_BITS["a"] | BUTTON_BITS["b"])
+        self.assertEqual(parse_buttons("0x1000"), BUTTON_BITS["a"])
+        self.assertEqual(parse_buttons("0"), 0)
+        self.assertEqual(parse_buttons("  start  "), BUTTON_BITS["start"])
+
+    def test_bad_button_lists_are_rejected(self):
+        for text in ("", "+", "a+", "menu", "0x100000000"):
+            with self.subTest(text=text):
+                self.assertRaises(ValueError, parse_buttons, text)
+
+
+class ScriptParsingTests(unittest.TestCase):
+    def test_comments_blank_lines_and_sorting(self):
+        events = parse_script(
+            "# initial state\n"
+            "\n"
+            "500 0 buttons=a\n"
+            "0 0 buttons=0 lt=10  # press nothing yet\n"
+            "1000 1 lx=-32768 ly=32767\n")
+        self.assertEqual([event[0] for event in events], [0, 500, 1000])
+        self.assertEqual(events[0][2], {"buttons": 0, "lt": 10})
+        self.assertEqual(events[1][2], {"buttons": BUTTON_BITS["a"]})
+        self.assertEqual(events[2][1], 1)
+        self.assertEqual(events[2][2], {"lx": -32768, "ly": 32767})
+
+    def test_bad_scripts_are_rejected(self):
+        cases = {
+            "missing fields": "0\n",
+            "bad tick": "x 0 buttons=a\n",
+            "negative tick": "-5 0 buttons=a\n",
+            "controller": "0 9 buttons=a\n",
+            "no equals": "0 0 buttons\n",
+            "unknown key": "0 0 menu=1\n",
+            "trigger range": "0 0 lt=256\n",
+            "axis range": "0 0 lx=32768\n",
+            "axis value": "0 0 rx=left\n",
+        }
+        for name, script in cases.items():
+            with self.subTest(name):
+                self.assertRaises(ValueError, parse_script, script)
+
+
+class InputDeviceTests(unittest.TestCase):
+    def test_default_state_and_connections(self):
+        device = InputDevice()
+        self.assertEqual(device.count(), 1)
+        self.assertEqual(device.state(0), ControllerState())
+        self.assertIsNone(device.state(1))
+        self.assertIsNone(device.packed(1))
+        self.assertTrue(device.connect(1))
+        self.assertEqual(device.count(), 2)
+        self.assertTrue(device.connect(0, False))
+        self.assertEqual(device.count(), 1)
+        self.assertIsNone(device.state(0))
+        self.assertFalse(device.connect(9))
+        self.assertFalse(device.apply(9, {"buttons": 1}))
+
+    def test_script_changes_apply_with_guest_time(self):
+        clock = Clock()
+        events = parse_script("0 0 buttons=a\n"
+                              "100 0 buttons=b lt=200 lx=-5\n"
+                              "200 0 buttons=0\n")
+        device = InputDevice(clock, events)
+        self.assertEqual(device.state(0).buttons, BUTTON_BITS["a"])
+        clock.ticks = 99
+        self.assertEqual(device.sync(), 0)
+        self.assertEqual(device.state(0).buttons, BUTTON_BITS["a"])
+        clock.ticks = 100
+        state = device.state(0)
+        self.assertEqual(state.buttons, BUTTON_BITS["b"])
+        self.assertEqual((state.left_trigger, state.left_x), (200, -5))
+        clock.ticks = 250
+        self.assertEqual(device.state(0).buttons, 0)
+        self.assertEqual(device.sync(), 0)
+
+    def test_packed_layout_matches_the_guest_documentation(self):
+        state = ControllerState(buttons=0x1000, left_trigger=0x40,
+                                right_trigger=0xFF, left_x=-1, left_y=1,
+                                right_x=-32768, right_y=32767)
+        data = state.packed()
+        self.assertEqual(len(data), STATE_BYTES)
+        self.assertEqual(struct.unpack("<IBBhhhhH", data),
+                         (0x1000, 0x40, 0xFF, -1, 1, -32768, 32767, 0))
+
+    def test_services_read_and_write_guest_memory(self):
+        memory = Memory()
+        memory.map(BUFFER, 0x1000, "rw")
+        device = InputDevice(Clock(), parse_script("0 0 buttons=x+start rt=17\n"))
+        services = input_services(device, memory)
+        self.assertEqual(services[("input.dll", "GetControllerCount")](), 1)
+        expected = BUTTON_BITS["x"] | BUTTON_BITS["start"]
+        self.assertEqual(services[("input.dll", "GetControllerButtons")](0), expected)
+        self.assertEqual(services[("input.dll", "GetControllerButtons")](1), 0)
+        self.assertEqual(services[("input.dll", "GetControllerState")](0, BUFFER), 1)
+        self.assertEqual(struct.unpack("<IBBhhhhH", memory.read(BUFFER, STATE_BYTES)),
+                         (expected, 0, 17, 0, 0, 0, 0, 0))
+        self.assertEqual(services[("input.dll", "GetControllerState")](0, 0), 1)
+        self.assertEqual(services[("input.dll", "GetControllerState")](1, BUFFER), 0)
+        self.assertEqual(services[("input.dll", "GetControllerState")](0, 0x9000), 0)
+
+    def test_placeholders_cover_every_symbol(self):
+        placeholders = input_service_placeholders()
+        self.assertEqual({key[1] for key in placeholders}, set(INPUT_SYMBOLS))
+        for callback in placeholders.values():
+            self.assertEqual(callback(), 0)
+
+
+class InputGuestTests(unittest.TestCase):
+    def test_guest_reads_the_scripted_buttons(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "input.exe"
+            path.write_bytes(make_input_pe())
+            script = Path(directory) / "timeline.txt"
+            script.write_text("0 0 buttons=a\n", encoding="utf-8")
+            result = run_cli("run-pe", str(path), "--input",
+                             "--input-script", str(script))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"RAX: {BUTTON_BITS['a']}", result.stdout)
+
+    def test_invalid_scripts_are_reported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "input.exe"
+            path.write_bytes(make_input_pe())
+            script = Path(directory) / "timeline.txt"
+            script.write_text("0 0 menu=1\n", encoding="utf-8")
+            result = run_cli("run-pe", str(path), "--input",
+                             "--input-script", str(script))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unknown key", result.stderr)
+
+    def test_input_imports_stay_opt_in(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "input.exe"
+            path.write_bytes(make_input_pe())
+            result = run_cli("run-pe", str(path))
+        self.assertNotEqual(result.returncode, 0)
+
+
+def make_input_pe():
+    """Build a fixture importing input.dll!GetControllerButtons."""
+    data = make_pe()
+    IMAGE_BASE = 0x140000000
+    struct.pack_into("<II", data, 0x98 + 112 + 8, 0x1100, 40)
+    struct.pack_into("<IIIII", data, 0x300, 0x1140, 0, 0, 0x1170, 0x1150)
+    struct.pack_into("<QQ", data, 0x340, 0x1180, 0)
+    struct.pack_into("<QQ", data, 0x350, 0x1180, 0)
+    data[0x370:0x37A] = b"input.dll\0"
+    struct.pack_into("<H", data, 0x380, 0)
+    data[0x382:0x382 + 21] = b"GetControllerButtons\0"
+
+    code = bytearray(b"\x48\x83\xec\x28")              # sub rsp, 0x28
+    code.extend(b"\x31\xc9")                           # xor ecx, ecx
+    start = IMAGE_BASE + 0x1000 + len(code)
+    code.extend(b"\xff\x15\x00\x00\x00\x00")             # call [rip+disp32]
+    struct.pack_into("<i", code, len(code) - 4,
+                     IMAGE_BASE + 0x1150 - (start + 6))
+    code.extend(b"\x48\x83\xc4\x28")                   # add rsp, 0x28
+    code.extend(b"\xf4")                               # hlt
+    data[0x200:0x200 + len(code)] = code
+    return data
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,6 +6,16 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- A synthetic controller device behind `--input`: four controllers with a
+  32-bit button mask, triggers and stick axes, plus `GetControllerCount`,
+  `GetControllerState` and `GetControllerButtons` services.
+
+- `--input-script FILE` drives those controllers from a `tick controller
+  key=value` timeline keyed on the guest instruction clock, so input replays
+  deterministically.
+
+### Added
+
 - A synthetic audio device behind `--audio`: up to eight voices holding guest
   PCM buffers, per-voice volume, a mixer that rounds symmetrically and
   saturates instead of wrapping, playback driven by the instruction counter
