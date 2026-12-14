@@ -8,6 +8,9 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Indirect control flow and stack operands in the block recompiler:
+  `CALL r/m64`, `JMP r/m64`, `PUSH r/m64` and `POP r/m64`.
+
 - 8-bit operand forms in the block recompiler: MOV, the integer operations,
   the imm8 group, INC/DEC, NOT/NEG, shifts and MOV from an immediate, including
   the AH/BH/CH/DH encodings used without a REX prefix.

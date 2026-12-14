@@ -666,6 +666,14 @@ def _decode_operand_forms(window, address, length, rex, opcode, width):
             count = lambda cpu: cpu.regs["rcx"] & 0xFF
         handler = _shift_byte(extension, operand, count, rex, address + length)
         return length, handler, False
+    if opcode == 0x8F:
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        if reg & 7:
+            return None
+        return length, _pop_operand(operand, 64, address + length), False
     if opcode in (0x83, 0xFF, 0xC7):
         decoded = _decode_modrm(window, length, rex)
         if decoded is None:
@@ -673,10 +681,17 @@ def _decode_operand_forms(window, address, length, rex, opcode, width):
         length, reg, operand = decoded
         extension = reg & 7
         if opcode == 0xFF:
-            if extension not in (0, 1):
-                return None
-            handler = _inc_dec(operand, width, extension == 0, address + length)
-            return length, handler, False
+            next_rip = address + length
+            if extension in (0, 1):
+                handler = _inc_dec(operand, width, extension == 0, next_rip)
+                return length, handler, False
+            if extension == 2:
+                return length, _call_operand(operand, 64, next_rip), True
+            if extension == 4:
+                return length, _jump_operand(operand, 64, next_rip), True
+            if extension == 6:
+                return length, _push_operand(operand, 64, next_rip), False
+            return None
         if opcode == 0x83:
             kind = _GROUP_IMM8.get(extension)
             if kind is None or length + 1 > len(window):
@@ -882,6 +897,49 @@ def _shift_byte(kind, destination, count, rex, next_rip):
         counted = raw & 0x1F
         result = cpu._shift(_kind, value, counted, 8) if counted else value
         _write_byte(cpu, _d, result, _rex, _n)
+        return False
+    return handler
+
+def _jump_operand(operand, width, next_rip):
+    """JMP r/m64: the target comes from a register or memory."""
+    def handler(cpu, _o=operand, _w=width, _n=next_rip):
+        cpu.rip = _n
+        cpu.rip = _read(cpu, _o, _w, _n)
+        return True
+    return handler
+
+
+def _call_operand(operand, width, next_rip):
+    def handler(cpu, _o=operand, _w=width, _n=next_rip):
+        cpu.rip = _n
+        target = _read(cpu, _o, _w, _n)
+        rsp = (cpu.regs["rsp"] - 8) & MASK64
+        cpu.memory.write(rsp, _n.to_bytes(8, "little"))
+        cpu.regs["rsp"] = rsp
+        cpu.rip = target
+        return True
+    return handler
+
+
+def _push_operand(operand, width, next_rip):
+    def handler(cpu, _o=operand, _w=width, _n=next_rip):
+        cpu.rip = _n
+        value = _read(cpu, _o, _w, _n)
+        rsp = (cpu.regs["rsp"] - 8) & MASK64
+        cpu.memory.write(rsp, (value & MASK64).to_bytes(8, "little"))
+        cpu.regs["rsp"] = rsp
+        return False
+    return handler
+
+
+def _pop_operand(operand, width, next_rip):
+    def handler(cpu, _o=operand, _w=width, _n=next_rip):
+        cpu.rip = _n
+        rsp = cpu.regs["rsp"]
+        value = int.from_bytes(cpu.memory.read(rsp, 8), "little")
+        _guard_write(cpu, _o, _w, _n)
+        cpu.regs["rsp"] = (rsp + 8) & MASK64
+        _write(cpu, _o, value, _w, _n)
         return False
     return handler
 

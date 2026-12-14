@@ -405,6 +405,33 @@ class JitMemoryTests(unittest.TestCase):
         plain, _fast = self.run_both(code, data)
         self.assertEqual(plain.regs["rdx"] & 0xFF, 0x80)
 
+    def test_indirect_call_jump_and_memory_stack_ops(self):
+        # lea rax, [rip+target] ; call rax ; hlt ; target: push rbx ; pop rbx ; ret
+        code = (bytes([0x48, 0x8D, 0x05, 0x03, 0x00, 0x00, 0x00])
+                + bytes([0xFF, 0xD0, 0xF4])
+                + bytes([0x53, 0x5B, 0xC3]))
+        plain, fast = self.machines(code)
+        steps = plain.run(100)
+        self.assertEqual(fast.run(100), steps)
+        self.assertEqual(dict(plain.regs), dict(fast.regs))
+        self.assertEqual(plain.regs["rsp"], self.STACK + 0x800)
+
+        # mov rax, DATA ; push qword [rax] ; pop rax ; mov rdx, [rax+0x20] ; jmp rdx
+        end_address = CODE + 10 + 2 + 1 + 4 + 2
+        data = bytearray(0x28)
+        data[0x20:0x28] = end_address.to_bytes(8, "little")
+        code = (bytes([0x48, 0xB8]) + self.DATA.to_bytes(8, "little")
+                + bytes([0xFF, 0x30, 0x5B])
+                + bytes([0x48, 0x8B, 0x50, 0x20])
+                + bytes([0xFF, 0xE2, 0xF4]))
+        plain, fast = self.machines(code, bytes(data))
+        plain_steps = plain.run(100)
+        self.assertEqual(fast.run(100), plain_steps)
+        self.assertEqual(dict(plain.regs), dict(fast.regs))
+        self.assertEqual(plain.regs["rax"], self.DATA)
+        self.assertEqual(plain.regs["rbx"], 0)
+        self.assertTrue(plain.halted and fast.halted and fast.rip == end_address + 1)
+
     def test_random_memory_programs_match(self):
         generator = random.Random(99)
         for trial in range(15):

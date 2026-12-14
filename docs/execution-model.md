@@ -229,8 +229,10 @@ any specific processor's undefined behavior.
 - The 8-bit forms are supported too: MOV, the integer operations, the imm8
   group, INC/DEC, NOT/NEG, shifts and MOV from an immediate, including the
   AH/BH/CH/DH encodings that only exist without a REX prefix.
-- Segment overrides, string instructions, `rep` prefixes, indirect jumps and
-  calls and every vector instruction stay outside the subset and fall back.
+- Indirect control flow is supported too: `CALL r/m64` (0xFF /2),
+  `JMP r/m64` (0xFF /4), `PUSH r/m64` (0xFF /6) and `POP r/m64` (0x8F /0).
+- Segment overrides, string instructions, `rep` prefixes and every vector
+  instruction stay outside the subset and fall back.
 - `--jit-stats` prints how many instructions ran from compiled blocks
   and how many were interpreted, which is how coverage of a real program is
   measured.
