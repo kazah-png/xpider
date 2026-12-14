@@ -210,13 +210,14 @@ any specific processor's undefined behavior.
   Python closures that the run loop calls directly, skipping the byte-level
   dispatch. The guest-visible behavior is unchanged, including the timestamp
   counter, which advances once per executed instruction.
-- The subset today is integer code with memory: NOP, multi-byte NOP, HLT,
-  JMP rel8/rel32, Jcc rel8, CALL rel32, RET, PUSH/POP, MOV, LEA, MOVZX/MOVSX,
+- The subset today is integer code with memory: NOP (including the multi-byte
+  and prefixed forms compilers use for alignment), HLT, JMP rel8/rel32,
+  Jcc rel8 and rel32, CALL rel32, RET, PUSH/POP, MOV, LEA, MOVZX/MOVSX,
   MOVSXD, XCHG, CBW/CWDE/CDQE (0x98) and CWD/CDQ/CQO (0x99), SHL/SHR/SAR by
   immediate, 1 or CL, two- and three-operand IMUL, the one-operand MUL/IMUL,
   DIV/IDIV, NOT/NEG, SETcc, CMOVcc and the register and memory forms of
   ADD/OR/AND/SUB/XOR/CMP/TEST, the imm8 group and the accumulator-immediate
-  forms, INC/DEC and MOV immediate. Operands may use a base register, an index
+  forms, MOV r/m8 with an immediate, INC/DEC and MOV immediate. Operands may use a base register, an index
   register with a scale, an 8- or 32-bit displacement or RIP-relative
   addressing, including the 0Eh-0Fh extended registers through REX.
 - Division follows the interpreter exactly: the implicit RDX:RAX dividend, the

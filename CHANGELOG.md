@@ -4,6 +4,28 @@ All notable changes to Xpider are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Long conditional branches (`Jcc rel32`, 0x0F 0x80-0x8F) in both the block
+  recompiler and the native core. Compilers emit them for every loop or
+  branch whose target is more than 127 bytes away, so the subset previously
+  fell back once per iteration on ordinary code.
+
+- `MOV r/m8, imm8` (0xC6 /0) and the alignment no-ops that carry a legacy
+  prefix (`66 90`, `66 0F 1F ...`). A legacy prefix still declines the
+  instruction everywhere operand or address size would matter.
+
+- The native runner records `fallback_sites`, the addresses it handed back,
+  so a caller can see which instructions are outside the subset instead of
+  guessing.
+
+### Changed
+
+- The coverage fixture is now a whole `-O2` program with two byte-buffer
+  loops, an array of structs, a helper call, division by a volatile global, a
+  modulo and a four-way switch: 78 779 instructions, **zero** interpreted in
+  both engines, 2.7 ms on the core against 500 ms on the interpreter.
+
 ## [0.1.0a13] - 2026-12-14
 
 ### Added

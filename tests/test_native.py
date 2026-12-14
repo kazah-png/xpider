@@ -231,6 +231,31 @@ class NativeDifferentialTests(unittest.TestCase):
         cpu = self.run_all(code, steps=100)
         self.assertEqual(cpu.regs["rdx"], 2)
 
+    def test_long_conditional_branches_match(self):
+        prefix = bytes([0x48, 0xB8]) + DATA.to_bytes(8, "little")
+        taken = (prefix + bytes([0x31, 0xC9])                  # xor ecx, ecx
+                 + bytes([0x0F, 0x84, 0x05, 0x00, 0x00, 0x00])  # je +5
+                 + bytes([0xB9, 0xFF, 0xFF, 0xFF, 0xFF])        # mov ecx, -1
+                 + bytes([0xF4]))
+        cpu = self.run_all(taken, steps=50)
+        self.assertEqual(cpu.regs["rcx"], 0)
+        not_taken = (prefix + bytes([0x31, 0xC9])
+                     + bytes([0x0F, 0x85, 0x05, 0x00, 0x00, 0x00])  # jne +5
+                     + bytes([0xB9, 0xFF, 0xFF, 0xFF, 0xFF])
+                     + bytes([0xF4]))
+        cpu = self.run_all(not_taken, steps=50)
+        self.assertEqual(cpu.regs["rcx"], 0xFFFFFFFF)
+
+    def test_byte_store_immediate_and_prefixed_nops_match(self):
+        code = (bytes([0x48, 0xB8]) + DATA.to_bytes(8, "little")
+                + bytes([0xC6, 0x00, 0x5A])                    # mov byte [rax], 0x5a
+                + bytes([0xC6, 0x40, 0x01, 0x77])              # mov byte [rax+1], 0x77
+                + bytes([0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00])  # prefixed nop
+                + bytes([0x66, 0x90])                          # xchg ax, ax
+                + bytes([0xF4]))
+        cpu = self.run_all(code, steps=50)
+        self.assertEqual(cpu.memory.read(DATA, 2), bytes([0x5A, 0x77]))
+
     def test_random_register_programs_match(self):
         generator = random.Random(2024)
         registers = ["rax", "rcx", "rdx", "rbx", "rsi", "rdi", "r8", "r11"]
@@ -306,7 +331,7 @@ class NativeDifferentialTests(unittest.TestCase):
         self.assertEqual(core.get_tsc(), plain.tsc)
 
     def test_unsupported_instruction_stops_before_it(self):
-        code = bytes([0x66, 0x90, 0xF4])                # a legacy prefix
+        code = bytes([0xFC, 0xF4])                      # CLD is outside the subset
         probe = self.build(code)
         core, _regions = build_core(probe.memory)
         core.set_rip(CODE)

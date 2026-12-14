@@ -15,20 +15,20 @@ with clang/gcc elsewhere) and loaded from Python through `ctypes`.
 | 3. Switch | done | `--backend native` runs the core with Python only for what it does not implement |
 | 4. Native memory model | done | segmented guest memory with permission checks and a documented fault path |
 
-A complete `-O2` MSVC program (86 936 instructions: a hash loop with a helper
-call, an integer division by a volatile global, a modulo, a branch and a
-multiply by a magic constant) now runs **entirely** in the core: zero
-fallbacks, and the register, flag and timestamp state matches the interpreter
-exactly. `scripts/jit_coverage.py` prints both coverage numbers and
+A complete `-O2` MSVC program (78 779 instructions: two byte-buffer loops, an
+array of structs, a helper call, integer division by a volatile global, a
+modulo and a four-way switch) runs **entirely** in the core: zero fallbacks,
+and the register, flag and timestamp state matches the interpreter exactly.
+`scripts/jit_coverage.py` prints both coverage numbers and
 `scripts/native_bench.py` the timings.
 
 Measured on the development machine for that same program:
 
 | Backend | Time | Throughput |
 | --- | ---: | ---: |
-| interpreter | 515 ms | 0.17 M instr/s |
-| Python recompiler | 86 ms | 1.01 M instr/s |
-| native core | 2.0 ms | 42.8 M instr/s |
+| interpreter | 500 ms | 0.16 M instr/s |
+| Python recompiler | 90 ms | 0.87 M instr/s |
+| native core | 2.7 ms | 29.2 M instr/s |
 
 The gap to the interpreter is roughly 220x on integer code; a real emulator
 still needs register allocation, SIMD and everything the subset leaves out.
@@ -75,7 +75,9 @@ mirror before the next segment.
 1. **Skeleton**: `NOP`, `HLT`, `MOV` immediate, `INC`/`DEC`, the `0x83` group
    and `JMP`/`Jcc` rel8, built by `scripts/build_native.py`.
 2. **Parity**: memory operands (base, index, scale, displacement and
-   RIP-relative), byte forms, `PUSH`/`POP`, `CALL`/`RET`, the `0x81` group,
+   RIP-relative), byte forms, `PUSH`/`POP`, `CALL`/`RET`, `Jcc rel32`,
+   `MOV r/m8, imm8`, the alignment no-ops that carry a `0x66` prefix, the
+   `0x81` group,
    `IMUL`, shifts, `MOVZX`/`MOVSX`/`MOVSXD`, `SETcc`/`CMOVcc`, the
    accumulator-immediate forms that closed the last gap in compiled code, and
    the one-operand `MUL`/`IMUL`/`DIV`/`IDIV` forms, `XCHG`, `TEST` with an

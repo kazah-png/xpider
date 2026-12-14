@@ -27,6 +27,8 @@ MASK64 = (1 << 64) - 1
 MAX_BLOCK_INSTRUCTIONS = 64
 MAX_BLOCK_BYTES = 256
 MAX_PEEK = 16
+LEGACY_PREFIXES = frozenset((0x66, 0x67, 0xF0, 0xF2, 0xF3,
+                             0x2E, 0x36, 0x3E, 0x26, 0x64, 0x65))
 _SUPPORTED_BINARY = {
     0x01: ("add", False), 0x03: ("add", True),
     0x09: ("or", False), 0x0B: ("or", True),
@@ -410,14 +412,35 @@ def _decode(window, address):
     """
     length = 0
     rex = 0
-    if length < len(window) and 0x40 <= window[length] <= 0x4F:
-        rex = window[length]
-        length += 1
+    legacy = 0
+    while length < len(window):
+        byte = window[length]
+        if 0x40 <= byte <= 0x4F:
+            rex = byte
+            length += 1
+        elif byte in LEGACY_PREFIXES:
+            if not legacy:
+                legacy = byte
+            length += 1
+        else:
+            break
     if length >= len(window):
         return None
     opcode = window[length]
     length += 1
     width = 64 if rex & 8 else 32
+    if legacy:
+        # A legacy prefix changes operand size or addressing, so only the
+        # forms where it cannot matter are accepted: the no-ops that compilers
+        # use to align code.
+        if opcode == 0x90:
+            return length, _nop, False
+        if opcode == 0x0F and length < len(window) and window[length] == 0x1F:
+            decoded = _decode_modrm(window, length + 1, rex)
+            if decoded is None or (decoded[1] & 7):
+                return None
+            return decoded[0], _nop, False
+        return None
 
     if opcode == 0x90:
         return length, _nop, False
@@ -513,6 +536,14 @@ def _mov_immediate(register, value, width):
     return handler
 
 
+def _store_immediate_byte(operand, value, rex, next_rip):
+    def handler(cpu, _o=operand, _v=value, _rex=rex, _n=next_rip):
+        cpu.rip = _n
+        _write_byte(cpu, _o, _v, _rex, _n)
+        return False
+    return handler
+
+
 def _store_immediate(operand, value, width, next_rip):
     def handler(cpu, _o=operand, _v=value, _w=width, _n=next_rip):
         cpu.rip = _n
@@ -539,6 +570,14 @@ def _decode_escaped(window, address, length, rex, width):
             return length, _setcc(second & 0xF, operand, rex, next_rip), False
         handler = _cmovcc(second & 0xF, reg, operand, width, next_rip)
         return length, handler, False
+    if 0x80 <= second <= 0x8F:
+        if length + 4 > len(window):
+            return None
+        offset = int.from_bytes(window[length:length + 4], "little", signed=True)
+        next_rip = address + length + 4
+        target = (next_rip + offset) & MASK64
+        return (length + 4, _branch(second & 0xF, next_rip, target, address),
+                True)
     if second == 0x1F:
         decoded = _decode_modrm(window, length, rex)
         if decoded is None:
@@ -730,6 +769,17 @@ def _decode_operand_forms(window, address, length, rex, opcode, width):
         if reg & 7:
             return None
         return length, _pop_operand(operand, 64, address + length), False
+    if opcode == 0xC6:
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        if reg & 7 or length + 1 > len(window):
+            return None
+        immediate = window[length]
+        length += 1
+        return length, _store_immediate_byte(operand, immediate, rex,
+                                             address + length), False
     if opcode in (0x81, 0x83, 0xFF, 0xC7):
         decoded = _decode_modrm(window, length, rex)
         if decoded is None:

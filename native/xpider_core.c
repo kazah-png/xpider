@@ -925,6 +925,14 @@ static int run_group(xpider_cpu *cpu, unsigned opcode, unsigned rex,
         return -1;
     }
 
+    if (opcode == 0xC6) {
+        if (extension != 0) return -1;
+        if (!fetch_signed(cpu, 1, &immediate)) return 0;
+        next_rip = cpu->rip;
+        if (!write_byte_operand(cpu, &op, rex, next_rip,
+                                (unsigned)immediate & 0xFF)) return 0;
+        return 1;
+    }
     if (opcode == 0xC7) {
         if (extension != 0) return -1;
         if (!fetch_signed(cpu, 4, &immediate)) return 0;
@@ -940,10 +948,18 @@ static int run_group(xpider_cpu *cpu, unsigned opcode, unsigned rex,
 static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width) {
     struct operand op;
     uint64_t next_rip, value, source;
+    int64_t offset;
     uint8_t second;
     unsigned source_width;
     int reg;
     if (!fetch8(cpu, &second)) return 0;
+    if (second >= 0x80 && second <= 0x8F) {
+        if (!fetch_signed(cpu, 4, &offset)) return 0;
+        next_rip = cpu->rip;
+        if (condition_met(cpu, second & 0xF))
+            cpu->rip = next_rip + (uint64_t)offset;
+        return 1;
+    }
     if (second == 0x1F) {
         if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
         if ((reg & 7) != 0) return -1;
@@ -1004,10 +1020,38 @@ static int run_one(xpider_cpu *cpu) {
     struct operand op;
     cpu->last_instruction = start;
     cpu->tsc += 1;
-    if (!fetch8(cpu, &opcode)) return 0;
-    if (opcode >= 0x40 && opcode <= 0x4F) {
-        rex = opcode;
-        if (!fetch8(cpu, &opcode)) return 0;
+    {
+        /* Consume REX and legacy prefixes. A legacy prefix can change operand
+         * or address size, so only the no-op forms are accepted with one, which
+         * is how compilers pad code for alignment. */
+        int legacy = 0;
+        for (;;) {
+            uint8_t byte;
+            if (!fetch8(cpu, &byte)) return 0;
+            if (byte >= 0x40 && byte <= 0x4F) {
+                rex = byte;
+                continue;
+            }
+            if (byte == 0x66 || byte == 0x67 || byte == 0xF0 || byte == 0xF2
+                    || byte == 0xF3 || byte == 0x2E || byte == 0x36
+                    || byte == 0x3E || byte == 0x26 || byte == 0x64
+                    || byte == 0x65) {
+                legacy = 1;
+                continue;
+            }
+            opcode = byte;
+            break;
+        }
+        if (legacy) {
+            uint8_t second;
+            if (opcode == 0x90) return 1;
+            if (opcode != 0x0F) return -1;
+            if (!fetch8(cpu, &second)) return 0;
+            if (second != 0x1F) return -1;
+            if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+            if (reg & 7) return -1;
+            return 1;
+        }
     }
     if (rex & 8) width = 64;
     next_rip = cpu->rip;
@@ -1186,7 +1230,7 @@ static int run_one(xpider_cpu *cpu) {
             || opcode == 0xC1 || opcode == 0xD0 || opcode == 0xD1
             || opcode == 0xD2 || opcode == 0xD3 || opcode == 0xF6
             || opcode == 0xF7 || opcode == 0xFE || opcode == 0xFF
-            || opcode == 0x8F || opcode == 0xC7)
+            || opcode == 0x8F || opcode == 0xC6 || opcode == 0xC7)
         return run_group(cpu, opcode, rex, width);
     return -1;
 }

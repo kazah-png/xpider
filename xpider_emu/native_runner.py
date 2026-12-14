@@ -47,6 +47,9 @@ class NativeRunner:
         self.fallbacks = 0
         self.segments = 0
         self.last_fallback = 0
+        # Every address the core handed back, so a caller can see which
+        # instructions are outside the subset instead of guessing.
+        self.fallback_sites = set()
         cpu.memory.add_write_hook(self._on_write)
         self._hooked = True
         self._rebuild()
@@ -136,6 +139,7 @@ class NativeRunner:
         cpu.tsc = (self.core.get_tsc() - 1) & MASK64
         cpu.last_instruction_address = start
         self.last_fallback = start
+        self.fallback_sites.add(start)
 
     def run(self, max_steps: int = 100_000) -> int:
         if not isinstance(max_steps, int) or isinstance(max_steps, bool) or max_steps <= 0:

@@ -43,7 +43,7 @@ experiment, the GPU and the virtual file system stay separate.
 
 Python hosts the tooling, devices and tests, but the instruction loop is meant to be compiled. `native/xpider_core.c` runs the same integer subset as the block recompiler over a segmented guest memory model; `python scripts/build_native.py` builds it with the MSVC toolchain, `xpider_emu/native.py` loads it through `ctypes` and `xpider_emu/native_runner.py` drives it behind `--backend native`, handing every unsupported instruction back to the interpreter.
 
-A complete `-O2` MSVC program (86 936 instructions with calls, division by a volatile global and branches) runs entirely in the core, with the same registers, flags and timestamp as the interpreter, about 250x faster than the interpreter and 40x faster than the Python recompiler on the same image. `scripts/native_bench.py` and `scripts/jit_coverage.py` reproduce those numbers. `tests/test_native.py` and `tests/test_native_runner.py` keep all three backends in agreement. See [docs/native-core.md](docs/native-core.md) for the contract and what is still missing.
+A complete `-O2` MSVC program (78 779 instructions: byte-buffer loops, an array of structs, a helper call, division by a volatile global, a modulo and a switch) runs entirely in the core, with the same registers, flags and timestamp as the interpreter, about 185x faster than the interpreter and 33x faster than the Python recompiler on the same image. `scripts/native_bench.py` and `scripts/jit_coverage.py` reproduce those numbers. `tests/test_native.py` and `tests/test_native_runner.py` keep all three backends in agreement. See [docs/native-core.md](docs/native-core.md) for the contract and what is still missing.
 
 ## Requirements and usage
 
