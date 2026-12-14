@@ -573,7 +573,8 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
         if reg & 7:
             return None
         return length, _nop, False
-    if second in (0x10, 0x11, 0x28, 0x29, 0x57, 0x6F, 0x7F):
+    if second in (0x10, 0x11, 0x28, 0x29, 0x57, 0x6F, 0x7F, 0x6E, 0x7E,
+                  0xD7, 0xEF, 0xFE, 0x76, 0x70):
         return _decode_sse(window, address, length, rex, width, mandatory, second)
     if 0x40 <= second <= 0x4F or 0x90 <= second <= 0x9F or second == 0xAF:
         decoded = _decode_modrm(window, length, rex)
@@ -1236,8 +1237,41 @@ def _sse_xor(reg, operand, next_rip):
     return handler
 
 
+_LANEWISE = {0x57: "xor", 0xEF: "xor", 0xFE: "add", 0x76: "equal"}
+
+
 def _decode_sse(window, address, length, rex, width, mandatory, second):
-    """MOVUPS/MOVUPD, MOVAPS/MOVAPD, MOVDQA/MOVDQU, MOVSS/MOVSD and XORPS/XORPD."""
+    """Vector moves, PXOR/PADDD/PCMPEQD/PSHUFD and MOVD/MOVQ/PMOVMSKB."""
+    if second in (0x6E, 0x7E, 0xD7):
+        if mandatory != 0x66:
+            return None
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        next_rip = address + length
+        if second == 0xD7:
+            if operand[0] != "reg":
+                return None
+            return length, _sse_movmskb(reg, operand, width, next_rip), False
+        return (length, _sse_movd(reg, operand, width, second == 0x7E,
+                                  next_rip), False)
+    if second in _LANEWISE or second == 0x70:
+        if mandatory not in (0, 0x66):
+            return None
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        if second == 0x70:
+            if length + 1 > len(window):
+                return None
+            immediate = window[length]
+            length += 1
+            return (length, _sse_shuffle(reg, operand, immediate,
+                                         address + length), False)
+        return (length, _sse_lanewise(_LANEWISE[second], reg, operand,
+                                      address + length), False)
     store = second == 0x11 or second == 0x29 or second == 0x7F
     aligned = second in (0x28, 0x29)
     scalar = 0
@@ -1268,3 +1302,68 @@ def _decode_sse(window, address, length, rex, width, mandatory, second):
     if store:
         return length, _sse_store(reg, operand, scalar, aligned, next_rip), False
     return length, _sse_load(reg, operand, scalar, aligned, next_rip), False
+
+
+def _sse_lanewise(kind, reg, operand, next_rip):
+    """PXOR/XORPS, PADDD and PCMPEQD: lanewise, no flags."""
+
+    def handler(cpu, _k=kind, _r=reg, _o=operand, _n=next_rip):
+        cpu.rip = _n
+        source = _vector_read(cpu, _o, _n, False)
+        current = cpu.xmm[f"xmm{_r}"]
+        if _k == "xor":
+            cpu.xmm[f"xmm{_r}"] = current ^ source
+            return False
+        result = 0
+        for lane in range(4):
+            shift = 32 * lane
+            left = (current >> shift) & 0xFFFFFFFF
+            right = (source >> shift) & 0xFFFFFFFF
+            if _k == "add":
+                value = (left + right) & 0xFFFFFFFF
+            else:
+                value = 0xFFFFFFFF if left == right else 0
+            result |= value << shift
+        cpu.xmm[f"xmm{_r}"] = result
+        return False
+    return handler
+
+
+def _sse_shuffle(reg, operand, immediate, next_rip):
+    def handler(cpu, _r=reg, _o=operand, _i=immediate, _n=next_rip):
+        cpu.rip = _n
+        source = _vector_read(cpu, _o, _n, False)
+        lanes = [(source >> (32 * lane)) & 0xFFFFFFFF for lane in range(4)]
+        result = 0
+        for lane in range(4):
+            result |= lanes[(_i >> (2 * lane)) & 3] << (32 * lane)
+        cpu.xmm[f"xmm{_r}"] = result
+        return False
+    return handler
+
+
+def _sse_movd(reg, operand, width, store, next_rip):
+    """MOVD/MOVQ between a vector register and a GPR or memory."""
+
+    def handler(cpu, _r=reg, _o=operand, _w=width, _s=store, _n=next_rip):
+        cpu.rip = _n
+        mask = (1 << _w) - 1
+        if _s:
+            _write(cpu, _o, cpu.xmm[f"xmm{_r}"] & mask, _w, _n)
+        else:
+            cpu.xmm[f"xmm{_r}"] = _read(cpu, _o, _w, _n) & mask
+        return False
+    return handler
+
+
+def _sse_movmskb(register, operand, width, next_rip):
+    def handler(cpu, _r=register, _o=operand, _w=width, _n=next_rip):
+        cpu.rip = _n
+        source = cpu.xmm[f"xmm{_o[1]}"]
+        packed = 0
+        for index in range(16):
+            if (source >> (8 * index + 7)) & 1:
+                packed |= 1 << index
+        cpu._write_reg(_r, packed, _w)
+        return False
+    return handler

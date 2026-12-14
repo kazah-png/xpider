@@ -969,6 +969,9 @@ static int run_group(xpider_cpu *cpu, unsigned opcode, unsigned rex,
     return -1;
 }
 
+static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
+                   unsigned second);
+
 /* The 0F escape: MOVZX/MOVSX, IMUL, SETcc, CMOVcc and the multi-byte NOP. */
 static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
                        unsigned mandatory) {
@@ -986,7 +989,10 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
         return 1;
     }
     if (second == 0x10 || second == 0x11 || second == 0x28 || second == 0x29
-            || second == 0x57 || second == 0x6F || second == 0x7F)
+            || second == 0x57 || second == 0x6F || second == 0x7F
+            || second == 0x6E || second == 0x7E || second == 0xD7
+            || second == 0xEF || second == 0xFE || second == 0x76
+            || second == 0x70)
         return run_sse(cpu, rex, mandatory, second);
     if (mandatory) return -1;
     if (second >= 0x80 && second <= 0x8F) {
@@ -1123,6 +1129,7 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
                    unsigned second) {
     struct operand op;
     uint64_t next_rip, low = 0, high = 0, source = 0;
+    unsigned width = (rex & 8) ? 64 : 32;
     int reg, store, aligned = 0, scalar = 0;
     if (second == 0x10 || second == 0x11) {
         store = second == 0x11;
@@ -1137,17 +1144,87 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
         if (mandatory == 0x66) aligned = 1;
         else if (mandatory != 0xF3) return -1;
         store = second == 0x7F;
-    } else if (second == 0x57) {
+    } else if (second == 0x57 || second == 0xEF || second == 0xFE
+            || second == 0x76 || second == 0x70) {
+        /* XORPS/XORPD, PXOR, PADDD, PCMPEQD and PSHUFD are lanewise and
+         * never touch the flags. */
         if (mandatory != 0 && mandatory != 0x66) return -1;
+    } else if (second == 0x6E || second == 0x7E || second == 0xD7) {
+        if (mandatory != 0x66) return -1;
     } else {
         return -1;
     }
     if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
     next_rip = cpu->rip;
-    if (second == 0x57) {
+    if (second == 0x6E) {
+        /* MOVD/MOVQ xmm, r/m: the vector register is the destination. */
+        if (!read_operand(cpu, &op, width, next_rip, &source)) return 0;
+        cpu->xmm[reg][0] = source & width_mask(width);
+        cpu->xmm[reg][1] = 0;
+        return 1;
+    }
+    if (second == 0x7E) {
+        /* MOVD/MOVQ r/m, xmm writes only the low lane. */
+        if (!write_operand(cpu, &op, width, next_rip,
+                           cpu->xmm[reg][0] & width_mask(width))) return 0;
+        return 1;
+    }
+    if (second == 0xD7) {
+        /* PMOVMSKB r32, xmm collects the top bit of every byte. */
+        unsigned packed = 0, byte_index;
+        if (op.kind != OP_REG) return -1;
+        for (byte_index = 0; byte_index < 16; byte_index++) {
+            uint64_t half = cpu->xmm[op.reg][byte_index < 8 ? 0 : 1];
+            unsigned shift = 8 * (byte_index % 8);
+            if ((half >> (shift + 7)) & 1) packed |= (unsigned)1 << byte_index;
+        }
+        write_reg(cpu, reg, packed, width);
+        return 1;
+    }
+    if (second == 0x57 || second == 0xEF) {
         if (!read_vector(cpu, &op, next_rip, 0, &low, &high)) return 0;
         cpu->xmm[reg][0] ^= low;
         cpu->xmm[reg][1] ^= high;
+        return 1;
+    }
+    if (second == 0xFE || second == 0x76) {
+        unsigned lane;
+        if (!read_vector(cpu, &op, next_rip, 0, &low, &high)) return 0;
+        for (lane = 0; lane < 4; lane++) {
+            uint32_t left_lane = (uint32_t)(cpu->xmm[reg][lane < 2 ? 0 : 1]
+                                            >> (32 * (lane % 2)));
+            uint32_t right_lane = (uint32_t)((lane < 2 ? low : high)
+                                             >> (32 * (lane % 2)));
+            uint32_t result = second == 0xFE
+                              ? left_lane + right_lane
+                              : (left_lane == right_lane ? 0xFFFFFFFFu : 0);
+            uint64_t *half = &cpu->xmm[reg][lane < 2 ? 0 : 1];
+            unsigned shift = 32 * (lane % 2);
+            *half = (*half & ~((uint64_t)0xFFFFFFFFu << shift))
+                    | ((uint64_t)result << shift);
+        }
+        return 1;
+    }
+    if (second == 0x70) {
+        unsigned lane, immediate;
+        uint8_t raw = 0;
+        if (!fetch8(cpu, &raw)) return 0;
+        immediate = raw;
+        if (!read_vector(cpu, &op, cpu->rip, 0, &low, &high)) return 0;
+        {
+            uint64_t lanes[4];
+            lanes[0] = low & 0xFFFFFFFFu;
+            lanes[1] = (low >> 32) & 0xFFFFFFFFu;
+            lanes[2] = high & 0xFFFFFFFFu;
+            lanes[3] = (high >> 32) & 0xFFFFFFFFu;
+            cpu->xmm[reg][0] = 0;
+            cpu->xmm[reg][1] = 0;
+            for (lane = 0; lane < 4; lane++) {
+                uint64_t chosen = lanes[(immediate >> (2 * lane)) & 3];
+                if (lane < 2) cpu->xmm[reg][0] |= chosen << (32 * lane);
+                else cpu->xmm[reg][1] |= chosen << (32 * (lane - 2));
+            }
+        }
         return 1;
     }
     if (scalar) {

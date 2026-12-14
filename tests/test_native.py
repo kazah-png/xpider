@@ -269,6 +269,20 @@ class NativeDifferentialTests(unittest.TestCase):
                 + bytes([0xF4]))
         self.run_all(code, data=data, steps=100)
 
+    def test_vector_lanewise_operations_match(self):
+        data = bytes([0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80]) + bytes(24)
+        code = (bytes([0x48, 0xB8]) + DATA.to_bytes(8, "little")
+                + bytes([0x66, 0x0F, 0x6E, 0x00])            # movd xmm0, [rax]
+                + bytes([0x66, 0x0F, 0xFE, 0xC0])            # paddd xmm0, xmm0
+                + bytes([0x66, 0x0F, 0x70, 0xC8, 0x1B])      # pshufd xmm1, xmm0, 0x1b
+                + bytes([0x66, 0x0F, 0xEF, 0xC1])            # pxor xmm0, xmm1
+                + bytes([0x66, 0x0F, 0x76, 0xC2])            # pcmpeqd xmm0, xmm2
+                + bytes([0x0F, 0x11, 0x40, 0x10])            # movups [rax+0x10], xmm0
+                + bytes([0x66, 0x0F, 0x7E, 0xC1])            # movd ecx, xmm0
+                + bytes([0x66, 0x0F, 0xD7, 0xC2])            # pmovmskb eax, xmm2
+                + bytes([0xF4]))
+        self.run_all(code, data=data, steps=100)
+
     def test_random_register_programs_match(self):
         generator = random.Random(2024)
         registers = ["rax", "rcx", "rdx", "rbx", "rsi", "rdi", "r8", "r11"]
