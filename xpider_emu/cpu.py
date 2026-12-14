@@ -2802,8 +2802,14 @@ class CPU:
                         self.memory.read(address, data_bits // 8), "little")
                     destination = (destination & ~(lane_mask << shift)) | (value << shift)
                     mask &= ~(lane_mask << shift)
+                    # The mask is destroyed as lanes are loaded. When it is the
+                    # same register as the destination, the write to the mask
+                    # would erase the values just gathered, so only the
+                    # destination is written; its masked-off lanes already
+                    # hold the zero mask.
                     self._write_vector(reg, destination, bits)
-                    self._write_vector(vvvv, mask, bits)
+                    if vvvv != reg:
+                        self._write_vector(vvvv, mask, bits)
                 return
             if opcode in (0x8C, 0x8E, 0x2C, 0x2D, 0x2E, 0x2F):
                 # Masked moves: only lanes whose mask high bit is set access

@@ -2206,6 +2206,81 @@ static uint64_t fma_lane(int kind, uint64_t a_bits, uint64_t b_bits,
     return fp_to_bits(value, width);
 }
 
+/* ---- VSIB gather ------------------------------------------------------ */
+
+/* VPGATHERDD/DQ/QD/QQ read their indices from a vector register, so the SIB
+ * index field names a vector register instead of a general-purpose one. */
+static int run_vex_gather(xpider_cpu *cpu, struct vex_prefix *vex,
+                          unsigned opcode) {
+    uint8_t modrm, sib;
+    uint64_t base = 0, displacement = 0, index_value[4];
+    uint64_t mask_vector[4], destination[4];
+    unsigned scale, index_reg, lanes, data_bits, index_bits;
+    unsigned lane, word, shift;
+    uint64_t lane_mask, high_bit;
+    int reg;
+    int64_t offset;
+    if (vex->map != 2 || vex->pp != 1 || opcode < 0x90 || opcode > 0x93)
+        return -2;
+    data_bits = (vex->rex & 8) ? 64 : 32;
+    index_bits = (opcode == 0x91 || opcode == 0x93) ? 64 : 32;
+    lanes = vex->bits / data_bits;
+    if (!fetch8(cpu, &modrm)) return 0;
+    reg = (int)(((modrm >> 3) & 7) | ((vex->rex & 4) ? 8 : 0));
+    if ((modrm >> 6) == 3 || (modrm & 7) != 4) return -1;
+    if (!fetch8(cpu, &sib)) return 0;
+    scale = (unsigned)1 << (sib >> 6);
+    index_reg = (unsigned)(((sib >> 3) & 7) | ((vex->rex & 2) ? 8 : 0));
+    if (!((modrm >> 6) == 0 && (sib & 7) == 5))
+        base = cpu->regs[(sib & 7) | ((vex->rex & 1) ? 8 : 0)];
+    if ((modrm >> 6) == 0) {
+        if ((sib & 7) == 5) {
+            if (!fetch_signed(cpu, 4, &offset)) return 0;
+            displacement = (uint64_t)offset;
+        }
+    } else if ((modrm >> 6) == 1) {
+        if (!fetch_signed(cpu, 1, &offset)) return 0;
+        displacement = (uint64_t)offset;
+    } else {
+        if (!fetch_signed(cpu, 4, &offset)) return 0;
+        displacement = (uint64_t)offset;
+    }
+    read_vec(cpu, (int)index_reg, lanes * index_bits > 128 ? 256 : 128,
+             index_value);
+    read_vec(cpu, (int)vex->vvvv, vex->bits, mask_vector);
+    read_vec(cpu, reg, vex->bits, destination);
+    lane_mask = width_mask(data_bits);
+    high_bit = (uint64_t)1 << (data_bits - 1);
+    for (lane = 0; lane < lanes; lane++) {
+        uint64_t element;
+        uint64_t address;
+        uint64_t value;
+        word = lane / (64 / data_bits);
+        shift = data_bits * (lane % (64 / data_bits));
+        if (!(mask_vector[word] & (high_bit << shift))) continue;
+        {
+            unsigned index_word = (unsigned)(lane * index_bits / 64);
+            unsigned index_shift = (unsigned)((lane * index_bits) % 64);
+            uint64_t index_mask = width_mask(index_bits);
+            element = (index_value[index_word] >> index_shift) & index_mask;
+            if (element & ((uint64_t)1 << (index_bits - 1)))
+                element |= ~index_mask;          /* sign-extend the index */
+        }
+        address = base + element * (uint64_t)scale + displacement;
+        if (!load_n(cpu, address, data_bits / 8, &value)) return 0;
+        destination[word] = (destination[word] & ~(lane_mask << shift))
+                            | ((value & lane_mask) << shift);
+        mask_vector[word] &= ~(lane_mask << shift);
+    }
+    write_vec(cpu, reg, vex->bits, destination);
+    /* The mask is destroyed as lanes load. If it aliases the destination the
+     * second write would erase the gathered values, and the masked-off lanes
+     * already hold the cleared mask, so only the destination is written. */
+    if ((int)vex->vvvv != reg)
+        write_vec(cpu, (int)vex->vvvv, vex->bits, mask_vector);
+    return 1;
+}
+
 static int run_vex_fma(xpider_cpu *cpu, struct vex_prefix *vex,
                        unsigned opcode) {
     struct operand op;
@@ -3135,6 +3210,10 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
         int handled = run_vex_fma(cpu, &vex, opcode);
         if (handled != -2) return handled;
         handled = run_vex_maskload(cpu, &vex, opcode);
+        if (handled != -2) return handled;
+    }
+    {
+        int handled = run_vex_gather(cpu, &vex, opcode);
         if (handled != -2) return handled;
     }
     if (vex.map != 1) return -1;

@@ -37,7 +37,7 @@ def build_core(memory):
 @unittest.skipIf(LIBRARY is None, SKIP)
 class NativeDifferentialTests(unittest.TestCase):
     def build(self, code, data=b"", stack=True, regs=None, jit=False,
-              df=False):
+              df=False, vectors=None):
         memory = Memory()
         memory.map(CODE, 0x1000, "rwx", code)
         memory.map(DATA, 0x1000, "rw", data)
@@ -47,15 +47,18 @@ class NativeDifferentialTests(unittest.TestCase):
         cpu.regs["rsp"] = STACK + 0x800
         for name, value in (regs or {}).items():
             cpu.regs[name] = value
+        for index, (low, high) in (vectors or {}).items():
+            cpu.xmm[f"xmm{index}"] = low
+            cpu.ymm_high[index] = high
         cpu.df = df
         if jit:
             cpu.jit_runner = BlockJit(cpu)
         return cpu
 
     def run_all(self, code, steps=500, data=b"", stack=True, regs=None,
-                df=False):
+                df=False, vectors=None):
         """Run the three backends and assert that they end in the same state."""
-        probe = self.build(code, data, stack, regs, df=df)
+        probe = self.build(code, data, stack, regs, df=df, vectors=vectors)
         core, regions = build_core(probe.memory)
         core.set_rip(probe.rip)
         core.load_regs(dict(probe.regs))
@@ -63,9 +66,10 @@ class NativeDifferentialTests(unittest.TestCase):
         core.set_df(probe.df)
         native_steps = core.run(steps)
 
-        plain = self.build(code, data, stack, regs, df=df)
+        plain = self.build(code, data, stack, regs, df=df, vectors=vectors)
         plain_steps = plain.run(steps)
-        fast = self.build(code, data, stack, regs, jit=True, df=df)
+        fast = self.build(code, data, stack, regs, jit=True, df=df,
+                          vectors=vectors)
         fast_steps = fast.run(steps)
 
         self.assertEqual(native_steps, plain_steps)
@@ -541,6 +545,21 @@ class NativeDifferentialTests(unittest.TestCase):
         cpu = self.run_all(code, steps=50, data=data,
                            regs={"rcx": 0x3F800000})
         self.assertEqual(cpu.ymm_high[1] & 0xFFFFFFFF, 0)
+
+    def test_vsib_gather_handles_an_aliased_mask(self):
+        # vpgatherdd ymm1, [rax+ymm2*4], ymm1: the mask and the destination are
+        # the same register, which the compiler emits when it can.
+        data = b"".join((0x1000 + index).to_bytes(4, "little")
+                        for index in range(8)) + bytes(0x20)
+        indices = sum(index << (32 * index) for index in range(4))
+        upper = sum((index + 4) << (32 * index) for index in range(4))
+        code = bytes.fromhex("c4e275900c90") + bytes([0xF4])
+        cpu = self.run_all(code, steps=20, data=data,
+                           regs={"rax": DATA},
+                           vectors={1: ((1 << 128) - 1, (1 << 128) - 1),
+                                    2: (indices, upper)})
+        self.assertEqual((cpu.xmm["xmm1"] >> 32) & 0xFFFFFFFF, 0x1001)
+        self.assertEqual((cpu.ymm_high[1] >> 32) & 0xFFFFFFFF, 0x1005)
 
     def test_unsupported_instruction_stops_before_it(self):
         code = bytes([0xFC, 0xF4])                      # CLD is outside the subset
