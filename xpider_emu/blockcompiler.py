@@ -204,13 +204,19 @@ UNARY = {0: codegen.INC, 1: codegen.DEC}
 def _decode_one(reader):
     """Decode one instruction; raises DecoderError to stop the prefix."""
     rex = 0
+    operand_size = False
     while True:
         byte = reader.byte()
         if 0x40 <= byte <= 0x4F:
             rex = byte
             continue
+        if byte == 0x66:
+            # The operand-size prefix is only harmless in front of a
+            # multi-byte nop, which is how compilers pad an alignment.
+            operand_size = True
+            continue
         break
-    if byte in (0x66, 0x67, 0xF0, 0xF2, 0xF3, 0x2E, 0x26, 0x36, 0x3E,
+    if byte in (0x67, 0xF0, 0xF2, 0xF3, 0x2E, 0x26, 0x36, 0x3E,
                 0x64, 0x65):
         raise DecoderError(f"prefix 0x{byte:02X}")
     wide = bool(rex & 8)
@@ -235,6 +241,14 @@ def _decode_one(reader):
         return codegen.jump(end + displacement)
     if opcode == 0x0F:
         second = reader.byte()
+        if second == 0x1F:
+            # A multi-byte nop: the operand says how long it is and nothing
+            # else. Compilers pad loops with these, sometimes behind one or two
+            # operand-size prefixes.
+            _modrm(reader, rex)
+            return codegen.operation(codegen.NOP)
+        if operand_size:
+            raise DecoderError("a 16-bit operand size")
         widening = {0xB6: (8, False), 0xB7: (16, False),
                     0xBE: (8, True), 0xBF: (16, True)}.get(second)
         if widening is not None:
@@ -275,6 +289,12 @@ def _decode_one(reader):
         return codegen.operation(codegen.TEST_REG,
                                  dst=_register_operand(operand), src=field,
                                  width=width)
+    if opcode == 0x88:
+        # mov r/m8, r8: a byte of a register to memory.
+        operand, field = _modrm(reader, rex)
+        if operand.is_register:
+            raise DecoderError("a byte move into a register")
+        return codegen.store(field, width=8, **_address_fields(operand, reader))
     if opcode in (0x89, 0x8B):
         operand, field = _modrm(reader, rex)
         if opcode == 0x89:

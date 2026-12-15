@@ -235,9 +235,18 @@ def load(dst, **address):
     return memory_operation(LOAD, dst, **address)
 
 
-def store(value, **address):
-    """The value of ``value`` goes to the address."""
-    return memory_operation(STORE, value, **address)
+def store(value, width=64, **address):
+    """The value of ``value`` goes to the address.
+
+    A width of 8 writes one byte, which is the only store whose size the
+    operand-size bit cannot say.
+    """
+    if width == 8:
+        plain = memory_operation(STORE, value, **address)
+        return (plain[0], plain[1], plain[2], plain[3],
+                plain[4] | ADDRESS_BYTE)
+    return memory_operation(STORE | (0 if width == 64 else WIDTH_32),
+                            value, **address)
 
 
 def lea(dst, **address):

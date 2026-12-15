@@ -430,6 +430,29 @@ list of shapes: three operand-size prefixes, two `0F` forms, one spot where the
 decoder stops and one where the block ends. The straight-line decoder now
 covers everything this program executes in its loops.
 
+## Padding, and the end of the tail
+
+The 136 fallbacks left were worth more than their count: they cost more than
+half the run, because they sat inside loops. A pass over the sites said what
+they were, and five of the nine were the same thing: multi-byte nops
+(`0F 1F /0`), which is how a compiler pads a loop to an alignment, sometimes
+behind one or two operand-size prefixes.
+
+    fallbacks        136  ->  3
+    block engine     71x  ->  64 to 145x, which is the noise floor of a run
+                             whose remaining cost is Python's, not the guest's
+
+Three instructions out of 78 779 still fall back: one `cmp` of an immediate
+against memory, which is the read-modify-write shape the block does not have,
+and the `ret` that ends the program. Both are honest gaps rather than shapes
+worth a slice of their own.
+
+The number to remember is not the ratio. It is that the straight-line decoder
+now covers a real optimised program *completely*, loops included, and what is
+left is a boundary cost: 19 blocks, each entered once from Python, and three
+instructions handed over. Further speed from here is not a question of more
+instructions.
+
 ## What to build next
 
 Coverage is no longer the problem: the fixture executes 99.8% of its
@@ -444,8 +467,9 @@ of the generated code itself.
    on.
 2. **Vector operations**, which do not exist in the block engine at all, and
    which also mean teaching the runner to sync the vector file again.
-3. The long tail of encodings, when something measured needs it: three
-   operand-size prefixes and two `0F` forms are what this fixture has left.
+3. The read-modify-write memory forms and the tail of encodings, when
+   something measured needs them: one `cmp` of an immediate against memory is
+   all this fixture has left.
 
 ## What this is not
 

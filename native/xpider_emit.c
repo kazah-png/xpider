@@ -1036,7 +1036,8 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         return 1;
     }
     if (id == OP_LOAD || id == OP_STORE) {
-        unsigned bits = wide ? 64u : 32u;
+        int byte_access = ((unsigned)op[4] & ADDR_BYTE) != 0;
+        unsigned bits = byte_access ? 8u : (wide ? 64u : 32u);
         unsigned permission = id == OP_LOAD ? XPIDER_PERM_READ
                                             : XPIDER_PERM_WRITE;
         struct fixups to_slow, over_slow;

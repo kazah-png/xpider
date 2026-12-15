@@ -15,6 +15,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Multi-byte nops (`0F 1F /0`, sometimes behind an operand-size prefix) and the
+  byte store from a register are decoded. They were 133 of the 136 instructions
+  the fixture still interpreted, and because they sat inside loops they cost
+  more than half the run: the block engine now interprets three instructions out
+  of 78 779, and its speed is bounded by Python's own overhead rather than by
+  the guest.
+
 - `--backend block` is a choice the command line accepts. The README had
   described it since the block engine was wired, but the argument parser still
   refused it, so the documented command failed; an end-to-end test now runs the
