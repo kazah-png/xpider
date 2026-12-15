@@ -52,8 +52,8 @@ def main() -> int:
         assert blocks.regs["rax"] == answer, "the block engine diverged"
         print(f"block engine: {runner.compiled} blocks compiled in "
               f"{block_time * 1000:.1f} ms, {runner.summary()}")
-        print(f"  {interpreter_time / block_time:.2f}x the interpreter, and "
-              "every block crosses back into Python")
+        print(f"  {interpreter_time / block_time:.2f}x the interpreter; the "
+              "cost is the handover at each fallback, not the blocks")
 
         memory = blocks.memory
         misses = Counter()
