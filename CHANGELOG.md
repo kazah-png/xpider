@@ -15,6 +15,18 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The block engine is faster than the interpreter on a real program for the
+  first time: 383 ms against 548 ms for the same 78 779 instructions and the
+  same result, 1.38x, after 0.19x two commits ago. Most of it came from a
+  counter: the core now counts the stores that reach guest memory, from its own
+  instructions and from a block's inlined path, so a runner that mirrors memory
+  asks instead of comparing every mapped region. That comparison was 804 ms of
+  the run, and 10 279 of its calls found a change once.
+
+- Blocks that fall back to the interpreter no longer copy the vector file back
+  out of the core, which they cannot have touched, and the memory mirror is
+  rebuilt once per fallback instead of twice.
+
 - The block engine chains: the core keeps a dispatch table from guest address
   to compiled block and `xpider_run_blocks` runs one after another without
   returning to Python, which is reached only for an address nothing has been

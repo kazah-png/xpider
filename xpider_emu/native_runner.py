@@ -98,7 +98,14 @@ class NativeRunner:
         self._dirty.clear()
 
     def _sync_out(self) -> None:
-        """Copy back the regions the native core changed."""
+        """Copy back the regions the native core changed.
+
+        The core counts the stores that have landed in guest memory, in its own
+        instructions and in a block's inlined path, so a run that wrote nothing
+        costs one call instead of comparing every mapped region.
+        """
+        if not self.core.take_writes():
+            return
         for region in self.regions:
             if region.data == region.saved:
                 continue
@@ -109,6 +116,10 @@ class NativeRunner:
                 self.cpu.memory.write(region.start, data)
             finally:
                 self._writing = False
+
+    # A block engine cannot reach the vector file yet, so it pushes the
+    # interpreter's vectors in and never claims to know better on the way out.
+    SYNC_VECTORS = True
 
     @staticmethod
     def _upper_vectors(cpu):
@@ -126,18 +137,20 @@ class NativeRunner:
         cpu = self.cpu
         self.core.load_state(cpu.regs, cpu.rip, cpu.tsc, cpu.flags)
         self.core.set_df(cpu.df)
-        self.core.load_xmm(self._vectors(cpu))
-        self.core.load_ymm(self._upper_vectors(cpu))
+        if self.SYNC_VECTORS:
+            self.core.load_xmm(self._vectors(cpu))
+            self.core.load_ymm(self._upper_vectors(cpu))
         if not cpu.halted:
             self.core.clear_halted()
 
     def _adopt(self) -> None:
         cpu = self.cpu
         regs, rip, tsc, flags = self.core.save_state()
-        for index, (low, high) in enumerate(self.core.save_xmm()):
-            cpu.xmm[f"xmm{index}"] = low | (high << 64)
-        for index, (low, high) in enumerate(self.core.save_ymm()):
-            cpu.ymm_high[index] = low | (high << 64)
+        if self.SYNC_VECTORS:
+            for index, (low, high) in enumerate(self.core.save_xmm()):
+                cpu.xmm[f"xmm{index}"] = low | (high << 64)
+            for index, (low, high) in enumerate(self.core.save_ymm()):
+                cpu.ymm_high[index] = low | (high << 64)
         cpu.regs.update(regs)
         cpu.flags.update(flags)
         cpu.rip = rip
@@ -225,6 +238,7 @@ class BlockRunner(NativeRunner):
         self.dispatch = codegen.Dispatch(self.library)
         self.compiled = 0
         self.decoded = {}
+        self.SYNC_VECTORS = False
 
     def close(self) -> None:
         super().close()
@@ -240,8 +254,8 @@ class BlockRunner(NativeRunner):
         need_sync = True
         while not cpu.halted and steps < max_steps:
             cpu._raise_if_terminal()
-            self._refresh()
             if need_sync:
+                self._refresh()
                 self._sync_in()
                 self._sync_registers()
                 need_sync = False
@@ -297,11 +311,15 @@ class BlockRunner(NativeRunner):
         return steps
 
     def _fallback_step(self) -> None:
-        """Let the interpreter run the instruction the block engine would not."""
+        """Let the interpreter run the instruction the block engine would not.
+
+        The mirror is not rebuilt here: the caller marks the state as needing a
+        sync, and the next pass refreshes it before pushing anything into the
+        core.
+        """
         self.fallbacks += 1
         self.fallback_sites.add(self.cpu.rip)
         self.cpu.step()
-        self._refresh()
 
     def summary(self) -> str:
         total = self.executed + self.fallbacks

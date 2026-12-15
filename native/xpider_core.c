@@ -30,6 +30,7 @@ struct xpider_cpu {
     int nsegments;
     int cached;
     int code_written;
+    uint64_t data_writes;
     struct segment segments[XPIDER_MAX_SEGMENTS];
     xpider_window window;
 };
@@ -237,6 +238,18 @@ static void update_window(xpider_cpu *cpu, const struct segment *segment) {
 }
 
 size_t xpider_window_offset(void) { return offsetof(xpider_cpu, window); }
+size_t xpider_writes_offset(void) { return offsetof(xpider_cpu, data_writes); }
+
+/* How many stores have landed in guest memory since the last call. A block
+ * that writes raises the same counter from its own inlined path, so a caller
+ * that mirrors memory can skip comparing it when nothing has been written. */
+uint64_t xpider_take_writes(xpider_cpu *cpu) {
+    uint64_t writes;
+    if (cpu == NULL) return 0;
+    writes = cpu->data_writes;
+    cpu->data_writes = 0;
+    return writes;
+}
 
 uint64_t *xpider_rip_pointer(xpider_cpu *cpu) {
     return cpu == NULL ? NULL : &cpu->rip;
@@ -326,6 +339,7 @@ static int store_n(xpider_cpu *cpu, uint64_t address, unsigned count, uint64_t v
      * through this function: the block's inlined path refuses to store into a
      * segment with the execute right. */
     if ((segment->permissions & XPIDER_PERM_EXEC) != 0) cpu->code_written = 1;
+    cpu->data_writes += 1;
     host = segment->host + (address - segment->start);
     for (index = 0; index < count; index++)
         host[index] = (uint8_t)(value >> (8 * index));

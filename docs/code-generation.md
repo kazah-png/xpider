@@ -269,17 +269,64 @@ clear and in this order:
 Neither is a guess: the fallback count is printed by the same script that
 measures the coverage, so each of them can be checked against the same fixture.
 
+## The handover, measured before it was fixed
+
+The engine was 0.43x the interpreter and every guess about why would have been
+a guess. A profiler on the runner answered it in one run:
+
+    _sync_out        804.5 ms  in 10279 calls
+    _sync_registers  381.7 ms  in 11780 calls
+    _adopt           371.8 ms  in 10279 calls
+    _fallback_step   282.0 ms  in 11779 calls
+
+`_sync_out` compares every mapped guest region with the copy the core holds, so
+the runner can push back what changed. Ten thousand calls, one of which found
+anything: the program writes a byte into a megabyte stack, and every crossing
+paid to look at all of it.
+
+The fix is a counter. The core keeps the number of stores that have reached
+guest memory, its own instructions raise it, and a block's inlined store path
+raises it too — three instructions, a load, a `lea` and a store back, chosen
+because they do not touch the flags the guest is carrying. A caller that
+mirrors memory now asks the counter first:
+
+    _sync_out        7.0 ms    in 10279 calls
+    _sync_registers  68.9 ms
+    _adopt           71.0 ms
+    _fallback_step   163.4 ms
+
+Two smaller things came out of the same profile. A block engine cannot reach
+the vector file yet, so it pushes the interpreter's vectors into the core and
+no longer copies the core's back on every crossing; and the mirror was being
+rebuilt twice per fallback, so it is rebuilt once.
+
+    interpreter:  78779 instructions in 548.0 ms, rax 0xd3a6
+    block engine: 67000 instructions in 383.0 ms, rax 0xd3a6
+                  1.38x the interpreter
+
+For the first time the compiled path is faster than the interpreted one on a
+real program. It is a modest factor and the shape of the remaining cost is
+plain in the table above: 163 ms is the interpreter running the 15% the decoder
+refuses, and about 140 ms more is the state sync around those runs. Removing
+fallbacks removes both at once, which is why `imul` and the `0F` family are the
+next slice and not an afterthought.
+
+One thing worth writing down for whoever adds `imul`: the host sets the sign,
+zero and parity flags from the product, while the core's `imul_product` leaves
+them alone because the guest's architecture calls them undefined. The emitted
+sequence has to keep them, the way the shift sequence keeps the overflow flag.
+
 ## What to build next
 
-1. A cheaper handover to the interpreter: the sync is the whole cost of a
-   fallback, and 15% of a real program still falls back.
-2. `imul`, then `cmovcc`, `setcc` and `movzx`: 5.7% and 4.6% of a real program,
-   and every one of them removes a fallback and its sync.
-3. Arithmetic with a memory operand, which needs a scratch register the block
+1. `imul`, then `cmovcc`, `setcc` and `movzx`: 5.7% and 4.6% of a real program,
+   and every one of them removes a fallback and the sync that comes with it.
+2. Arithmetic with a memory operand, which needs a scratch register the block
    can borrow without telling the guest.
-4. Register allocation across a block, so a value that stays in a host register
+3. Register allocation across a block, so a value that stays in a host register
    does not make a round trip through the register file.
-5. Only then the vector operations.
+4. Vector operations, which will also mean teaching the block runner to sync
+   the vector file again.
+5. Only then anything the shader side needs.
 
 ## What this is not
 

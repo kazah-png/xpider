@@ -99,6 +99,8 @@ def load_library(path: Path = DLL_PATH):
     library.xpider_run.argtypes = [ctypes.c_void_p, _LONG]
     library.xpider_codegen_selfcheck.argtypes = []
     library.xpider_codegen_selfcheck.restype = ctypes.c_int
+    library.xpider_take_writes.argtypes = [ctypes.c_void_p]
+    library.xpider_take_writes.restype = _U64
     for name in ("xpider_set_rip", "xpider_set_reg", "xpider_set_flags"):
         getattr(library, name).restype = None
     library.xpider_set_rip.argtypes = [ctypes.c_void_p, _U64]
@@ -327,6 +329,10 @@ class NativeCore:
 
     def last_instruction(self) -> int:
         return int(self.library.xpider_last_instruction(self._cpu))
+
+    def take_writes(self) -> int:
+        """Stores that reached guest memory since the last call."""
+        return int(self.library.xpider_take_writes(self._cpu))
 
 
 def load_core(memory, path: Path = DLL_PATH, base: int = 0):

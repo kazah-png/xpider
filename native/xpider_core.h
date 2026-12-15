@@ -145,6 +145,12 @@ XPIDER_API size_t xpider_window_offset(void);
  * reason: the caller drops any compiled code the write may have invalidated. */
 XPIDER_API int xpider_take_code_written(xpider_cpu *cpu);
 
+/* How many stores have reached guest memory since the last call, and where
+ * that counter lives, so an emitted block can raise it from its inlined store
+ * path without disturbing the flags. */
+XPIDER_API uint64_t xpider_take_writes(xpider_cpu *cpu);
+XPIDER_API size_t xpider_writes_offset(void);
+
 /* The checked memory accessors a block calls. They report faults exactly as an
  * instruction does: the guest fault word and the faulting address are set, and
  * the call returns 0. ``width`` is in bits. */

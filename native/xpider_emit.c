@@ -184,6 +184,7 @@ struct emitter {
     size_t patch_count;
     size_t patch_capacity;
     size_t window_offset;
+    size_t writes_offset;
 };
 
 #define XPIDER_BLOCK_NO_MEMORY (-1)
@@ -354,6 +355,20 @@ static void emit_store_next_rip(struct emitter *e) {
     emit_byte(e, 0x4C); emit_byte(e, 0x24);
     emit_byte(e, FRAME_RIP_POINTER);
     emit_byte(e, 0x48); emit_byte(e, 0x89); emit_byte(e, 0x01);
+}
+
+/* Raise the core's store counter from the inlined path, so the caller knows
+ * that the memory it mirrors has moved. Three instructions and no flags: a
+ * mov, a lea, and the store back. */
+static void emit_note_write(struct emitter *e, size_t writes_offset) {
+    emit_byte(e, 0x4D); emit_byte(e, 0x8B);      /* mov r11, [r12 + offset] */
+    emit_byte(e, 0x9C); emit_byte(e, 0x24);
+    emit_u32(e, (uint32_t)writes_offset);
+    emit_byte(e, 0x4D); emit_byte(e, 0x8D);      /* lea r11, [r11 + 1] */
+    emit_byte(e, 0x5B); emit_byte(e, 0x01);
+    emit_byte(e, 0x4D); emit_byte(e, 0x89);      /* mov [r12 + offset], r11 */
+    emit_byte(e, 0x9C); emit_byte(e, 0x24);
+    emit_u32(e, (uint32_t)writes_offset);
 }
 
 /* lea rbp, [rbp + 1]: count one more retired operation without touching the
@@ -806,6 +821,7 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         } else {
             emit_load_guest(e, 1, HOST_OPERAND, dst);
             emit_store_through(e, bits, HOST_OPERAND);
+            emit_note_write(e, e->writes_offset);
         }
         emit_count_one(e);
         emit_jump(e, &over_slow);
@@ -845,6 +861,7 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
                           &to_slow);
         emit_mov_immediate(e, 1, HOST_OPERAND, value);
         emit_store_through(e, bits, HOST_OPERAND);
+        emit_note_write(e, e->writes_offset);
         emit_count_one(e);
         emit_jump(e, &over_slow);
         resolve_fixups(e, &to_slow, e->size);
@@ -989,6 +1006,7 @@ long xpider_block_compile(xpider_block *block, const uint64_t *ops,
     e.patch_count = 0;
     e.patch_capacity = count;
     e.window_offset = xpider_window_offset();
+    e.writes_offset = xpider_writes_offset();
     emit_prologue(&e);
     for (index = 0; index < count && status == 0; index++) {
         const uint64_t *op = ops + index * OP_WORDS;
