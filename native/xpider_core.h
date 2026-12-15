@@ -100,6 +100,29 @@ XPIDER_API long xpider_block_compile(xpider_block *block, const uint64_t *ops,
                                      size_t count);
 XPIDER_API long xpider_block_run(xpider_cpu *cpu, const xpider_block *block);
 XPIDER_API size_t xpider_block_code_size(const xpider_block *block);
+XPIDER_API void xpider_block_set_span(xpider_block *block, uint64_t start,
+                                      size_t bytes);
+
+/* The dispatch loop: many blocks in a row, without crossing back to the
+ * caller between them. A miss means the caller has to compile that address. */
+typedef struct xpider_dispatch xpider_dispatch;
+
+XPIDER_API xpider_dispatch *xpider_dispatch_create(void);
+XPIDER_API void xpider_dispatch_destroy(xpider_dispatch *dispatch);
+XPIDER_API void xpider_dispatch_reset(xpider_dispatch *dispatch);
+XPIDER_API size_t xpider_dispatch_count(const xpider_dispatch *dispatch);
+XPIDER_API int xpider_dispatch_insert(xpider_dispatch *dispatch,
+                                      uint64_t address, xpider_block *block);
+XPIDER_API xpider_block *xpider_dispatch_find(const xpider_dispatch *dispatch,
+                                              uint64_t address);
+/* Returns the instructions retired. On a stop inside a block, ``last_start``
+ * is that block's guest address and ``last_done`` the operations it completed
+ * before it faulted, which is what the caller needs to point at the faulting
+ * instruction. */
+XPIDER_API long xpider_run_blocks(xpider_cpu *cpu,
+                                  const xpider_dispatch *dispatch,
+                                  long max_steps, uint64_t *last_start,
+                                  long *last_done);
 XPIDER_API long xpider_block_instructions(const xpider_block *block);
 /* The data segment a block may reach without calling back into the core. The
  * core refreshes it on every checked access, and a block compares against it

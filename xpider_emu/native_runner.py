@@ -212,76 +212,92 @@ class BlockRunner(NativeRunner):
 
     The mirror, the write hook and the handover to the interpreter are the
     native runner's; what changes is the unit of work. A block is decoded at the
-    guest's RIP, compiled once and run, and the guest's timestamp advances by
-    the instructions it retired. Anything the decoder does not take is one
-    interpreted step, exactly as an instruction outside the core's subset is.
-
-    A block that ends in a branch writes the next address itself, which is why
-    the runner leaves RIP alone in that case; a block that falls through gets
-    the address of the instruction after its last one.
+    guest's RIP, compiled once, put in the dispatch table, and from then on the
+    core runs it and everything it jumps to without coming back out. Python is
+    only involved when the guest reaches an address nothing has been compiled
+    for, when a block faults, or when the instruction is outside the subset.
     """
 
     def __init__(self, cpu, path=None) -> None:
         super().__init__(cpu, path)
         if not codegen.available(self.library):
             raise RuntimeError("this platform cannot run emitted code")
-        self.blocks = 0
-        self.block_instructions = 0
+        self.dispatch = codegen.Dispatch(self.library)
+        self.compiled = 0
+        self.decoded = {}
 
-    def _segment(self, start: int):
-        """One unit of work: a block if the decoder has one, else a step."""
-        cpu = self.cpu
-        decoded = blockcompiler.decode_block(cpu.memory, start)
-        if not decoded.operations:
-            return 0, False
-        block = codegen.compile_block(decoded.operations, self.library)
-        done = block.run(self.core)
-        self.blocks += 1
-        if done < len(decoded.operations):
-            # A memory fault: RIP goes back to the instruction that caused it
-            # and the interpreter runs it, which raises the guest's fault.
-            offset = decoded.ends[done - 1] if done else 0
-            self.core.set_rip(start + offset)
-            self.block_instructions += done
-            return done, True
-        if decoded.operations[-1][0] & 0xFF not in (codegen.JCC, codegen.JMP):
-            self.core.set_rip(start + decoded.ends[-1])
-        self.core.set_tsc((self.core.get_tsc() + done) & MASK64)
-        self.block_instructions += done
-        return done, False
+    def close(self) -> None:
+        super().close()
+        if getattr(self, "dispatch", None) is not None:
+            self.dispatch.close()
+            self.dispatch = None
 
     def run(self, max_steps: int = 100_000) -> int:
-        if not isinstance(max_steps, int) or isinstance(max_steps, bool) \
-                or max_steps <= 0:
+        if not isinstance(max_steps, int) or isinstance(max_steps, bool)                 or max_steps <= 0:
             raise ValueError("max_steps must be positive")
         cpu = self.cpu
         steps = 0
+        need_sync = True
         while not cpu.halted and steps < max_steps:
             cpu._raise_if_terminal()
             self._refresh()
-            self._sync_in()
-            self._sync_registers()
-            start = cpu.rip
-            done, faulted = self._segment(start)
-            if done == 0:
-                self._fallback_step()
-                steps += 1
+            if need_sync:
+                self._sync_in()
+                self._sync_registers()
+                need_sync = False
+            retired, last_start, last_done = self.dispatch.run(
+                self.core, max_steps - steps)
+            if retired:
+                self.executed += retired
+                steps += retired
+                # A block does not tick the core's timestamp, so the chain's
+                # instructions are added before the state is adopted.
+                self.core.set_tsc((self.core.get_tsc() + retired) & MASK64)
+                self._sync_out()
+                self._adopt()
+                if self.core.fault() != FAULT_NONE:
+                    # The block that faulted left RIP at its own start; the
+                    # caller has to point it at the instruction that faulted,
+                    # which is where the interpreter will raise from.
+                    decoded = self.decoded.get(last_start)
+                    offset = 0
+                    if decoded is not None and last_done > 0:
+                        offset = decoded.ends[last_done - 1]
+                    cpu.rip = last_start + offset
+                    self.core.set_rip(cpu.rip)
+                    self._fallback_step()
+                    steps += 1
+                    need_sync = True
                 continue
-            self.executed += done
-            self._sync_out()
-            self._adopt()
-            steps += done
-            if faulted:
-                # `_adopt` left RIP on the instruction that faulted; the
-                # interpreter runs it and raises the guest's fault.
+            if cpu.halted:
+                break
+            start = cpu.rip
+            decoded = blockcompiler.decode_block(cpu.memory, start)
+            if not decoded.operations:
                 self._fallback_step()
                 steps += 1
+                need_sync = True
+                continue
+            block = codegen.compile_block(decoded.operations, self.library,
+                                          start=start)
+            block.set_span(start, decoded.length)
+            self.decoded[start] = decoded
+            self.compiled += 1
+            if not self.dispatch.insert(start, block):
+                # The table is full of other blocks; run this one directly so
+                # the guest still makes progress.
+                done = block.run(self.core)
+                self.executed += done
+                steps += done
+                self._sync_out()
+                self._adopt()
+                need_sync = True
         if not cpu.halted:
             raise StepLimitExceeded(f"execution exceeded {max_steps} instructions")
         return steps
 
     def _fallback_step(self) -> None:
-        """Let the interpreter run the instruction the blockers would not."""
+        """Let the interpreter run the instruction the block engine would not."""
         self.fallbacks += 1
         self.fallback_sites.add(self.cpu.rip)
         self.cpu.step()
@@ -291,5 +307,5 @@ class BlockRunner(NativeRunner):
         total = self.executed + self.fallbacks
         share = 100.0 * self.fallbacks / total if total else 0.0
         return (f"Block engine: {self.executed} instructions in "
-                f"{self.blocks} blocks, {self.fallbacks} interpreted "
+                f"{self.compiled} blocks, {self.fallbacks} interpreted "
                 f"({share:.1f}%)")

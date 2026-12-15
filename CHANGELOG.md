@@ -15,6 +15,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The block engine chains: the core keeps a dispatch table from guest address
+  to compiled block and `xpider_run_blocks` runs one after another without
+  returning to Python, which is reached only for an address nothing has been
+  compiled for, a fault, or an instruction outside the subset. On the fixture
+  that is 25 compiled blocks for 67 000 instructions, against 17 370 before,
+  and 0.41x the interpreter instead of 0.19x. The remaining cost is the state
+  sync at each of the 11 779 fallbacks, which the next slice attacks.
+
 - Blocks can end in a jump, and a new `block` backend runs real programs with
   them. The emitted terminator writes the next guest address through a fourth
   argument, and it can read the guest's condition directly because a block keeps

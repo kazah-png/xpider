@@ -166,6 +166,9 @@ struct xpider_block {
     size_t memory_size;
     size_t code_length;
     long instructions;
+    uint64_t guest_start;   /* where the block starts in the guest */
+    size_t guest_bytes;     /* how many of its bytes it covers */
+    int writes_rip;         /* its last operation is a branch */
 };
 
 /* A counted byte buffer. Every writer checks the capacity and latches a
@@ -1032,7 +1035,21 @@ long xpider_block_compile(xpider_block *block, const uint64_t *ops,
     block->memory_size = capacity;
     block->code_length = e.size;
     block->instructions = (long)count;
+    /* A block that ends in a branch writes the guest's next address itself;
+     * one that falls through leaves that to whoever runs it. */
+    {
+        unsigned last = (unsigned)(ops[(count - 1) * OP_WORDS] & 0xFFu);
+        block->writes_rip = last == OP_JCC || last == OP_JMP;
+    }
     return (long)count;
+}
+
+/* Where the block sits in the guest, so the dispatch loop can move on when the
+ * block does not end in a branch. */
+void xpider_block_set_span(xpider_block *block, uint64_t start, size_t bytes) {
+    if (block == NULL) return;
+    block->guest_start = start;
+    block->guest_bytes = bytes;
 }
 
 /* A block takes the core, the register file, the flags word and the address of
@@ -1096,4 +1113,104 @@ int xpider_codegen_selfcheck(void) {
     if (registers[0] != 40 || retired != 3) status = XPIDER_CODEGEN_WRONG_RESULT;
     if (flags != (CHECK_ZF | CHECK_PF)) status = XPIDER_CODEGEN_WRONG_RESULT;
     return status;
+}
+
+/* ---------------------------------------------------------------- dispatch
+ *
+ * A block on its own is not faster than an interpreter: the crossing costs
+ * more than the four instructions an average block holds. What makes it pay is
+ * running many blocks without going back to the caller, so this is the loop
+ * that does that: look the guest's current address up, run the block that
+ * starts there, and go again with the address the block left behind.
+ *
+ * The table is a direct hash with linear probing. A miss means the caller has
+ * to decode and compile that address, which is the slow path and the only one
+ * that crosses back out.
+ */
+#define XPIDER_DISPATCH_SLOTS 16384
+
+struct xpider_dispatch {
+    uint64_t keys[XPIDER_DISPATCH_SLOTS];
+    xpider_block *blocks[XPIDER_DISPATCH_SLOTS];
+};
+
+static unsigned dispatch_slot(uint64_t address) {
+    /* Instructions are at least a byte apart; two low bits buy nothing. */
+    return (unsigned)((address >> 2) & (XPIDER_DISPATCH_SLOTS - 1));
+}
+
+xpider_dispatch *xpider_dispatch_create(void) {
+    return (xpider_dispatch *)calloc(1, sizeof(xpider_dispatch));
+}
+
+void xpider_dispatch_destroy(xpider_dispatch *dispatch) {
+    free(dispatch);
+}
+
+/* Forget every block, which is what a write into code requires. */
+void xpider_dispatch_reset(xpider_dispatch *dispatch) {
+    if (dispatch == NULL) return;
+    memset(dispatch->blocks, 0, sizeof(dispatch->blocks));
+}
+
+size_t xpider_dispatch_count(const xpider_dispatch *dispatch) {
+    size_t index, used = 0;
+    if (dispatch == NULL) return 0;
+    for (index = 0; index < XPIDER_DISPATCH_SLOTS; index++)
+        if (dispatch->blocks[index] != NULL) used += 1;
+    return used;
+}
+
+int xpider_dispatch_insert(xpider_dispatch *dispatch, uint64_t address,
+                           xpider_block *block) {
+    unsigned index;
+    if (dispatch == NULL || block == NULL) return 0;
+    index = dispatch_slot(address);
+    for (;;) {
+        if (dispatch->blocks[index] == NULL || dispatch->keys[index] == address) {
+            dispatch->keys[index] = address;
+            dispatch->blocks[index] = block;
+            return 1;
+        }
+        index = (index + 1) & (XPIDER_DISPATCH_SLOTS - 1);
+    }
+}
+
+xpider_block *xpider_dispatch_find(const xpider_dispatch *dispatch,
+                                   uint64_t address) {
+    unsigned index;
+    if (dispatch == NULL) return NULL;
+    index = dispatch_slot(address);
+    for (;;) {
+        if (dispatch->blocks[index] == NULL) return NULL;
+        if (dispatch->keys[index] == address) return dispatch->blocks[index];
+        index = (index + 1) & (XPIDER_DISPATCH_SLOTS - 1);
+    }
+}
+
+/* Run blocks until the guest reaches an address nothing has been compiled for,
+ * a block faults, or the step budget runs out. Returns the instructions
+ * retired, and leaves the guest's address where the last block put it. */
+long xpider_run_blocks(xpider_cpu *cpu, const xpider_dispatch *dispatch,
+                       long max_steps, uint64_t *last_start, long *last_done) {
+    uint64_t *rip;
+    long retired = 0;
+    if (last_start != NULL) *last_start = 0;
+    if (last_done != NULL) *last_done = 0;
+    if (cpu == NULL || dispatch == NULL) return 0;
+    rip = xpider_rip_pointer(cpu);
+    if (rip == NULL) return 0;
+    while (retired < max_steps && !xpider_is_halted(cpu)) {
+        xpider_block *block = xpider_dispatch_find(dispatch, *rip);
+        long done;
+        if (block == NULL) break;
+        if (last_start != NULL) *last_start = block->guest_start;
+        done = xpider_block_run(cpu, block);
+        if (last_done != NULL) *last_done = done;
+        if (done <= 0) break;
+        retired += done;
+        if (done < block->instructions) break;      /* a fault, left in the core */
+        if (!block->writes_rip) *rip = block->guest_start + block->guest_bytes;
+    }
+    return retired;
 }

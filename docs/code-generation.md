@@ -233,14 +233,48 @@ the first item on the list for the obvious reason: until a block can end by
 jumping straight into the next one, this engine cannot be faster than the
 interpreter it competes with.
 
+## Chaining: done, and the next bottleneck found
+
+The engine was 5x slower than the interpreter because every block came back to
+Python. It no longer does: the core keeps a dispatch table from guest address to
+compiled block, and `xpider_run_blocks` looks the current address up, runs the
+block and goes again with the address that block left behind. Python is only
+reached when the guest arrives somewhere nothing has been compiled for, when a
+block faults, or when the instruction is outside the subset.
+
+    interpreter:  78779 instructions in 495.6 ms, rax 0xd3a6
+    block engine: 25 blocks compiled in 1195.4 ms, 67000 instructions,
+                  11779 interpreted (15.0%), rax 0xd3a6
+
+Twenty-five blocks for the whole program, against seventeen thousand before:
+the loop and the switch stay inside the core. The blocks also had to learn
+where they sit (`xpider_block_set_span`), because a block that falls through
+has to be followed without asking anyone, and the dispatch loop has to report
+which block faulted and how far it got, so the caller can point the guest at
+the instruction that caused it.
+
+And the ceiling moved without being reached: 0.41x the interpreter, up from
+0.19x. The remaining cost is the handover. There are 11 779 instructions the
+decoder still refuses, and each one costs a full state sync — registers,
+vectors and every mapped region compared and copied — which is more than the
+interpreter spends on the instruction itself. So the next two items are now
+clear and in this order:
+
+1. A cheaper handover: only what changed, in the direction it changed. The
+   sync is the whole cost of a fallback today.
+2. The instructions that would remove fallbacks in the first place: `imul`, then
+   `cmovcc`, `setcc` and `movzx`, which the measurement at 85% put at 5.7% and
+   4.6% of a real program.
+
+Neither is a guess: the fallback count is printed by the same script that
+measures the coverage, so each of them can be checked against the same fixture.
+
 ## What to build next
 
-1. Chaining: a block that ends in a branch jumps straight to the next block's
-   entry when one is cached for the target, instead of returning to Python. The
-   measurement says this is worth more than any new instruction: the engine is
-   at 85% coverage and 0.19x the interpreter, and every block boundary is a
-   Python call.
-2. The `0F` family the fixture uses most: `cmovcc`, `setcc`, `movzx`, `imul`.
+1. A cheaper handover to the interpreter: the sync is the whole cost of a
+   fallback, and 15% of a real program still falls back.
+2. `imul`, then `cmovcc`, `setcc` and `movzx`: 5.7% and 4.6% of a real program,
+   and every one of them removes a fallback and its sync.
 3. Arithmetic with a memory operand, which needs a scratch register the block
    can borrow without telling the guest.
 4. Register allocation across a block, so a value that stays in a host register

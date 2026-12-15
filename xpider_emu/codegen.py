@@ -113,6 +113,27 @@ def _bind(library) -> bool:
         library.xpider_block_instructions.argtypes = [ctypes.c_void_p]
         library.xpider_take_code_written.restype = ctypes.c_int
         library.xpider_take_code_written.argtypes = [ctypes.c_void_p]
+        library.xpider_block_set_span.restype = None
+        library.xpider_block_set_span.argtypes = [ctypes.c_void_p,
+                                                   ctypes.c_uint64,
+                                                   ctypes.c_size_t]
+        library.xpider_dispatch_create.restype = ctypes.c_void_p
+        library.xpider_dispatch_create.argtypes = []
+        library.xpider_dispatch_destroy.restype = None
+        library.xpider_dispatch_destroy.argtypes = [ctypes.c_void_p]
+        library.xpider_dispatch_reset.restype = None
+        library.xpider_dispatch_reset.argtypes = [ctypes.c_void_p]
+        library.xpider_dispatch_count.restype = ctypes.c_size_t
+        library.xpider_dispatch_count.argtypes = [ctypes.c_void_p]
+        library.xpider_dispatch_insert.restype = ctypes.c_int
+        library.xpider_dispatch_insert.argtypes = [ctypes.c_void_p,
+                                                   ctypes.c_uint64,
+                                                   ctypes.c_void_p]
+        library.xpider_run_blocks.restype = ctypes.c_long
+        library.xpider_run_blocks.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                                               ctypes.c_long,
+                                               ctypes.POINTER(ctypes.c_uint64),
+                                               ctypes.POINTER(ctypes.c_long)]
     except AttributeError:
         return False
     library.blocks_bound = True
@@ -291,6 +312,16 @@ class EmittedBlock:
             clear_cache()
         return retired
 
+    @property
+    def handle(self):
+        return self._handle
+
+    def set_span(self, start: int, length: int) -> None:
+        """Where in the guest this block sits, for the dispatch loop."""
+        if self._handle is None:
+            raise ValueError("this block has been closed")
+        self.library.xpider_block_set_span(self._handle, start & MASK64, length)
+
     def close(self) -> None:
         if self._handle is not None:
             self.library.xpider_block_destroy(self._handle)
@@ -310,10 +341,15 @@ CACHE_LIMIT = 512
 _cache = {}
 
 
-def compile_block(operations, library=None) -> EmittedBlock:
-    """Compile ``operations``, or return the block already compiled for them."""
+def compile_block(operations, library=None, start=None) -> EmittedBlock:
+    """Compile ``operations``, or return the block already compiled for them.
+
+    ``start`` is the guest address they were decoded from. It joins the cache
+    key because a block that falls through has to know where it ends, so the
+    same operations at two addresses are two blocks.
+    """
     library = _library(library)
-    key = (id(library), tuple(tuple(item) for item in operations))
+    key = (id(library), start, tuple(tuple(item) for item in operations))
     block = _cache.get(key)
     if block is not None:
         return block
@@ -334,3 +370,62 @@ def run(core, operations, library=None) -> int:
 def clear_cache() -> None:
     """Drop every compiled block; the ones still referenced stay valid."""
     _cache.clear()
+
+
+class Dispatch:
+    """The loop that runs many blocks without crossing back out.
+
+    A block on its own is not worth much: the crossing costs more than the four
+    instructions an average block holds. The dispatch loop looks the guest's
+    address up, runs the block that starts there and goes again, all inside the
+    core. A miss is the only thing that returns.
+    """
+
+    __slots__ = ("library", "_handle")
+
+    def __init__(self, library=None) -> None:
+        self.library = _library(library)
+        self._handle = self.library.xpider_dispatch_create()
+        if not self._handle:
+            raise MemoryError("the core could not allocate a dispatch table")
+
+    @property
+    def handle(self):
+        return self._handle
+
+    def insert(self, address: int, block) -> bool:
+        """Make ``block`` the one that runs at ``address``."""
+        return bool(self.library.xpider_dispatch_insert(
+            self._handle, address & MASK64, block.handle))
+
+    def clear(self) -> None:
+        """Forget every block, which a write into code requires."""
+        self.library.xpider_dispatch_reset(self._handle)
+
+    def count(self) -> int:
+        return int(self.library.xpider_dispatch_count(self._handle))
+
+    def run(self, core, budget: int = 1_000_000):
+        """Run blocks until a miss, a fault or the budget.
+
+        Returns ``(retired, last_start, last_done)``: the instructions retired,
+        the address of the last block entered and how many of its operations
+        completed, which is what a fault needs to be located.
+        """
+        start = ctypes.c_uint64(0)
+        done = ctypes.c_long(0)
+        retired = self.library.xpider_run_blocks(
+            core.handle, self._handle, budget, ctypes.byref(start),
+            ctypes.byref(done))
+        return int(retired), int(start.value), int(done.value)
+
+    def close(self) -> None:
+        if self._handle:
+            self.library.xpider_dispatch_destroy(self._handle)
+            self._handle = None
+
+    def __del__(self):  # pragma: no cover - best-effort cleanup
+        try:
+            self.close()
+        except Exception:
+            pass

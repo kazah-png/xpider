@@ -356,7 +356,10 @@ class BlockBackend(unittest.TestCase):
     def test_a_counting_loop(self):
         code = bytes.fromhex("b905000000" "ffc9" "75fc" "f4")
         runner = self.check(code)
-        self.assertGreater(runner.blocks, 4)
+        # Two blocks: the prologue and the loop body, and the loop stays inside
+        # the dispatch loop because its block ends in a branch.
+        self.assertEqual(runner.compiled, 2)
+        self.assertEqual(runner.executed, 11)
 
     def test_a_summing_loop_over_memory(self):
         data = b"".join((index + 1).to_bytes(8, "little") for index in range(8))

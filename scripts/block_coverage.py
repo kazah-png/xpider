@@ -50,7 +50,7 @@ def main() -> int:
         runner = blocks.native_runner
         assert got == steps, (got, steps)
         assert blocks.regs["rax"] == answer, "the block engine diverged"
-        print(f"block engine: {runner.blocks} blocks in "
+        print(f"block engine: {runner.compiled} blocks compiled in "
               f"{block_time * 1000:.1f} ms, {runner.summary()}")
         print(f"  {interpreter_time / block_time:.2f}x the interpreter, and "
               "every block crosses back into Python")
