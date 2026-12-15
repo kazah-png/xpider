@@ -44,6 +44,9 @@ jobs:
       - name: Measure the execution engines on ten program shapes
         if: runner.os == 'Windows' && matrix.python-version == '3.13'
         run: python scripts/gap_suite.py
+      - name: Measure what share of a real program runs in compiled blocks
+        if: runner.os == 'Windows' && matrix.python-version == '3.13'
+        run: python scripts/block_coverage.py
       - name: Run synthetic import example
         run: python -m examples.import_service_demo
 

@@ -64,9 +64,10 @@
  * forty-eight bytes and the saved flags to eight, so a frame of forty-eight
  * leaves the stack aligned for a call, which is what the callee needs.
  */
-#define FRAME_BYTES 48
+#define FRAME_BYTES 64
 #define FRAME_VALUE 32     /* [rsp + 32] holds the value an accessor loaded */
 #define FRAME_CALLER_FLAGS 40 /* [rsp + 40] holds the caller's RFLAGS */
+#define FRAME_RIP_POINTER 48  /* [rsp + 48] holds where the next address goes */
 
 /* One operation is five words: the operation, the destination register, the
  * base register, the immediate, and the address. The address word is read only
@@ -103,6 +104,8 @@
 #define OP_LOAD 21u
 #define OP_STORE 22u
 #define OP_LEA 23u
+#define OP_JCC 27u
+#define OP_JMP 28u
 #define OP_NOP 24u
 #define OP_TEST_REG 25u
 #define OP_STORE_IMM 26u
@@ -341,6 +344,15 @@ static void emit_unary(struct emitter *e, int wide, unsigned group, int dst) {
     emit_byte(e, 0xC0u | ((group & 7) << 3) | (unsigned)(dst & 7));
 }
 
+/* mov rcx, [rsp + slot] ; mov [rcx], rax: the address of the next guest
+ * instruction, which only a block that ends in a branch writes. */
+static void emit_store_next_rip(struct emitter *e) {
+    emit_byte(e, 0x48); emit_byte(e, 0x8B);
+    emit_byte(e, 0x4C); emit_byte(e, 0x24);
+    emit_byte(e, FRAME_RIP_POINTER);
+    emit_byte(e, 0x48); emit_byte(e, 0x89); emit_byte(e, 0x01);
+}
+
 /* lea rbp, [rbp + 1]: count one more retired operation without touching the
  * flags the guest is carrying. */
 static void emit_count_one(struct emitter *e) {
@@ -453,10 +465,18 @@ static void emit_prologue(struct emitter *e) {
     emit_mov_reg_reg(e, 1, HOST_REGISTERS, 2);  /* mov rbx, rdx */
     emit_mov_reg_reg(e, 1, HOST_CORE, 1);       /* mov r12, rcx */
     emit_mov_reg_reg(e, 1, HOST_FLAGS, 8);      /* mov r13, r8 */
+    /* The fourth argument, where the next address goes, stays in the frame:
+     * only a block that ends in a branch reads it. */
+    emit_byte(e, 0x4C); emit_byte(e, 0x89);
+    emit_byte(e, 0x4C); emit_byte(e, 0x24);
+    emit_byte(e, FRAME_RIP_POINTER);            /* mov [rsp+48], r9 */
 #else
     emit_mov_reg_reg(e, 1, HOST_REGISTERS, 6);  /* mov rbx, rsi */
     emit_mov_reg_reg(e, 1, HOST_CORE, 7);       /* mov r12, rdi */
     emit_mov_reg_reg(e, 1, HOST_FLAGS, 2);      /* mov r13, rdx */
+    emit_byte(e, 0x48); emit_byte(e, 0x89);
+    emit_byte(e, 0x4C); emit_byte(e, 0x24);
+    emit_byte(e, FRAME_RIP_POINTER);            /* mov [rsp+48], rcx */
 #endif
     emit_byte(e, 0x31); emit_byte(e, 0xED);      /* xor ebp, ebp */
     emit_flags_in(e);
@@ -732,6 +752,28 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
     int has_shift = 0, has_unary = 0;
     int from_register, writes = 1;
 
+    if (id == OP_JMP) {
+        /* A terminator: the block ends here, so the address of the next
+         * instruction is the one this operation computes. */
+        emit_mov_immediate(e, 1, HOST_ACC, op[3]);
+        emit_store_next_rip(e);
+        emit_count_one(e);
+        return 1;
+    }
+    if (id == OP_JCC) {
+        /* The host's condition codes mean the same thing as the guest's here,
+         * because the flags register holds the guest's flags in the guest's
+         * positions. Take the branch in the assumption that it is taken, and
+         * overwrite the address when it is not. */
+        unsigned condition = (unsigned)op[1] & 0xFu;
+        emit_mov_immediate(e, 1, HOST_ACC, op[3]);
+        emit_byte(e, 0x70u | condition);
+        emit_byte(e, 10);                        /* jcc over the fall-through */
+        emit_mov_immediate(e, 1, HOST_ACC, op[2]);
+        emit_store_next_rip(e);
+        emit_count_one(e);
+        return 1;
+    }
     if (id == OP_NOP) {
         /* It only has to be counted: a guest nop changes nothing else. */
         emit_count_one(e);
@@ -956,6 +998,12 @@ long xpider_block_compile(xpider_block *block, const uint64_t *ops,
             emit_restore_flags_after_call(&e);
             flags_in_r15 = 0;
         }
+        if ((id == OP_JCC || id == OP_JMP) && index + 1 != count) {
+            /* A branch ends the block: operations after it would run after the
+             * guest had already moved somewhere else. */
+            status = XPIDER_BLOCK_BAD_OPERATION;
+            break;
+        }
         if (!emit_operation(&e, op, flags_in_r15)) {
             status = XPIDER_BLOCK_BAD_OPERATION;
             break;
@@ -987,16 +1035,18 @@ long xpider_block_compile(xpider_block *block, const uint64_t *ops,
     return (long)count;
 }
 
-/* A block takes the core, the register file and the flags word. The core hands
- * the last two out, so this module never needs the layout of its state. */
+/* A block takes the core, the register file, the flags word and the address of
+ * the guest's instruction pointer. The core hands them out, so this module
+ * never needs the layout of its state. */
 typedef long (*xpider_block_function)(xpider_cpu *cpu, uint64_t *registers,
-                                      unsigned *flags);
+                                      unsigned *flags, uint64_t *rip);
 
 long xpider_block_run(xpider_cpu *cpu, const xpider_block *block) {
     xpider_block_function function;
     if (cpu == NULL || block == NULL || block->memory == NULL) return -1;
     function = (xpider_block_function)block->memory;
-    return function(cpu, xpider_register_file(cpu), xpider_flags_word(cpu));
+    return function(cpu, xpider_register_file(cpu), xpider_flags_word(cpu),
+                    xpider_rip_pointer(cpu));
 }
 
 #define XPIDER_CODEGEN_OK 1
@@ -1016,6 +1066,7 @@ long xpider_block_run(xpider_cpu *cpu, const xpider_block *block) {
 int xpider_codegen_selfcheck(void) {
     uint64_t registers[16];
     unsigned flags = 0;
+    uint64_t rip = 0;
     xpider_block *block;
     xpider_cpu *cpu;
     long retired;
@@ -1038,7 +1089,8 @@ int xpider_codegen_selfcheck(void) {
         xpider_block_destroy(block);
         return XPIDER_CODEGEN_BAD_EMIT;
     }
-    retired = ((xpider_block_function)block->memory)(cpu, registers, &flags);
+    retired = ((xpider_block_function)block->memory)(cpu, registers, &flags,
+                                                     &rip);
     xpider_destroy(cpu);
     xpider_block_destroy(block);
     if (registers[0] != 40 || retired != 3) status = XPIDER_CODEGEN_WRONG_RESULT;

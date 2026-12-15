@@ -11,6 +11,7 @@ by Python code (device services, imported callbacks, fallback steps) are
 tracked with the memory write hook and pushed in before the next segment.
 """
 
+from . import blockcompiler, codegen
 from .cpu import MASK64, StepLimitExceeded
 from .memory import MemoryFault
 from .native import FAULT_NONE, FAULT_UNSUPPORTED, NativeCore, load_library
@@ -204,3 +205,91 @@ class NativeRunner:
         if self.core is not None:
             self.core.close()
             self.core = None
+
+
+class BlockRunner(NativeRunner):
+    """Run the guest with compiled blocks, and the interpreter where it cannot.
+
+    The mirror, the write hook and the handover to the interpreter are the
+    native runner's; what changes is the unit of work. A block is decoded at the
+    guest's RIP, compiled once and run, and the guest's timestamp advances by
+    the instructions it retired. Anything the decoder does not take is one
+    interpreted step, exactly as an instruction outside the core's subset is.
+
+    A block that ends in a branch writes the next address itself, which is why
+    the runner leaves RIP alone in that case; a block that falls through gets
+    the address of the instruction after its last one.
+    """
+
+    def __init__(self, cpu, path=None) -> None:
+        super().__init__(cpu, path)
+        if not codegen.available(self.library):
+            raise RuntimeError("this platform cannot run emitted code")
+        self.blocks = 0
+        self.block_instructions = 0
+
+    def _segment(self, start: int):
+        """One unit of work: a block if the decoder has one, else a step."""
+        cpu = self.cpu
+        decoded = blockcompiler.decode_block(cpu.memory, start)
+        if not decoded.operations:
+            return 0, False
+        block = codegen.compile_block(decoded.operations, self.library)
+        done = block.run(self.core)
+        self.blocks += 1
+        if done < len(decoded.operations):
+            # A memory fault: RIP goes back to the instruction that caused it
+            # and the interpreter runs it, which raises the guest's fault.
+            offset = decoded.ends[done - 1] if done else 0
+            self.core.set_rip(start + offset)
+            self.block_instructions += done
+            return done, True
+        if decoded.operations[-1][0] & 0xFF not in (codegen.JCC, codegen.JMP):
+            self.core.set_rip(start + decoded.ends[-1])
+        self.core.set_tsc((self.core.get_tsc() + done) & MASK64)
+        self.block_instructions += done
+        return done, False
+
+    def run(self, max_steps: int = 100_000) -> int:
+        if not isinstance(max_steps, int) or isinstance(max_steps, bool) \
+                or max_steps <= 0:
+            raise ValueError("max_steps must be positive")
+        cpu = self.cpu
+        steps = 0
+        while not cpu.halted and steps < max_steps:
+            cpu._raise_if_terminal()
+            self._refresh()
+            self._sync_in()
+            self._sync_registers()
+            start = cpu.rip
+            done, faulted = self._segment(start)
+            if done == 0:
+                self._fallback_step()
+                steps += 1
+                continue
+            self.executed += done
+            self._sync_out()
+            self._adopt()
+            steps += done
+            if faulted:
+                # `_adopt` left RIP on the instruction that faulted; the
+                # interpreter runs it and raises the guest's fault.
+                self._fallback_step()
+                steps += 1
+        if not cpu.halted:
+            raise StepLimitExceeded(f"execution exceeded {max_steps} instructions")
+        return steps
+
+    def _fallback_step(self) -> None:
+        """Let the interpreter run the instruction the blockers would not."""
+        self.fallbacks += 1
+        self.fallback_sites.add(self.cpu.rip)
+        self.cpu.step()
+        self._refresh()
+
+    def summary(self) -> str:
+        total = self.executed + self.fallbacks
+        share = 100.0 * self.fallbacks / total if total else 0.0
+        return (f"Block engine: {self.executed} instructions in "
+                f"{self.blocks} blocks, {self.fallbacks} interpreted "
+                f"({share:.1f}%)")

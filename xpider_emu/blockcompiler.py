@@ -210,6 +210,27 @@ def _decode_one(reader):
 
     if opcode == 0x90:
         return codegen.operation(codegen.NOP)
+    if 0x70 <= opcode <= 0x7F:
+        # Jcc rel8. The fall-through is where the next instruction starts, so
+        # both addresses are known as soon as the displacement is read.
+        displacement = reader.signed_byte()
+        end = reader.address + reader.offset
+        return codegen.branch(opcode - 0x70, end + displacement, end)
+    if opcode == 0xEB:
+        displacement = reader.signed_byte()
+        end = reader.address + reader.offset
+        return codegen.jump(end + displacement)
+    if opcode == 0xE9:
+        displacement = reader.s32()
+        end = reader.address + reader.offset
+        return codegen.jump(end + displacement)
+    if opcode == 0x0F:
+        second = reader.byte()
+        if 0x80 <= second <= 0x8F:
+            displacement = reader.s32()
+            end = reader.address + reader.offset
+            return codegen.branch(second - 0x80, end + displacement, end)
+        raise DecoderError(f"opcode 0F {second:02X}")
     if 0xB8 <= opcode <= 0xBF:
         register = (opcode - 0xB8) | (8 if rex & 1 else 0)
         immediate = reader.u64() if wide else reader.u32()
@@ -307,6 +328,8 @@ def decode_block(memory, address, limit=32, max_bytes=256):
             break
         operations.append(operation)
         ends.append(reader.offset)
+        if operation[0] & 0xFF in (codegen.JCC, codegen.JMP):
+            break                     # a branch ends the block
     return DecodedBlock(address, operations, ends, reader.offset)
 
 

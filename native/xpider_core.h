@@ -129,9 +129,11 @@ XPIDER_API int xpider_memory_read(xpider_cpu *cpu, uint64_t address,
                                   unsigned width, uint64_t *out);
 XPIDER_API int xpider_memory_write(xpider_cpu *cpu, uint64_t address,
                                    unsigned width, uint64_t value);
-/* The two pieces of state an emitted block operates on. */
+/* The three pieces of state an emitted block operates on. A block that ends in
+ * a branch writes the next instruction's address here. */
 XPIDER_API uint64_t *xpider_register_file(xpider_cpu *cpu);
 XPIDER_API unsigned *xpider_flags_word(xpider_cpu *cpu);
+XPIDER_API uint64_t *xpider_rip_pointer(xpider_cpu *cpu);
 
 /* Code generation: 1 when the platform can allocate executable memory and
  * run the emitted sample, 0 when it cannot, negative on a wrong result. */

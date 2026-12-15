@@ -185,12 +185,61 @@ decoder turns `[rip + disp32]` into an absolute address as soon as the whole
 instruction has been read, which is exact because a block is compiled for one
 address. That alone moved the share from 70.8% to 74.0%.
 
+## Branches, and the driver that follows them
+
+A block can now end in a jump. The emitted terminator needs the flags, which it
+has: a block keeps the guest's flags in the flags register in the guest's own
+positions, so a `jcc` in emitted code means exactly what the guest's `jcc`
+means. The only thing it lacked was somewhere to say where the guest goes next,
+so a block takes a fourth argument, the address of the guest's instruction
+pointer, and a terminator writes either the target or the fall-through there.
+Both addresses are constants the decoder resolved, so the sequence is a
+`movabs`, a `jcc` over it, the other `movabs`, and one store.
+
+The decoder learned `jcc rel8`, `jcc rel32`, `jmp rel8` and `jmp rel32`, and it
+stops a block at any of them: an operation after a branch would run after the
+guest had already gone somewhere else, so `xpider_block_compile` refuses that
+shape outright.
+
+`xpider_emu/native_runner.py` grows a `BlockRunner`: the native runner's mirror,
+write hook and fallback are reused, and only the unit of work changes. It
+decodes at the guest's RIP, compiles once, runs, advances the timestamp by the
+instructions retired and hands anything the decoder does not take to the
+interpreter one step at a time — the same contract the native backend has with
+its unsupported instructions. `create_pe_cpu(backend="block")` selects it.
+
+### What it does to a real program
+
+`scripts/block_coverage.py` builds the same optimised fixture as the other
+measurements, runs it three ways and checks they agree:
+
+    interpreter:  78779 instructions in 493.7 ms, rax 0xd3a6
+    block engine: 17370 blocks, 67000 instructions compiled,
+                  11779 interpreted (15.0%), rax 0xd3a6
+
+85% of a real program's instructions now run as host code, with the same final
+state. The 15% left is what the next operations would recover, and the script
+prints it by opcode.
+
+### And it is slower
+
+    block engine: 2578.0 ms, 0.19x the interpreter
+
+That is not a surprise and it is worth writing down rather than hiding: 17 370
+blocks mean 17 370 crossings from Python into compiled code and back, and a
+crossing costs more than the four instructions an average block contains. The
+emitted code is fast; the boundary is not. Chaining is the fix, and it is now
+the first item on the list for the obvious reason: until a block can end by
+jumping straight into the next one, this engine cannot be faster than the
+interpreter it competes with.
+
 ## What to build next
 
-1. Branches and chaining: a conditional jump ends a block, and the entry takes
-   the guest's RIP so a chained block does not come back to Python. The
-   coverage measurement puts this at the top: the short jumps are 8.5% of a
-   real program on their own, and nothing else can be added under them.
+1. Chaining: a block that ends in a branch jumps straight to the next block's
+   entry when one is cached for the target, instead of returning to Python. The
+   measurement says this is worth more than any new instruction: the engine is
+   at 85% coverage and 0.19x the interpreter, and every block boundary is a
+   Python call.
 2. The `0F` family the fixture uses most: `cmovcc`, `setcc`, `movzx`, `imul`.
 3. Arithmetic with a memory operand, which needs a scratch register the block
    can borrow without telling the guest.

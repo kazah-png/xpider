@@ -435,8 +435,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         # reserves 0x28 bytes before a call is aligned for Windows x64.
         stack_pointer = STACK_BASE + STACK_SIZE - 8
     cpu = HostServiceCPU(memory, rip=start)
-    if backend not in ("interpreter", "jit", "native"):
-        raise ValueError("backend must be interpreter, jit or native")
+    if backend not in ("interpreter", "jit", "native", "block"):
+        raise ValueError("backend must be interpreter, jit, native or block")
     if jit:
         backend = "jit"
     if backend == "jit":
@@ -445,6 +445,10 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         from .native_runner import NativeRunner
 
         cpu.native_runner = NativeRunner(cpu)
+    elif backend == "block":
+        from .native_runner import BlockRunner
+
+        cpu.native_runner = BlockRunner(cpu)
     cpu.regs["rsp"] = stack_pointer
     # Windows x64 keeps the thread environment block at the GS base.
     cpu.gs_base = TEB_BASE

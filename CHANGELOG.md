@@ -15,6 +15,25 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Blocks can end in a jump, and a new `block` backend runs real programs with
+  them. The emitted terminator writes the next guest address through a fourth
+  argument, and it can read the guest's condition directly because a block keeps
+  the guest's flags in the flags register in the guest's positions. The decoder
+  learned `jcc`/`jmp` in both displacement sizes and stops a block at one.
+  `xpider_emu.native_runner.BlockRunner` reuses the native runner's mirror and
+  fallback, and `create_pe_cpu(backend="block")` selects it.
+
+- Measured on the optimised fixture: 67 000 of 78 779 instructions run as
+  compiled host code (85.0%) in 17 370 blocks, with the same final state as the
+  interpreter. The measurement also says what the next step is, because the
+  engine is 5x slower than the interpreter: 17 370 crossings into Python cost
+  more than the four instructions an average block holds. Chaining is the fix
+  and is now first on the list in `docs/code-generation.md`.
+
+- `scripts/block_coverage.py` measures a real program instead of a decoder
+  table: it runs the fixture three ways, checks they agree, and prints the
+  bytes it fell back on. CI runs it on Windows as a gate.
+
 - `xpider_emu/blockcompiler.py` decodes guest bytes into the operations a block
   runs, so a block can come from a real function instead of from a test. It
   decodes whole instructions and stops at the first byte it cannot express,

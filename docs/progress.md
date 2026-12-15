@@ -21,7 +21,7 @@ missing code that a title would execute immediately.
 | Subsystem | Weight | Done | Points | Notes |
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads; no AVX or x87 |
-| Recompiler / performance engine | 12% | 76% | 9.1 | block recompiler, a segmented native core and a host-code emitter that inlines memory access and notices code writes, with a decoder for 74% of a real program; no branches or register allocation |
+| Recompiler / performance engine | 12% | 82% | 9.8 | block recompiler, a segmented native core and a host-code emitter that runs 85% of a real program in compiled blocks, branches included; no chaining, so it is still slower than the interpreter, and no register allocation |
 | GPU (RDNA2 command processing and shaders) | 25% | 12% | 3.0 | synthetic device with rasteriser, scissor, culling, depth buffer, perspective texturing, shading, queues and a command ring driven by a doorbell |
 | Audio | 3% | 14% | 0.4 | deterministic mixer with voices, volume and WAV capture; no codecs, hardware or XAudio2 |
 | Kernel and OS services | 15% | 6% | 0.9 | KernelX experiment, threads, sync, heap, files and a deterministic clock |
@@ -31,7 +31,7 @@ missing code that a title would execute immediately.
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 27.3% (no commercial title runs yet)
+Total estimated progress: 28.0% (no commercial title runs yet)
 
 ## Keeping it honest
 

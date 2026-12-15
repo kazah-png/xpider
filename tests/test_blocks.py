@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 
 from xpider_emu import blockcompiler, codegen
+from xpider_emu.cpu import CPU
 from xpider_emu.memory import Memory
 
 # The guest assembler used to write the programs below lives with the other
@@ -93,19 +94,21 @@ class DecoderRoundTrip(unittest.TestCase):
         ])
         self.assertTrue(data)
 
-    def test_the_decoder_stops_at_a_branch(self):
+    def test_a_branch_ends_the_block(self):
         make = codegen.operation
         operations = [make(codegen.ADD_IMM, dst=0, immediate=1)]
-        code = guest_code(operations)[:-1] + bytes([0xEB, 0x00]) + bytes([0xF4])
+        code = guest_code(operations)[:-1] + bytes([0xEB, 0x00])
+        code += bytes([0xF4])             # nothing may decode past the branch
         memory = Memory()
         memory.map(CODE, 0x1000, "rwx", code)
         decoded = blockcompiler.decode_block(memory, CODE)
-        self.assertEqual(len(decoded.operations), 1)
-        self.assertEqual(decoded.length, len(code) - 3)
+        self.assertEqual(len(decoded.operations), 2)
+        self.assertEqual(decoded.operations[-1][0], codegen.JMP)
+        self.assertEqual(decoded.length, len(code) - 1)
 
     def test_the_decoder_consumes_nothing_at_an_unknown_byte(self):
         memory = Memory()
-        memory.map(CODE, 0x1000, "rwx", bytes([0xEB, 0x00, 0xF4]))
+        memory.map(CODE, 0x1000, "rwx", bytes([0xCC, 0x00, 0xF4]))
         decoded = blockcompiler.decode_block(memory, CODE)
         self.assertEqual(len(decoded.operations), 0)
         self.assertEqual(decoded.length, 0)
@@ -248,3 +251,130 @@ class DecodedBlockBehaviour(unittest.TestCase):
             make(codegen.ADD_IMM, dst=1, immediate=1),
         ]
         self.check(operations, fault=FAULT_WRITE)
+
+
+@unittest.skipIf(LIBRARY is None, SKIP)
+class BlockLoop(unittest.TestCase):
+    """A loop runs through blocks, and ends where the interpreter ends."""
+
+    def run_blocks(self, core, memory, state, flags, limit=64):
+        """Drive the guest with blocks, one decoded prefix at a time."""
+        core.load_regs(dict(state))
+        core.set_flags(dict(flags))
+        core.set_rip(CODE)
+        retired = 0
+        blocks = 0
+        while blocks < limit:
+            decoded = blockcompiler.decode_block(memory, core.get_rip())
+            if not decoded.operations:
+                return retired, blocks, "nothing at 0x%x" % core.get_rip()
+            block = codegen.compile_block(decoded.operations, LIBRARY)
+            done = block.run(core)
+            retired += done
+            blocks += 1
+            if done < len(decoded.operations):
+                return retired, blocks, "fault"
+            if decoded.operations[-1][0] & 0xFF in (codegen.JCC, codegen.JMP):
+                continue                  # the block wrote the next address
+            core.set_rip(decoded.rip_after(done))
+        return retired, blocks, "limit"
+
+    def check(self, code, data=b"", regs=None, flags=None):
+        memory = Memory()
+        memory.map(CODE, 0x1000, "rwx", code)
+        memory.map(DATA, 0x1000, "rw", data)
+        memory.map(STACK, 0x1000, "rw")
+        state = {name: 0 for name in codegen.REGISTERS}
+        state.update(regs or {})
+        initial_flags = dict(flags or {})
+
+        cpu = CPU(memory, rip=CODE)
+        for name, value in state.items():
+            cpu.regs[name] = value
+        for name, value in initial_flags.items():
+            cpu.flags[name] = value
+        steps = cpu.run(100_000)
+
+        probe = Memory()
+        probe.map(CODE, 0x1000, "rwx", code)
+        core, regions = build_core(memory)
+        retired, blocks, why = self.run_blocks(core, probe, state, initial_flags)
+        # The driver stops at the last instruction, which is the HLT the
+        # decoder does not take, so it retires one fewer than the interpreter.
+        self.assertEqual(retired, steps - 1, why)
+        self.assertEqual(core.regs(), dict(cpu.regs))
+        self.assertEqual(core.flags(), dict(cpu.flags))
+        self.assertEqual(code[core.get_rip() - CODE], 0xF4, why)
+        core.close()
+        return blocks
+
+    def test_a_counting_loop_runs_in_blocks(self):
+        # mov ecx, 5 ; loop: dec ecx ; jne loop ; hlt
+        code = bytes.fromhex("b905000000" "ffc9" "75fc" "f4")
+        blocks = self.check(code)
+        self.assertGreaterEqual(blocks, 5)
+
+    def test_a_summing_loop_over_memory_runs_in_blocks(self):
+        data = b"".join((index + 1).to_bytes(8, "little") for index in range(8))
+        # mov rsi, DATA ; xor eax, eax ; mov ecx, 8
+        # loop: mov rdx, [rsi] ; add rax, rdx ; add rsi, 8 ; dec ecx ; jne loop ; hlt
+        code = (bytes.fromhex("48be") + DATA.to_bytes(8, "little")
+                + bytes.fromhex("31c0" "b908000000")
+                + bytes.fromhex("488b16" "4801d0" "4883c608" "ffc9" "75f2" "f4"))
+        blocks = self.check(code, data=data)
+        self.assertGreaterEqual(blocks, 8)
+
+
+@unittest.skipIf(LIBRARY is None, SKIP)
+class BlockBackend(unittest.TestCase):
+    """The block backend over the runner: same steps, same state, same faults."""
+
+    def build(self, code, data=b""):
+        memory = Memory()
+        memory.map(CODE, 0x1000, "rwx", code)
+        memory.map(DATA, 0x1000, "rw", data)
+        memory.map(STACK, 0x1000, "rw")
+        cpu = CPU(memory, rip=CODE)
+        cpu.regs["rsp"] = STACK + 0x800
+        return cpu
+
+    def check(self, code, data=b""):
+        from xpider_emu.native_runner import BlockRunner
+
+        plain = self.build(code, data)
+        steps = plain.run(100_000)
+        other = self.build(code, data)
+        runner = BlockRunner(other)
+        if not codegen.available(LIBRARY):
+            self.skipTest(SKIP)
+        self.assertEqual(runner.run(100_000), steps)
+        self.assertEqual(dict(other.regs), dict(plain.regs))
+        self.assertEqual(dict(other.flags), dict(plain.flags))
+        self.assertEqual(other.tsc, plain.tsc)
+        return runner
+
+    def test_a_counting_loop(self):
+        code = bytes.fromhex("b905000000" "ffc9" "75fc" "f4")
+        runner = self.check(code)
+        self.assertGreater(runner.blocks, 4)
+
+    def test_a_summing_loop_over_memory(self):
+        data = b"".join((index + 1).to_bytes(8, "little") for index in range(8))
+        code = (bytes.fromhex("48be") + DATA.to_bytes(8, "little")
+                + bytes.fromhex("31c0" "b908000000")
+                + bytes.fromhex("488b16" "4801d0" "4883c608" "ffc9" "75f2" "f4"))
+        runner = self.check(code, data=data)
+        self.assertEqual(runner.executed, 43)
+        self.assertEqual(runner.fallbacks, 1)
+
+    def test_a_fault_reaches_the_caller(self):
+        from xpider_emu.memory import MemoryFault
+        # mov rax, 0x90000 ; mov [rax], ecx
+        code = bytes.fromhex("48b80000090000000000" "8908" "f4")
+        memory = Memory()
+        memory.map(CODE, 0x1000, "rwx", code)
+        cpu = CPU(memory, rip=CODE)
+        from xpider_emu.native_runner import BlockRunner
+        runner = BlockRunner(cpu)
+        with self.assertRaises(MemoryFault):
+            runner.run(1_000)

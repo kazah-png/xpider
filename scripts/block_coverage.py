@@ -1,9 +1,10 @@
-"""Measure how much of a real program the block decoder understands.
+"""Measure what share of a real program runs as compiled blocks.
 
-Builds the same optimised fixture the other measurements use, runs it in the
-interpreter, and at every instruction boundary asks the decoder whether it
-could start a block there. What it cannot take is the work still to do, and
-the opcodes it stops on say which operations to add next.
+Builds the same optimised fixture the other measurements use, runs it three
+ways — interpreter, native core, block engine — and checks that all three end
+in the same state. The interesting number is the block engine's: how many
+instructions it compiled and how many it had to hand to the interpreter, which
+is the coverage the next operations would recover.
 
 Run from the repository root with ``python scripts/block_coverage.py``. It
 needs the MSVC toolchain, like the other fixture scripts.
@@ -11,6 +12,7 @@ needs the MSVC toolchain, like the other fixture scripts.
 
 import sys
 import tempfile
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -21,36 +23,47 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from jit_coverage import SOURCE  # noqa: E402
 from msvc import build_fixture  # noqa: E402
 from pe_loader import parse_pe  # noqa: E402
-from xpider_emu import blockcompiler  # noqa: E402
 from xpider_emu.pe_runner import create_pe_cpu  # noqa: E402
+
+LIMIT = 2_000_000
 
 
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="xpider-blocks-") as directory:
         exe = build_fixture(Path(directory), "fixture", SOURCE)
         image = parse_pe(exe.read_bytes())
-        cpu = create_pe_cpu(image, return_from_entry=True,
-                            ignore_exception_directory=True)
-        understood = 0
-        steps = 0
+        plain = create_pe_cpu(image, return_from_entry=True,
+                              ignore_exception_directory=True)
+        started = time.perf_counter()
+        steps = plain.run(max_steps=LIMIT)
+        interpreter_time = time.perf_counter() - started
+        answer = plain.regs["rax"]
+        print(f"interpreter: {steps} instructions in "
+              f"{interpreter_time * 1000:.1f} ms, rax {answer:#x}")
+
+        blocks = create_pe_cpu(image, return_from_entry=True,
+                               ignore_exception_directory=True,
+                               backend="block")
+        started = time.perf_counter()
+        got = blocks.run(max_steps=LIMIT)
+        block_time = time.perf_counter() - started
+        runner = blocks.native_runner
+        assert got == steps, (got, steps)
+        assert blocks.regs["rax"] == answer, "the block engine diverged"
+        print(f"block engine: {runner.blocks} blocks in "
+              f"{block_time * 1000:.1f} ms, {runner.summary()}")
+        print(f"  {interpreter_time / block_time:.2f}x the interpreter, and "
+              "every block crosses back into Python")
+
+        memory = blocks.memory
         misses = Counter()
-        while not cpu.halted and steps < 2_000_000:
-            rip = cpu.rip
-            decoded = blockcompiler.decode_block(cpu.memory, rip, limit=1)
-            if decoded.operations:
-                understood += 1
-            else:
-                try:
-                    misses[cpu.memory.read(rip, 1)[0]] += 1
-                except Exception:
-                    misses["end"] += 1
-            cpu.step()
-            steps += 1
-        share = 100.0 * understood / steps if steps else 0.0
-        print(f"instructions: {steps}")
-        print(f"the block decoder takes {understood} of them ({share:.1f}%)")
+        for site in runner.fallback_sites:
+            try:
+                misses[memory.read(site, 1)[0]] += 1
+            except Exception:
+                misses["end"] += 1
         if misses:
-            print("where it stops, by the byte it finds there:")
+            print("where it fell back, by the byte it found there:")
             for opcode, count in misses.most_common(8):
                 label = opcode if isinstance(opcode, str) else f"0x{opcode:02X}"
                 print(f"  {label}: {count}")

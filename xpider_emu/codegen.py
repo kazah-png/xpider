@@ -54,6 +54,14 @@ LEA = 23
 NOP = 24
 TEST_REG = 25
 STORE_IMM = 26
+JCC = 27
+JMP = 28
+
+CONDITIONS = {"o": 0, "no": 1, "b": 2, "ae": 3, "e": 4, "ne": 5, "be": 6,
+              "a": 7, "s": 8, "ns": 9, "p": 10, "np": 11, "l": 12, "ge": 13,
+              "le": 14, "g": 15}
+"""The guest's condition codes. They mean the same thing to the host, because a
+block keeps the guest's flags in the flags register, in the guest's positions."""
 
 WIDTH_32 = 0x100
 """Bit 8 of an operation code: a 32-bit operand size, as the guest's own
@@ -201,6 +209,26 @@ def store(value, **address):
 def lea(dst, **address):
     """``dst`` takes the address itself, without touching memory."""
     return memory_operation(LEA, dst, **address)
+
+
+def jump(target):
+    """An unconditional branch; it has to be the block's last operation."""
+    return (JMP, 0, 0, target & MASK64, 0)
+
+
+def branch(condition, target, fall_through):
+    """A conditional branch: ``target`` when the condition holds, else the
+    address of the next instruction. ``condition`` is a name or a code."""
+    if isinstance(condition, str):
+        try:
+            code = CONDITIONS[condition]
+        except KeyError:
+            raise KeyError(condition) from None
+    else:
+        code = int(condition)
+    if not 0 <= code < 16:
+        raise ValueError("a condition code runs from 0 to 15")
+    return (JCC, code, fall_through & MASK64, target & MASK64, 0)
 
 
 def store_immediate(value, **address):

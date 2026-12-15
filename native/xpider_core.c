@@ -238,6 +238,10 @@ static void update_window(xpider_cpu *cpu, const struct segment *segment) {
 
 size_t xpider_window_offset(void) { return offsetof(xpider_cpu, window); }
 
+uint64_t *xpider_rip_pointer(xpider_cpu *cpu) {
+    return cpu == NULL ? NULL : &cpu->rip;
+}
+
 /* Returns 1 once if a store has landed in an executable segment since the last
  * call, and clears it. The code generator drops its blocks when it sees this. */
 int xpider_take_code_written(xpider_cpu *cpu) {
