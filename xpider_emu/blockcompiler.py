@@ -262,8 +262,14 @@ def _decode_one(reader):
                                  width=width)
     if opcode in ALU_REG_DESTINATION:
         operand, field = _modrm(reader, rex)
-        return codegen.operation(ALU_REG_DESTINATION[opcode], dst=field,
-                                 src=_register_operand(operand), width=width)
+        if operand.is_register:
+            return codegen.operation(ALU_REG_DESTINATION[opcode], dst=field,
+                                     src=operand.register, width=width)
+        # A memory source needs no scratch: the value is read into a host
+        # register and the operation runs there.
+        return codegen.alu_memory(ALU_REG_DESTINATION[opcode], field,
+                                  width=width,
+                                  **_address_fields(operand, reader))
     if opcode == 0x85:
         operand, field = _modrm(reader, rex)
         return codegen.operation(codegen.TEST_REG,
@@ -285,6 +291,15 @@ def _decode_one(reader):
         operand, field = _modrm(reader, rex)
         _memory_operand(operand)
         return codegen.lea(field, **_address_fields(operand, reader), width=width)
+    if opcode == 0xC6:
+        operand, field = _modrm(reader, rex)
+        if field != 0:
+            raise DecoderError(f"opcode C6 /{field}")
+        value = reader.byte()
+        if operand.is_register:
+            raise DecoderError("a byte move into a register")
+        return codegen.store_immediate(value, width=8,
+                                       **_address_fields(operand, reader))
     if opcode == 0xC7:
         operand, field = _modrm(reader, rex)
         if field != 0:

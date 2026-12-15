@@ -691,10 +691,19 @@ def guest_operation(item):
     if code_id == codegen.LEA:
         return _guest_memory(0x8D, dst, wide, src, address, immediate)
     if code_id == codegen.STORE_IMM:
+        if address & codegen.ADDRESS_BYTE:
+            out = _guest_memory(0xC6, 0, wide, src, address, immediate)
+            return out + bytes([dst & 0xFF])
         return _guest_memory(0xC7, 0, wide, src, address, immediate,
                              immediate=dst)
     if code_id == codegen.NOP:
         return bytes([0x90])
+    if code_id == codegen.ALU_MEM:
+        kind = (address >> codegen.ADDRESS_KIND_SHIFT) & 7
+        opcode = (0x03, 0x0B, 0x23, 0x2B, 0x33, 0x3B)[kind]
+        address_word = address & (codegen.NO_INDEX | codegen.NO_BASE | 0x0F |
+                                  (3 << codegen.ADDRESS_SCALE_SHIFT))
+        return _guest_memory(opcode, dst, wide, src, address_word, immediate)
     if code_id == codegen.GROUP3:
         out.append(rex | (1 if src >= 8 else 0))
         out.append(0xF7)

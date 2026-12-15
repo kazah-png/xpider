@@ -138,6 +138,23 @@ class DecoderRoundTrip(unittest.TestCase):
             codegen.load_widened(8, 16, base="r15"),
         ])
 
+    def test_arithmetic_with_a_memory_source(self):
+        self.round_trip([
+            codegen.alu_memory(codegen.ADD_REG, 0, base="r15", displacement=8),
+            codegen.alu_memory(codegen.SUB_REG, 1, base="r15", index="r14",
+                               scale=4, displacement=16),
+            codegen.alu_memory(codegen.CMP_REG, 2, base="r15", width=32),
+            codegen.alu_memory(codegen.OR_REG, 3, base="r15", displacement=32),
+            codegen.alu_memory(codegen.AND_REG, 4, base="r15", displacement=40),
+            codegen.alu_memory(codegen.XOR_REG, 5, base="r15", displacement=48),
+        ])
+
+    def test_a_byte_store(self):
+        self.round_trip([
+            codegen.store_immediate(0x5A, width=8, base="r15", displacement=3),
+            codegen.store_immediate(-1, base="r15"),
+        ])
+
     def test_the_one_operand_forms(self):
         self.round_trip([
             codegen.group3(4, 1),          # mul rcx
@@ -336,6 +353,21 @@ class DecodedBlockBehaviour(unittest.TestCase):
         _retired, registers = self.check(operations)
         self.assertEqual(registers["rax"], 100 // 7)
         self.assertEqual(registers["rdx"], 100 % 7)
+
+    def test_memory_arithmetic_and_byte_stores_match_the_core(self):
+        make = codegen.operation
+        operations = [
+            make(codegen.MOV_IMM, dst=15, immediate=DATA),
+            make(codegen.MOV_IMM, dst=0, immediate=0x1000),
+            make(codegen.MOV_IMM, dst=1, immediate=0x30),
+            codegen.store(1, base="r15", displacement=8),
+            codegen.store_immediate(0x7F, width=8, base="r15", displacement=3),
+            codegen.alu_memory(codegen.SUB_REG, 0, base="r15", displacement=8),
+            codegen.alu_memory(codegen.CMP_REG, 0, base="r15", displacement=8),
+            codegen.alu_memory(codegen.ADD_REG, 2, base="r15", width=32),
+        ]
+        _retired, registers = self.check(operations, data=bytes(0x40))
+        self.assertEqual(registers["rax"], 0x1000 - 0x30)
 
     def test_a_division_by_zero_faults_where_the_core_does(self):
         make = codegen.operation

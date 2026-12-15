@@ -111,6 +111,7 @@
 #define OP_LOAD_EXTEND 31u
 #define OP_EXTEND_REG 32u
 #define OP_GROUP3_REG 33u
+#define OP_ALU_MEM 34u
 #define OP_NOP 24u
 #define OP_TEST_REG 25u
 #define OP_STORE_IMM 26u
@@ -125,6 +126,8 @@
 #define ADDR_WIDTH_SHIFT 10
 #define ADDR_WIDTH_MASK 0x03u
 #define ADDR_SIGN 0x1000u
+#define ADDR_BYTE 0x2000u   /* a one-byte access, which the width bits cannot say */
+#define ADDR_KIND_SHIFT 16  /* which arithmetic operation the memory form runs */
 
 /* Opcode and /digit for the forms the encoder shares. */
 #define ALU_ADD 0x01u
@@ -828,10 +831,10 @@ static void emit_load_through(struct emitter *e, unsigned bits, int reg) {
     emit_byte(e, (unsigned)(reg & 7) << 3);
 }
 
-/* mov [rax], rcx or mov [rax], ecx. */
+/* mov [rax], rcx, ecx or cl. */
 static void emit_store_through(struct emitter *e, unsigned bits, int reg) {
     emit_rex(e, bits == 64, reg >> 3, 0, 0);
-    emit_byte(e, 0x89);
+    emit_byte(e, bits == 8 ? 0x88 : 0x89);
     emit_byte(e, (unsigned)(reg & 7) << 3);
 }
 
@@ -882,6 +885,39 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         emit_byte(e, 10);                        /* jcc over the fall-through */
         emit_mov_immediate(e, 1, HOST_ACC, op[2]);
         emit_store_next_rip(e);
+        emit_count_one(e);
+        return 1;
+    }
+    if (id == OP_ALU_MEM) {
+        /* add, or, and, sub, xor or cmp against a value in guest memory. The
+         * value is read through the window like any other access, and then the
+         * operation runs in the host and sets the flags itself. */
+        static const unsigned char ALU_CODE[6] = { ALU_ADD, ALU_OR, ALU_AND,
+                                                   ALU_SUB, ALU_XOR, ALU_CMP };
+        unsigned kind = ((unsigned)op[4] >> ADDR_KIND_SHIFT) & 7u;
+        unsigned reg = (unsigned)op[1];
+        unsigned bits = wide ? 64u : 32u;
+        int writes = kind != 5;
+        struct fixups to_slow, over_slow;
+        if (reg >= 16 || kind > 5) return 0;
+        if (!emit_address(e, op)) return 0;
+        emit_save_flags_for_call(e);
+        to_slow.count = 0;
+        over_slow.count = 0;
+        emit_window_check(e, e->window_offset, bits, XPIDER_PERM_READ, 0,
+                          &to_slow);
+        emit_load_through(e, bits, HOST_OPERAND);
+        emit_jump(e, &over_slow);
+        resolve_fixups(e, &to_slow, e->size);
+        emit_read_arguments(e, bits);
+        emit_access_check(e);
+        if (!add_patch(e, e->size)) return 0;
+        emit_u32(e, 0);
+        emit_load_frame_value(e, HOST_OPERAND);
+        resolve_fixups(e, &over_slow, e->size);
+        emit_load_guest(e, wide, HOST_ACC, reg);
+        emit_alu_reg(e, wide, ALU_CODE[kind], HOST_ACC, HOST_OPERAND);
+        if (writes) emit_store_guest(e, 1, HOST_ACC, reg);
         emit_count_one(e);
         return 1;
     }
@@ -1051,8 +1087,10 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         /* A store of a 32-bit immediate, which is the only form the guest has
          * and is sign-extended when the store is eight bytes wide. The
          * immediate travels in the destination word of the operation. */
-        unsigned bits = wide ? 64u : 32u;
-        uint64_t value = wide ? (uint64_t)(int64_t)(int32_t)(uint32_t)op[1]
+        int byte_store = ((unsigned)op[4] & ADDR_BYTE) != 0;
+        unsigned bits = byte_store ? 8u : (wide ? 64u : 32u);
+        uint64_t value = byte_store ? (uint64_t)(op[1] & 0xFFu)
+                       : wide ? (uint64_t)(int64_t)(int32_t)(uint32_t)op[1]
                               : (uint64_t)(uint32_t)op[1];
         struct fixups to_slow, over_slow;
         if (!emit_address(e, op)) return 0;
@@ -1214,7 +1252,7 @@ long xpider_block_compile(xpider_block *block, const uint64_t *ops,
         const uint64_t *op = ops + index * OP_WORDS;
         unsigned id = (unsigned)(op[0] & 0xFFu);
         int memory = id == OP_LOAD || id == OP_STORE || id == OP_STORE_IMM ||
-                     id == OP_LOAD_EXTEND;
+                     id == OP_LOAD_EXTEND || id == OP_ALU_MEM;
         if (memory && !flags_in_r15) {
             emit_save_flags_for_call(&e);
             flags_in_r15 = 1;

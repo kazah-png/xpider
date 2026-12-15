@@ -15,6 +15,15 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The last two shapes with real weight are compiled: `mov r/m8, imm8` and the
+  six arithmetic operations with a memory source. The memory form turned out
+  not to need the scratch register the plan expected — the value is read into a
+  host register and the operation runs there, so it is the inlined load with an
+  arithmetic step instead of a store. The fixture executes 99.8% of its
+  instructions in compiled blocks: 136 fallbacks out of 78 779, down from 1150,
+  and the engine runs at 71x the interpreter instead of 11x. Those two shapes
+  were worth far more than their share because both were inside the loop.
+
 - The one-operand multiply and divide forms are compiled: `mul`, `imul`, `div`
   and `idiv`. Their cases were extracted from the core's decoder into
   `group3_wide`, which the block calls through `xpider_group3`, so there is one

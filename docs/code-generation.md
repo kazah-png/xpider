@@ -408,20 +408,44 @@ What is left is 1 150 fallbacks out of 78 779, a long tail of byte-sized moves,
 a `sub` with a memory source, and one instruction the decoder still refuses
 inside a loop.
 
+## The tail, and what it was worth
+
+Two shapes were left with more than a handful of executions: `mov r/m8, imm8`
+(512 of them) and the six arithmetic operations with a memory *source* (502).
+Both were inside the hot loop, which is why they were worth more than their
+share of the instruction count suggested:
+
+    fallbacks        1150 (1.5%)  ->  136 (0.2%)
+    block engine     11x          ->  71x the interpreter
+
+Neither needed the scratch register the plan expected. The memory form reads the
+value into a host register and operates there, which is exactly what the
+inlined path already does for a load, so the operation became a variant of the
+load with an arithmetic step at the end instead of a store. The byte store is
+the same immediate store with a width bit in the address word, and the accessor
+already knew how to write one byte.
+
+What is left is 136 fallbacks out of 78 779, and the list has stopped being a
+list of shapes: three operand-size prefixes, two `0F` forms, one spot where the
+decoder stops and one where the block ends. The straight-line decoder now
+covers everything this program executes in its loops.
+
 ## What to build next
 
-1. `mov r/m8, imm8` and `sub` with a memory source, the two remaining shapes
-   with more than a handful of executions. The second needs a scratch register
-   the block can borrow without telling the guest.
-2. The one spot the decoder still refuses inside a loop: 1 150 fallbacks, most
-   of them from a single instruction.
-2. Arithmetic with a memory operand, which needs a scratch register the block
-   can borrow without telling the guest.
-3. Register allocation across a block, so a value that stays in a host register
-   does not make a round trip through the register file.
-4. Vector operations, which will also mean teaching the block runner to sync
-   the vector file again.
-5. Only then anything the shader side needs.
+Coverage is no longer the problem: the fixture executes 99.8% of its
+instructions in compiled code, and the two shapes that were left were worth
+more than their count because they sat in the loop. What is left is the shape
+of the generated code itself.
+
+1. **Register allocation across a block.** Every operation still loads its
+   operands from the register file and stores them back, so a value that stays
+   in a register makes two memory round trips per instruction. This is the
+   largest remaining cost and the one a real code generator spends its effort
+   on.
+2. **Vector operations**, which do not exist in the block engine at all, and
+   which also mean teaching the runner to sync the vector file again.
+3. The long tail of encodings, when something measured needs it: three
+   operand-size prefixes and two `0F` forms are what this fixture has left.
 
 ## What this is not
 

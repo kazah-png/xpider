@@ -61,11 +61,14 @@ IMUL_IMM = 30
 LOAD_EXTEND = 31
 EXTEND_REG = 32
 GROUP3 = 33
+ALU_MEM = 34
 
 # The source width of a widening load, as it travels in the address word.
 WIDTH_BITS = {8: 0, 16: 1, 32: 2, 64: 3}
 ADDRESS_WIDTH_SHIFT = 10
 ADDRESS_SIGN = 0x1000
+ADDRESS_BYTE = 0x2000
+ADDRESS_KIND_SHIFT = 16
 
 CONDITIONS = {"o": 0, "no": 1, "b": 2, "ae": 3, "e": 4, "ne": 5, "be": 6,
               "a": 7, "s": 8, "ns": 9, "p": 10, "np": 11, "l": 12, "ge": 13,
@@ -260,6 +263,24 @@ def multiply(dst, src=None, immediate=None, width=64):
             _index(src), 0, 0)
 
 
+ALU_KINDS = {ADD_REG: 0, OR_REG: 1, AND_REG: 2, SUB_REG: 3, XOR_REG: 4,
+             CMP_REG: 5}
+"""The kind digit the memory form carries, one per arithmetic operation."""
+
+
+def alu_memory(code, dst, width=64, **address):
+    """``dst`` is combined with the value at the address, and the kind of the
+    combination is the operation ``code`` (ADD_REG, SUB_REG and so on)."""
+    if code not in ALU_KINDS:
+        raise ValueError("the memory form takes an arithmetic operation")
+    if width not in (32, 64):
+        raise ValueError("width must be 32 or 64")
+    plain = memory_operation(ALU_MEM, dst, **address)
+    word = plain[4] | (ALU_KINDS[code] << ADDRESS_KIND_SHIFT)
+    return (plain[0] | (0 if width == 64 else WIDTH_32), plain[1], plain[2],
+            plain[3], word)
+
+
 def group3(extension, operand, width=64):
     """The one-operand forms: 4 is mul, 5 is imul, 6 is div, 7 is idiv.
 
@@ -323,16 +344,27 @@ def branch(condition, target, fall_through):
     return (JCC, code, fall_through & MASK64, target & MASK64, 0)
 
 
-def store_immediate(value, **address):
+def store_immediate(value, width=32, **address):
     """A 32-bit immediate goes to the address, sign-extended when wide.
 
     The guest has no wider store-immediate form, so the value travels in the
     destination word of the operation and the emitter widens it the way the
     guest's own encoding does.
     """
+    if width == 8:
+        # The one-byte store form carries a byte, and the address word has to
+        # say so: the operand size bits are taken by the address itself.
+        if not 0 <= value <= 0xFF:
+            raise ValueError("a byte store takes a byte")
+        plain = memory_operation(STORE_IMM, value, **address)
+        return (plain[0], plain[1], plain[2], plain[3],
+                plain[4] | ADDRESS_BYTE)
+    if width not in (32, 64):
+        raise ValueError("a store is 8, 32 or 64 bits")
     if not -2 ** 31 <= value < 2 ** 31:
         raise ValueError("the immediate is a signed 32-bit field")
-    return memory_operation(STORE_IMM, value & MASK64, **address)
+    return memory_operation(STORE_IMM | (0 if width == 64 else WIDTH_32),
+                            value & MASK64, **address)
 
 
 class EmittedBlock:
