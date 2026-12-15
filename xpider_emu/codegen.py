@@ -56,6 +56,8 @@ TEST_REG = 25
 STORE_IMM = 26
 JCC = 27
 JMP = 28
+IMUL_REG = 29
+IMUL_IMM = 30
 
 CONDITIONS = {"o": 0, "no": 1, "b": 2, "ae": 3, "e": 4, "ne": 5, "be": 6,
               "a": 7, "s": 8, "ns": 9, "p": 10, "np": 11, "l": 12, "ge": 13,
@@ -230,6 +232,24 @@ def store(value, **address):
 def lea(dst, **address):
     """``dst`` takes the address itself, without touching memory."""
     return memory_operation(LEA, dst, **address)
+
+
+def multiply(dst, src=None, immediate=None, width=64):
+    """``dst`` becomes ``src * immediate``, or ``dst * src``.
+
+    The guest has three forms and they all write the product to the register in
+    the ModRM field, which is ``dst`` here; ``src`` is the register operand and
+    defaults to ``dst`` when the second operand is an immediate.
+    """
+    if src is None and immediate is None:
+        raise ValueError("a multiply needs a second operand")
+    if immediate is not None:
+        masked = immediate & MASK64 if width == 64 else immediate & 0xFFFFFFFF
+        first = _index(dst) if src is None else _index(src)
+        return (IMUL_IMM | (0 if width == 64 else WIDTH_32), _index(dst),
+                first, masked, 0)
+    return (IMUL_REG | (0 if width == 64 else WIDTH_32), _index(dst),
+            _index(src), 0, 0)
 
 
 def jump(target):

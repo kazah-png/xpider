@@ -106,6 +106,8 @@
 #define OP_LEA 23u
 #define OP_JCC 27u
 #define OP_JMP 28u
+#define OP_IMUL_REG 29u
+#define OP_IMUL_IMM 30u
 #define OP_NOP 24u
 #define OP_TEST_REG 25u
 #define OP_STORE_IMM 26u
@@ -355,6 +357,31 @@ static void emit_store_next_rip(struct emitter *e) {
     emit_byte(e, 0x4C); emit_byte(e, 0x24);
     emit_byte(e, FRAME_RIP_POINTER);
     emit_byte(e, 0x48); emit_byte(e, 0x89); emit_byte(e, 0x01);
+}
+
+/* imul leaves the carry and overflow flags meaningful and the sign, zero and
+ * parity flags undefined. The guest keeps the ones it had before the
+ * instruction, which is what the core does, so the emitted sequence takes two
+ * of them from after the multiply and three from before it. The caller pushes
+ * the before-image with pushfq. */
+static void emit_imul_flags(struct emitter *e) {
+    emit_byte(e, 0x9C);                                  /* pushfq */
+    emit_byte(e, 0x5A);                                  /* pop rdx: after */
+    emit_byte(e, 0x59);                                  /* pop rcx: before */
+    emit_alu_immediate(e, 0, GROUP_AND, HOST_SCRATCH, HOST_CF | HOST_OF);
+    emit_alu_immediate(e, 0, GROUP_AND, HOST_OPERAND, HOST_PF | HOST_ZS);
+    emit_alu_reg(e, 0, ALU_OR, HOST_OPERAND, HOST_SCRATCH);
+    emit_alu_immediate(e, 0, GROUP_OR, HOST_OPERAND, HOST_FLAG_BIT1);
+    emit_byte(e, 0x51);                                  /* push rcx */
+    emit_byte(e, 0x9D);                                  /* popfq */
+}
+
+/* imul dst, src, in the operand size the operation asks for. */
+static void emit_imul(struct emitter *e, int wide, int dst, int src) {
+    emit_rex(e, wide, dst >> 3, 0, src >> 3);
+    emit_byte(e, 0x0F);
+    emit_byte(e, 0xAF);
+    emit_byte(e, 0xC0u | ((unsigned)(dst & 7) << 3) | (unsigned)(src & 7));
 }
 
 /* Raise the core's store counter from the inlined path, so the caller knows
@@ -790,6 +817,24 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         emit_mov_immediate(e, 1, HOST_ACC, op[2]);
         emit_store_next_rip(e);
         emit_count_one(e);
+        return 1;
+    }
+    if (id == OP_IMUL_REG || id == OP_IMUL_IMM) {
+        /* The guest's forms read one register and multiply it by another or by
+         * an immediate, and write the product to the destination. Multiplication
+         * is commutative, so the two register forms may be loaded in either
+         * order as long as the product lands in the destination. */
+        unsigned bits = wide ? 64u : 32u;
+        if (src >= 16) return 0;
+        emit_load_guest(e, wide, HOST_ACC, src);
+        if (id == OP_IMUL_REG) emit_load_guest(e, wide, HOST_OPERAND, dst);
+        else emit_mov_immediate(e, wide, HOST_OPERAND, imm);
+        emit_byte(e, 0x9C);                  /* pushfq: the flags before */
+        emit_imul(e, wide, HOST_ACC, HOST_OPERAND);
+        emit_imul_flags(e);
+        emit_store_guest(e, 1, HOST_ACC, dst);
+        emit_count_one(e);
+        (void)bits;
         return 1;
     }
     if (id == OP_NOP) {

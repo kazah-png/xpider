@@ -680,6 +680,20 @@ def guest_operation(item):
                              immediate=dst)
     if code_id == codegen.NOP:
         return bytes([0x90])
+    if code_id == codegen.IMUL_REG:
+        out.append(rex | (4 if dst >= 8 else 0) | (1 if src >= 8 else 0))
+        out += bytes([0x0F, 0xAF, 0xC0 | ((dst & 7) << 3) | (src & 7)])
+        return out
+    if code_id == codegen.IMUL_IMM:
+        signed = immediate - (1 << 64) if immediate >= (1 << 63) else immediate
+        out.append(rex | (1 if dst >= 8 else 0) | (4 if src >= 8 else 0))
+        if -128 <= signed < 128:
+            out += bytes([0x6B, 0xC0 | ((dst & 7) << 3) | (src & 7),
+                          signed & 0xFF])
+        else:
+            out += bytes([0x69, 0xC0 | ((dst & 7) << 3) | (src & 7)])
+            out += (signed & 0xFFFFFFFF).to_bytes(4, "little")
+        return out
     if code_id == codegen.TEST_REG:
         out.append(rex | (4 if src >= 8 else 0) | (1 if dst >= 8 else 0))
         out.append(0x85)

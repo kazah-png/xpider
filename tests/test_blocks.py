@@ -113,6 +113,16 @@ class DecoderRoundTrip(unittest.TestCase):
         self.assertEqual(len(decoded.operations), 0)
         self.assertEqual(decoded.length, 0)
 
+    def test_the_three_multiply_forms(self):
+        self.round_trip([
+            codegen.multiply(0, src=1),
+            codegen.multiply(2, immediate=7),
+            codegen.multiply(3, src=4, immediate=-5),
+            codegen.multiply(5, immediate=100000),
+            codegen.multiply(6, src=7, width=32),
+            codegen.multiply(8, immediate=-3, width=32),
+        ])
+
     def test_a_random_program_round_trips(self):
         rng = random.Random(0xDEC0DE)
         codes = [codegen.MOV_IMM, codegen.MOV_REG, codegen.ADD_IMM,
@@ -213,8 +223,9 @@ class DecodedBlockBehaviour(unittest.TestCase):
         self.assertEqual(compiled.regs(), expected_regs)
         self.assertEqual(compiled.flags(), expected_flags)
         self.assertEqual(bytes(compiled_regions[DATA]), expected_data)
+        registers = compiled.regs()
         compiled.close()
-        return retired
+        return retired, registers
 
     def test_arithmetic_and_moves(self):
         make = codegen.operation
@@ -241,6 +252,30 @@ class DecodedBlockBehaviour(unittest.TestCase):
             codegen.store(3, base="r15", displacement=0x40),
         ]
         self.check(operations, regs={"rcx": 3}, data=bytes(range(256)) * 16)
+
+    def test_a_multiply_leaves_the_flags_the_guest_leaves(self):
+        make = codegen.operation
+        operations = [
+            # A product that fits: carry and overflow clear.
+            make(codegen.MOV_IMM, dst=0, immediate=6),
+            make(codegen.MOV_IMM, dst=1, immediate=7),
+            make(codegen.TEST_REG, dst=0, src=0),
+            codegen.multiply(0, src=1),
+            # A product that does not fit: carry and overflow set.
+            make(codegen.MOV_IMM, dst=2, immediate=0x7FFFFFFFFFFFFFFF),
+            make(codegen.MOV_IMM, dst=3, immediate=3),
+            codegen.multiply(2, src=3),
+            # 32-bit form, with the immediate signed.
+            codegen.multiply(4, immediate=-3, width=32),
+            # The immediate form with destination and source different: the
+            # product is the source times the immediate, so rbp must not depend
+            # on what it held before.
+            make(codegen.MOV_IMM, dst=5, immediate=0x20),
+            make(codegen.MOV_IMM, dst=6, immediate=3),
+            codegen.multiply(5, src=6, immediate=7),
+        ]
+        _retired, registers = self.check(operations, regs={"r8": 0x1000})
+        self.assertEqual(registers["rbp"], 3 * 7)
 
     def test_a_fault_stops_at_the_same_store(self):
         make = codegen.operation

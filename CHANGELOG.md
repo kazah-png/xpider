@@ -15,6 +15,19 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- `imul` in its three forms is compiled instead of falling back, which takes
+  the fixture from 15.0% interpreted to 9.2% and the block engine from 1.38x to
+  2.2x the interpreter. Its flags are the interesting part: the host sets sign,
+  zero and parity from the product, the guest calls them undefined and the core
+  leaves them alone, so the emitted sequence builds one flags image from two —
+  carry and overflow from after the multiply, the other three from before.
+
+- `scripts/build_native.py` deletes the object files before it compiles. A
+  build had linked a previous `xpider_emit.obj` and the library behaved like
+  the code before the last fix, which cost an afternoon and taught the tests a
+  case they were missing: the immediate multiply with a source different from
+  its destination.
+
 - The block engine is faster than the interpreter on a real program for the
   first time: 383 ms against 548 ms for the same 78 779 instructions and the
   same result, 1.38x, after 0.19x two commits ago. Most of it came from a

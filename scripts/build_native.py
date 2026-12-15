@@ -63,9 +63,21 @@ def build_posix() -> int:
     return 0
 
 
+def clear_objects() -> None:
+    """Drop object files, so a changed source is never linked stale.
+
+    One build kept a previous ``xpider_emit.obj`` and the library behaved like
+    the code before the last edit, which cost an afternoon: the tests passed
+    for a different reason and the measurement disagreed with them.
+    """
+    for stale in OUTPUT.glob("*.obj"):
+        stale.unlink()
+
+
 def main() -> int:
     """Compile the core and the emitter into one library; print its path."""
     OUTPUT.mkdir(exist_ok=True)
+    clear_objects()
     return build_windows() if os.name == "nt" else build_posix()
 
 

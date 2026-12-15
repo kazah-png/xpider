@@ -226,6 +226,10 @@ def _decode_one(reader):
         return codegen.jump(end + displacement)
     if opcode == 0x0F:
         second = reader.byte()
+        if second == 0xAF:
+            operand, field = _modrm(reader, rex)
+            return codegen.multiply(field, src=_register_operand(operand),
+                                    width=width)
         if 0x80 <= second <= 0x8F:
             displacement = reader.s32()
             end = reader.address + reader.offset
@@ -277,6 +281,12 @@ def _decode_one(reader):
                                      width=width)
         return codegen.store_immediate(immediate, **_address_fields(operand, reader),
                                        width=width)
+    if opcode in (0x69, 0x6B):
+        # imul r, r/m, immediate: destination in the register field.
+        operand, field = _modrm(reader, rex)
+        immediate = reader.s32() if opcode == 0x69 else reader.signed_byte()
+        return codegen.multiply(field, src=_register_operand(operand),
+                                immediate=immediate, width=width)
     if opcode in (0x81, 0x83):
         operand, field = _modrm(reader, rex)
         code = GROUP1.get(field)

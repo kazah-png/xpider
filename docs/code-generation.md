@@ -316,10 +316,42 @@ zero and parity flags from the product, while the core's `imul_product` leaves
 them alone because the guest's architecture calls them undefined. The emitted
 sequence has to keep them, the way the shift sequence keeps the overflow flag.
 
+## Multiply, and the afternoon one build lied
+
+`imul` in its three forms (register, register with an immediate, signed
+immediate) is the decoder's newest instruction and the largest single item on
+the fallback list: 5.7% of the fixture's instructions.
+
+The interesting part is the flags. The host sets the sign, zero and parity
+flags from the product; the guest's architecture calls them undefined and the
+core leaves the ones it had. So the emitted sequence pushes the flags before
+the multiply, multiplies, and then builds one image out of two: carry and
+overflow from after, sign, zero and parity from before.
+
+    fallbacks        11779 (15.0%)  ->  7271 (9.2%)
+    block engine     1.38x          ->  2.2x the interpreter
+
+Then an afternoon went missing, and the reason is worth recording because it
+is a failure mode of the tooling rather than of the code. The differential
+said the block engine had started disagreeing with the core by 98
+instructions, and the fixture's answer was wrong. The emitted code looked
+wrong: it multiplied the destination by the immediate instead of the source.
+The C said otherwise. The library was **stale**: the build had not recompiled
+the emitter, so the DLL was the one from before the fix, and the unit tests
+passed anyway because every immediate test happened to use the same register as
+source and destination.
+
+Two things came out of it, and both are in the tree:
+
+- the tests now include an immediate multiply whose source and destination
+  differ, which is the case the old code got wrong;
+- `scripts/build_native.py` deletes the object files first. A build that
+  silently links yesterday's object is worse than a build that fails.
+
 ## What to build next
 
-1. `imul`, then `cmovcc`, `setcc` and `movzx`: 5.7% and 4.6% of a real program,
-   and every one of them removes a fallback and the sync that comes with it.
+1. `cmovcc`, `setcc` and `movzx`: the biggest remaining item on the fallback
+   list, 4.6% of a real program, and each one removes a fallback and its sync.
 2. Arithmetic with a memory operand, which needs a scratch register the block
    can borrow without telling the guest.
 3. Register allocation across a block, so a value that stays in a host register
