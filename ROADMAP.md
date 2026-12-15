@@ -67,6 +67,10 @@ reimplement the console system libraries and shaders around it. That route is
 shorter to a playable title, but it is a different project with a different
 license and a different relationship to the hardware; this one stays an
 emulator, keeps its MIT license, and does not accept code from GPL projects.
+[docs/prior-art.md](prior-art.md) records that scene project by project, with
+the licence each one actually carries today and the line this repository draws
+between reading a fact and copying code. [docs/hardware.md](hardware.md) has
+the published specification side by side with what of it is modelled here.
 
 ## Longer-term research areas
 

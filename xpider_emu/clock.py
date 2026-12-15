@@ -4,6 +4,12 @@ The clock is derived from the instruction counter: one executed instruction is
 one microsecond, which keeps every timestamp reproducible and independent of
 the host. Slept time advances only while other threads execute, so a single
 threaded program never sleeps forever.
+
+The real machine retires on the order of one instruction per cycle at 3.8 GHz
+(see ``docs/hardware.md``), so this runs the guest's clock thousands of times
+slower than the console's per instruction. That is deliberate: a timestamp that
+depends on the host's speed would make every differential test flaky, and the
+thing being tested here is behaviour, not throughput.
 """
 
 from .sync import Blocked
