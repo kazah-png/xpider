@@ -695,6 +695,11 @@ def guest_operation(item):
                              immediate=dst)
     if code_id == codegen.NOP:
         return bytes([0x90])
+    if code_id == codegen.GROUP3:
+        out.append(rex | (1 if src >= 8 else 0))
+        out.append(0xF7)
+        out.append(0xC0 | ((dst & 7) << 3) | (src & 7))
+        return out
     if code_id == codegen.EXTEND_REG:
         source_width = immediate & 0xFF
         signed = bool(immediate & 0x100)

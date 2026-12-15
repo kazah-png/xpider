@@ -151,6 +151,13 @@ XPIDER_API int xpider_take_code_written(xpider_cpu *cpu);
 XPIDER_API uint64_t xpider_take_writes(xpider_cpu *cpu);
 XPIDER_API size_t xpider_writes_offset(void);
 
+/* The one-operand multiply and divide forms, for a block that has already
+ * read the operand: extension 4 is mul, 5 is imul, 6 is div and 7 is idiv.
+ * Returns 1 when the instruction completed and 0 when it faulted, which the
+ * core has then recorded the way it records a decode fault. */
+XPIDER_API int xpider_group3(xpider_cpu *cpu, unsigned extension,
+                             uint64_t value, unsigned width);
+
 /* The checked memory accessors a block calls. They report faults exactly as an
  * instruction does: the guest fault word and the faulting address are set, and
  * the call returns 0. ``width`` is in bits. */

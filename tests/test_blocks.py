@@ -138,6 +138,14 @@ class DecoderRoundTrip(unittest.TestCase):
             codegen.load_widened(8, 16, base="r15"),
         ])
 
+    def test_the_one_operand_forms(self):
+        self.round_trip([
+            codegen.group3(4, 1),          # mul rcx
+            codegen.group3(5, 2),          # imul rdx
+            codegen.group3(6, 3, width=32),  # div ebx
+            codegen.group3(7, 4),          # idiv rsp
+        ])
+
     def test_a_random_program_round_trips(self):
         rng = random.Random(0xDEC0DE)
         codes = [codegen.MOV_IMM, codegen.MOV_REG, codegen.ADD_IMM,
@@ -312,6 +320,34 @@ class DecodedBlockBehaviour(unittest.TestCase):
         ]
         _retired, registers = self.check(operations, regs={"r8": 0x1000})
         self.assertEqual(registers["rbp"], 3 * 7)
+
+    def test_multiply_and_divide_match_the_core(self):
+        make = codegen.operation
+        operations = [
+            make(codegen.MOV_IMM, dst=0, immediate=0xFFFFFFFFFFFFFFFF),
+            make(codegen.MOV_IMM, dst=2, immediate=3),
+            make(codegen.MOV_IMM, dst=1, immediate=7),
+            codegen.group3(4, 1),          # mul rcx: rdx:rax = rcx * rax
+            make(codegen.MOV_IMM, dst=0, immediate=100),
+            make(codegen.MOV_IMM, dst=2, immediate=0),
+            make(codegen.MOV_IMM, dst=1, immediate=7),
+            codegen.group3(6, 1),          # div rcx: 100 / 7
+        ]
+        _retired, registers = self.check(operations)
+        self.assertEqual(registers["rax"], 100 // 7)
+        self.assertEqual(registers["rdx"], 100 % 7)
+
+    def test_a_division_by_zero_faults_where_the_core_does(self):
+        make = codegen.operation
+        operations = [
+            make(codegen.MOV_IMM, dst=0, immediate=10),
+            make(codegen.MOV_IMM, dst=2, immediate=0),
+            make(codegen.MOV_IMM, dst=1, immediate=0),
+            codegen.group3(6, 1),          # div rcx with a zero divisor
+            make(codegen.ADD_IMM, dst=3, immediate=1),
+        ]
+        from xpider_emu.native import FAULT_DIVIDE
+        self.check(operations, fault=FAULT_DIVIDE)
 
     def test_a_fault_stops_at_the_same_store(self):
         make = codegen.operation

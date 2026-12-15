@@ -326,10 +326,15 @@ def _decode_one(reader):
                                  width=width)
     if opcode == 0xF7:
         operand, field = _modrm(reader, rex)
-        if field != 2:
-            raise DecoderError(f"opcode F7 /{field}")
-        return codegen.operation(codegen.NOT, dst=_register_operand(operand),
-                                 width=width)
+        if field == 2:
+            return codegen.operation(codegen.NOT,
+                                     dst=_register_operand(operand),
+                                     width=width)
+        if field in (4, 5, 6, 7):
+            # mul, imul, div and idiv, one operand, which has to be a register:
+            # the block would otherwise need to read memory twice.
+            return codegen.group3(field, _register_operand(operand), width)
+        raise DecoderError(f"opcode F7 /{field}")
     if opcode == 0xC1:
         operand, field = _modrm(reader, rex)
         code = SHIFTS.get(field)

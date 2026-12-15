@@ -110,6 +110,7 @@
 #define OP_IMUL_IMM 30u
 #define OP_LOAD_EXTEND 31u
 #define OP_EXTEND_REG 32u
+#define OP_GROUP3_REG 33u
 #define OP_NOP 24u
 #define OP_TEST_REG 25u
 #define OP_STORE_IMM 26u
@@ -467,14 +468,10 @@ static void emit_count_one(struct emitter *e) {
 
 /* Save the caller's RFLAGS, then load the guest's five flags into the host's
  * positions. The result is built in RCX and installed with popfq. */
-static void emit_flags_in(struct emitter *e) {
-    /* The caller's RFLAGS go into the frame rather than onto the stack, so the
-     * restore cannot depend on where the stack pointer is by then. */
-    emit_byte(e, 0x9C);                              /* pushfq */
-    emit_byte(e, 0x58);                              /* pop rax */
-    emit_byte(e, 0x48); emit_byte(e, 0x89);
-    emit_byte(e, 0x44); emit_byte(e, 0x24);
-    emit_byte(e, FRAME_CALLER_FLAGS);                /* mov [rsp+40], rax */
+/* Read the guest's flags word and install it. Used at the entry, and again
+ * after a call that changed them, which is what the multiply and divide forms
+ * do: they set the carry and overflow flags themselves. */
+static void emit_flags_from_core(struct emitter *e) {
     emit_load_flags(e, HOST_ACC);                    /* mov eax, [r13] */
     emit_mov_reg_reg(e, 0, HOST_OPERAND, HOST_ACC);  /* mov ecx, eax */
     emit_alu_immediate(e, 0, GROUP_AND, HOST_OPERAND, GUEST_CF);
@@ -493,6 +490,17 @@ static void emit_flags_in(struct emitter *e) {
     emit_alu_immediate(e, 0, GROUP_OR, HOST_OPERAND, HOST_FLAG_BIT1);
     emit_byte(e, 0x51);                              /* push rcx */
     emit_byte(e, 0x9D);                              /* popfq */
+}
+
+static void emit_flags_in(struct emitter *e) {
+    /* The caller's RFLAGS go into the frame rather than onto the stack, so the
+     * restore cannot depend on where the stack pointer is by then. */
+    emit_byte(e, 0x9C);                              /* pushfq */
+    emit_byte(e, 0x58);                              /* pop rax */
+    emit_byte(e, 0x48); emit_byte(e, 0x89);
+    emit_byte(e, 0x44); emit_byte(e, 0x24);
+    emit_byte(e, FRAME_CALLER_FLAGS);                /* mov [rsp+40], rax */
+    emit_flags_from_core(e);
 }
 
 /* A shift leaves the overflow flag alone unless the count is one, and the
@@ -874,6 +882,49 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         emit_byte(e, 10);                        /* jcc over the fall-through */
         emit_mov_immediate(e, 1, HOST_ACC, op[2]);
         emit_store_next_rip(e);
+        emit_count_one(e);
+        return 1;
+    }
+    if (id == OP_GROUP3_REG) {
+        /* mul, imul, div and idiv in their one-operand forms. The work is the
+         * core's: the operand is read here and handed over, and the core does
+         * what the decoder would have done with it, faults included. That is
+         * also why the flags are read back afterwards — these instructions set
+         * the carry and overflow flags themselves. */
+        unsigned extension = (unsigned)op[1] & 7u;
+        unsigned bits = wide ? 64u : 32u;
+        if (src >= 16) return 0;
+        emit_load_guest(e, wide, HOST_ACC, src);
+        /* The arguments follow the declaration, not the other way round:
+         * (cpu, extension, value, width). */
+#if defined(_WIN32)
+        emit_mov_reg_reg(e, 1, 1, HOST_CORE);       /* mov rcx, r12 */
+        emit_mov_immediate(e, 0, 2, extension);     /* mov edx, extension */
+        emit_mov_reg_reg(e, 1, 8, HOST_ACC);        /* mov r8, rax */
+        emit_mov_immediate(e, 0, 9, bits);          /* mov r9d, bits */
+#else
+        emit_mov_reg_reg(e, 1, 7, HOST_CORE);       /* mov rdi, r12 */
+        emit_mov_immediate(e, 0, 6, extension);     /* mov esi, extension */
+        emit_mov_reg_reg(e, 1, 2, HOST_ACC);        /* mov rdx, rax */
+        emit_mov_immediate(e, 0, 1, bits);          /* mov ecx, bits */
+#endif
+        /* The call clobbers the flags, so the guest's go to R15 for the
+         * duration; this form keeps its own, unlike a load or a store, which
+         * is why it is not part of the group the caller saves. */
+        emit_save_flags_for_call(e);
+        emit_call(e, (const void *)&xpider_group3);
+        /* The result has to be tested before anything reads the flags, because
+         * reading them goes through RAX. On a fault the instruction changed
+         * nothing, so the saved flags go back; on success the core's flags are
+         * the instruction's result and are installed as they are. */
+        emit_byte(e, 0x85); emit_byte(e, 0xC0);     /* test eax, eax */
+        emit_byte(e, 0x75); emit_byte(e, 0x08);     /* jnz over the fault path */
+        emit_byte(e, 0x41); emit_byte(e, 0x57);     /* push r15 */
+        emit_byte(e, 0x9D);                         /* popfq */
+        emit_byte(e, 0xE9);                         /* jmp exit, patched */
+        if (!add_patch(e, e->size)) return 0;
+        emit_u32(e, 0);
+        emit_flags_from_core(e);
         emit_count_one(e);
         return 1;
     }

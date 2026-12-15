@@ -15,6 +15,18 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The one-operand multiply and divide forms are compiled: `mul`, `imul`, `div`
+  and `idiv`. Their cases were extracted from the core's decoder into
+  `group3_wide`, which the block calls through `xpider_group3`, so there is one
+  implementation and a block faults exactly where an interpreted instruction
+  does. The fixture goes from 6.5% interpreted to 1.5%, and the block engine
+  from 3.0x to 11x the interpreter.
+
+  Two bugs found on the way, both recorded in `docs/code-generation.md`: the
+  emitted call passed its arguments in the order the values are used rather
+  than the order the function declares, and the operation was grouped with the
+  memory accesses, so the caller's flag restore undid what `mul` had just set.
+
 - Widening moves are compiled: `movsxd`, `movzx` and `movsx` from a register
   or from memory. A scan of the fixture's fallbacks said they were two thirds of
   what was left, so both shapes went in together: 9.2% interpreted becomes 6.5%,

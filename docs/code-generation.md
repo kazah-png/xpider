@@ -371,12 +371,50 @@ What is left on the fallback list is now a long tail: `mov r/m8, imm8` (512),
 immediate, `neg`, `mul`, `div`) at 1 999. Each of them is a small piece of a
 different shape now, rather than three big ones.
 
+## Divide and multiply, and two bugs worth naming
+
+The last big group was the one-operand forms: `mul`, `imul`, `div` and `idiv`,
+1 999 of the fixture's remaining fallbacks each for the middle two. They read
+and write the accumulator pair, and their faults are their own (a zero divisor,
+a quotient that does not fit), so guessing at them would have been the wrong
+move — the core already implements them exactly.
+
+So they were extracted instead of reimplemented. `run_group`'s multiply and
+divide cases became `group3_wide(cpu, extension, value, width)`, which takes the
+operand's value, and `run_group` now reads the operand and calls it. The block
+calls the same function through `xpider_group3`, which also maps its negative
+codes to the faults the decoder would report. One source of truth, and a
+blocked instruction faults exactly where an interpreted one does.
+
+    fallbacks        5148 (6.5%)  ->  1150 (1.5%)
+    block engine     3.0x         ->  11x the interpreter
+
+Two bugs came out of writing it, and both are the kind that a test catches and
+reading does not:
+
+- **Argument order.** The emitted code passed `(cpu, value, extension, width)`
+  because that is the order the operands are *used* in, not the order the
+  function is *declared* in. Every call went through with `extension` set to the
+  operand, which made `div` with a zero divisor look like an unsupported
+  instruction.
+- **Flags the loop restored.** The block marked this operation as one of the
+  memory group, so the caller saved the guest's flags around the run of
+  accesses and put them back afterwards — which silently undid the carry and
+  overflow flags that `mul` had just set. The instruction now saves and
+  restores its own, because it is the only one in the block that produces flags
+  as a side effect of a call.
+
+What is left is 1 150 fallbacks out of 78 779, a long tail of byte-sized moves,
+a `sub` with a memory source, and one instruction the decoder still refuses
+inside a loop.
+
 ## What to build next
 
-1. The group-3 forms: `test` with an immediate, `neg`, `mul` and `div`, 1999
-   of the 5148 fallbacks the fixture still has.
-2. `mov r/m8, imm8` and `sub` with a memory source, which need a one-byte store
-   and a scratch register the block can borrow.
+1. `mov r/m8, imm8` and `sub` with a memory source, the two remaining shapes
+   with more than a handful of executions. The second needs a scratch register
+   the block can borrow without telling the guest.
+2. The one spot the decoder still refuses inside a loop: 1 150 fallbacks, most
+   of them from a single instruction.
 2. Arithmetic with a memory operand, which needs a scratch register the block
    can borrow without telling the guest.
 3. Register allocation across a block, so a value that stays in a host register

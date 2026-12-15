@@ -60,6 +60,7 @@ IMUL_REG = 29
 IMUL_IMM = 30
 LOAD_EXTEND = 31
 EXTEND_REG = 32
+GROUP3 = 33
 
 # The source width of a widening load, as it travels in the address word.
 WIDTH_BITS = {8: 0, 16: 1, 32: 2, 64: 3}
@@ -257,6 +258,20 @@ def multiply(dst, src=None, immediate=None, width=64):
                 first, masked, 0)
     return (IMUL_REG | (0 if width == 64 else WIDTH_32), _index(dst),
             _index(src), 0, 0)
+
+
+def group3(extension, operand, width=64):
+    """The one-operand forms: 4 is mul, 5 is imul, 6 is div, 7 is idiv.
+
+    They read and write the accumulator pair, so only the operand is named; the
+    core does the work, because it is the same work the interpreter does.
+    """
+    if extension not in (4, 5, 6, 7):
+        raise ValueError("the one-operand forms are 4, 5, 6 and 7")
+    if width not in (32, 64):
+        raise ValueError("width must be 32 or 64")
+    return (GROUP3 | (0 if width == 64 else WIDTH_32), extension,
+            _index(operand), 0, 0)
 
 
 def widen(dst, src, source_width=8, signed=False, width=64):

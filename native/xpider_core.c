@@ -819,6 +819,121 @@ static int run_alu_form(xpider_cpu *cpu, unsigned opcode, unsigned rex,
         return 1;
     }
 }
+/* The one-operand multiply and divide forms, given the operand's value.
+ * The byte forms stay in the decoder, which is the only place that can read
+ * a byte operand. The return codes are the decoder's: 1 when it completed,
+ * and negative codes the caller turns into faults. */
+static int group3_wide(xpider_cpu *cpu, unsigned extension, uint64_t value,
+                       unsigned width) {
+    if (extension == 4 || extension == 5) {
+        uint64_t high = 0, low = 0;
+        int overflow;
+        if (extension == 4) {
+            widen_product(cpu->regs[0] & width_mask(width), value,
+                          &high, &low, width);
+            overflow = high != 0;
+        } else {
+            int64_t signed_left = signed_of(cpu->regs[0], width);
+            int64_t signed_right = signed_of(value, width);
+            widen_product((uint64_t)signed_left, (uint64_t)signed_right,
+                          &high, &low, width);
+            if (width >= 64)
+                overflow = !((high == 0 && (low >> 63) == 0)
+                             || (high == ~(uint64_t)0 && (low >> 63) == 1));
+            else
+                overflow = signed_left * signed_right
+                           != signed_of(low, width);
+        }
+        write_reg(cpu, 0, low, width);
+        write_reg(cpu, 2, high, width);
+        set_flag(cpu, XPIDER_FLAG_CF, overflow);
+        set_flag(cpu, XPIDER_FLAG_OF, overflow);
+        return 1;
+    }
+    if (extension == 6 || extension == 7) {
+        uint64_t divisor, quotient = 0, remainder = 0;
+        uint64_t dividend_high, dividend_low;
+        int negative_dividend, negative_divisor;
+        if (width == 8) return -1;
+        divisor = value & width_mask(width);
+        dividend_high = cpu->regs[2] & width_mask(width);
+        dividend_low = cpu->regs[0] & width_mask(width);
+        if (extension == 6) {
+            if (divisor == 0) return -2;
+            if (width >= 64) {
+                if (!divmod128(dividend_high, dividend_low, divisor,
+                               &quotient, &remainder)) return -2;
+            } else {
+                uint64_t dividend = (dividend_high << width)
+                                    | dividend_low;
+                if (dividend_high >= divisor) return -2;
+                quotient = dividend / divisor;
+                remainder = dividend % divisor;
+            }
+        } else {
+            negative_divisor = (int)((divisor >> (width - 1)) & 1);
+            negative_dividend = (int)((dividend_high >> (width - 1)) & 1);
+            if (negative_divisor)
+                divisor = (0 - divisor) & width_mask(width);
+            if (negative_dividend) {
+                if (width >= 64) {
+                    dividend_low = ~dividend_low + 1;
+                    dividend_high = ~dividend_high + (dividend_low == 0 ? 1 : 0);
+                } else {
+                    uint64_t dividend = ((dividend_high << width)
+                                         | dividend_low);
+                    dividend = (0 - dividend)
+                               & (((uint64_t)1 << (2 * width)) - 1);
+                    dividend_high = (dividend >> width)
+                                    & width_mask(width);
+                    dividend_low = dividend & width_mask(width);
+                }
+            }
+            if (divisor == 0) return -2;
+            if (width >= 64) {
+                if (!divmod128(dividend_high, dividend_low, divisor,
+                               &quotient, &remainder)) return -2;
+            } else {
+                uint64_t dividend = (dividend_high << width)
+                                    | dividend_low;
+                if (dividend_high >= divisor) return -2;
+                quotient = dividend / divisor;
+                remainder = dividend % divisor;
+            }
+            if (negative_dividend != negative_divisor) {
+                uint64_t limit = (uint64_t)1 << (width - 1);
+                if (quotient > limit) return -2;
+                quotient = (0 - quotient) & width_mask(width);
+            } else if (quotient
+                       > (((uint64_t)1 << (width - 1)) - 1)) {
+                return -2;
+            }
+            if (negative_dividend && remainder != 0)
+                remainder = (0 - remainder) & width_mask(width);
+        }
+        write_reg(cpu, 0, quotient, width);
+        write_reg(cpu, 2, remainder, width);
+        return 1;
+    }
+    return -1;
+}
+
+int xpider_group3(xpider_cpu *cpu, unsigned extension, uint64_t value,
+                  unsigned width) {
+    int outcome;
+    if (cpu == NULL) return 0;
+    outcome = group3_wide(cpu, extension, value, width);
+    if (outcome < 0) {
+        /* The same mapping the decoder uses, so a block and an interpreted
+         * instruction report the same fault. */
+        raise_fault(cpu, outcome == -2 ? XPIDER_FAULT_DIVIDE
+                                       : XPIDER_FAULT_UNSUPPORTED,
+                    cpu->last_instruction);
+        return 0;
+    }
+    return outcome;
+}
+
 /* The ModRM groups: immediate arithmetic, shifts, NOT/NEG, INC/DEC, PUSH/POP,
  * indirect CALL/JMP and MOV r/m, imm32. */
 static int run_group(xpider_cpu *cpu, unsigned opcode, unsigned rex,
@@ -911,10 +1026,9 @@ static int run_group(xpider_cpu *cpu, unsigned opcode, unsigned rex,
             return 1;
         }
         if (extension == 4 || extension == 5) {
-            uint64_t high = 0, low = 0;
-            int overflow;
             if (operand_width == 8) {
                 int64_t product;
+                int overflow;
                 if (!read_byte_operand(cpu, &op, rex, next_rip, &current)) return 0;
                 if (extension == 4) {
                     product = (int64_t)(read_byte_reg(cpu, 0, rex))
@@ -932,95 +1046,13 @@ static int run_group(xpider_cpu *cpu, unsigned opcode, unsigned rex,
                 return 1;
             }
             if (!read_operand(cpu, &op, operand_width, next_rip, &left)) return 0;
-            if (extension == 4) {
-                widen_product(cpu->regs[0] & width_mask(operand_width), left,
-                              &high, &low, operand_width);
-                overflow = high != 0;
-            } else {
-                int64_t signed_left = signed_of(cpu->regs[0], operand_width);
-                int64_t signed_right = signed_of(left, operand_width);
-                widen_product((uint64_t)signed_left, (uint64_t)signed_right,
-                              &high, &low, operand_width);
-                if (operand_width >= 64)
-                    overflow = !((high == 0 && (low >> 63) == 0)
-                                 || (high == ~(uint64_t)0 && (low >> 63) == 1));
-                else
-                    overflow = signed_left * signed_right
-                               != signed_of(low, operand_width);
-            }
-            write_reg(cpu, 0, low, operand_width);
-            write_reg(cpu, 2, high, operand_width);
-            set_flag(cpu, XPIDER_FLAG_CF, overflow);
-            set_flag(cpu, XPIDER_FLAG_OF, overflow);
-            return 1;
+            return group3_wide(cpu, extension, left, operand_width);
         }
         if (extension == 6 || extension == 7) {
-            uint64_t divisor, quotient = 0, remainder = 0;
-            uint64_t dividend_high, dividend_low;
-            int negative_dividend, negative_divisor;
             if (operand_width == 8) return -1;
             if (!read_operand(cpu, &op, operand_width, next_rip, &left)) return 0;
-            divisor = left & width_mask(operand_width);
-            dividend_high = cpu->regs[2] & width_mask(operand_width);
-            dividend_low = cpu->regs[0] & width_mask(operand_width);
-            if (extension == 6) {
-                if (divisor == 0) return -2;
-                if (operand_width >= 64) {
-                    if (!divmod128(dividend_high, dividend_low, divisor,
-                                   &quotient, &remainder)) return -2;
-                } else {
-                    uint64_t dividend = (dividend_high << operand_width)
-                                        | dividend_low;
-                    if (dividend_high >= divisor) return -2;
-                    quotient = dividend / divisor;
-                    remainder = dividend % divisor;
-                }
-            } else {
-                negative_divisor = (int)((divisor >> (operand_width - 1)) & 1);
-                negative_dividend = (int)((dividend_high >> (operand_width - 1)) & 1);
-                if (negative_divisor)
-                    divisor = (0 - divisor) & width_mask(operand_width);
-                if (negative_dividend) {
-                    if (operand_width >= 64) {
-                        dividend_low = ~dividend_low + 1;
-                        dividend_high = ~dividend_high + (dividend_low == 0 ? 1 : 0);
-                    } else {
-                        uint64_t dividend = ((dividend_high << operand_width)
-                                             | dividend_low);
-                        dividend = (0 - dividend)
-                                   & (((uint64_t)1 << (2 * operand_width)) - 1);
-                        dividend_high = (dividend >> operand_width)
-                                        & width_mask(operand_width);
-                        dividend_low = dividend & width_mask(operand_width);
-                    }
-                }
-                if (divisor == 0) return -2;
-                if (operand_width >= 64) {
-                    if (!divmod128(dividend_high, dividend_low, divisor,
-                                   &quotient, &remainder)) return -2;
-                } else {
-                    uint64_t dividend = (dividend_high << operand_width)
-                                        | dividend_low;
-                    if (dividend_high >= divisor) return -2;
-                    quotient = dividend / divisor;
-                    remainder = dividend % divisor;
-                }
-                if (negative_dividend != negative_divisor) {
-                    uint64_t limit = (uint64_t)1 << (operand_width - 1);
-                    if (quotient > limit) return -2;
-                    quotient = (0 - quotient) & width_mask(operand_width);
-                } else if (quotient
-                           > (((uint64_t)1 << (operand_width - 1)) - 1)) {
-                    return -2;
-                }
-                if (negative_dividend && remainder != 0)
-                    remainder = (0 - remainder) & width_mask(operand_width);
-            }
-            write_reg(cpu, 0, quotient, operand_width);
-            write_reg(cpu, 2, remainder, operand_width);
-            return 1;
+            return group3_wide(cpu, extension, left, operand_width);
         }
-
         if (extension != 2 && extension != 3) return -1;
         if (operand_width == 8) {
             if (!read_byte_operand(cpu, &op, rex, next_rip, &current)) return 0;
