@@ -37,6 +37,7 @@ experiment, the GPU and the virtual file system stay separate.
 | `--vfs-dir DIR` | read-only guest files from an explicit directory | 32 files, 16 MiB each, 64 MiB total |
 | `--jit` | the block recompiler for integer code | falls back to the interpreter for everything else |
 | `--backend native` | the C core for integer code | needs `scripts/build_native.py`; everything else stays in Python |
+| `--backend block` | the block engine: guest bytes compiled to host code and chained | needs the core built; an instruction it cannot decode is interpreted one at a time |
 | `--jit-stats` | how many instructions ran compiled | needs the recompiler flag |
 
 ## Native execution core (experimental)
@@ -46,7 +47,7 @@ Python hosts the tooling, devices and tests, but the instruction loop is meant t
 A complete `-O2` MSVC program (78 779 instructions: byte-buffer loops, an array of structs, a helper call, division by a volatile global, a modulo and a switch) runs entirely in the core, with the same registers, flags and timestamp as the interpreter, about 185x faster than the interpreter and 33x faster than the Python recompiler on the same image. `scripts/native_bench.py` and `scripts/jit_coverage.py` reproduce those numbers. `tests/test_native.py` and `tests/test_native_runner.py` keep all three backends in agreement. See [docs/native-core.md](docs/native-core.md) for the contract and what is still missing.
 
 The specification this models, and what of it the runtime actually models today, is in [docs/hardware.md](docs/hardware.md). What other projects on the same console are, what licence each one carries, and what this repository will and will not take from them, is in [docs/prior-art.md](docs/prior-art.md).
-`native/xpider_emit.c` turns a block of register operations into host machine code, which is the direction the execution engine is moving in: `xpider_emu/codegen.py` compiles a block once and runs it against a core, at 980 M register operations and 281 M memory operations per second on the same machine where the core runs 44 to 61 M. Blocks cover register arithmetic, checked memory access and branches, `xpider_emu/blockcompiler.py` decodes guest bytes into them, and `--backend block` compiles 85% of a real optimised fixture into 25 chained blocks at 71x the interpreter, with the interpreter taking the remaining 0.2%; chaining and register allocation are the next slices, and [docs/code-generation.md](docs/code-generation.md) explains the contract and what the differential tests enforce.
+`native/xpider_emit.c` turns a block of register operations into host machine code, which is the direction the execution engine is moving in: `xpider_emu/codegen.py` compiles a block once and runs it against a core, at about 950 M register operations and 260 M memory operations per second on the same machine where the core runs 44 to 61 M. Blocks cover register arithmetic, checked memory access and branches, `xpider_emu/blockcompiler.py` decodes guest bytes into them, and `--backend block` compiles 85% of a real optimised fixture into 25 chained blocks at 71x the interpreter, with the interpreter taking the remaining 0.2%; chaining and register allocation are the next slices, and [docs/code-generation.md](docs/code-generation.md) explains the contract and what the differential tests enforce.
 
 
 ## Requirements and usage

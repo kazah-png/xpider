@@ -15,6 +15,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- `--backend block` is a choice the command line accepts. The README had
+  described it since the block engine was wired, but the argument parser still
+  refused it, so the documented command failed; an end-to-end test now runs the
+  same image through both backends and compares the output.
+
 - The last two shapes with real weight are compiled: `mov r/m8, imm8` and the
   six arithmetic operations with a memory source. The memory form turned out
   not to need the scratch register the plan expected — the value is read into a

@@ -402,9 +402,11 @@ def main(argv: list[str] | None = None) -> int:
                      help="enable the synthetic audio device with voices and a mixer")
     run.add_argument("--jit", action="store_true",
                      help="run supported integer blocks through the block recompiler")
-    run.add_argument("--backend", choices=("interpreter", "jit", "native"),
+    run.add_argument("--backend",
+                     choices=("interpreter", "jit", "native", "block"),
                      default="interpreter",
-                     help="execution engine: interpreter, Python recompiler or the native core")
+                     help="execution engine: interpreter, Python recompiler, "
+                          "the native core, or the block engine")
     run.add_argument("--jit-stats", action="store_true",
                      help="report how many instructions ran compiled")
     run.add_argument("--audio-wav", type=Path, metavar="WAV",

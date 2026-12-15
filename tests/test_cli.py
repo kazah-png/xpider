@@ -88,6 +88,22 @@ class CLITests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"RAX: {0x150001234}", result.stdout)
 
+    def test_the_block_backend_runs_the_same_program(self):
+        from xpider_emu.native import codegen_available, load_library
+        library = load_library()
+        if library is None or not codegen_available(library):
+            self.skipTest("the block engine needs the native core built")
+        data = make_reloc_pe()
+        data[0x200:0x208] = bytes.fromhex("48 8b 05 39 00 00 00 f4")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "reloc.exe"
+            path.write_bytes(data)
+            plain = run_cli("run-pe", str(path), "--load-base", "0x150000000")
+            blocks = run_cli("run-pe", str(path), "--load-base", "0x150000000",
+                             "--backend", "block")
+        self.assertEqual(blocks.returncode, 0, blocks.stderr)
+        self.assertEqual(plain.stdout, blocks.stdout)
+
     def test_check_pe_reports_all_unresolved_imports(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "imports.exe"
