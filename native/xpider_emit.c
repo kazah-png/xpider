@@ -108,6 +108,8 @@
 #define OP_JMP 28u
 #define OP_IMUL_REG 29u
 #define OP_IMUL_IMM 30u
+#define OP_LOAD_EXTEND 31u
+#define OP_EXTEND_REG 32u
 #define OP_NOP 24u
 #define OP_TEST_REG 25u
 #define OP_STORE_IMM 26u
@@ -119,6 +121,9 @@
 #define ADDR_SCALE_MASK 0x03u
 #define ADDR_NO_INDEX 0x100u
 #define ADDR_NO_BASE 0x200u
+#define ADDR_WIDTH_SHIFT 10
+#define ADDR_WIDTH_MASK 0x03u
+#define ADDR_SIGN 0x1000u
 
 /* Opcode and /digit for the forms the encoder shares. */
 #define ALU_ADD 0x01u
@@ -357,6 +362,59 @@ static void emit_store_next_rip(struct emitter *e) {
     emit_byte(e, 0x4C); emit_byte(e, 0x24);
     emit_byte(e, FRAME_RIP_POINTER);
     emit_byte(e, 0x48); emit_byte(e, 0x89); emit_byte(e, 0x01);
+}
+
+/* ------------------------------------------------------------ widening
+ *
+ * The guest spends a lot of its time widening a byte or a word into a
+ * register, and a third of the instructions it executes are one of these. Two
+ * operations cover them: one that widens a register, and one that reads a
+ * narrow value from memory and widens it on the way in.
+ */
+static unsigned address_width(const uint64_t *op) {
+    static const unsigned widths[4] = { 8u, 16u, 32u, 64u };
+    return widths[((unsigned)op[4] >> ADDR_WIDTH_SHIFT) & ADDR_WIDTH_MASK];
+}
+
+static int address_signed(const uint64_t *op) {
+    return ((unsigned)op[4] & ADDR_SIGN) != 0;
+}
+
+/* movzx dst, r/m8 is 0F B6, movzx dst, r/m16 is 0F B7, and the signed forms
+ * are 0F BE and 0F BF; a 32-bit source widens with movsxd, or with a plain
+ * move when the sign does not matter. */
+static void emit_widen_reg(struct emitter *e, int dst, int src, unsigned width,
+                           int sign) {
+    if (sign) emit_rex(e, 1, dst >> 3, 0, src >> 3);
+    else if (dst >= 8 || src >= 8) emit_rex(e, 0, dst >> 3, 0, src >> 3);
+    if (width == 8u) {
+        emit_byte(e, 0x0F);
+        emit_byte(e, sign ? 0xBE : 0xB6);
+    } else if (width == 16u) {
+        emit_byte(e, 0x0F);
+        emit_byte(e, sign ? 0xBF : 0xB7);
+    } else {
+        emit_byte(e, sign ? 0x63 : 0x89);
+    }
+    emit_byte(e, 0xC0u | ((unsigned)(dst & 7) << 3) | (unsigned)(src & 7));
+}
+
+/* The same widening straight from the host byte the address points at, which
+ * is what the inlined memory path does. The result lands in RCX. */
+static void emit_widen_through(struct emitter *e, int reg, unsigned width,
+                               int sign) {
+    if (sign) emit_rex(e, 1, 0, 0, reg >> 3);
+    else if (reg >= 8) emit_rex(e, 0, 0, 0, reg >> 3);
+    if (width == 8u) {
+        emit_byte(e, 0x0F);
+        emit_byte(e, sign ? 0xBE : 0xB6);
+    } else if (width == 16u) {
+        emit_byte(e, 0x0F);
+        emit_byte(e, sign ? 0xBF : 0xB7);
+    } else {
+        emit_byte(e, sign ? 0x63 : 0x8B);
+    }
+    emit_byte(e, (unsigned)(reg & 7) << 3);
 }
 
 /* imul leaves the carry and overflow flags meaningful and the sign, zero and
@@ -819,6 +877,54 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         emit_count_one(e);
         return 1;
     }
+    if (id == OP_EXTEND_REG) {
+        /* Widen a register: movzx, movsx or movsxd, with the source width and
+         * the sign travelling in the immediate word. */
+        unsigned width = (unsigned)op[3] & 0xFFu;
+        int sign = ((unsigned)op[3] & 0x100u) != 0;
+        if (dst >= 16 || src >= 16) return 0;
+        if (width != 8u && width != 16u && width != 32u) return 0;
+        emit_load_guest(e, 1, HOST_ACC, src);
+        emit_widen_reg(e, HOST_ACC, HOST_ACC, width, sign);
+        /* A 32-bit destination is zeroed above its own width, which the
+         * widening only does for the unsigned forms. */
+        if (!wide) emit_mov_reg_reg(e, 0, HOST_ACC, HOST_ACC);
+        emit_store_guest(e, 1, HOST_ACC, dst);
+        emit_count_one(e);
+        return 1;
+    }
+    if (id == OP_LOAD_EXTEND) {
+        /* Read a narrow value from memory and widen it on the way in. The
+         * window check uses the source width, because that is how many bytes
+         * the access needs. */
+        unsigned width = address_width(op);
+        int sign = address_signed(op);
+        struct fixups to_slow, over_slow;
+        if (dst >= 16 || width == 64u) return 0;
+        if (!emit_address(e, op)) return 0;
+        if (!flags_in_r15) emit_save_flags_for_call(e);
+        to_slow.count = 0;
+        over_slow.count = 0;
+        emit_window_check(e, e->window_offset, width, XPIDER_PERM_READ, 0,
+                          &to_slow);
+        emit_widen_through(e, HOST_OPERAND, width, sign);
+        if (!wide) emit_mov_reg_reg(e, 0, HOST_OPERAND, HOST_OPERAND);
+        emit_store_guest(e, 1, HOST_OPERAND, dst);
+        emit_count_one(e);
+        emit_jump(e, &over_slow);
+        resolve_fixups(e, &to_slow, e->size);
+        emit_read_arguments(e, width);
+        emit_access_check(e);
+        if (!add_patch(e, e->size)) return 0;
+        emit_u32(e, 0);
+        emit_load_frame_value(e, HOST_OPERAND);
+        if (sign) emit_widen_reg(e, HOST_OPERAND, HOST_OPERAND, width, 1);
+        if (!wide) emit_mov_reg_reg(e, 0, HOST_OPERAND, HOST_OPERAND);
+        emit_store_guest(e, 1, HOST_OPERAND, dst);
+        emit_count_one(e);
+        resolve_fixups(e, &over_slow, e->size);
+        return 1;
+    }
     if (id == OP_IMUL_REG || id == OP_IMUL_IMM) {
         /* The guest's forms read one register and multiply it by another or by
          * an immediate, and write the product to the destination. Multiplication
@@ -1056,7 +1162,8 @@ long xpider_block_compile(xpider_block *block, const uint64_t *ops,
     for (index = 0; index < count && status == 0; index++) {
         const uint64_t *op = ops + index * OP_WORDS;
         unsigned id = (unsigned)(op[0] & 0xFFu);
-        int memory = id == OP_LOAD || id == OP_STORE || id == OP_STORE_IMM;
+        int memory = id == OP_LOAD || id == OP_STORE || id == OP_STORE_IMM ||
+                     id == OP_LOAD_EXTEND;
         if (memory && !flags_in_r15) {
             emit_save_flags_for_call(&e);
             flags_in_r15 = 1;

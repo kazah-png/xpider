@@ -58,6 +58,13 @@ JCC = 27
 JMP = 28
 IMUL_REG = 29
 IMUL_IMM = 30
+LOAD_EXTEND = 31
+EXTEND_REG = 32
+
+# The source width of a widening load, as it travels in the address word.
+WIDTH_BITS = {8: 0, 16: 1, 32: 2, 64: 3}
+ADDRESS_WIDTH_SHIFT = 10
+ADDRESS_SIGN = 0x1000
 
 CONDITIONS = {"o": 0, "no": 1, "b": 2, "ae": 3, "e": 4, "ne": 5, "be": 6,
               "a": 7, "s": 8, "ns": 9, "p": 10, "np": 11, "l": 12, "ge": 13,
@@ -250,6 +257,35 @@ def multiply(dst, src=None, immediate=None, width=64):
                 first, masked, 0)
     return (IMUL_REG | (0 if width == 64 else WIDTH_32), _index(dst),
             _index(src), 0, 0)
+
+
+def widen(dst, src, source_width=8, signed=False, width=64):
+    """``dst`` takes ``src`` widened from ``source_width``.
+
+    ``width`` is the destination the guest names: a 32-bit destination is
+    zeroed above it, which matters only for the signed forms.
+    """
+    if source_width not in (8, 16, 32):
+        raise ValueError("a widening source is 8, 16 or 32 bits")
+    if width not in (32, 64):
+        raise ValueError("width must be 32 or 64")
+    flag = 0x100 if signed else 0
+    return (EXTEND_REG | (0 if width == 64 else WIDTH_32), _index(dst),
+            _index(src), source_width | flag, 0)
+
+
+def load_widened(dst, source_width=8, signed=False, width=64, **address):
+    """``dst`` takes the value at the address, widened."""
+    if source_width not in (8, 16, 32):
+        raise ValueError("a widening source is 8, 16 or 32 bits")
+    if width not in (32, 64):
+        raise ValueError("width must be 32 or 64")
+    plain = memory_operation(LOAD_EXTEND | (0 if width == 64 else WIDTH_32),
+                             dst, **address)
+    word = plain[4] | (WIDTH_BITS[source_width] << ADDRESS_WIDTH_SHIFT)
+    if signed:
+        word |= ADDRESS_SIGN
+    return (plain[0], plain[1], plain[2], plain[3], word)
 
 
 def jump(target):

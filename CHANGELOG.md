@@ -15,6 +15,15 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Widening moves are compiled: `movsxd`, `movzx` and `movsx` from a register
+  or from memory. A scan of the fixture's fallbacks said they were two thirds of
+  what was left, so both shapes went in together: 9.2% interpreted becomes 6.5%,
+  and the block engine goes from 2.2x to 3.0x the interpreter. The subtle part
+  is that a signed widening into a 32-bit destination does not sign-extend to
+  64 bits, so the emitted sequence truncates after it widens; and the inlined
+  path reads the source width, not the destination's, both for the access and
+  for the window check that guards it.
+
 - `imul` in its three forms is compiled instead of falling back, which takes
   the fixture from 15.0% interpreted to 9.2% and the block engine from 1.38x to
   2.2x the interpreter. Its flags are the interesting part: the host sets sign,

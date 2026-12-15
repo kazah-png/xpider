@@ -348,10 +348,35 @@ Two things came out of it, and both are in the tree:
 - `scripts/build_native.py` deletes the object files first. A build that
   silently links yesterday's object is worse than a build that fails.
 
+## Widening: the biggest single win so far
+
+Before writing anything, a scan of the fixture's remaining fallbacks said where
+the instructions were: `movsxd` 2 614 times, `movzx` of a byte 1 635 times, and
+everything else in ones and twos. Between them, two thirds of what still fell
+back. Both are the same shape — read something narrower than a register and
+widen it — so both went in together.
+
+    fallbacks        7271 (9.2%)  ->  5148 (6.5%)
+    block engine     2.2x         ->  3.0x the interpreter
+
+A widening has two things to get right, and the second one is easy to miss. The
+inlined path has to read the *source* width, not the destination's, both for the
+length of the access and for the window check that guards it. And a signed
+widening into a 32-bit destination does not sign-extend to 64 bits: the guest
+zeroes above the 32-bit result, so the emitted sequence has to truncate after it
+widens, which is one `mov ecx, ecx`.
+
+What is left on the fallback list is now a long tail: `mov r/m8, imm8` (512),
+`sub` with a memory source (502), and the group-3 forms (`test` with an
+immediate, `neg`, `mul`, `div`) at 1 999. Each of them is a small piece of a
+different shape now, rather than three big ones.
+
 ## What to build next
 
-1. `cmovcc`, `setcc` and `movzx`: the biggest remaining item on the fallback
-   list, 4.6% of a real program, and each one removes a fallback and its sync.
+1. The group-3 forms: `test` with an immediate, `neg`, `mul` and `div`, 1999
+   of the 5148 fallbacks the fixture still has.
+2. `mov r/m8, imm8` and `sub` with a memory source, which need a one-byte store
+   and a scratch register the block can borrow.
 2. Arithmetic with a memory operand, which needs a scratch register the block
    can borrow without telling the guest.
 3. Register allocation across a block, so a value that stays in a host register

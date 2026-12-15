@@ -168,6 +168,15 @@ def _memory_operand(operand):
     return operand
 
 
+def _widening(field, operand, source_width, signed, reader, width):
+    """A widening move: from a register, or from memory on the way in."""
+    if operand.is_register:
+        return codegen.widen(field, operand.register, source_width, signed,
+                             width)
+    return codegen.load_widened(field, source_width, signed, width=width,
+                                **_address_fields(operand, reader))
+
+
 def _address_fields(operand, reader):
     """The keyword arguments a memory operation takes.
 
@@ -226,6 +235,12 @@ def _decode_one(reader):
         return codegen.jump(end + displacement)
     if opcode == 0x0F:
         second = reader.byte()
+        widening = {0xB6: (8, False), 0xB7: (16, False),
+                    0xBE: (8, True), 0xBF: (16, True)}.get(second)
+        if widening is not None:
+            operand, field = _modrm(reader, rex)
+            return _widening(field, operand, widening[0], widening[1], reader,
+                             width)
         if second == 0xAF:
             operand, field = _modrm(reader, rex)
             return codegen.multiply(field, src=_register_operand(operand),
@@ -281,6 +296,13 @@ def _decode_one(reader):
                                      width=width)
         return codegen.store_immediate(immediate, **_address_fields(operand, reader),
                                        width=width)
+    if opcode == 0x63:
+        # movsxd, the 64-bit sign-extending move; the 32-bit form is a plain
+        # move and does not widen anything, so only the 64-bit one is taken.
+        if not wide:
+            raise DecoderError("movsxd without REX.W")
+        operand, field = _modrm(reader, rex)
+        return _widening(field, operand, 32, True, reader, width)
     if opcode in (0x69, 0x6B):
         # imul r, r/m, immediate: destination in the register field.
         operand, field = _modrm(reader, rex)

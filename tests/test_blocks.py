@@ -123,6 +123,21 @@ class DecoderRoundTrip(unittest.TestCase):
             codegen.multiply(8, immediate=-3, width=32),
         ])
 
+    def test_widening_moves(self):
+        self.round_trip([
+            codegen.widen(0, 1),
+            codegen.widen(0, 1, 32, signed=True),
+            codegen.widen(2, 3, 16, width=32),
+            # A 32-bit widening without a sign is a plain move, and both
+            # sides say so.
+            codegen.operation(codegen.MOV_REG, dst=4, src=5, width=32),
+            codegen.widen(4, 5, 32, signed=True),
+            codegen.load_widened(6, 8, base="r15", displacement=8),
+            codegen.load_widened(7, 32, signed=True, base="r15", index="r14",
+                                 scale=4, displacement=16),
+            codegen.load_widened(8, 16, base="r15"),
+        ])
+
     def test_a_random_program_round_trips(self):
         rng = random.Random(0xDEC0DE)
         codes = [codegen.MOV_IMM, codegen.MOV_REG, codegen.ADD_IMM,
@@ -252,6 +267,27 @@ class DecodedBlockBehaviour(unittest.TestCase):
             codegen.store(3, base="r15", displacement=0x40),
         ]
         self.check(operations, regs={"rcx": 3}, data=bytes(range(256)) * 16)
+
+    def test_widening_matches_the_core(self):
+        make = codegen.operation
+        operations = [
+            make(codegen.MOV_IMM, dst=15, immediate=DATA),
+            make(codegen.MOV_IMM, dst=0, immediate=0x80),
+            codegen.widen(1, 0),                      # movzx ecx, al  -> 0x80
+            codegen.widen(2, 0, signed=True),         # movsx rdx, al  -> -128
+            codegen.widen(3, 0, signed=True, width=32),
+            codegen.store_immediate(-2, base="r15", width=32),
+            codegen.load_widened(8, 8, base="r15"),    # movzx r8, byte
+            codegen.load_widened(9, 32, signed=True, base="r15"),
+            codegen.load_widened(10, 16, base="r15"),
+        ]
+        _retired, registers = self.check(operations, data=b"")
+        self.assertEqual(registers["rcx"], 0x80)
+        self.assertEqual(registers["rdx"], 0xFFFFFFFFFFFFFF80)
+        self.assertEqual(registers["rbx"], 0xFFFFFF80)
+        self.assertEqual(registers["r8"], 0xFE)
+        self.assertEqual(registers["r9"], 0xFFFFFFFFFFFFFFFE)
+        self.assertEqual(registers["r10"], 0xFFFE)
 
     def test_a_multiply_leaves_the_flags_the_guest_leaves(self):
         make = codegen.operation

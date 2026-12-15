@@ -600,6 +600,18 @@ GUEST_SHIFT = {15: 4, 16: 5, 17: 7}
 GUEST_UNARY = {18: (0xFF, 0), 19: (0xFF, 1), 20: (0xF7, 2)}
 
 
+# The opcodes of the widening moves: source width, and whether the sign
+# travels with the value.
+WIDENING_OPCODES = {
+    (8, False): bytes((0x0F, 0xB6)),
+    (16, False): bytes((0x0F, 0xB7)),
+    (8, True): bytes((0x0F, 0xBE)),
+    (16, True): bytes((0x0F, 0xBF)),
+    (32, False): 0x8B,
+    (32, True): 0x63,
+}
+
+
 def _guest_memory(opcode, reg, wide, base_register, address, displacement,
                   immediate=None):
     """Encode a load, store or lea with the same addressing the block used.
@@ -652,7 +664,10 @@ def _guest_memory(opcode, reg, wide, base_register, address, displacement,
     out = bytearray()
     if rex != 0x40:
         out.append(rex)
-    out.append(opcode)
+    if isinstance(opcode, int):
+        out.append(opcode)
+    else:
+        out += opcode
     out += body
     if immediate is not None:
         out += (immediate & 0xFFFFFFFF).to_bytes(4, "little")
@@ -680,6 +695,22 @@ def guest_operation(item):
                              immediate=dst)
     if code_id == codegen.NOP:
         return bytes([0x90])
+    if code_id == codegen.EXTEND_REG:
+        source_width = immediate & 0xFF
+        signed = bool(immediate & 0x100)
+        opcode = WIDENING_OPCODES[(source_width, signed)]
+        out.append(rex | (1 if src >= 8 else 0))
+        out += opcode if isinstance(opcode, bytes) else bytes([opcode])
+        out.append(0xC0 | ((dst & 7) << 3) | (src & 7))
+        return out
+    if code_id == codegen.LOAD_EXTEND:
+        source_width = (address >> codegen.ADDRESS_WIDTH_SHIFT) & 3
+        signed = bool(address & codegen.ADDRESS_SIGN)
+        bits = {0: 8, 1: 16, 2: 32}[source_width]
+        opcode = WIDENING_OPCODES[(bits, signed)]
+        address_word = address & (codegen.NO_INDEX | codegen.NO_BASE | 0x0F |
+                                  (3 << codegen.ADDRESS_SCALE_SHIFT))
+        return _guest_memory(opcode, dst, wide, src, address_word, immediate)
     if code_id == codegen.IMUL_REG:
         out.append(rex | (4 if dst >= 8 else 0) | (1 if src >= 8 else 0))
         out += bytes([0x0F, 0xAF, 0xC0 | ((dst & 7) << 3) | (src & 7)])
