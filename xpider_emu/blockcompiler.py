@@ -1,0 +1,322 @@
+"""Decode guest bytes into the operations a block runs.
+
+The emitter in ``native/xpider_emit.c`` compiles a list of operations; this
+module is what turns guest instructions into that list, so a block can come
+from a real function instead of from a test.
+
+The subset is deliberately narrow and the decoder stops at the first byte it
+cannot express, returning only the whole instructions it managed. A caller
+runs that prefix as a block and hands the rest to the interpreter, which is
+how the engine stays correct while the subset grows.
+
+Supported today: ``mov`` between registers and memory, ``mov`` of an immediate,
+``lea``, a store of a 32-bit immediate, the register forms of add, or, and,
+sub, xor, cmp and test, the immediate forms of the first six, ``inc``, ``dec``,
+``not``, the three shifts by a literal, and ``nop``. Arithmetic whose
+destination or source is memory would need a scratch register the block does
+not have, so it stops the prefix instead of being guessed at.
+
+    >>> block = decode_block(memory, 0x1000)
+    >>> block.length, len(block.operations)
+    (19, 5)
+"""
+
+from . import codegen
+
+MAX_INSTRUCTION = 15
+"""No x86-64 instruction is longer than this."""
+
+
+class DecoderError(Exception):
+    """These bytes are outside the subset, so the prefix stops here."""
+
+
+class DecodedBlock:
+    """A prefix of whole guest instructions, as block operations."""
+
+    __slots__ = ("operations", "ends", "length", "address")
+
+    def __init__(self, address, operations, ends, length):
+        self.address = address
+        self.operations = tuple(operations)
+        self.ends = tuple(ends)
+        self.length = length
+
+    def __len__(self):
+        return len(self.operations)
+
+    def rip_after(self, retired):
+        """Where the guest is after a block retires ``retired`` operations."""
+        if retired <= 0:
+            return self.address
+        return self.address + self.ends[retired - 1]
+
+    def __repr__(self):
+        return (f"DecodedBlock(address=0x{self.address:x}, "
+                f"operations={len(self.operations)}, length={self.length})")
+
+
+class _Reader:
+    """Bytes of one instruction, read lazily so a short mapping is a stop."""
+
+    __slots__ = ("memory", "address", "offset")
+
+    def __init__(self, memory, address):
+        self.memory = memory
+        self.address = address
+        self.offset = 0
+
+    def take(self, count):
+        if count <= 0:
+            return b""
+        try:
+            data = self.memory.read(self.address + self.offset, count)
+        except Exception:
+            raise DecoderError("past the end of the mapped code") from None
+        if len(data) != count:
+            raise DecoderError("past the end of the mapped code")
+        self.offset += count
+        return data
+
+    def byte(self):
+        return self.take(1)[0]
+
+    def signed_byte(self):
+        value = self.byte()
+        return value - 0x100 if value & 0x80 else value
+
+    def u32(self):
+        return int.from_bytes(self.take(4), "little")
+
+    def s32(self):
+        value = self.u32()
+        return value - (1 << 32) if value & 0x80000000 else value
+
+    def u64(self):
+        return int.from_bytes(self.take(8), "little")
+
+
+class _Operand:
+    """A decoded ModRM operand: a register, or an address the block can form."""
+
+    __slots__ = ("register", "base", "index", "scale", "displacement",
+                 "rip_relative")
+
+    def __init__(self, register=None, base=None, index=None, scale=1,
+                 displacement=0, rip_relative=False):
+        self.register = register
+        self.base = base
+        self.index = index
+        self.scale = scale
+        self.displacement = displacement
+        self.rip_relative = rip_relative
+
+    @property
+    def is_register(self):
+        return self.register is not None
+
+
+
+def _modrm(reader, rex):
+    """Decode ModRM, the SIB byte and any displacement."""
+    byte = reader.byte()
+    mod = byte >> 6
+    field = (byte >> 3) & 7
+    rm = byte & 7
+    if rex & 4:
+        field |= 8
+    if mod == 3:
+        return _Operand(register=rm | (8 if rex & 1 else 0)), field
+    base = index = None
+    scale = 1
+    displacement = 0
+    if rm == 4:
+        sib = reader.byte()
+        scale = 1 << (sib >> 6)
+        raw_index = (sib >> 3) & 7
+        raw_base = sib & 7
+        if raw_index != 4 or (rex & 2):
+            index = raw_index | (8 if rex & 2 else 0)
+        if raw_base == 5 and mod == 0:
+            displacement = reader.s32()
+        else:
+            base = raw_base | (8 if rex & 1 else 0)
+    elif rm == 5 and mod == 0:
+        # RIP-relative: the address is fixed once the instruction's position is
+        # known, so the caller turns it into an absolute one as soon as the
+        # whole instruction has been read.
+        return _Operand(displacement=reader.s32(), rip_relative=True), field
+    else:
+        base = rm | (8 if rex & 1 else 0)
+    if mod == 1:
+        displacement = reader.signed_byte()
+    elif mod == 2:
+        displacement = reader.s32()
+    return _Operand(base=base, index=index, scale=scale,
+                    displacement=displacement), field
+
+
+def _register_operand(operand):
+    if not operand.is_register:
+        raise DecoderError("this form needs a register operand")
+    return operand.register
+
+
+def _memory_operand(operand):
+    if operand.is_register:
+        raise DecoderError("this form needs a memory operand")
+    return operand
+
+
+def _address_fields(operand, reader):
+    """The keyword arguments a memory operation takes.
+
+    ``reader.offset`` is the end of the instruction by the time every caller
+    asks, which is what a RIP-relative displacement is measured from.
+    """
+    displacement = operand.displacement
+    if operand.rip_relative:
+        displacement += reader.address + reader.offset
+    return {"base": operand.base, "index": operand.index,
+            "scale": operand.scale, "displacement": displacement}
+
+
+ALU_RM_DESTINATION = {0x01: codegen.ADD_REG, 0x09: codegen.OR_REG,
+                      0x21: codegen.AND_REG, 0x29: codegen.SUB_REG,
+                      0x31: codegen.XOR_REG, 0x39: codegen.CMP_REG}
+ALU_REG_DESTINATION = {0x03: codegen.ADD_REG, 0x0B: codegen.OR_REG,
+                       0x23: codegen.AND_REG, 0x2B: codegen.SUB_REG,
+                       0x33: codegen.XOR_REG, 0x3B: codegen.CMP_REG}
+GROUP1 = {0: codegen.ADD_IMM, 1: codegen.OR_IMM, 4: codegen.AND_IMM,
+          5: codegen.SUB_IMM, 6: codegen.XOR_IMM, 7: codegen.CMP_IMM}
+SHIFTS = {4: codegen.SHL_IMM, 5: codegen.SHR_IMM, 7: codegen.SAR_IMM}
+UNARY = {0: codegen.INC, 1: codegen.DEC}
+
+def _decode_one(reader):
+    """Decode one instruction; raises DecoderError to stop the prefix."""
+    rex = 0
+    while True:
+        byte = reader.byte()
+        if 0x40 <= byte <= 0x4F:
+            rex = byte
+            continue
+        break
+    if byte in (0x66, 0x67, 0xF0, 0xF2, 0xF3, 0x2E, 0x26, 0x36, 0x3E,
+                0x64, 0x65):
+        raise DecoderError(f"prefix 0x{byte:02X}")
+    wide = bool(rex & 8)
+    width = 64 if wide else 32
+    opcode = byte
+
+    if opcode == 0x90:
+        return codegen.operation(codegen.NOP)
+    if 0xB8 <= opcode <= 0xBF:
+        register = (opcode - 0xB8) | (8 if rex & 1 else 0)
+        immediate = reader.u64() if wide else reader.u32()
+        return codegen.operation(codegen.MOV_IMM, dst=register,
+                                 immediate=immediate, width=width)
+    if opcode in ALU_RM_DESTINATION:
+        operand, field = _modrm(reader, rex)
+        return codegen.operation(ALU_RM_DESTINATION[opcode],
+                                 dst=_register_operand(operand), src=field,
+                                 width=width)
+    if opcode in ALU_REG_DESTINATION:
+        operand, field = _modrm(reader, rex)
+        return codegen.operation(ALU_REG_DESTINATION[opcode], dst=field,
+                                 src=_register_operand(operand), width=width)
+    if opcode == 0x85:
+        operand, field = _modrm(reader, rex)
+        return codegen.operation(codegen.TEST_REG,
+                                 dst=_register_operand(operand), src=field,
+                                 width=width)
+    if opcode in (0x89, 0x8B):
+        operand, field = _modrm(reader, rex)
+        if opcode == 0x89:
+            if operand.is_register:
+                return codegen.operation(codegen.MOV_REG,
+                                         dst=operand.register, src=field,
+                                         width=width)
+            return codegen.store(field, **_address_fields(operand, reader), width=width)
+        if operand.is_register:
+            return codegen.operation(codegen.MOV_REG, dst=field,
+                                     src=operand.register, width=width)
+        return codegen.load(field, **_address_fields(operand, reader), width=width)
+    if opcode == 0x8D:
+        operand, field = _modrm(reader, rex)
+        _memory_operand(operand)
+        return codegen.lea(field, **_address_fields(operand, reader), width=width)
+    if opcode == 0xC7:
+        operand, field = _modrm(reader, rex)
+        if field != 0:
+            raise DecoderError(f"opcode C7 /{field}")
+        immediate = reader.s32()
+        if operand.is_register:
+            return codegen.operation(codegen.MOV_IMM, dst=operand.register,
+                                     immediate=immediate & codegen.MASK64,
+                                     width=width)
+        return codegen.store_immediate(immediate, **_address_fields(operand, reader),
+                                       width=width)
+    if opcode in (0x81, 0x83):
+        operand, field = _modrm(reader, rex)
+        code = GROUP1.get(field)
+        if code is None:
+            raise DecoderError(f"group 1 digit {field}")
+        immediate = reader.s32() if opcode == 0x81 else reader.signed_byte()
+        return codegen.operation(code, dst=_register_operand(operand),
+                                 immediate=immediate, width=width)
+    if opcode == 0xFF:
+        operand, field = _modrm(reader, rex)
+        code = UNARY.get(field)
+        if code is None:
+            raise DecoderError(f"opcode FF /{field}")
+        return codegen.operation(code, dst=_register_operand(operand),
+                                 width=width)
+    if opcode == 0xF7:
+        operand, field = _modrm(reader, rex)
+        if field != 2:
+            raise DecoderError(f"opcode F7 /{field}")
+        return codegen.operation(codegen.NOT, dst=_register_operand(operand),
+                                 width=width)
+    if opcode == 0xC1:
+        operand, field = _modrm(reader, rex)
+        code = SHIFTS.get(field)
+        if code is None:
+            raise DecoderError(f"shift digit {field}")
+        count = reader.byte()
+        return codegen.operation(code, dst=_register_operand(operand),
+                                 immediate=count, width=width)
+    raise DecoderError(f"opcode 0x{opcode:02X}")
+
+
+def decode_block(memory, address, limit=32, max_bytes=256):
+    """Decode whole instructions at ``address`` until the subset runs out.
+
+    A prefix that stops of its own accord is the normal case, not an error: the
+    caller runs what it got and hands the rest to the interpreter. Nothing is
+    consumed when the very first instruction is outside the subset.
+    """
+    reader = _Reader(memory, address)
+    operations = []
+    ends = []
+    while len(operations) < limit and reader.offset < max_bytes:
+        start = reader.offset
+        try:
+            operation = _decode_one(reader)
+        except DecoderError:
+            reader.offset = start
+            break
+        operations.append(operation)
+        ends.append(reader.offset)
+    return DecodedBlock(address, operations, ends, reader.offset)
+
+
+def compile_prefix(memory, address, limit=32):
+    """Decode a prefix and compile it; returns the decoded block.
+
+    The block is cached by :func:`xpider_emu.codegen.compile_block` on its
+    operations, so a caller that walks the same code twice compiles it once.
+    """
+    decoded = decode_block(memory, address, limit=limit)
+    if not decoded.operations:
+        raise DecoderError(f"nothing at 0x{address:x} is in the subset")
+    return decoded, codegen.compile_block(decoded.operations)

@@ -51,6 +51,9 @@ NOT = 20
 LOAD = 21
 STORE = 22
 LEA = 23
+NOP = 24
+TEST_REG = 25
+STORE_IMM = 26
 
 WIDTH_32 = 0x100
 """Bit 8 of an operation code: a 32-bit operand size, as the guest's own
@@ -165,18 +168,23 @@ def memory_operation(code, register_index, base=None, index=None, scale=1,
         raise ValueError("width must be 32 or 64")
     if scale not in SCALES:
         raise ValueError("scale must be 1, 2, 4 or 8")
-    if not -2 ** 31 <= displacement < 2 ** 31:
-        raise ValueError("the displacement is a signed 32-bit field")
+    if base is not None and not -2 ** 31 <= displacement < 2 ** 31:
+        raise ValueError("a displacement with a base register is 32 bits")
+    if base is None and not -2 ** 63 <= displacement < 2 ** 63:
+        raise ValueError("an absolute address is a signed 64-bit value")
     address = 0
     if base is None:
         address |= NO_BASE
-    else:
-        address |= _index(base)
     if index is None:
         address |= NO_INDEX
     else:
         address |= _index(index) | (SCALES[scale] << ADDRESS_SCALE_SHIFT)
-    return (code | (0 if width == 64 else WIDTH_32), _index(register_index),
+    if code & 0xFF == STORE_IMM:
+        # The destination word carries the value rather than a register.
+        destination = register_index & MASK64
+    else:
+        destination = _index(register_index)
+    return (code | (0 if width == 64 else WIDTH_32), destination,
             0 if base is None else _index(base), displacement & MASK64, address)
 
 
@@ -193,6 +201,18 @@ def store(value, **address):
 def lea(dst, **address):
     """``dst`` takes the address itself, without touching memory."""
     return memory_operation(LEA, dst, **address)
+
+
+def store_immediate(value, **address):
+    """A 32-bit immediate goes to the address, sign-extended when wide.
+
+    The guest has no wider store-immediate form, so the value travels in the
+    destination word of the operation and the emitter widens it the way the
+    guest's own encoding does.
+    """
+    if not -2 ** 31 <= value < 2 ** 31:
+        raise ValueError("the immediate is a signed 32-bit field")
+    return memory_operation(STORE_IMM, value & MASK64, **address)
 
 
 class EmittedBlock:

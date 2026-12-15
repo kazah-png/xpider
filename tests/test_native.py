@@ -600,7 +600,8 @@ GUEST_SHIFT = {15: 4, 16: 5, 17: 7}
 GUEST_UNARY = {18: (0xFF, 0), 19: (0xFF, 1), 20: (0xF7, 2)}
 
 
-def _guest_memory(opcode, reg, wide, base_register, address, displacement):
+def _guest_memory(opcode, reg, wide, base_register, address, displacement,
+                  immediate=None):
     """Encode a load, store or lea with the same addressing the block used.
 
     The base lives in the operation's third word and the index in the address
@@ -653,6 +654,8 @@ def _guest_memory(opcode, reg, wide, base_register, address, displacement):
         out.append(rex)
     out.append(opcode)
     out += body
+    if immediate is not None:
+        out += (immediate & 0xFFFFFFFF).to_bytes(4, "little")
     return out
 
 
@@ -672,6 +675,16 @@ def guest_operation(item):
         return _guest_memory(0x89, dst, wide, src, address, immediate)
     if code_id == codegen.LEA:
         return _guest_memory(0x8D, dst, wide, src, address, immediate)
+    if code_id == codegen.STORE_IMM:
+        return _guest_memory(0xC7, 0, wide, src, address, immediate,
+                             immediate=dst)
+    if code_id == codegen.NOP:
+        return bytes([0x90])
+    if code_id == codegen.TEST_REG:
+        out.append(rex | (4 if src >= 8 else 0) | (1 if dst >= 8 else 0))
+        out.append(0x85)
+        out.append(0xC0 | ((src & 7) << 3) | (dst & 7))
+        return out
     if code_id == codegen.MOV_IMM:
         out.append(rex | (1 if dst >= 8 else 0))
         out.append((0xB8 if wide else 0xB8) + (dst & 7))
@@ -684,14 +697,17 @@ def guest_operation(item):
         out.append(0xC0 | ((src & 7) << 3) | (dst & 7))
         return out
     if code_id in GUEST_ALU_IMMEDIATE:
+        # The operation carries its immediate as a 64-bit value, so a negative
+        # one arrives with the top half set.
+        signed = immediate - (1 << 64) if immediate >= (1 << 63) else immediate
         if wide:
-            assert -2 ** 31 <= immediate < 2 ** 31, "the guest form sign-extends"
+            assert -2 ** 31 <= signed < 2 ** 31, "the guest form sign-extends"
         else:
-            assert 0 <= immediate <= 0xFFFFFFFF, "a 32-bit immediate"
+            assert -2 ** 31 <= signed < 2 ** 32, "a 32-bit immediate"
         out.append(rex | (1 if dst >= 8 else 0))
         out.append(0x81)
         out.append(0xC0 | (GUEST_ALU_IMMEDIATE[code_id] << 3) | (dst & 7))
-        out += (immediate & 0xFFFFFFFF).to_bytes(4, "little")
+        out += (signed & 0xFFFFFFFF).to_bytes(4, "little")
         return out
     if code_id in GUEST_ALU_REGISTER:
         out.append(rex | (4 if src >= 8 else 0) | (1 if dst >= 8 else 0))

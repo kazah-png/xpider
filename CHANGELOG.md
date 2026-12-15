@@ -15,6 +15,32 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- `xpider_emu/blockcompiler.py` decodes guest bytes into the operations a block
+  runs, so a block can come from a real function instead of from a test. It
+  decodes whole instructions and stops at the first byte it cannot express,
+  reporting the offset of each so a driver can advance RIP after a partial
+  block. The subset covers the register and immediate arithmetic forms, `mov`
+  in both directions, `mov` of an immediate, a store of one, `lea`, `inc`,
+  `dec`, `not`, `test`, the three literal shifts, `nop`, and RIP-relative
+  operands resolved to absolute addresses at decode time. `tests/test_blocks.py`
+  checks two things: a program written by the test assembler decodes back into
+  the same list of operations, and a decoded block ends where the core ends,
+  fault included.
+
+- `scripts/block_coverage.py` measures the decoder against a real optimised
+  fixture: it takes 74.0% of the instructions executed. The bytes it stops on
+  are the next work list, which is now written into
+  `docs/code-generation.md`: the short jumps first (8.5% of the program on
+  their own), then the `0F` family, then multiply.
+
+- Three operations the decoder needed: `nop`, `test`, and a store of a 32-bit
+  immediate, which is the only store-immediate form the guest has.
+
+- `memory_operation` put the base register into the address word, where it
+  collided with the index; a base of zero hid it in every earlier test. A block
+  that read `[r15 + rcx*4]` was reading `[r15 + r15*4]`. Caught by the decoder
+  differential the moment a test used a nonzero base and an index together.
+
 - A store into executable memory is noticed and invalidated. The block's
   inlined store path also asks the window for the execute right, so a store
   that would land in code goes through the core instead; there

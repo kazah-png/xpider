@@ -142,16 +142,61 @@ has to jump afterwards for the new bytes to take effect, which is the rule
 compilers follow, so this costs nothing for real code and is documented as the
 contract rather than hidden.
 
+## The decoder: done, and measured
+
+`xpider_emu/blockcompiler.py` turns guest bytes into block operations, so a
+block can come from a real function instead of from a test. It decodes whole
+instructions and stops at the first byte it cannot express, returning the
+prefix it managed plus the offset of each instruction, which is what a driver
+needs to advance the guest's RIP after a block retires part of itself.
+
+The subset is the register forms of the arithmetic group, their immediate
+forms, `mov` between registers and memory in both directions, `mov` of an
+immediate, a store of one, `lea`, `inc`, `dec`, `not`, `test`, the three shifts
+by a literal, `nop`, and RIP-relative operands resolved to absolute addresses
+at decode time. Arithmetic whose source or destination is memory is refused
+rather than guessed at: it would need a scratch register the block does not
+have.
+
+Two tests keep it honest. The first is a round trip: a program written by the
+test assembler is decoded again and must come back as the same list of
+operations, which compares two independent encoders against each other rather
+than one against itself. The second decodes a program and compares the block's
+effect with the core's, including a faulting access.
+
+### How much of a real program it takes
+
+`scripts/block_coverage.py` builds the same optimised fixture the other
+measurements use and asks the decoder, at every instruction boundary, whether
+it could start a block there:
+
+    instructions: 78779
+    the block decoder takes 58263 of them (74.0%)
+
+The bytes it stops on are the work list, in decreasing order of what they
+would buy: the short conditional and unconditional jumps (`74`, `75`, `EB`,
+8.5% of the program), the two-byte `0F` family (`cmovcc`, `setcc`, `movzx`,
+`imul`), and `6B`/`F7`, which are the rest of the multiply and divide group.
+Branches come first because a block that cannot jump cannot hold a loop, and
+everything else can be added under it.
+
+RIP-relative operands were the first item on that list and cost ten lines: the
+decoder turns `[rip + disp32]` into an absolute address as soon as the whole
+instruction has been read, which is exact because a block is compiled for one
+address. That alone moved the share from 70.8% to 74.0%.
+
 ## What to build next
 
-1. A decoder that turns guest bytes into these operations, stopping at the
-   first byte it cannot express, so a block can come from a real function
-   instead of from a test.
-2. Branches and chaining: a conditional jump ends a block, and the entry takes
-   the guest's RIP so a chained block does not come back to Python.
-3. Register allocation across a block, so a value that stays in a host register
+1. Branches and chaining: a conditional jump ends a block, and the entry takes
+   the guest's RIP so a chained block does not come back to Python. The
+   coverage measurement puts this at the top: the short jumps are 8.5% of a
+   real program on their own, and nothing else can be added under them.
+2. The `0F` family the fixture uses most: `cmovcc`, `setcc`, `movzx`, `imul`.
+3. Arithmetic with a memory operand, which needs a scratch register the block
+   can borrow without telling the guest.
+4. Register allocation across a block, so a value that stays in a host register
    does not make a round trip through the register file.
-4. Only then the vector operations.
+5. Only then the vector operations.
 
 ## What this is not
 

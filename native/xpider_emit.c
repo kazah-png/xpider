@@ -103,6 +103,9 @@
 #define OP_LOAD 21u
 #define OP_STORE 22u
 #define OP_LEA 23u
+#define OP_NOP 24u
+#define OP_TEST_REG 25u
+#define OP_STORE_IMM 26u
 
 /* The address word of an operation: the index register, its scale as a shift
  * of zero to three, and the bits that say a base or an index is absent. */
@@ -119,6 +122,7 @@
 #define ALU_SUB 0x29u
 #define ALU_XOR 0x31u
 #define ALU_CMP 0x39u
+#define ALU_TEST 0x85u
 
 #define GROUP_ADD 0u
 #define GROUP_OR 1u
@@ -244,14 +248,6 @@ static void emit_mov_immediate(struct emitter *e, int wide, int reg,
     emit_byte(e, 0xB8u + (unsigned)(reg & 7));
     if (wide) emit_u64(e, value);
     else emit_u32(e, (uint32_t)value);
-}
-
-/* mov reg, imm32: the guest length for an absolute address, sign-extended. */
-static void emit_mov_sign_extended(struct emitter *e, int reg, int32_t value) {
-    emit_rex(e, 1, 0, 0, reg >> 3);
-    emit_byte(e, 0xC7);
-    emit_byte(e, 0xC0u | (unsigned)(reg & 7));
-    emit_u32(e, (uint32_t)value);
 }
 
 /* The base+offset form of a load or a store, for the register file and the
@@ -518,7 +514,9 @@ static int emit_address(struct emitter *e, const uint64_t *op) {
     if (has_base && base >= 16) return 0;
     if (has_index && index >= 16) return 0;
     if (!has_base && !has_index) {
-        emit_mov_sign_extended(e, HOST_ADDRESS, displacement);
+        /* An absolute address, which a decoder can also produce for a
+         * RIP-relative operand once it knows where the instruction sits. */
+        emit_mov_immediate(e, 1, HOST_ADDRESS, (uint64_t)op[3]);
         return 1;
     }
     if (has_base) emit_load_guest(e, 1, HOST_ADDRESS, base);
@@ -555,6 +553,22 @@ static void emit_read_arguments(struct emitter *e, unsigned bits) {
     emit_lea_frame_value(e, 1);                 /* lea rcx, [rsp+slot] */
 #endif
     emit_call(e, (const void *)&xpider_memory_read);
+}
+
+static void emit_write_immediate_arguments(struct emitter *e, unsigned bits,
+                                          uint64_t value) {
+#if defined(_WIN32)
+    emit_mov_reg_reg(e, 1, 1, HOST_CORE);       /* mov rcx, r12 */
+    emit_mov_reg_reg(e, 1, 2, HOST_ADDRESS);    /* mov rdx, r14 */
+    emit_mov_immediate(e, 0, 8, bits);          /* mov r8d, bits */
+    emit_mov_immediate(e, 1, 9, value);         /* mov r9, value */
+#else
+    emit_mov_reg_reg(e, 1, 7, HOST_CORE);       /* mov rdi, r12 */
+    emit_mov_reg_reg(e, 1, 6, HOST_ADDRESS);    /* mov rsi, r14 */
+    emit_mov_immediate(e, 0, 2, bits);          /* mov edx, bits */
+    emit_mov_immediate(e, 1, 1, value);         /* mov rcx, value */
+#endif
+    emit_call(e, (const void *)&xpider_memory_write);
 }
 
 static void emit_write_arguments(struct emitter *e, unsigned bits,
@@ -718,6 +732,11 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
     int has_shift = 0, has_unary = 0;
     int from_register, writes = 1;
 
+    if (id == OP_NOP) {
+        /* It only has to be counted: a guest nop changes nothing else. */
+        emit_count_one(e);
+        return 1;
+    }
     if (id == OP_LOAD || id == OP_STORE) {
         unsigned bits = wide ? 64u : 32u;
         unsigned permission = id == OP_LOAD ? XPIDER_PERM_READ
@@ -765,6 +784,33 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         resolve_fixups(e, &over_slow, e->size);
         return 1;
     }
+    if (id == OP_STORE_IMM) {
+        /* A store of a 32-bit immediate, which is the only form the guest has
+         * and is sign-extended when the store is eight bytes wide. The
+         * immediate travels in the destination word of the operation. */
+        unsigned bits = wide ? 64u : 32u;
+        uint64_t value = wide ? (uint64_t)(int64_t)(int32_t)(uint32_t)op[1]
+                              : (uint64_t)(uint32_t)op[1];
+        struct fixups to_slow, over_slow;
+        if (!emit_address(e, op)) return 0;
+        if (!flags_in_r15) emit_save_flags_for_call(e);
+        to_slow.count = 0;
+        over_slow.count = 0;
+        emit_window_check(e, e->window_offset, bits, XPIDER_PERM_WRITE, 1,
+                          &to_slow);
+        emit_mov_immediate(e, 1, HOST_OPERAND, value);
+        emit_store_through(e, bits, HOST_OPERAND);
+        emit_count_one(e);
+        emit_jump(e, &over_slow);
+        resolve_fixups(e, &to_slow, e->size);
+        emit_write_immediate_arguments(e, bits, value);
+        emit_access_check(e);
+        if (!add_patch(e, e->size)) return 0;
+        emit_u32(e, 0);
+        emit_count_one(e);
+        resolve_fixups(e, &over_slow, e->size);
+        return 1;
+    }
     if (id == OP_LEA) {
         if (dst >= 16 || !emit_address(e, op)) return 0;
         emit_store_guest(e, 1, HOST_ADDRESS, dst);
@@ -792,6 +838,7 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
     case OP_OR_IMM: case OP_OR_REG: alu_opcode = ALU_OR; break;
     case OP_XOR_IMM: case OP_XOR_REG: alu_opcode = ALU_XOR; break;
     case OP_CMP_IMM: case OP_CMP_REG: alu_opcode = ALU_CMP; writes = 0; break;
+    case OP_TEST_REG: alu_opcode = ALU_TEST; writes = 0; break;
     case OP_SHL_IMM: shift_group = GROUP_SHL; has_shift = 1; break;
     case OP_SHR_IMM: shift_group = GROUP_SHR; has_shift = 1; break;
     case OP_SAR_IMM: shift_group = GROUP_SAR; has_shift = 1; break;
@@ -803,7 +850,8 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
     if (alu_opcode != 0) {
         from_register = id == OP_ADD_REG || id == OP_SUB_REG ||
                         id == OP_AND_REG || id == OP_OR_REG ||
-                        id == OP_XOR_REG || id == OP_CMP_REG;
+                        id == OP_XOR_REG || id == OP_CMP_REG ||
+                        id == OP_TEST_REG;
         emit_load_guest(e, wide, HOST_ACC, dst);
         if (from_register) {
             if (src >= 16) return 0;
@@ -900,7 +948,7 @@ long xpider_block_compile(xpider_block *block, const uint64_t *ops,
     for (index = 0; index < count && status == 0; index++) {
         const uint64_t *op = ops + index * OP_WORDS;
         unsigned id = (unsigned)(op[0] & 0xFFu);
-        int memory = id == OP_LOAD || id == OP_STORE;
+        int memory = id == OP_LOAD || id == OP_STORE || id == OP_STORE_IMM;
         if (memory && !flags_in_r15) {
             emit_save_flags_for_call(&e);
             flags_in_r15 = 1;
