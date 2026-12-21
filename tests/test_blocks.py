@@ -96,6 +96,26 @@ class DecoderRoundTrip(unittest.TestCase):
         ])
         self.assertTrue(data)
 
+    def test_alignment_padding_consumes_one_instruction(self):
+        for nop in (bytes.fromhex("66 2e 0f 1f 84 00 00 00 00 00"),
+                    bytes.fromhex("66 66 2e 0f 1f 84 00 00 00 00 00"),
+                    bytes.fromhex("66 90")):
+            with self.subTest(nop=nop):
+                memory = Memory()
+                code = nop + bytes.fromhex("83 c0 01 f4")
+                memory.map(CODE, len(code), "rx", code)
+                decoded = blockcompiler.decode_block(memory, CODE)
+                self.assertEqual(decoded.ends, (len(nop), len(nop) + 3))
+                self.assertEqual(decoded.operations[0], codegen.operation(codegen.NOP))
+
+    def test_alignment_prefix_does_not_change_other_operand_sizes(self):
+        for data in ("66 b8 01 00", "2e 8b 00", "2e 0f 85 01 00 00 00"):
+            with self.subTest(data=data):
+                code = bytes.fromhex(data)
+                memory = Memory()
+                memory.map(CODE, len(code), "rx", code)
+                self.assertFalse(blockcompiler.decode_block(memory, CODE).operations)
+
     def test_a_branch_ends_the_block(self):
         make = codegen.operation
         operations = [make(codegen.ADD_IMM, dst=0, immediate=1)]
@@ -510,6 +530,15 @@ class BlockBackend(unittest.TestCase):
         runner = self.check(code, data=data)
         self.assertEqual(runner.executed, 43)
         self.assertEqual(runner.fallbacks, 1)
+
+    def test_gcc_alignment_nop_does_not_read_its_operand(self):
+        # The SIB operand names unmapped RAX + RAX; the NOP never reads it.
+        code = bytes.fromhex("b8 00 00 09 00" "83 f8 00"
+                             "66 66 2e 0f 1f 84 00 00 00 00 00"
+                             "75 05" "b8 00 00 00 00" "f4")
+        runner = self.check(code)
+        self.assertEqual(runner.executed, 4)
+        self.assertEqual(runner.cpu.regs["rax"], 0x90000)
 
     def test_a_new_block_respects_a_short_budget(self):
         from xpider_emu.native_runner import BlockRunner

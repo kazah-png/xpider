@@ -22,6 +22,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The block decoder compiles GCC's longer alignment NOPs with an ignored CS
+  prefix. Like the shorter forms, they preserve flags and never read the
+  operand encoded in their padding.
+
 - Linux checks a GCC-built histogram at two optimization levels against an
   executable running on the host. The interpreter, native core and block
   engine must match the score and all 16 histogram bins.

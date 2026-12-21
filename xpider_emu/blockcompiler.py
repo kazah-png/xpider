@@ -203,9 +203,13 @@ UNARY = {0: codegen.INC, 1: codegen.DEC}
 
 def _decode_one(reader):
     """Decode one instruction; raises DecoderError to stop the prefix."""
+    start = reader.offset
     rex = 0
     operand_size = False
+    code_segment = False
     while True:
+        if reader.offset - start >= 15:
+            raise DecoderError("instruction longer than 15 bytes")
         byte = reader.byte()
         if 0x40 <= byte <= 0x4F:
             rex = byte
@@ -215,16 +219,22 @@ def _decode_one(reader):
             # multi-byte nop, which is how compilers pad an alignment.
             operand_size = True
             continue
+        if byte == 0x2E:
+            # GAS uses a CS prefix to pad a multi-byte NOP to a longer size.
+            code_segment = True
+            continue
         break
-    if byte in (0x67, 0xF0, 0xF2, 0xF3, 0x2E, 0x26, 0x36, 0x3E,
+    if byte in (0x67, 0xF0, 0xF2, 0xF3, 0x26, 0x36, 0x3E,
                 0x64, 0x65):
         raise DecoderError(f"prefix 0x{byte:02X}")
     wide = bool(rex & 8)
     width = 64 if wide else 32
     opcode = byte
 
-    if opcode == 0x90:
+    if opcode == 0x90 and not code_segment:
         return codegen.operation(codegen.NOP)
+    if opcode != 0x0F and (operand_size or code_segment):
+        raise DecoderError("prefix outside alignment padding")
     if 0x70 <= opcode <= 0x7F:
         # Jcc rel8. The fall-through is where the next instruction starts, so
         # both addresses are known as soon as the displacement is read.
@@ -244,11 +254,13 @@ def _decode_one(reader):
         if second == 0x1F:
             # A multi-byte nop: the operand says how long it is and nothing
             # else. Compilers pad loops with these, sometimes behind one or two
-            # operand-size prefixes.
-            _modrm(reader, rex)
+            # operand-size prefixes and a CS prefix. No memory is read.
+            _, field = _modrm(reader, rex)
+            if field & 7:
+                raise DecoderError("NOP requires opcode extension /0")
             return codegen.operation(codegen.NOP)
-        if operand_size:
-            raise DecoderError("a 16-bit operand size")
+        if operand_size or code_segment:
+            raise DecoderError("prefix outside alignment padding")
         if 0xC8 <= second <= 0xCF:
             register = (second - 0xC8) | (8 if rex & 1 else 0)
             return codegen.operation(codegen.BSWAP, dst=register, width=width)
@@ -401,6 +413,8 @@ def decode_block(memory, address, limit=32, max_bytes=256):
         start = reader.offset
         try:
             operation = _decode_one(reader)
+            if reader.offset - start > 15:
+                raise DecoderError("instruction longer than 15 bytes")
         except DecoderError:
             reader.offset = start
             break
