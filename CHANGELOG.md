@@ -22,6 +22,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The read-only virtual file API resolves `GetFileSizeEx` and
+  `SetFilePointerEx`. An opt-in guest fixture queries the length, seeks back
+  from EOF and reads the last word.
+
 - The block decoder compiles GCC's longer alignment NOPs with an ignored CS
   prefix. Like the shorter forms, they preserve flags and never read the
   operand encoded in their padding.

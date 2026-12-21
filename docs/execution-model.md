@@ -440,6 +440,11 @@ any specific processor's undefined behavior.
   `ReadFile` copies at most the buffer the guest supplies, `SetFilePointer`
   supports begin/current/end, and `GetFileSize`/`CloseHandle` behave like their
   Windows counterparts. Missing files return `INVALID_HANDLE`.
+- `GetFileSizeEx` writes an eight-byte length without moving the file cursor.
+  `SetFilePointerEx` takes a 64-bit distance and optionally writes the new
+  cursor. This read-only model allows seeking past EOF up to the largest
+  signed 64-bit position. Reads there return no bytes and the file size stays
+  the same. A failed seek leaves the cursor unchanged.
 - Limits: 32 files, 16 MiB each and 64 MiB in total. There are no directories,
   no writes, no deletion and no sharing or locking semantics.
 

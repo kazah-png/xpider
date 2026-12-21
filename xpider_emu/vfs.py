@@ -8,12 +8,15 @@ API mirrors the shape of the Windows calls so test fixtures look familiar.
 
 from collections.abc import Mapping
 
+from .memory import MemoryFault
+
 
 MAX_FILES = 32
 MAX_FILE_BYTES = 16 * 1024 * 1024
 MAX_TOTAL_BYTES = 64 * 1024 * 1024
 MAX_PATH_CODE_UNITS = 32767
 INVALID_HANDLE = 0xFFFFFFFFFFFFFFFF
+MAX_FILE_POSITION = (1 << 63) - 1
 
 
 def normalize_name(name: str) -> str:
@@ -65,7 +68,8 @@ class VirtualFiles:
         entry[1] = position + len(chunk)
         return chunk
 
-    def seek(self, handle: int, offset: int, method: int = 0) -> int | None:
+    def seek(self, handle: int, offset: int, method: int = 0,
+             *, allow_past_end: bool = False) -> int | None:
         entry = self._handles.get(handle)
         if entry is None:
             return None
@@ -74,7 +78,8 @@ class VirtualFiles:
         if base is None:
             return None
         new_position = base + offset
-        if not 0 <= new_position <= len(data):
+        limit = MAX_FILE_POSITION if allow_past_end else len(data)
+        if not 0 <= new_position <= limit:
             return None
         entry[1] = new_position
         return new_position
@@ -133,6 +138,34 @@ def file_services(table: VirtualFiles, memory):
             memory.write(high_pointer, (size >> 32).to_bytes(4, "little"))
         return size & 0xFFFFFFFF
 
+    def set_file_pointer_ex(handle=0, distance=0, output=0, method=0, *_rest):
+        method &= 0xFFFFFFFF
+        distance &= (1 << 64) - 1
+        # Absolute seeks are unsigned; current/end offsets are signed.
+        if method != 0 and distance > MAX_FILE_POSITION:
+            distance -= 1 << 64
+        if output:
+            try:
+                memory.check_write(output, 8)
+            except MemoryFault:
+                return 0
+        position = table.seek(handle, distance, method, allow_past_end=True)
+        if position is None:
+            return 0
+        if output:
+            memory.write(output, position.to_bytes(8, "little"))
+        return 1
+
+    def get_file_size_ex(handle=0, output=0, *_rest):
+        size = table.size(handle)
+        if size is None or not output:
+            return 0
+        try:
+            memory.write(output, size.to_bytes(8, "little"))
+        except MemoryFault:
+            return 0
+        return 1
+
     def close_handle(handle=0, *_rest):
         return table.close(handle)
 
@@ -140,13 +173,15 @@ def file_services(table: VirtualFiles, memory):
         ("kernel32.dll", "CreateFileW"): create_file,
         ("kernel32.dll", "ReadFile"): read_file,
         ("kernel32.dll", "SetFilePointer"): set_file_pointer,
+        ("kernel32.dll", "SetFilePointerEx"): set_file_pointer_ex,
         ("kernel32.dll", "GetFileSize"): get_file_size,
+        ("kernel32.dll", "GetFileSizeEx"): get_file_size_ex,
         ("kernel32.dll", "CloseHandle"): close_handle,
     }
 
 
-FILE_SYMBOLS = ("CreateFileW", "ReadFile", "SetFilePointer", "GetFileSize",
-                "CloseHandle")
+FILE_SYMBOLS = ("CreateFileW", "ReadFile", "SetFilePointer", "SetFilePointerEx",
+                "GetFileSize", "GetFileSizeEx", "CloseHandle")
 
 
 def file_service_placeholders():

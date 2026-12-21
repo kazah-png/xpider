@@ -9,15 +9,20 @@ from tests.test_tls import build_image
 from xpider_emu.memory import Memory
 from xpider_emu.pe_runner import create_pe_cpu
 from xpider_emu.vfs import (INVALID_HANDLE, MAX_FILE_BYTES, MAX_FILES,
-                            VirtualFiles, load_directory, normalize_name)
+                            MAX_FILE_POSITION, VirtualFiles, file_services,
+                            load_directory, normalize_name)
 
 
 IMAGE_BASE = 0x140000000
 PATH_RVA = 0x2200
 BUFFER_RVA = 0x3000
 READ_PTR_RVA = 0x3020
-IAT_RVAS = {"CreateFileW": 0x20B0, "ReadFile": 0x20B8, "CloseHandle": 0x20C0}
-NAME_RVAS = {"CreateFileW": 0x2100, "ReadFile": 0x2120, "CloseHandle": 0x2140}
+IAT_RVAS = {"CreateFileW": 0x20B0, "ReadFile": 0x20B8, "CloseHandle": 0x20C0,
+            "GetFileSizeEx": 0x20C8, "SetFilePointerEx": 0x20D0}
+NAME_RVAS = {"CreateFileW": 0x2100, "ReadFile": 0x2120, "CloseHandle": 0x2140,
+             "GetFileSizeEx": 0x2160, "SetFilePointerEx": 0x2180}
+SIZE_RVA = 0x3030
+POSITION_RVA = 0x3038
 ILT_RVA = 0x2080
 DLL_RVA = 0x20E0
 
@@ -39,6 +44,44 @@ class VirtualFilesTests(unittest.TestCase):
         self.assertEqual(table.close(handle), 1)
         self.assertEqual(table.close(handle), 0)
         self.assertEqual(table.read(handle, 1), None)
+
+    def test_extended_seek_past_eof_keeps_the_file_read_only(self):
+        table = VirtualFiles({"a": b"abcdef"})
+        handle = table.open("a")
+        other = table.open("a")
+        memory = Memory()
+        memory.map(0x1000, 0x100, "rw", bytes([0xCC]) * 0x100)
+        services = file_services(table, memory)
+        seek = services[("kernel32.dll", "SetFilePointerEx")]
+        size = services[("kernel32.dll", "GetFileSizeEx")]
+        self.assertEqual(seek(handle, 1 << 34, 0x1000), 1)
+        self.assertEqual(int.from_bytes(memory.read(0x1000, 8), "little"), 1 << 34)
+        self.assertEqual(table.read(handle, 16), b"")
+        self.assertEqual(size(handle, 0x1008), 1)
+        self.assertEqual(memory.read(0x1008, 8), b"\x06" + bytes(7))
+        self.assertEqual(memory.read(0x1010, 1), b"\xcc")
+        self.assertEqual(table.read(other, 1), b"a")
+        self.assertEqual(seek(handle, (1 << 64) - 2, 0, 2), 1)
+        self.assertEqual(table.read(handle, 16), b"ef")
+
+    def test_failed_extended_seek_does_not_change_position_or_output(self):
+        table = VirtualFiles({"a": b"abc"})
+        handle = table.open("a")
+        memory = Memory()
+        memory.map(0x1000, 8, "rw", b"sentinel")
+        memory.map(0x2000, 8, "r")
+        services = file_services(table, memory)
+        seek = services[("kernel32.dll", "SetFilePointerEx")]
+        size = services[("kernel32.dll", "GetFileSizeEx")]
+        self.assertEqual(seek(handle, 1, 0x2000), 0)
+        self.assertEqual(seek(handle, (1 << 64) - 1, 0x1000, 1), 0)
+        self.assertEqual(seek(handle, MAX_FILE_POSITION + 1, 0x1000), 0)
+        self.assertEqual(seek(handle, 1, 0x1000, 3), 0)
+        self.assertEqual(size(handle, 0), 0)
+        self.assertEqual(size(handle, 0x2000), 0)
+        self.assertEqual(size(INVALID_HANDLE, 0x1000), 0)
+        self.assertEqual(memory.read(0x1000, 8), b"sentinel")
+        self.assertEqual(table.read(handle, 1), b"a")
 
     def test_missing_files_and_limits(self):
         table = VirtualFiles({"a": b"x"})
@@ -66,7 +109,7 @@ class VirtualFilesTests(unittest.TestCase):
             load_directory(Path(directory) / "missing")
 
 
-def assemble_entry():
+def assemble_entry(extended=False):
     code = bytearray()
     patches = []
 
@@ -88,6 +131,14 @@ def assemble_entry():
     emit("31 d2 45 31 c0 45 31 c9")              # arguments
     call("CreateFileW")
     emit("48 89 c3")                             # mov rbx, rax
+    if extended:
+        emit("48 89 d9")                        # mov rcx, rbx
+        address("48 ba", IMAGE_BASE + SIZE_RVA) # mov rdx, size output
+        call("GetFileSizeEx")
+        emit("48 89 d9 48 c7 c2 fc ff ff ff")   # handle, distance -4
+        address("49 b8", IMAGE_BASE + POSITION_RVA)
+        emit("41 b9 02 00 00 00")               # FILE_END
+        call("SetFilePointerEx")
     emit("48 89 d9")                             # mov rcx, rbx
     address("48 ba", IMAGE_BASE + BUFFER_RVA)    # mov rdx, buffer
     emit("41 b8 10 00 00 00")                    # mov r8d, 16
@@ -104,12 +155,13 @@ def assemble_entry():
     return bytes(code)
 
 
-def make_vfs_pe():
-    data = build_image(code=assemble_entry(), callbacks=(), directory=(0, 0))
+def make_vfs_pe(extended=False):
+    data = build_image(code=assemble_entry(extended), callbacks=(), directory=(0, 0))
     struct.pack_into("<II", data, 0x98 + 112 + 8, 0x2040, 40)
     struct.pack_into("<IIIII", data, 0x440, ILT_RVA, 0, 0, DLL_RVA,
                      IAT_RVAS["CreateFileW"])
-    for index, symbol in enumerate(IAT_RVAS):
+    symbols = tuple(IAT_RVAS) if extended else tuple(IAT_RVAS)[:3]
+    for index, symbol in enumerate(symbols):
         struct.pack_into("<Q", data, 0x480 + index * 8, NAME_RVAS[symbol])
         struct.pack_into("<Q", data, 0x4B0 + index * 8, NAME_RVAS[symbol])
         offset = 0x400 + (NAME_RVAS[symbol] - 0x2000)
@@ -127,6 +179,22 @@ class VfsRunnerTests(unittest.TestCase):
                             files={"data.txt": b"hello"})
         cpu.run(max_steps=500)
         self.assertEqual(cpu.regs["rax"], int.from_bytes(b"hell", "little"))
+
+    def test_guest_queries_size_and_seeks_to_the_last_word(self):
+        data = make_vfs_pe(extended=True)
+        cpu = create_pe_cpu(parse_pe(data), return_from_entry=True,
+                            files={"data.txt": b"headerTAIL"})
+        cpu.run(max_steps=500)
+        self.assertEqual(cpu.regs["rax"], int.from_bytes(b"TAIL", "little"))
+        self.assertEqual(cpu.memory.read(IMAGE_BASE + SIZE_RVA, 16),
+                         struct.pack("<QQ", 10, 6))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "data.txt").write_bytes(b"headerTAIL")
+            path = root / "seek.exe"
+            path.write_bytes(data)
+            result = run_cli("check-pe", str(path), "--vfs-dir", str(root))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_unknown_file_leaves_an_invalid_handle(self):
         cpu = create_pe_cpu(parse_pe(make_vfs_pe()), return_from_entry=True,
