@@ -117,6 +117,7 @@
 #define OP_CMOV_REG 37u
 #define OP_SET_REG 38u
 #define OP_TEST_MEM_IMM 39u
+#define OP_TEST_IMM 40u
 #define OP_NOP 24u
 #define OP_TEST_REG 25u
 #define OP_STORE_IMM 26u
@@ -1194,7 +1195,7 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
     case OP_OR_IMM: case OP_OR_REG: alu_opcode = ALU_OR; break;
     case OP_XOR_IMM: case OP_XOR_REG: alu_opcode = ALU_XOR; break;
     case OP_CMP_IMM: case OP_CMP_REG: alu_opcode = ALU_CMP; writes = 0; break;
-    case OP_TEST_REG: alu_opcode = ALU_TEST; writes = 0; break;
+    case OP_TEST_REG: case OP_TEST_IMM: alu_opcode = ALU_TEST; writes = 0; break;
     case OP_SHL_IMM: shift_group = GROUP_SHL; has_shift = 1; break;
     case OP_SHR_IMM: shift_group = GROUP_SHR; has_shift = 1; break;
     case OP_SAR_IMM: shift_group = GROUP_SAR; has_shift = 1; break;

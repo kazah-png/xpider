@@ -152,6 +152,35 @@ class JitEquivalenceTests(unittest.TestCase):
                 self.assertEqual(state(plain), state(fast))
                 self.assertEqual(fast.native_runner.executed, 4)
 
+    def test_immediate_test_keeps_registers_and_updates_flags_in_blocks(self):
+        from xpider_emu import codegen
+        from xpider_emu.native_runner import BlockRunner
+
+        if not codegen.available():
+            self.skipTest("the block emitter is unavailable")
+        sign64 = 1 << 63
+        setup = (bytes.fromhex("48b8") + sign64.to_bytes(8, "little")
+                 + bytes.fromhex("49b9") + sign64.to_bytes(8, "little")
+                 + bytes.fromhex("83fa01"))  # CMP EDX,1 sets carry.
+        imm = bytes.fromhex("00000080")
+        for opcode, wide in (("a9", False), ("48a9", True), ("41f7c1", False),
+                             ("49f7c1", True)):
+            with self.subTest(opcode=opcode):
+                code = setup + bytes.fromhex(opcode) + imm + b"\xf4"
+                plain, fast = build(code), build(code)
+                fast.native_runner = BlockRunner(fast)
+                self.addCleanup(fast.native_runner.close)
+                for cpu in (plain, fast):
+                    self.assertEqual(cpu.run(100), 5)
+                    self.assertEqual(cpu.regs["rax"], sign64)
+                    self.assertEqual(cpu.regs["r9"], sign64)
+                    self.assertEqual(cpu.flags["zf"], not wide)
+                    self.assertEqual(cpu.flags["sf"], wide)
+                    self.assertFalse(cpu.flags["cf"])
+                    self.assertFalse(cpu.flags["of"])
+                self.assertEqual(state(plain), state(fast))
+                self.assertEqual(fast.native_runner.executed, 4)
+
     def test_unsupported_instructions_fall_back_to_the_interpreter(self):
         # RDTSC is outside the subset, so the block must fall back for it.
         code = (bytes([0x48, 0xB8]) + (7).to_bytes(8, "little")

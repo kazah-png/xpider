@@ -22,6 +22,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The block emitter handles 32-bit and 64-bit register `TEST` with an
+  immediate mask, including the accumulator encoding. The 64-bit form
+  sign-extends the mask, and neither form writes back to the register.
+
 - The block emitter handles 32-bit and 64-bit `CMP` with memory as the
   left operand and a register as the right. Both signed and unsigned
   conditions now stay in a compiled block for this encoding.

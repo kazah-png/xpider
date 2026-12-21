@@ -313,6 +313,9 @@ def _decode_one(reader):
         return codegen.alu_memory(ALU_REG_DESTINATION[opcode], field,
                                   width=width,
                                   **_address_fields(operand, reader))
+    if opcode == 0xA9:
+        return codegen.operation(codegen.TEST_IMM, dst=0,
+                                 immediate=reader.s32(), width=width)
     if opcode == 0x85:
         operand, field = _modrm(reader, rex)
         if not operand.is_register:
@@ -396,8 +399,11 @@ def _decode_one(reader):
                                  width=width)
     if opcode == 0xF7:
         operand, field = _modrm(reader, rex)
-        if field == 0 and not operand.is_register:
+        if field == 0:
             immediate = reader.s32()
+            if operand.is_register:
+                return codegen.operation(codegen.TEST_IMM, dst=operand.register,
+                                         immediate=immediate, width=width)
             return codegen.test_memory_immediate(
                 immediate, width=width, **_address_fields(operand, reader))
         if field == 2:
