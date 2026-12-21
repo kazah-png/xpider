@@ -488,8 +488,11 @@ any specific processor's undefined behavior.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
   It reads at most 64 little-endian words in VRAM and starts with `s0` to
-  `s31` and the scalar carry clear. The subset is `S_MOV_B32`, `S_ADD_U32`,
-  `S_ADDC_U32` and terminal `S_ENDPGM`. Sources can be an ordinary scalar
+  `s31` and the scalar condition code (SCC) clear. The subset includes `S_MOV_B32`,
+  `S_ADD_U32`, `S_ADDC_U32`, the six `S_CMP_*` predicates for each of
+  signed and unsigned 32-bit operands, `S_CSELECT_B32`, and terminal
+  `S_ENDPGM`. Comparisons set SCC; select reads it without changing it.
+  Sources can be an ordinary scalar
   register, an inline integer, or one literal operand per instruction.
   Only successful termination writes `s0` to a separate aligned VRAM word.
   A synthetic PE dispatches a program that generates a texel. This is not
@@ -610,10 +613,9 @@ any specific processor's undefined behavior.
   A command whose words straddle the end of the ring is assembled across the
   wrap, and one that is not fully written yet waits for the next doorbell
   rather than being dropped or half-executed.
-- This is **not** RDNA2 and not a graphics API. There is no programmable shaders, no
-  display output and no console interface; the encoding is
-  specific to this project and exists to model a device, a command stream and a
-  fence.
+- The command stream is specific to this project. The scalar subset above
+  is not a full RDNA 2 shader pipeline, graphics API, display driver, or
+  console interface.
 
 ## Synthetic audio device
 

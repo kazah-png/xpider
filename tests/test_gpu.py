@@ -1199,8 +1199,10 @@ class GpuRunnerTests(unittest.TestCase):
         self.assertEqual(pixels[-4:], b"\x00\x00\x00\xff")
 
     def test_guest_dispatches_scalar_code_that_produces_a_texel(self):
-        output = TEXTURE_OFFSET + 16
-        shader = [0xBE8003FF, 0xFF000040, 0x80008200, 0xBF810000]
+        output = TEXTURE_OFFSET + 32
+        # -1 is less than zero signed but not unsigned.
+        shader = [0xBF0480C1, 0x850080FF, 0xFF000040,
+                  0xBF0A80C1, 0x85000080, 0x80008200, 0xBF810000]
         commands = [CMD_RUN_SCALAR, TEXTURE_OFFSET, len(shader), output,
                     CMD_SET_TEXTURE, output, 1, 1,
                     CMD_DRAW_TEXTURED_QUAD, 0, 0, 1, 1, CMD_END]

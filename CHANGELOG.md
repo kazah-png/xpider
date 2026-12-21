@@ -22,6 +22,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The synthetic scalar GPU runner can compare signed and unsigned 32-bit
+  values and select a result without branching. A self-authored PE checks
+  both outcomes while generating a texel.
+
 - A synthetic GPU command runs a bounded RDNA 2 scalar program and writes
   its result to VRAM. A self-authored PE uses it to generate a texel; this
   does not add wavefront, shader container or hardware dispatch support.
