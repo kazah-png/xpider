@@ -22,6 +22,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Synthetic wave32 programs can branch on whether EXEC is empty. A guest
+  draws a row with a different loop count in each lane. The interpreter
+  rejects branches into literal operands and bounds execution at 256 steps.
+
 - Synthetic wave32 programs can save, intersect, flip and restore execution
   masks using scalar registers. A guest shader takes both sides of a
   lane-dependent choice and then resumes work across all 32 lanes.

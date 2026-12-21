@@ -520,8 +520,11 @@ any specific processor's undefined behavior.
   In this synthetic ABI `v0` starts with each lane's index and `v1` through
   `v31` start at zero. Successful completion writes all 32 final `v0`
   values to a separate aligned 128-byte VRAM span, lowest lane first.
-  Branches, memory operations and hardware scheduling are not supported.
-  A synthetic PE draws the 32 outputs as texels.
+  `S_BRANCH` and `S_CBRANCH_EXECZ/EXECNZ` branch to decoded instruction
+  boundaries using a signed displacement in words from the next instruction.
+  A 256-instruction budget also applies to wave32. A synthetic PE draws the
+  results of a loop whose lanes exit at different iterations. Memory operations
+  and hardware scheduling are not supported.
 - `SET_RENDER_TARGET(offset)` binds the display at zero or a disjoint 64x64
   RGBA colour target at a four-byte-aligned offset inside readable, writable
   video memory.

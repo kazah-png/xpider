@@ -81,6 +81,29 @@ class WaveProgramTests(unittest.TestCase):
                       0x7E000287, 0xBEFE0301, 0x7E000283, 0xBF810000)
         self.assertEqual(execute_wave32(code), (*range(31), 3))
 
+    def test_empty_exec_branch_skips_scalar_code_and_joins_at_end(self):
+        # If EXEC is empty, skip a scalar mask reset and vector overwrite.
+        code = dwords(0xBEFE0380, 0xBF880002, 0xBEFE03C1, 0x7E000285, 0xBF810000)
+        self.assertEqual(execute_wave32(code), tuple(range(32)))
+        # Unconditional branch over a literal move, to a different move.
+        code = dwords(0xBF820002, 0x7E0002FF, 0xBF810000, 0x7E000285, 0xBF810000)
+        self.assertEqual(execute_wave32(code), (5,) * 32)
+
+    def test_branches_check_literal_boundaries_and_budget(self):
+        for code in (dwords(0xBF880001, 0x7E0002FF, 1, 0xBF810000),
+                     dwords(0xBF828000, 0xBF810000),
+                     dwords(0xBF890001, 0xBF810000)):
+            with self.subTest(code=code):
+                with self.assertRaisesRegex(WaveProgramError, "instruction boundary"):
+                    execute_wave32(code)
+        with self.assertRaisesRegex(WaveProgramError, "budget"):
+            execute_wave32(dwords(0xBF89FFFF, 0xBF810000))
+
+    def test_wave_loop_retires_lanes_when_their_counter_reaches_zero(self):
+        code = dwords(0x7E020300, 0x7E000280, 0x7DAA0280, 0xBF880003,
+                      0x4A000081, 0x4A0202C1, 0xBF89FFFB, 0xBF810000)
+        self.assertEqual(execute_wave32(code), tuple(range(32)))
+
     def test_program_rejects_unsupported_operands_and_truncation(self):
         for code in (b"", b"\x00", dwords(0x7E0002FF), dwords(0x7E000280),
                      dwords(0x7E000200, 0xBF810000),  # SGPR is outside the subset

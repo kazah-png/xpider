@@ -1,4 +1,4 @@
-"""Straight-line RDNA 2 integer operations on one synthetic 32-lane wave.
+"""Bounded RDNA 2 integer operations on one synthetic 32-lane wave.
 
 Every lane starts active. The synthetic ABI supplies the lane ID in v0 and
 returns v0 on termination. EXEC controls vector writes independently of VCC;
@@ -7,9 +7,11 @@ the subset does not model memory or hardware scheduling.
 
 import operator
 import struct
+from typing import NamedTuple
 
-from .rdna_scalar import (LITERAL, MASK32, MAX_PROGRAM_WORDS, S_ENDPGM, SGPR_COUNT,
-                          SOP1_ENCODING, SOP1_MASK, S_MOV_B32)
+from .rdna_scalar import (LITERAL, MASK32, MAX_PROGRAM_STEPS, MAX_PROGRAM_WORDS,
+                          S_BRANCH, S_ENDPGM, SGPR_COUNT, SOP1_ENCODING, SOP1_MASK,
+                          SOPP_MASK, S_MOV_B32)
 
 
 WAVE_LANES = 32
@@ -27,6 +29,9 @@ VCC_LO = 106
 EXEC_LO = 126
 S_AND_SAVEEXEC_B32 = 60
 S_XOR_SAVEEXEC_B32 = 62
+S_CBRANCH_EXECZ = 0xBF880000
+S_CBRANCH_EXECNZ = 0xBF890000
+BRANCH_OPS = (S_BRANCH, S_CBRANCH_EXECZ, S_CBRANCH_EXECNZ)
 COMPARE_U32 = {
     193: operator.lt,
     194: operator.eq,
@@ -41,96 +46,143 @@ class WaveProgramError(ValueError):
     """The program falls outside the supported vector subset."""
 
 
+class _Instruction(NamedTuple):
+    kind: str
+    op: int
+    dst: int
+    src0: int
+    src1: int
+    literal: int
+    next_pc: int
+
+
+def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
+    result = {}
+    index = 0
+    while index < len(words):
+        pc = index
+        word = words[index]
+        index += 1
+        if word == S_ENDPGM:
+            if index != len(words):
+                raise WaveProgramError("unexpected data after S_ENDPGM")
+            result[pc] = _Instruction("end", 0, 0, 0, 0, 0, index)
+            break
+        branch = word & SOPP_MASK
+        if branch in BRANCH_OPS:
+            displacement = ((word & 0xFFFF) ^ 0x8000) - 0x8000
+            result[pc] = _Instruction("branch", branch, index + displacement, 0, 0, 0, index)
+            continue
+        if word & SOP1_MASK == SOP1_ENCODING:
+            op, dst, src0 = (word >> 8) & 0xFF, (word >> 16) & 0x7F, word & 0xFF
+            src1 = 0
+            if op == S_MOV_B32 and (dst < SGPR_COUNT or dst == EXEC_LO):
+                kind = "scalar-move"
+            elif op in (S_AND_SAVEEXEC_B32, S_XOR_SAVEEXEC_B32) and dst < SGPR_COUNT:
+                kind = "saveexec"
+            else:
+                raise WaveProgramError(f"unsupported wave scalar word {word:#010x}")
+            register_source = src0 < SGPR_COUNT or src0 in (EXEC_LO, VCC_LO)
+        else:
+            dst, src0, src1 = (word >> 17) & 0xFF, word & 0x1FF, (word >> 9) & 0xFF
+            vop2 = word >> 25
+            if (word & VOPC_MASK == VOPC_ENCODING and src1 < VGPR_COUNT
+                    and (dst in COMPARE_U32 or dst - CMPX_OPCODE_OFFSET in COMPARE_U32)):
+                kind, op = "compare", dst
+            elif (word & VOP1_MASK == VOP1_ENCODING and dst < VGPR_COUNT
+                  and src1 == V_MOV_B32):
+                kind, op = "move", V_MOV_B32
+            elif vop2 in (V_ADD_NC_U32, V_CNDMASK_B32) and dst < VGPR_COUNT and src1 < VGPR_COUNT:
+                kind, op = "binary", vop2
+            else:
+                raise WaveProgramError(f"unsupported vector word {word:#010x}")
+            register_source = VGPR_SELECTOR_BASE <= src0 < VGPR_SELECTOR_BASE + VGPR_COUNT
+        literal = 0
+        if src0 == LITERAL:
+            if index == len(words):
+                raise WaveProgramError("missing wave literal")
+            literal = words[index]
+            index += 1
+        elif not (register_source or 128 <= src0 <= 208):
+            raise WaveProgramError("unsupported wave source")
+        result[pc] = _Instruction(kind, op, dst, src0, src1, literal, index)
+    else:
+        raise WaveProgramError("missing S_ENDPGM")
+    if any(ins.kind == "branch" and ins.dst not in result for ins in result.values()):
+        raise WaveProgramError("branch target is not an instruction boundary")
+    return result
+
+
+def _immediate(selector: int, literal: int) -> int:
+    if selector <= 192:
+        return selector - 128
+    if selector <= 208:
+        return (192 - selector) & MASK32
+    return literal
+
+
 def execute_wave32(code: bytes) -> tuple[int, ...]:
     """Return all v0 lanes after a successfully terminated program."""
     if len(code) % 4 or not 1 <= len(code) // 4 <= MAX_PROGRAM_WORDS:
         raise WaveProgramError("invalid wave program length")
-    words = struct.unpack(f"<{len(code) // 4}I", code)
+    instructions = _decode(struct.unpack(f"<{len(code) // 4}I", code))
     registers = [tuple(range(WAVE_LANES))] + [(0,) * WAVE_LANES] * (VGPR_COUNT - 1)
     scalar_registers = [0] * SGPR_COUNT
     index = 0
     vcc = 0
     exec_mask = MASK32
 
-    def immediate(selector: int) -> int:
-        nonlocal index
-        if 128 <= selector <= 192:
-            return selector - 128
-        if 193 <= selector <= 208:
-            return (192 - selector) & MASK32
-        if selector == LITERAL and index < len(words):
-            value = words[index]
-            index += 1
-            return value
-        raise WaveProgramError("unsupported wave source or missing literal")
-
-    def scalar_source(selector: int) -> int:
+    def scalar_source(selector: int, literal: int) -> int:
         if selector < SGPR_COUNT:
             return scalar_registers[selector]
         if selector == EXEC_LO:
             return exec_mask
         if selector == VCC_LO:
             return vcc
-        return immediate(selector)
+        return _immediate(selector, literal)
 
-    def source(selector: int) -> tuple[int, ...]:
-        if VGPR_SELECTOR_BASE <= selector < VGPR_SELECTOR_BASE + VGPR_COUNT:
-            return registers[selector - VGPR_SELECTOR_BASE]
-        return (immediate(selector),) * WAVE_LANES
-
-    def write(dest: int, values: tuple[int, ...]) -> None:
-        registers[dest] = tuple(new if exec_mask & (1 << lane) else old
-                                for lane, (old, new) in enumerate(zip(registers[dest], values)))
-
-    while index < len(words):
-        word = words[index]
-        index += 1
-        if word == S_ENDPGM:
-            if index != len(words):
-                raise WaveProgramError("unexpected data after S_ENDPGM")
+    for _ in range(MAX_PROGRAM_STEPS):
+        kind, op, dst, src0, src1, literal, index = instructions[index]
+        if kind == "end":
             return registers[0]
-        if word & SOP1_MASK == SOP1_ENCODING:
-            op = (word >> 8) & 0xFF
-            dest = (word >> 16) & 0x7F
-            if op == S_MOV_B32 and (dest < SGPR_COUNT or dest == EXEC_LO):
-                value = scalar_source(word & 0xFF)
-                if dest == EXEC_LO:
-                    exec_mask = value
-                else:
-                    scalar_registers[dest] = value
-                continue
-            if op in (S_AND_SAVEEXEC_B32, S_XOR_SAVEEXEC_B32) and dest < SGPR_COUNT:
-                value = scalar_source(word & 0xFF)  # Read before saving, even if src == dest.
-                scalar_registers[dest] = exec_mask
-                exec_mask = (exec_mask & value) if op == S_AND_SAVEEXEC_B32 else (exec_mask ^ value)
-                continue
-        op, src0 = (word >> 17) & 0xFF, word & 0x1FF
-        src1 = (word >> 9) & 0xFF
-        if word & VOPC_MASK == VOPC_ENCODING and src1 < VGPR_COUNT:
+        if kind == "branch":
+            if op == S_BRANCH or (op == S_CBRANCH_EXECZ and not exec_mask) or (
+                    op == S_CBRANCH_EXECNZ and exec_mask):
+                index = dst
+            continue
+        if kind == "scalar-move":
+            value = scalar_source(src0, literal)
+            if dst == EXEC_LO:
+                exec_mask = value
+            else:
+                scalar_registers[dst] = value
+            continue
+        if kind == "saveexec":
+            value = scalar_source(src0, literal)  # Read before saving, even if src == dst.
+            scalar_registers[dst] = exec_mask
+            exec_mask = (exec_mask & value) if op == S_AND_SAVEEXEC_B32 else (exec_mask ^ value)
+            continue
+        if src0 >= VGPR_SELECTOR_BASE:
+            left = registers[src0 - VGPR_SELECTOR_BASE]
+        else:
+            left = (_immediate(src0, literal),) * WAVE_LANES
+        if kind == "compare":
             updates_exec = op - CMPX_OPCODE_OFFSET in COMPARE_U32
-            predicate = COMPARE_U32.get(op - CMPX_OPCODE_OFFSET if updates_exec else op)
-            if predicate is not None:
-                mask = sum(1 << lane for lane, (a, b) in
-                           enumerate(zip(source(src0), registers[src1]))
-                           if exec_mask & (1 << lane) and predicate(a, b))
-                if updates_exec:
-                    exec_mask = mask
-                else:
-                    vcc = mask
-                continue
-        dest = op
-        if dest < VGPR_COUNT:
-            if word & VOP1_MASK == VOP1_ENCODING and src1 == V_MOV_B32:
-                write(dest, source(src0))
-                continue
-            vop2 = word >> 25
-            if vop2 in (V_ADD_NC_U32, V_CNDMASK_B32) and src1 < VGPR_COUNT:
-                left, right = source(src0), registers[src1]
-                if vop2 == V_ADD_NC_U32:
-                    write(dest, tuple((a + b) & MASK32 for a, b in zip(left, right)))
-                else:
-                    write(dest, tuple(b if vcc & (1 << lane) else a
-                                      for lane, (a, b) in enumerate(zip(left, right))))
-                continue
-        raise WaveProgramError(f"unsupported vector word {word:#010x}")
-    raise WaveProgramError("missing S_ENDPGM")
+            predicate = COMPARE_U32[op - CMPX_OPCODE_OFFSET if updates_exec else op]
+            mask = sum(1 << lane for lane, (a, b) in enumerate(zip(left, registers[src1]))
+                       if exec_mask & (1 << lane) and predicate(a, b))
+            if updates_exec:
+                exec_mask = mask
+            else:
+                vcc = mask
+            continue
+        if kind == "move":
+            values = left
+        elif op == V_ADD_NC_U32:
+            values = tuple((a + b) & MASK32 for a, b in zip(left, registers[src1]))
+        else:
+            values = tuple(b if vcc & (1 << lane) else a
+                           for lane, (a, b) in enumerate(zip(left, registers[src1])))
+        registers[dst] = tuple(new if exec_mask & (1 << lane) else old
+                               for lane, (old, new) in enumerate(zip(registers[dst], values)))
+    raise WaveProgramError("wave instruction budget exhausted")
