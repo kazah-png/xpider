@@ -481,7 +481,8 @@ any specific processor's undefined behavior.
   index count), `17` SET_WRAP(mode), `18` SET_DEPTH_STATE(comparison, write),
   `19` CLEAR_STENCIL(value), `20` SET_STENCIL_STATE(enabled, comparison,
   reference, read mask, write mask, fail, depth fail, pass),
-  `21` SET_RENDER_TARGET(offset), `22` SET_COLOR_MASK(channels) and
+  `21` SET_RENDER_TARGET(offset), `22` SET_COLOR_MASK(channels),
+  `23` SET_TEXTURE_PITCH(offset, width, height, pitch) and
   `0xFFFFFFFF` END.
 - `SET_RENDER_TARGET(offset)` binds the display at zero or a disjoint 64x64
   RGBA colour target at a four-byte-aligned offset inside readable, writable
@@ -496,9 +497,13 @@ any specific processor's undefined behavior.
   A zero mask disables colour writes without disabling depth or stencil
   updates. The mask persists across target changes; `CLEAR` ignores it.
 - Textures are RGBA8888 pixel arrays inside video memory, at most 256x256.
-  An off-screen target can be bound as a texture after switching the draw
-  target. A textured draw rejects any overlap between its source texture and
-  active colour target rather than sampling pixels that the same draw writes.
+  `SET_TEXTURE` uses tightly packed rows. With `SET_TEXTURE_PITCH`, the byte
+  distance between row starts must be a multiple of four and at least
+  `width * 4`. Filtering and wrapping still use the visible dimensions, not
+  the pitch. An off-screen target can be bound as a texture after switching
+  the draw target. A textured draw rejects overlap between the active colour
+  target and the source span from its first byte through its last visible
+  row, including any padding between rows.
   Drawing samples them with the current filter: nearest-neighbour by default,
   or bilinear with integer 1/256 weights so the result is exact and
   deterministic. A texel with zero alpha leaves the destination untouched.

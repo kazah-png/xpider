@@ -42,6 +42,7 @@ CMD_CLEAR_STENCIL = 19
 CMD_SET_STENCIL_STATE = 20
 CMD_SET_RENDER_TARGET = 21
 CMD_SET_COLOR_MASK = 22
+CMD_SET_TEXTURE_PITCH = 23
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -90,7 +91,7 @@ class GpuDevice:
         self.buffers = 0
         self.target_offset = 0
         self.viewport = (0, 0, FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT)
-        self.texture = None          # (offset from VRAM_BASE, width, height)
+        self.texture = None          # (offset from VRAM_BASE, width, height, pitch)
         self.blend = BLEND_COPY
         self._color_bits = _PIXEL_MASK
         self.filter = FILTER_NEAREST
@@ -385,13 +386,20 @@ class GpuDevice:
         self._rasterize(x0, y0, x1, y1, x2, y2, shade)
 
     def set_texture(self, offset: int, width: int, height: int) -> bool:
-        """Bind an RGBA8888 texture stored at ``offset`` from ``VRAM_BASE``."""
+        """Bind a tightly packed RGBA8888 texture."""
+        return self.set_texture_pitch(offset, width, height, width * PIXEL_BYTES)
+
+    def set_texture_pitch(self, offset: int, width: int, height: int, pitch: int) -> bool:
+        """Bind a texture with a byte stride between the starts of its rows."""
         if not (0 < width <= MAX_TEXTURE_SIZE and 0 < height <= MAX_TEXTURE_SIZE):
             return False
-        size = width * height * PIXEL_BYTES
+        row_bytes = width * PIXEL_BYTES
+        if pitch % PIXEL_BYTES or not row_bytes <= pitch <= VRAM_SIZE:
+            return False
+        size = (height - 1) * pitch + row_bytes
         if not 0 <= offset <= VRAM_SIZE - size:
             return False
-        self.texture = (offset, width, height)
+        self.texture = (offset, width, height, pitch)
         return True
 
     def set_blend(self, mode: int) -> bool:
@@ -421,8 +429,8 @@ class GpuDevice:
             return value % size
         return 0 if value < 0 else (size - 1 if value >= size else value)
 
-    def _texel(self, offset: int, width: int, u: int, v: int) -> int:
-        address = VRAM_BASE + offset + (v * width + u) * PIXEL_BYTES
+    def _texel(self, offset: int, pitch: int, u: int, v: int) -> int:
+        address = VRAM_BASE + offset + v * pitch + u * PIXEL_BYTES
         return int.from_bytes(self.memory.read(address, PIXEL_BYTES), "little")
 
     @staticmethod
@@ -441,19 +449,19 @@ class GpuDevice:
     def _blend_channel(source: int, destination: int, alpha: int) -> int:
         return (source * alpha + destination * (255 - alpha) + 127) // 255
 
-    def _sample_texture(self, offset: int, width: int, height: int,
+    def _sample_texture(self, offset: int, width: int, height: int, pitch: int,
                         u0: int, u1: int, fu: int,
                         v0: int, v1: int, fv: int) -> int:
         if self.filter == FILTER_NEAREST:
             u = self._wrap((u0 * 256 + fu + 128) >> 8, width)
             v = self._wrap((v0 * 256 + fv + 128) >> 8, height)
-            return self._texel(offset, width, u, v)
+            return self._texel(offset, pitch, u, v)
         u0, u1 = self._wrap(u0, width), self._wrap(u1, width)
         v0, v1 = self._wrap(v0, height), self._wrap(v1, height)
-        top_left = self._texel(offset, width, u0, v0)
-        top_right = self._texel(offset, width, u1, v0)
-        bottom_left = self._texel(offset, width, u0, v1)
-        bottom_right = self._texel(offset, width, u1, v1)
+        top_left = self._texel(offset, pitch, u0, v0)
+        top_right = self._texel(offset, pitch, u1, v0)
+        bottom_left = self._texel(offset, pitch, u0, v1)
+        bottom_right = self._texel(offset, pitch, u1, v1)
         weights = ((256 - fu) * (256 - fv), fu * (256 - fv),
                    (256 - fu) * fv, fu * fv)
         samples = (top_left, top_right, bottom_left, bottom_right)
@@ -468,8 +476,9 @@ class GpuDevice:
     def _can_sample_texture(self) -> bool:
         if self.texture is None:
             return False
-        offset, width, height = self.texture
-        return (offset + width * height * PIXEL_BYTES <= self.target_offset
+        offset, width, height, pitch = self.texture
+        end = offset + (height - 1) * pitch + width * PIXEL_BYTES
+        return (end <= self.target_offset
                 or self.target_offset + FRAMEBUFFER_BYTES <= offset)
 
     def draw_textured_quad(self, x: int, y: int, width: int, height: int) -> bool:
@@ -482,7 +491,7 @@ class GpuDevice:
         """
         if not self._can_sample_texture() or width <= 0 or height <= 0:
             return False
-        offset, texture_width, texture_height = self.texture
+        offset, texture_width, texture_height, pitch = self.texture
         clipped = self._clip_rect(x, y, width, height)
         if clipped is None:
             return True
@@ -491,7 +500,7 @@ class GpuDevice:
             v0, v1, fv = self._sample_axis(dy - y, height, texture_height)
             for dx in range(left, left + clipped_width):
                 u0, u1, fu = self._sample_axis(dx - x, width, texture_width)
-                texel = self._sample_texture(offset, texture_width, texture_height,
+                texel = self._sample_texture(offset, texture_width, texture_height, pitch,
                                              u0, u1, fu, v0, v1, fv)
                 alpha = (texel >> 24) & 0xFF
                 if alpha == 0:
@@ -559,7 +568,7 @@ class GpuDevice:
         and divided per pixel, so the texture stays correct under perspective.
         Depth is interpolated linearly and tested as in the solid triangle.
         """
-        offset, width, height = self.texture
+        offset, width, height, pitch = self.texture
         (ax, ay, az, au, av, aw) = vertices[0]
         (bx, by, bz, bu, bv, bw) = vertices[1]
         (cx, cy, cz, cu, cv, cw) = vertices[2]
@@ -587,7 +596,7 @@ class GpuDevice:
             v = (w0 * cv * aw * bw + w1 * av * cw * bw + w2 * bv * aw * cw
                  + denominator // 2) // denominator
             u0, v0 = u >> 8, v >> 8
-            texel = self._sample_texture(offset, width, height,
+            texel = self._sample_texture(offset, width, height, pitch,
                                          u0, u0 + 1, u & 0xFF,
                                          v0, v0 + 1, v & 0xFF)
             alpha = (texel >> 24) & 0xFF
@@ -689,6 +698,7 @@ class GpuDevice:
         CMD_SET_STENCIL_STATE: (9, "set_stencil_state", True),
         CMD_SET_RENDER_TARGET: (2, "set_render_target", True),
         CMD_SET_COLOR_MASK: (2, "set_color_mask", True),
+        CMD_SET_TEXTURE_PITCH: (5, "set_texture_pitch", True),
         CMD_FENCE: (2, None, False),
     }
 

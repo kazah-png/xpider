@@ -16,7 +16,8 @@ from xpider_emu.gpu import (CMD_CLEAR, CMD_CLEAR_DEPTH, CMD_CLEAR_STENCIL,
                             CMD_FENCE, CMD_SET_BLEND, CMD_SET_COLOR_MASK, CMD_SET_CULL,
                             CMD_SET_FILTER,
                             CMD_SET_DEPTH_STATE, CMD_SET_RENDER_TARGET, CMD_SET_SCISSOR,
-                            CMD_SET_STENCIL_STATE, CMD_SET_TEXTURE, CMD_SET_WRAP,
+                            CMD_SET_STENCIL_STATE, CMD_SET_TEXTURE,
+                            CMD_SET_TEXTURE_PITCH, CMD_SET_WRAP,
                             BLEND_ALPHA, CULL_BACK, CULL_FRONT, DEPTH_MAX,
                             FILTER_BILINEAR, WRAP_REPEAT,
                             CMD_FILL_RECT, CMD_NOP, CMD_SET_VIEWPORT,
@@ -645,6 +646,40 @@ class GpuDeviceTests(unittest.TestCase):
                 self.assertEqual(device.pixel(0, 0), 123)
                 self.assertEqual(device.depth[0], 10)
 
+    def test_pitched_texture_samples_rows_not_padding(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        write_texels(memory, TEXTURE_ADDRESS, 1, 1, [0xFF000000])
+        write_texels(memory, TEXTURE_ADDRESS + 4, 1, 1, [0xFF00FF00])  # padding
+        write_texels(memory, TEXTURE_ADDRESS + 16, 1, 1, [0xFF0000FE])
+        self.assertTrue(device.set_texture_pitch(TEXTURE_OFFSET, 1, 2, 16))
+        self.assertTrue(device.draw_textured_quad(0, 0, 1, 2))
+        self.assertEqual([device.pixel(0, y) for y in range(2)],
+                         [0xFF000000, 0xFF0000FE])
+        self.assertTrue(device.set_filter(FILTER_BILINEAR))
+        self.assertTrue(device.draw_textured_quad(1, 0, 1, 1))
+        self.assertEqual(device.pixel(1, 0), 0xFF00007F)
+
+        # The same pitch feeds the perspective texture path.
+        put_vertices(memory, VERTEX_OFFSET, [(2, 0, 5, 0, 256, 256),
+                                            (6, 0, 5, 0, 256, 256),
+                                            (2, 4, 5, 0, 256, 256)])
+        put_indices(memory, INDEX_OFFSET, [0, 1, 2])
+        self.assertTrue(device.draw_textured_triangles(VERTEX_OFFSET, INDEX_OFFSET, 3))
+        self.assertEqual(device.pixel(2, 0), 0xFF0000FE)
+
+    def test_pitch_validation_uses_the_last_visible_row(self):
+        device = GpuDevice(make_memory())
+        self.assertTrue(device.set_texture_pitch(VRAM_SIZE - 20, 1, 2, 16))
+        self.assertFalse(device.set_texture_pitch(VRAM_SIZE - 19, 1, 2, 16))
+        self.assertFalse(device.set_texture_pitch(TEXTURE_OFFSET, 2, 2, 4))
+        self.assertFalse(device.set_texture_pitch(TEXTURE_OFFSET, 1, 2, 5))
+        self.assertEqual(device.texture, (VRAM_SIZE - 20, 1, 2, 16))
+        target = FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT * 4
+        self.assertTrue(device.set_render_target(target))
+        self.assertTrue(device.set_texture_pitch(target - 4, 1, 2, 16))
+        self.assertFalse(device.draw_textured_quad(0, 0, 1, 2))
+
     def test_color_mask_preserves_channels_after_blending_and_on_rects(self):
         memory = make_memory()
         device = GpuDevice(memory)
@@ -1150,6 +1185,27 @@ class GpuRunnerTests(unittest.TestCase):
         self.assertEqual(pixels[:4], b"\x00\x00\x00\xff")
         self.assertEqual(pixels[16:20], b"\x00\xff\x00\xff")
         self.assertEqual(pixels[-4:], b"\x00\x00\x00\xff")
+
+    def test_cli_samples_a_padded_texture_view_of_an_offscreen_target(self):
+        width, height = FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT
+        target = width * height * 4
+        commands = [CMD_SET_RENDER_TARGET, target, CMD_CLEAR, 0xFF112233,
+                    CMD_FILL_RECT, 0, 0, 2, 1, 0xFF0000FF,
+                    CMD_FILL_RECT, 0, 1, 2, 1, 0xFFFF0000,
+                    CMD_SET_RENDER_TARGET, 0,
+                    CMD_SET_TEXTURE_PITCH, target, 2, 2, width * 4,
+                    CMD_DRAW_TEXTURED_QUAD, 0, 0, 2, 2, CMD_END]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "padded.exe"
+            path.write_bytes(make_gpu_pe(commands))
+            output = Path(directory) / "frame.png"
+            result = run_cli("run-pe", str(path), "--gpu",
+                             "--framebuffer", str(output))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            actual_width, actual_height, pixels = decode_png(output.read_bytes())
+        self.assertEqual((actual_width, actual_height), (width, height))
+        self.assertEqual(pixels[:8], b"\xff\x00\x00\xff" * 2)
+        self.assertEqual(pixels[width * 4:width * 4 + 8], b"\x00\x00\xff\xff" * 2)
 
     def test_cli_renders_offscreen_then_samples_to_the_display(self):
         width, height = FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT

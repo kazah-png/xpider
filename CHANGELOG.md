@@ -22,6 +22,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Synthetic GPU textures can use a row pitch larger than their visible width.
+  Both quad and triangle sampling skip padding; a self-authored PE samples
+  a two-by-two view of an off-screen target.
+
 - The read-only virtual file API resolves `GetFileSizeEx` and
   `SetFilePointerEx`. An opt-in guest fixture queries the length, seeks back
   from EOF and reads the last word.
