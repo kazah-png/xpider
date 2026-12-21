@@ -22,8 +22,8 @@ missing code that a title would execute immediately.
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads; no AVX or x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; no register allocation, and vectors not started |
-| GPU (RDNA2 command processing and shaders) | 25% | 12% | 3.0 | synthetic device with rasteriser, scissor, culling, depth buffer, perspective texturing, shading, queues and a command ring driven by a doorbell |
-| Audio | 3% | 14% | 0.4 | deterministic mixer with voices, volume and WAV capture; no codecs, hardware or XAudio2 |
+| GPU (RDNA2 command processing and shaders) | 25% | 15% | 3.8 | synthetic rasteriser, depth/stencil, texture sampling and queues; bounded public RDNA 2 scalar and masked wave32 integer subsets, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
+| Audio | 3% | 14% | 0.4 | deterministic mixer with volume, queued PCM and WAV capture; no codecs, hardware or XAudio2 |
 | Kernel and OS services | 15% | 6% | 0.9 | KernelX experiment, threads, sync, heap, files and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
@@ -31,7 +31,7 @@ missing code that a title would execute immediately.
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 29.9% (no commercial title runs yet)
+Total estimated progress: 30.7% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -45,6 +45,24 @@ Total estimated progress: 29.9% (no commercial title runs yet)
   subsystem still counts as incomplete while a title would fault on it.
 - The estimate never replaces the statement that this project cannot run
   Xbox One or Xbox Series X games.
+
+## Review: 22 December 2026
+
+The GPU estimate moves from 12% to 15% for three related capabilities that
+were not in the old baseline: bounded execution of public scalar encodings,
+a 32-lane vector subset with masks and divergent loops, and an end-to-end
+guest dispatch that renders the generated texture. The supporting tests are
+[scalar](../tests/test_rdna_scalar.py), [wave32](../tests/test_rdna_wave.py) and
+[guest GPU](../tests/test_gpu.py). This remains an early synthetic subset:
+it lacks the hardware command stream, shader memory operations, the full
+graphics pipeline and the driver/runtime interface. The change contributes
+0.75 points to the total; it does not count individual opcodes or games.
+
+CPU block coverage, queued PCM and read-only file services also improved.
+Their existing scores are unchanged: the latest evidence broadens the
+current paths but does not close their major remaining subsystem gaps.
+Review the affected entries after each verified advance, recording why a
+score changes or stays the same. Keep the weights fixed.
 
 ## Related work: decomp.dev
 
