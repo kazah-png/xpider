@@ -568,13 +568,19 @@ any specific processor's undefined behavior.
   change it, and `SetVoiceVolume(handle, volume)` clamps to the unity range.
   An invalid handle, an empty or oversized buffer or unreadable guest memory
   rejects the call.
-- The mixer sums every active voice with symmetric integer rounding and
-  saturates to the 16-bit range instead of wrapping; frames with no active
+- `SetVoicePaused(handle, paused)` returns 1 for an existing voice and 0 for
+  an unknown handle. A nonzero 32-bit value pauses that voice; zero resumes it
+  at its current position. It contributes silence while paused without
+  consuming any samples, even across a clock jump. Other voices and capture
+  keep running. A replacement buffer starts at frame zero without changing
+  the pause state.
+- The mixer sums active, unpaused voices with symmetric integer rounding and
+  saturates to the 16-bit range instead of wrapping; frames with no playing
   voice are silent. A looping voice wraps to the start of its buffer and its
   position stays inside it.
 - The capture buffer keeps the latest two seconds of mixed frames. Frames older
-  than that are counted but not produced, so a large jump in guest time costs
-  nothing.
+  than that are counted but not produced, so a large jump in guest time does
+  not require mixing one frame per elapsed sample.
 - `--audio-wav out.wav` writes the capture as 16-bit PCM WAV with the project's
   own writer in `xpider_emu/wav.py`. There is no codec other than PCM, no
   resampling, no effects, no device enumeration and no hardware.

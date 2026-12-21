@@ -27,7 +27,7 @@ MICROSECONDS_PER_SECOND = 1_000_000
 class AudioVoice:
     """One synthetic voice: PCM data, a volume and a read position."""
 
-    __slots__ = ("handle", "pcm", "frames", "loop", "volume", "position", "active")
+    __slots__ = ("handle", "pcm", "frames", "loop", "volume", "position", "active", "paused")
 
     def __init__(self, handle: int) -> None:
         self.handle = handle
@@ -37,6 +37,7 @@ class AudioVoice:
         self.volume = VOLUME_UNITY
         self.position = 0
         self.active = False
+        self.paused = False
 
     @property
     def played(self) -> int:
@@ -93,6 +94,15 @@ class AudioDevice:
         voice.volume = max(0, min(VOLUME_UNITY, int(volume) & 0xFFFFFFFF))
         return True
 
+    def set_paused(self, handle: int, paused: bool) -> bool:
+        """Pause or resume one voice at the current guest time."""
+        voice = self.voices.get(handle)
+        if voice is None:
+            return False
+        self.sync()
+        voice.paused = bool(paused)
+        return True
+
     def submit(self, handle: int, pcm: bytes, frames: int, loop: bool = False) -> bool:
         """Start a voice on one buffer of interleaved s16 samples."""
         if not 0 < frames <= MAX_BUFFER_FRAMES:
@@ -111,7 +121,7 @@ class AudioDevice:
         return True
 
     def _advance(self, voice: AudioVoice, frames: int) -> None:
-        if not voice.active:
+        if not voice.active or voice.paused:
             return
         if voice.loop and voice.frames:
             voice.position = (voice.position + frames) % voice.frames
@@ -125,7 +135,7 @@ class AudioDevice:
         left = 0
         right = 0
         for voice in self.voices.values():
-            if not voice.active or not voice.frames:
+            if not voice.active or voice.paused or not voice.frames:
                 continue
             offset = voice.position * BYTES_PER_FRAME
             left += _scale(int.from_bytes(voice.pcm[offset:offset + 2], "little",
@@ -177,7 +187,8 @@ class AudioDevice:
 
 
 AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
-                 "SetVoiceVolume", "VoicePosition", "FramesRendered")
+                 "SetVoiceVolume", "SetVoicePaused", "VoicePosition",
+                 "FramesRendered")
 
 
 def audio_services(device: AudioDevice, memory):
@@ -200,6 +211,9 @@ def audio_services(device: AudioDevice, memory):
     def set_voice_volume(handle=0, volume=0, *_rest):
         return 1 if device.set_volume(handle, volume) else 0
 
+    def set_voice_paused(handle=0, paused=0, *_rest):
+        return 1 if device.set_paused(handle, bool(paused & 0xFFFFFFFF)) else 0
+
     def voice_position(handle=0, *_rest):
         return device.position(handle) & 0xFFFFFFFF
 
@@ -211,6 +225,7 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "ReleaseVoice"): release_voice,
         ("audio.dll", "SubmitBuffer"): submit_buffer,
         ("audio.dll", "SetVoiceVolume"): set_voice_volume,
+        ("audio.dll", "SetVoicePaused"): set_voice_paused,
         ("audio.dll", "VoicePosition"): voice_position,
         ("audio.dll", "FramesRendered"): frames_rendered,
     }

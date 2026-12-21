@@ -15,6 +15,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Synthetic audio voices can pause and resume without losing their buffer
+  position; other voices and capture continue to follow guest time. A
+  self-authored PE fixture exercises the pause and resume in a WAV capture.
+
 - The synthetic clock also resolves `GetTickCount` when enabled. It reads
   the same guest milliseconds as `GetTickCount64` and wraps at 32 bits;
   synthetic PE and rollover tests exercise the opt-in path and the boundary.

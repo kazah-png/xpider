@@ -119,6 +119,35 @@ class AudioDeviceTests(unittest.TestCase):
                          [1, 2, 3, 1, 2, 3, 1])
         self.assertEqual(device.position(handle), 1)
 
+    def test_pause_keeps_position_while_another_voice_keeps_mixing(self):
+        device, clock = self.make()
+        first = device.create_voice()
+        second = device.create_voice()
+        pcm = b"".join(constant_pcm(1, value) for value in (1, 2, 3))
+        self.assertTrue(device.submit(first, pcm, 3, loop=True))
+        self.assertTrue(device.submit(second, constant_pcm(1, 10), 1, loop=True))
+        clock.set_frames(1)
+        self.assertTrue(device.set_paused(first, True))
+        clock.set_frames(4)
+        self.assertTrue(device.set_paused(first, False))
+        self.assertEqual(device.position(first), 1)
+        clock.set_frames(7)
+        device.sync()
+        self.assertEqual([frame[0] for frame in frames_of(device)],
+                         [11, 10, 10, 10, 12, 13, 11])
+
+    def test_paused_voice_does_not_skip_samples_after_a_long_clock_jump(self):
+        device, clock = self.make()
+        handle = device.create_voice()
+        self.assertTrue(device.set_paused(handle, True))
+        self.assertTrue(device.submit(handle, constant_pcm(1, 5), 1))
+        clock.set_frames(MAX_CAPTURE_FRAMES + 500)
+        self.assertTrue(device.set_paused(handle, False))
+        self.assertEqual(device.position(handle), 0)
+        clock.set_frames(MAX_CAPTURE_FRAMES + 501)
+        device.sync()
+        self.assertEqual(struct.unpack("<hh", device.capture_pcm()[-4:]), (5, 5))
+
     def test_capture_keeps_only_the_latest_frames(self):
         device, clock = self.make()
         handle = device.create_voice()
@@ -156,6 +185,7 @@ class AudioDeviceTests(unittest.TestCase):
         self.assertEqual(services[("audio.dll", "SubmitBuffer")](handle, BUFFER, 0, 0), 0)
         self.assertEqual(services[("audio.dll", "SetVoiceVolume")](handle, VOLUME_UNITY), 1)
         self.assertEqual(services[("audio.dll", "SetVoiceVolume")](7, VOLUME_UNITY), 0)
+        self.assertEqual(services[("audio.dll", "SetVoicePaused")](7, 1), 0)
         clock.set_frames(2)
         self.assertEqual(services[("audio.dll", "VoicePosition")](handle), 2)
         self.assertEqual(services[("audio.dll", "VoicePosition")](7), 0xFFFFFFFF)
@@ -188,6 +218,23 @@ class AudioGuestTests(unittest.TestCase):
         self.assertGreater(frames, 1000)
         # The first submitted frame is a square wave at unity volume.
         self.assertEqual(struct.unpack_from("<hh", pcm, 0), (0x1000, -0x1000))
+
+    def test_guest_pauses_and_resumes_audio_in_the_capture(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "paused-audio.exe"
+            path.write_bytes(make_audio_pe(pause=True))
+            wav = Path(directory) / "capture.wav"
+            preflight = run_cli("check-pe", str(path), "--audio")
+            result = run_cli("run-pe", str(path), "--audio", "--audio-wav",
+                             str(wav))
+            self.assertEqual(preflight.returncode, 0,
+                             preflight.stdout + preflight.stderr)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            _, _, pcm = decode_wav(wav.read_bytes())
+        frames = list(struct.iter_unpack("<hh", pcm))
+        self.assertEqual(frames[:20], [(0, 0)] * 20)
+        played = [frame for frame in frames if frame != (0, 0)]
+        self.assertEqual(played, [(0x1000, -0x1000), (-0x1000, 0x1000)] * 4)
 
     def test_audio_wav_requires_the_device(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -244,8 +291,8 @@ class WavTests(unittest.TestCase):
                 self.assertRaises(ValueError, decode_wav, payload)
 
 
-def make_audio_pe():
-    """Build a fixture importing audio.dll!CreateVoice/SubmitBuffer/SetVoiceVolume."""
+def make_audio_pe(pause=False):
+    """Build a fixture that submits PCM and either adjusts volume or pauses."""
     data = make_pe()
     IMAGE_BASE = 0x140000000
     # The import directory holds the descriptor and its null terminator, so the
@@ -255,8 +302,9 @@ def make_audio_pe():
     for start in (0x328, 0x348):                     # ILT and IAT
         struct.pack_into("<QQQQ", data, start, 0x1172, 0x1180, 0x1190, 0)
     data[0x368:0x372] = b"audio.dll\0"
+    control = b"SetVoicePaused\0" if pause else b"SetVoiceVolume\0"
     for start, name in ((0x372, b"CreateVoice\0"), (0x380, b"SubmitBuffer\0"),
-                        (0x390, b"SetVoiceVolume\0")):
+                        (0x390, control)):
         struct.pack_into("<H", data, start, 0)
         data[start + 2:start + 2 + len(name)] = name
     pcm = b"".join(struct.pack("<hh", value, -value)
@@ -279,14 +327,21 @@ def make_audio_pe():
 
     call(0x1148)                                      # CreateVoice()
     code.extend(b"\x89\xc6")                          # mov esi, eax
-    code.extend(b"\x89\xc1")                          # mov ecx, esi
+    code.extend(b"\x89\xf1")                          # mov ecx, esi
     lea_rdx(0x11A8)                                   # lea rdx, [rip+pcm]
     code.extend(b"\x41\xb8\x08\x00\x00\x00")        # mov r8d, 8 frames
     code.extend(b"\x45\x31\xc9")                      # xor r9d, r9d
     call(0x1150)                                      # SubmitBuffer(...)
-    code.extend(b"\x89\xc1")                          # mov ecx, esi
-    code.extend(b"\xba\x00\x00\x01\x00")             # mov edx, 0x10000
-    call(0x1158)                                      # SetVoiceVolume(...)
+    code.extend(b"\x89\xf1")                       # mov ecx, esi
+    if pause:
+        code.extend(b"\xba\x01\x00\x00\x00")     # mov edx, 1
+        call(0x1158)                                  # SetVoicePaused(..., 1)
+        code.extend(bytes.fromhex("b9 00 02 00 00 ff c9 75 fc"))  # wait 512 loops
+        code.extend(b"\x89\xf1\x31\xd2")            # mov ecx, esi; xor edx, edx
+        call(0x1158)                                  # SetVoicePaused(..., 0)
+    else:
+        code.extend(b"\xba\x00\x00\x01\x00")     # mov edx, 0x10000
+        call(0x1158)                                  # SetVoiceVolume(...)
     code.extend(b"\x48\x89\xf0")                      # mov rax, rsi
     code.extend(b"\xb9\x00\x4e\x00\x00")             # mov ecx, 20000
     code.extend(b"\xff\xc9")                          # dec ecx
