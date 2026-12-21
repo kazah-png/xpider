@@ -40,6 +40,7 @@ CMD_SET_WRAP = 17
 CMD_SET_DEPTH_STATE = 18
 CMD_CLEAR_STENCIL = 19
 CMD_SET_STENCIL_STATE = 20
+CMD_SET_RENDER_TARGET = 21
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -78,12 +79,13 @@ MAX_QUEUES = 4
 
 
 class GpuDevice:
-    """A deterministic command processor over one framebuffer in VRAM."""
+    """A deterministic command processor with 64x64 colour targets in VRAM."""
 
     def __init__(self, memory) -> None:
         self.memory = memory
         self.fence = 0
         self.buffers = 0
+        self.target_offset = 0
         self.viewport = (0, 0, FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT)
         self.texture = None          # (offset from VRAM_BASE, width, height)
         self.blend = BLEND_COPY
@@ -112,16 +114,35 @@ class GpuDevice:
             return None
         return self.queues[handle]["fence"]
 
+    def set_render_target(self, offset: int) -> bool:
+        """Bind the display at zero or a disjoint, aligned off-screen target."""
+        if (offset % PIXEL_BYTES or not 0 <= offset <= VRAM_SIZE - FRAMEBUFFER_BYTES
+                or 0 < offset < FRAMEBUFFER_BYTES):
+            return False
+        address = VRAM_BASE + offset
+        try:
+            self.memory.check_write(address, FRAMEBUFFER_BYTES)
+            if "r" not in self.memory.permissions_at(address):
+                return False
+        except MemoryFault:
+            return False
+        self.target_offset = offset
+        return True
+
+    def _pixel_address(self, x: int, y: int) -> int:
+        return (VRAM_BASE + self.target_offset
+                + (y * FRAMEBUFFER_WIDTH + x) * PIXEL_BYTES)
+
     def _write_pixel(self, x: int, y: int, color: int) -> None:
         if not (0 <= x < FRAMEBUFFER_WIDTH and 0 <= y < FRAMEBUFFER_HEIGHT):
             return
-        offset = VRAM_BASE + (y * FRAMEBUFFER_WIDTH + x) * PIXEL_BYTES
+        offset = self._pixel_address(x, y)
         self.memory.write(offset, (color & 0xFFFFFFFF).to_bytes(PIXEL_BYTES, "little"))
 
     def clear(self, color: int) -> None:
         row = (color & 0xFFFFFFFF).to_bytes(PIXEL_BYTES, "little") * FRAMEBUFFER_WIDTH
         for y in range(FRAMEBUFFER_HEIGHT):
-            self.memory.write(VRAM_BASE + y * FRAMEBUFFER_WIDTH * PIXEL_BYTES, row)
+            self.memory.write(self._pixel_address(0, y), row)
 
     def fill_rect(self, x: int, y: int, width: int, height: int, color: int) -> None:
         if width <= 0 or height <= 0:
@@ -137,8 +158,7 @@ class GpuDevice:
         for column in range(left, right):
             row[column * PIXEL_BYTES:(column + 1) * PIXEL_BYTES] = pixel
         for line in range(max(0, y), min(FRAMEBUFFER_HEIGHT, y + height)):
-            self.memory.write(VRAM_BASE + left * PIXEL_BYTES
-                              + line * FRAMEBUFFER_WIDTH * PIXEL_BYTES,
+            self.memory.write(self._pixel_address(left, line),
                               bytes(row[left * PIXEL_BYTES:
                                          right * PIXEL_BYTES]))
 
@@ -432,6 +452,13 @@ class GpuDevice:
             result |= channel << shift
         return result
 
+    def _can_sample_texture(self) -> bool:
+        if self.texture is None:
+            return False
+        offset, width, height = self.texture
+        return (offset + width * height * PIXEL_BYTES <= self.target_offset
+                or self.target_offset + FRAMEBUFFER_BYTES <= offset)
+
     def draw_textured_quad(self, x: int, y: int, width: int, height: int) -> bool:
         """Draw the bound texture with the current filter and blend mode.
 
@@ -440,7 +467,7 @@ class GpuDevice:
         (non-premultiplied) channels with integer rounding. Draws clip to the
         viewport.
         """
-        if self.texture is None or width <= 0 or height <= 0:
+        if not self._can_sample_texture() or width <= 0 or height <= 0:
             return False
         offset, texture_width, texture_height = self.texture
         clipped = self._clip_rect(x, y, width, height)
@@ -580,7 +607,7 @@ class GpuDevice:
         homogeneous ``w`` that is not positive or an unreadable buffer rejects
         the whole batch so the caller can drop it.
         """
-        if self.texture is None:
+        if not self._can_sample_texture():
             return False
         if not 0 < index_count <= MAX_INDICES or index_count % 3:
             return False
@@ -616,11 +643,11 @@ class GpuDevice:
         return True
 
     def pixel(self, x: int, y: int) -> int:
-        offset = VRAM_BASE + (y * FRAMEBUFFER_WIDTH + x) * PIXEL_BYTES
+        offset = self._pixel_address(x, y)
         return int.from_bytes(self.memory.read(offset, PIXEL_BYTES), "little")
 
     def present(self) -> bytes:
-        """Return a copy of the framebuffer as top-down R, G, B, A rows."""
+        """Return top-down RGBA rows from the display target, regardless of binding."""
         return bytes(self.memory.read(VRAM_BASE, FRAMEBUFFER_BYTES))
 
     # How many words each command occupies, counting the opcode, the method
@@ -647,6 +674,7 @@ class GpuDevice:
         CMD_SET_DEPTH_STATE: (3, "set_depth_state", True),
         CMD_CLEAR_STENCIL: (2, "clear_stencil", True),
         CMD_SET_STENCIL_STATE: (9, "set_stencil_state", True),
+        CMD_SET_RENDER_TARGET: (2, "set_render_target", True),
         CMD_FENCE: (2, None, False),
     }
 

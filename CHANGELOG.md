@@ -19,6 +19,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The synthetic GPU can render to an off-screen colour target, then sample
+  it into the display in a second pass. A self-authored PE verifies the
+  resulting PNG; a draw rejects overlap between source and destination.
+
 - Depth-tested triangles can mark and test an 8-bit stencil buffer with
   masked writes and distinct operations for each test outcome. A synthetic
   command buffer draws only the overlap of two passes; transparent texels

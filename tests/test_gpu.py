@@ -14,12 +14,12 @@ from xpider_emu.gpu import (CMD_CLEAR, CMD_CLEAR_DEPTH, CMD_CLEAR_STENCIL,
                             CMD_DRAW_TRIANGLE,
                             CMD_DRAW_TRIANGLE_Z, CMD_DRAW_SHADED_TRIANGLE, CMD_END,
                             CMD_FENCE, CMD_SET_BLEND, CMD_SET_CULL, CMD_SET_FILTER,
-                            CMD_SET_DEPTH_STATE, CMD_SET_SCISSOR,
+                            CMD_SET_DEPTH_STATE, CMD_SET_RENDER_TARGET, CMD_SET_SCISSOR,
                             CMD_SET_STENCIL_STATE, CMD_SET_TEXTURE, CMD_SET_WRAP,
                             BLEND_ALPHA, CULL_BACK, CULL_FRONT, DEPTH_MAX,
                             FILTER_BILINEAR, WRAP_REPEAT,
                             CMD_FILL_RECT, CMD_NOP, CMD_SET_VIEWPORT,
-                            FRAMEBUFFER_HEIGHT, FRAMEBUFFER_WIDTH, VRAM_BASE,
+                            FRAMEBUFFER_HEIGHT, FRAMEBUFFER_WIDTH, VRAM_BASE, VRAM_SIZE,
                             GpuDevice, gpu_services, ring_services)
 from xpider_emu.image import decode_png
 from xpider_emu.memory import Memory
@@ -318,7 +318,7 @@ class GpuDeviceTests(unittest.TestCase):
         self.assertFalse(device.set_texture(0, 1, 257))
         self.assertFalse(device.set_texture(VRAM_BASE + 0x7000, 4, 4))
         self.assertFalse(device.draw_textured_quad(0, 0, 4, 4))   # nothing bound
-        write_commands(memory, [CMD_SET_TEXTURE, 0, 1, 1,
+        write_commands(memory, [CMD_SET_TEXTURE, TEXTURE_OFFSET, 1, 1,
                                 CMD_DRAW_TEXTURED_QUAD, 0, 0, 1, 1, CMD_END])
         self.assertEqual(device.submit(BUFFER, 10), 1)
         write_commands(memory, [CMD_SET_TEXTURE, 0xFFFFF, 2, 2, CMD_END])
@@ -699,6 +699,36 @@ class GpuDeviceTests(unittest.TestCase):
                     self.assertEqual(device.stencil[0], expected)
                     self.assertEqual(device.stencil[2], old)
 
+    def test_offscreen_target_is_separate_and_invalid_binds_do_not_change_it(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        size = FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT * 4
+        device.clear(0xFF010203)
+        self.assertFalse(device.set_render_target(VRAM_SIZE - size))
+        memory.map(VRAM_BASE + VRAM_SIZE - size, size, "rw")
+        self.assertTrue(device.set_render_target(VRAM_SIZE - size))
+        for offset in (4, size - 4, size + 1, VRAM_SIZE - size + 4):
+            self.assertFalse(device.set_render_target(offset))
+        device.clear(0xFF112233)
+        self.assertEqual(device.pixel(0, 0), 0xFF112233)
+        self.assertEqual(memory.read(VRAM_BASE + VRAM_SIZE - 4, 4),
+                         b"\x33\x22\x11\xff")
+        self.assertEqual(device.present()[:4], b"\x03\x02\x01\xff")
+        self.assertEqual(device.present()[-4:], b"\x03\x02\x01\xff")
+
+    def test_texture_feedback_does_not_change_the_active_target(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        size = FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT * 4
+        self.assertTrue(device.set_render_target(size))
+        device.clear(0xFF112233)
+        self.assertTrue(device.set_texture(size - 4, 2, 1))
+        self.assertFalse(device.draw_textured_quad(0, 0, 4, 4))
+        self.assertFalse(device.draw_textured_triangles(VERTEX_OFFSET, INDEX_OFFSET, 3))
+        self.assertEqual(device.pixel(0, 0), 0xFF112233)
+        self.assertTrue(device.set_texture(size - 4, 1, 1))
+        self.assertTrue(device.draw_textured_quad(0, 0, 4, 4))
+
     def test_present_returns_the_framebuffer_rows(self):
         memory = make_memory()
         device = GpuDevice(memory)
@@ -939,7 +969,7 @@ CODE = (
     "f4")
 
 
-def make_gpu_pe():
+def make_gpu_pe(commands=None):
     """Build a fixture importing gpu.dll!SubmitCommands."""
     data = make_pe()
     struct.pack_into("<II", data, 0x98 + 112 + 8, 0x1100, 40)
@@ -949,7 +979,19 @@ def make_gpu_pe():
     data[0x370:0x378] = b"gpu.dll\0"
     struct.pack_into("<H", data, 0x380, 0)
     data[0x382:0x382 + 15] = b"SubmitCommands\0"
-    code = bytes.fromhex(CODE)
+    if commands is None:
+        code = bytes.fromhex(CODE)
+    else:
+        payload = struct.pack("<" + "I" * len(commands), *commands)
+        if len(payload) > 0x60:
+            raise ValueError("fixture command buffer exceeds the section")
+        data[0x3A0:0x3A0 + len(payload)] = payload
+        code = (b"\x48\x83\xec\x28"                     # sub rsp, 0x28
+                b"\x48\x8d\x0d" + struct.pack("<i", 0x11A0 - 0x100B)
+                + b"\xba" + struct.pack("<I", len(commands))  # mov edx, count
+                + b"\x45\x31\xc0"                      # xor r8d, r8d
+                + b"\xff\x15" + struct.pack("<i", 0x1150 - 0x1019)
+                + b"\xf4")                              # hlt
     data[0x200:0x200 + len(code)] = code
     return data
 
@@ -1049,6 +1091,26 @@ class GpuRunnerTests(unittest.TestCase):
         self.assertEqual((width, height), (FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT))
         self.assertEqual(pixels[:4], b"\x44\x33\x22\x11")
         self.assertEqual(pixels[-4:], b"\x44\x33\x22\x11")
+
+    def test_cli_renders_offscreen_then_samples_to_the_display(self):
+        width, height = FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT
+        target = width * height * 4
+        commands = [CMD_SET_RENDER_TARGET, target, CMD_CLEAR, 0xFF112233,
+                    CMD_FILL_RECT, 0, 0, 1, 1, 0xFF445566,
+                    CMD_SET_RENDER_TARGET, 0, CMD_SET_TEXTURE, target, width, height,
+                    CMD_DRAW_TEXTURED_QUAD, 0, 0, width, height, CMD_END]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "twopass.exe"
+            path.write_bytes(make_gpu_pe(commands))
+            output = Path(directory) / "frame.png"
+            result = run_cli("run-pe", str(path), "--gpu",
+                             "--framebuffer", str(output))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("RAX: 1", result.stdout.splitlines())
+            actual_width, actual_height, pixels = decode_png(output.read_bytes())
+        self.assertEqual((actual_width, actual_height), (width, height))
+        self.assertEqual(pixels[:4], b"\x66\x55\x44\xff")
+        self.assertEqual(pixels[4:], b"\x33\x22\x11\xff" * (width * height - 1))
 
     def test_framebuffer_requires_the_gpu(self):
         with tempfile.TemporaryDirectory() as directory:

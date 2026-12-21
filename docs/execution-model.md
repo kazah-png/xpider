@@ -461,7 +461,8 @@ any specific processor's undefined behavior.
 ## Synthetic GPU device
 
 - `--gpu` maps 1 MiB of guest-visible video memory at `0x7FFA00000000`. The
-  first 16 KiB are a 64x64 RGBA framebuffer; the rest is scratch space.
+  first 16 KiB are the 64x64 RGBA display target; the rest can hold guest
+  buffers, textures and off-screen colour targets.
 - `gpu.dll!SubmitCommands(buffer, words, event_handle)` runs this project's own
   command encoding: `0` NOP, `1` CLEAR(color), `2` FILL_RECT(x, y, w, h,
   color), `3` FENCE(value), `4` SET_VIEWPORT(x, y, w, h), `5`
@@ -472,11 +473,22 @@ any specific processor's undefined behavior.
   color1, x2, y2, color2), `12` SET_SCISSOR(x, y, w, h), `13` SET_CULL(mode),
   `14` CLEAR_DEPTH(value), `15` DRAW_TRIANGLE_Z(x0, y0, z0, x1, y1, z1, x2,
   y2, z2, color), `16` DRAW_TEXTURED_TRIANGLES(vertex offset, index offset,
-  index count), `17` SET_WRAP(mode), `18` SET_DEPTH_STATE(comparison, write)
+  index count), `17` SET_WRAP(mode), `18` SET_DEPTH_STATE(comparison, write),
   `19` CLEAR_STENCIL(value), `20` SET_STENCIL_STATE(enabled, comparison,
-  reference, read mask, write mask, fail, depth fail, pass) and
+  reference, read mask, write mask, fail, depth fail, pass),
+  `21` SET_RENDER_TARGET(offset) and
   `0xFFFFFFFF` END.
+- `SET_RENDER_TARGET(offset)` binds the display at zero or a disjoint 64x64
+  RGBA colour target at a four-byte-aligned offset inside readable, writable
+  video memory.
+  Clear, colour draws and destination reads for blending use the selected
+  target. Switching targets does not reset viewport, scissor, depth or
+  stencil; the depth and stencil planes are shared and can be cleared
+  explicitly between passes. PNG capture always reads the display target.
 - Textures are RGBA8888 pixel arrays inside video memory, at most 256x256.
+  An off-screen target can be bound as a texture after switching the draw
+  target. A textured draw rejects any overlap between its source texture and
+  active colour target rather than sampling pixels that the same draw writes.
   Drawing samples them with the current filter: nearest-neighbour by default,
   or bilinear with integer 1/256 weights so the result is exact and
   deterministic. A texel with zero alpha leaves the destination untouched.
@@ -573,8 +585,8 @@ any specific processor's undefined behavior.
   A command whose words straddle the end of the ring is assembled across the
   wrap, and one that is not fully written yet waits for the next doorbell
   rather than being dropped or half-executed.
-- This is **not** RDNA2 and not a graphics API. There is no shader compiler, no
-  rasterizer, no display output and no console interface; the encoding is
+- This is **not** RDNA2 and not a graphics API. There is no programmable shaders, no
+  display output and no console interface; the encoding is
   specific to this project and exists to model a device, a command stream and a
   fence.
 
