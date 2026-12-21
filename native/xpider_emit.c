@@ -115,6 +115,7 @@
 #define OP_BSWAP 35u
 #define OP_CMP_MEM_IMM 36u
 #define OP_CMOV_REG 37u
+#define OP_SET_REG 38u
 #define OP_NOP 24u
 #define OP_TEST_REG 25u
 #define OP_STORE_IMM 26u
@@ -1132,6 +1133,19 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
     }
     if (dst >= 16) return 0;
 
+    if (id == OP_SET_REG) {
+        if (imm >= 32 || ((imm & 16u) && dst >= 4)) return 0;
+        /* Load the full guest register, use host AL or AH to change just
+         * its selected byte, then copy it back without changing any flags.
+         * No REX prefix may precede the host AH form. */
+        emit_load_guest(e, 1, HOST_ACC, dst);
+        emit_byte(e, 0x0F);
+        emit_byte(e, 0x90u | (unsigned)(imm & 15u));
+        emit_byte(e, (imm & 16u) ? 0xC4u : 0xC0u);
+        emit_store_guest(e, 1, HOST_ACC, dst);
+        emit_count_one(e);
+        return 1;
+    }
     if (id == OP_CMOV_REG) {
         if (src >= 16 || imm >= 16) return 0;
         /* Load the old destination at its operand width: the upper half of

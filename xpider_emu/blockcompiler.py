@@ -274,6 +274,13 @@ def _decode_one(reader):
             operand, field = _modrm(reader, rex)
             return codegen.conditional_move(second & 0xF, field,
                                             _register_operand(operand), width)
+        if 0x90 <= second <= 0x9F:
+            operand, _ = _modrm(reader, rex)
+            register = _register_operand(operand)
+            high_byte = not rex and 4 <= register < 8
+            return codegen.set_condition(second & 0xF,
+                                         register - 4 if high_byte else register,
+                                         high_byte)
         if second == 0xAF:
             operand, field = _modrm(reader, rex)
             return codegen.multiply(field, src=_register_operand(operand),

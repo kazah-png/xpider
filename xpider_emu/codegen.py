@@ -65,6 +65,7 @@ ALU_MEM = 34
 BSWAP = 35
 CMP_MEM_IMM = 36
 CMOV_REG = 37
+SET_REG = 38
 
 # The source width of a widening load, as it travels in the address word.
 WIDTH_BITS = {8: 0, 16: 1, 32: 2, 64: 3}
@@ -346,6 +347,16 @@ def conditional_move(condition, dst, src, width=64):
     if not 0 <= condition < 16:
         raise ValueError("a condition code runs from 0 to 15")
     return operation(CMOV_REG, dst, src, immediate=condition, width=width)
+
+
+def set_condition(condition, dst, high_byte=False):
+    """Write zero or one to the selected byte of a guest register."""
+    if not 0 <= condition < 16:
+        raise ValueError("a condition code runs from 0 to 15")
+    dst = _index(dst)
+    if high_byte and dst >= 4:
+        raise ValueError("only the first four registers have high-byte forms")
+    return operation(SET_REG, dst, immediate=condition | (16 if high_byte else 0))
 
 
 def jump(target):

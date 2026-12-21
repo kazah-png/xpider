@@ -22,6 +22,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The block emitter executes register `SETcc`, including legacy high bytes
+  and the low bytes selected by REX. It leaves every other byte and all flags
+  unchanged; a synthetic PE checks both outcomes on all three engines.
+
 - The block emitter executes 32-bit and 64-bit register conditional moves
   without changing flags. The interpreter and native core also now clear
   the high half of a 32-bit destination when the condition is false.

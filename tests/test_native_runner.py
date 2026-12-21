@@ -66,6 +66,33 @@ class NativeRunnerTests(unittest.TestCase):
         self.assertEqual(states[1:], [states[0], states[0]])
 
     @unittest.skipUnless(codegen.available(), "the block emitter is unavailable")
+    def test_register_setcc_changes_only_its_byte(self):
+        for encoding, name, shift in (
+                ("0f 94 c3", "rbx", 0),        # BL
+                ("0f 94 c4", "rax", 8),        # AH
+                ("40 0f 94 c4", "rsp", 0),     # SPL, not AH
+                ("41 0f 94 c4", "r12", 0)):    # R12B
+            for zf in (False, True):
+                with self.subTest(encoding=encoding, zf=zf):
+                    data = executable_fixture(bytes.fromhex(encoding + " f4"))
+                    states = []
+                    for backend in ("interpreter", "native", "block"):
+                        cpu = self.run_pe(data, backend)
+                        if name != "rsp":
+                            cpu.regs[name] = 0x1122334455667788
+                        old = cpu.regs[name]
+                        cpu.flags.update(zf=zf, cf=True, sf=True, of=True)
+                        flags = dict(cpu.flags)
+                        expected = (old & ~(0xFF << shift)) | (int(zf) << shift)
+                        self.assertEqual(cpu.run(2), 2)
+                        self.assertEqual(cpu.regs[name], expected)
+                        self.assertEqual(cpu.flags, flags)
+                        states.append(state(cpu))
+                        if backend == "block":
+                            self.assertEqual(cpu.native_runner.executed, 1)
+                    self.assertEqual(states[1:], [states[0], states[0]])
+
+    @unittest.skipUnless(codegen.available(), "the block emitter is unavailable")
     def test_register_cmov_keeps_flags_and_uses_the_destination_width(self):
         for width, prefix in ((32, "45"), (64, "4d")):
             for taken in (False, True):
