@@ -44,6 +44,32 @@ class ScalarProgramTests(unittest.TestCase):
                                                17, 0x82008000, 0xBF810000)), 17)
         self.assertEqual(execute_scalar(dwords(0x85008781, 0xBF810000)), 7)
 
+    def test_backward_loop_and_forward_scc_branch(self):
+        # Skip a literal load on SCC0, sum 3+2+1, then take SCC0 at zero.
+        code = dwords(0xBF840002, 0xBE8003FF, 99, 0xBE810383,
+                      0x80000100, 0x8001C101, 0xBF078001, 0xBF85FFFC,
+                      0xBF840001, 0xBE800380, 0xBF810000)
+        self.assertEqual(execute_scalar(code), 6)
+
+    def test_unconditional_branch_and_instruction_budget(self):
+        self.assertEqual(execute_scalar(dwords(0xBF820001, 0xBE800387, 0xBF810000)), 0)
+        # Three moves, 84 * 3 loop instructions, then END is exactly 256.
+        at_limit = (0xBE800380, 0xBE800380, 0xBE8103FF, 84,
+                    0x8001C101, 0xBF078001, 0xBF85FFFD, 0xBF810000)
+        self.assertEqual(execute_scalar(dwords(*at_limit)), 0)
+        with self.assertRaisesRegex(ScalarProgramError, "budget"):
+            execute_scalar(dwords(0xBE800380, *at_limit))
+        with self.assertRaisesRegex(ScalarProgramError, "budget"):
+            execute_scalar(dwords(0xBF82FFFF, 0xBF810000))
+
+    def test_branch_must_target_an_instruction_even_if_not_taken(self):
+        for code in (dwords(0xBF850001, 0xBE8003FF, 0xBF810000, 0xBF810000),
+                     dwords(0xBF828000, 0xBF810000),
+                     dwords(0xBF820001, 0xBF810000)):
+            with self.subTest(code=code):
+                with self.assertRaisesRegex(ScalarProgramError, "instruction boundary"):
+                    execute_scalar(code)
+
     def test_unsupported_words_and_incomplete_programs_are_rejected(self):
         for code in (b"", b"\x00", dwords(0xBE8003FF), dwords(0xBE800380),
                      dwords(0xBF0680FF),  # missing comparison literal
@@ -51,7 +77,7 @@ class ScalarProgramTests(unittest.TestCase):
                      dwords(0x8500FFFF, 3, 0xBF810000),
                      dwords(0x850081FF),  # validate the unselected source as well
                      dwords(0xBF0C8081, 0xBF810000),  # bit compare outside the subset
-                     dwords(0xBF820000, 0xBF810000),  # branch outside the subset
+                     dwords(0xBF860000, 0xBF810000),  # VCC branch outside the subset
                      dwords(0xBEA00380, 0xBF810000),  # s32 outside the subset
                      dwords(0xBF810000, 0),
                      dwords(*([0xBE800380] * MAX_PROGRAM_WORDS), 0xBF810000)):

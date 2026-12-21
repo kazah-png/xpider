@@ -492,9 +492,13 @@ any specific processor's undefined behavior.
   `S_ADD_U32`, `S_ADDC_U32`, the six `S_CMP_*` predicates for each of
   signed and unsigned 32-bit operands, `S_CSELECT_B32`, and terminal
   `S_ENDPGM`. Comparisons set SCC; select reads it without changing it.
-  Sources can be an ordinary scalar
-  register, an inline integer, or one literal operand per instruction.
-  Only successful termination writes `s0` to a separate aligned VRAM word.
+  Sources can be an ordinary scalar register, an inline integer, or one
+  literal operand per instruction. `S_BRANCH` and `S_CBRANCH_SCC0/1` use a
+  signed word displacement relative to the next instruction. Targets must
+  be decoded instruction starts, not literal words. The synthetic runner
+  stops after at most 256 executed instructions, including branches and
+  `S_ENDPGM`. Only successful termination writes `s0` to a separate aligned
+  VRAM word.
   A synthetic PE dispatches a program that generates a texel. This is not
   a hardware command stream, shader container, or wavefront model.
 - `SET_RENDER_TARGET(offset)` binds the display at zero or a disjoint 64x64

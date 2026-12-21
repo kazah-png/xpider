@@ -658,6 +658,24 @@ class GpuDeviceTests(unittest.TestCase):
         self.assertEqual(memory.read(VRAM_BASE + output, 4), b"keep")
         self.assertFalse(device.run_scalar(TEXTURE_OFFSET, 1, TEXTURE_OFFSET))
 
+    def test_scalar_command_can_loop_without_publishing_a_partial_result(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        output = TEXTURE_OFFSET + 32
+        # Accumulate 3+2+1; the branch jumps back from word 4 to word 1.
+        words = [0xBE810383, 0x80000100, 0x8001C101,
+                 0xBF078001, 0xBF85FFFC, 0xBF810000]
+        write_commands(memory, words, TEXTURE_ADDRESS)
+        write_commands(memory, [CMD_RUN_SCALAR, TEXTURE_OFFSET, len(words), output, CMD_END])
+        self.assertEqual(device.submit(BUFFER, 5), 1)
+        self.assertEqual(memory.read(VRAM_BASE + output, 4), b"\x06\x00\x00\x00")
+
+        # A nonterminating loop may modify s0, but not the previous VRAM result.
+        write_commands(memory, [0xBE800387, 0xBF82FFFF, 0xBF810000], TEXTURE_ADDRESS)
+        write_commands(memory, [CMD_RUN_SCALAR, TEXTURE_OFFSET, 3, output, CMD_END])
+        self.assertEqual(device.submit(BUFFER, 5), 0)
+        self.assertEqual(memory.read(VRAM_BASE + output, 4), b"\x06\x00\x00\x00")
+
     def test_pitched_texture_samples_rows_not_padding(self):
         memory = make_memory()
         device = GpuDevice(memory)

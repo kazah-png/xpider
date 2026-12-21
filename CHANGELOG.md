@@ -22,6 +22,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The synthetic scalar GPU runner can branch on SCC and run bounded loops.
+  Branch targets cannot land on a literal, and exhausting the instruction
+  budget leaves the previous VRAM result intact.
+
 - The synthetic scalar GPU runner can compare signed and unsigned 32-bit
   values and select a result without branching. A self-authored PE checks
   both outcomes while generating a texel.
