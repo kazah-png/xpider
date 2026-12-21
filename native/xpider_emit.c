@@ -116,6 +116,7 @@
 #define OP_CMP_MEM_IMM 36u
 #define OP_CMOV_REG 37u
 #define OP_SET_REG 38u
+#define OP_TEST_MEM_IMM 39u
 #define OP_NOP 24u
 #define OP_TEST_REG 25u
 #define OP_STORE_IMM 26u
@@ -892,18 +893,18 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         emit_count_one(e);
         return 1;
     }
-    if (id == OP_ALU_MEM || id == OP_CMP_MEM_IMM) {
-        /* add, or, and, sub, xor or cmp against a value in guest memory. The
+    if (id == OP_ALU_MEM || id == OP_CMP_MEM_IMM || id == OP_TEST_MEM_IMM) {
+        /* add, or, and, sub, xor, cmp or test against guest memory. The
          * value is read through the window like any other access, and then the
          * operation runs in the host and sets the flags itself. */
-        static const unsigned char ALU_CODE[6] = { ALU_ADD, ALU_OR, ALU_AND,
-                                                   ALU_SUB, ALU_XOR, ALU_CMP };
+        static const unsigned char ALU_CODE[7] = { ALU_ADD, ALU_OR, ALU_AND,
+                                                  ALU_SUB, ALU_XOR, ALU_CMP, ALU_TEST };
         unsigned kind = ((unsigned)op[4] >> ADDR_KIND_SHIFT) & 7u;
         unsigned reg = (unsigned)op[1];
         unsigned bits = wide ? 64u : 32u;
-        int writes = kind != 5;
+        int writes = kind < 5;
         struct fixups to_slow, over_slow;
-        if (id == OP_ALU_MEM && (reg >= 16 || kind > 5)) return 0;
+        if (id == OP_ALU_MEM && (reg >= 16 || kind > 6)) return 0;
         if (!emit_address(e, op)) return 0;
         emit_save_flags_for_call(e);
         to_slow.count = 0;
@@ -919,11 +920,12 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         emit_u32(e, 0);
         emit_load_frame_value(e, HOST_OPERAND);
         resolve_fixups(e, &over_slow, e->size);
-        if (id == OP_CMP_MEM_IMM) {
+        if (id != OP_ALU_MEM) {
             /* The memory value is the left operand, and op[1] carries the
              * sign-extended immediate rather than a guest register. */
             emit_mov_immediate(e, wide, HOST_ACC, op[1]);
-            emit_alu_reg(e, wide, ALU_CMP, HOST_OPERAND, HOST_ACC);
+            emit_alu_reg(e, wide, id == OP_CMP_MEM_IMM ? ALU_CMP : ALU_TEST,
+                         HOST_OPERAND, HOST_ACC);
         } else {
             emit_load_guest(e, wide, HOST_ACC, reg);
             emit_alu_reg(e, wide, ALU_CODE[kind], HOST_ACC, HOST_OPERAND);

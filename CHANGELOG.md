@@ -22,6 +22,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The block emitter handles 32-bit and 64-bit `TEST` on memory with a
+  register or immediate mask. It updates flags without writing the memory
+  operand, including on read-only data.
+
 - Synthetic wave32 programs can subtract and take signed or unsigned
   minima and maxima. A guest shader uses these operations to draw a
   gradient clipped at both ends.

@@ -12,9 +12,9 @@ how the engine stays correct while the subset grows.
 Supported today: ``mov`` between registers and memory, ``mov`` of an immediate,
 ``lea``, a store of a 32-bit immediate, the register forms of add, or, and,
 sub, xor, cmp and test, the immediate forms of the first six, ``inc``, ``dec``,
-``not``, the three shifts by a literal, and ``nop``. Arithmetic whose
-destination or source is memory would need a scratch register the block does
-not have, so it stops the prefix instead of being guessed at.
+``not``, the three shifts by a literal, and ``nop``. Some arithmetic can
+read from memory, including ``test`` against a register or immediate.
+Arithmetic with memory writeback still stops the decoded prefix.
 
     >>> block = decode_block(memory, 0x1000)
     >>> block.length, len(block.operations)
@@ -312,6 +312,9 @@ def _decode_one(reader):
                                   **_address_fields(operand, reader))
     if opcode == 0x85:
         operand, field = _modrm(reader, rex)
+        if not operand.is_register:
+            return codegen.alu_memory(codegen.TEST_REG, field, width=width,
+                                      **_address_fields(operand, reader))
         return codegen.operation(codegen.TEST_REG,
                                  dst=_register_operand(operand), src=field,
                                  width=width)
@@ -390,6 +393,10 @@ def _decode_one(reader):
                                  width=width)
     if opcode == 0xF7:
         operand, field = _modrm(reader, rex)
+        if field == 0 and not operand.is_register:
+            immediate = reader.s32()
+            return codegen.test_memory_immediate(
+                immediate, width=width, **_address_fields(operand, reader))
         if field == 2:
             return codegen.operation(codegen.NOT,
                                      dst=_register_operand(operand),

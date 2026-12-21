@@ -85,6 +85,38 @@ class JitEquivalenceTests(unittest.TestCase):
             "f4")
         self.assert_same(code, 100)
 
+    def test_memory_test_stays_in_a_block_and_does_not_write_operands(self):
+        from xpider_emu import codegen
+        from xpider_emu.native_runner import BlockRunner
+
+        if not codegen.available():
+            self.skipTest("the block emitter is unavailable")
+        address = 0x3000
+        data = bytes.fromhex("0000000000000080")
+        setup = bytes.fromhex("b80100000083f802")  # EAX=1; CMP EAX,2 sets carry.
+        for prefix, immediate, expected_zf, expected_sf in (
+                (bytes.fromhex("8505"), b"", True, False),  # TEST [RIP+disp], EAX
+                (bytes.fromhex("f705"), bytes.fromhex("ffffffff"), True, False),
+                (bytes.fromhex("48f705"), bytes.fromhex("00000080"), False, True)):
+            with self.subTest(opcode=prefix.hex()):
+                after = CODE + len(setup) + len(prefix) + 4 + len(immediate)
+                displacement = (address - after).to_bytes(4, "little", signed=True)
+                code = setup + prefix + displacement + immediate + b"\xf4"
+                plain, fast = build(code), build(code)
+                fast.native_runner = BlockRunner(fast)
+                self.addCleanup(fast.native_runner.close)
+                for cpu in (plain, fast):
+                    cpu.memory.map(address, 0x1000, "r", data)
+                    self.assertEqual(cpu.run(100), 4)
+                    self.assertEqual(cpu.memory.read(address, 8), data)
+                    self.assertEqual(cpu.regs["rax"], 1)
+                    self.assertEqual(cpu.flags["zf"], expected_zf)
+                    self.assertEqual(cpu.flags["sf"], expected_sf)
+                    self.assertFalse(cpu.flags["cf"])
+                    self.assertFalse(cpu.flags["of"])
+                self.assertEqual(state(plain), state(fast))
+                self.assertEqual(fast.native_runner.executed, 3)  # Only HLT is stepped.
+
     def test_unsupported_instructions_fall_back_to_the_interpreter(self):
         # RDTSC is outside the subset, so the block must fall back for it.
         code = (bytes([0x48, 0xB8]) + (7).to_bytes(8, "little")
