@@ -473,7 +473,9 @@ any specific processor's undefined behavior.
   `14` CLEAR_DEPTH(value), `15` DRAW_TRIANGLE_Z(x0, y0, z0, x1, y1, z1, x2,
   y2, z2, color), `16` DRAW_TEXTURED_TRIANGLES(vertex offset, index offset,
   index count), `17` SET_WRAP(mode), `18` SET_DEPTH_STATE(comparison, write)
-  and `0xFFFFFFFF` END.
+  `19` CLEAR_STENCIL(value), `20` SET_STENCIL_STATE(enabled, comparison,
+  reference, read mask, write mask, fail, depth fail, pass) and
+  `0xFFFFFFFF` END.
 - Textures are RGBA8888 pixel arrays inside video memory, at most 256x256.
   Drawing samples them with the current filter: nearest-neighbour by default,
   or bilinear with integer 1/256 weights so the result is exact and
@@ -519,6 +521,19 @@ any specific processor's undefined behavior.
   of the current comparison and write setting. Its default far plane is
   `0xFFFFFFFF`. The buffer is not part of video memory and the guest cannot
   read it back.
+- The 64x64 8-bit stencil buffer starts at zero and is disabled by default.
+  `CLEAR_STENCIL(value)` fills it with a byte regardless of the current
+  masks. `SET_STENCIL_STATE` enables or disables it with `1` or `0`.
+  It uses the same eight comparisons as depth, with the masked reference
+  on the left and the masked stored value on the right. Stencil runs before
+  depth on solid depth-tested and textured triangles only.
+- Stencil operation codes `0` through `7` are keep, zero, replace with
+  reference, saturating increment, saturating decrement, invert, wrapping
+  increment and wrapping decrement. Select an operation for stencil
+  rejection, depth rejection or both tests passing. The write mask merges
+  only selected bits back into the stored byte; a zero write mask leaves it
+  unchanged. Invalid state words reject the command without changing the
+  previous state. There is one stencil state for both triangle windings.
 - Shaded triangles interpolate one colour per vertex (Gouraud): each channel is
   weighted by the integer barycentric numerators and rounded once, and colours
   follow the vertex swap the rasteriser performs for clockwise input. An unknown or truncated
@@ -532,7 +547,7 @@ any specific processor's undefined behavior.
   and `1/w` are interpolated and divided per pixel, so the texture is
   perspective correct, and `z` is interpolated linearly and tested exactly as
   in `DRAW_TRIANGLE_Z`. Pixels whose texel has zero alpha write neither colour
-  nor depth. Culling, scissor and blending apply as they do elsewhere.
+  nor depth or stencil. Culling, scissor and blending apply as they do elsewhere.
 - `scripts/render_gpu_sample.py` renders [gpu-sample.png](gpu-sample.png), the
   frame the documentation shows: a gradient, a tiled texture drawn as a quad
   with nearest sampling, a perspective-correct textured triangle with repeat

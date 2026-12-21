@@ -8,12 +8,14 @@ from pathlib import Path
 from pe_loader import parse_pe
 from tests.test_cli import run_cli
 from tests.test_pe_loader import make_pe
-from xpider_emu.gpu import (CMD_CLEAR, CMD_CLEAR_DEPTH, CMD_DRAW_INDEXED,
+from xpider_emu.gpu import (CMD_CLEAR, CMD_CLEAR_DEPTH, CMD_CLEAR_STENCIL,
+                            CMD_DRAW_INDEXED,
                             CMD_DRAW_TEXTURED_QUAD, CMD_DRAW_TEXTURED_TRIANGLES,
                             CMD_DRAW_TRIANGLE,
                             CMD_DRAW_TRIANGLE_Z, CMD_DRAW_SHADED_TRIANGLE, CMD_END,
                             CMD_FENCE, CMD_SET_BLEND, CMD_SET_CULL, CMD_SET_FILTER,
-                            CMD_SET_DEPTH_STATE, CMD_SET_SCISSOR, CMD_SET_TEXTURE, CMD_SET_WRAP,
+                            CMD_SET_DEPTH_STATE, CMD_SET_SCISSOR,
+                            CMD_SET_STENCIL_STATE, CMD_SET_TEXTURE, CMD_SET_WRAP,
                             BLEND_ALPHA, CULL_BACK, CULL_FRONT, DEPTH_MAX,
                             FILTER_BILINEAR, WRAP_REPEAT,
                             CMD_FILL_RECT, CMD_NOP, CMD_SET_VIEWPORT,
@@ -642,6 +644,61 @@ class GpuDeviceTests(unittest.TestCase):
                 self.assertEqual(device.pixel(0, 0), 123)
                 self.assertEqual(device.depth[0], 10)
 
+    def test_stencil_commands_mark_then_draw_an_overlap(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        words = [
+            CMD_CLEAR_STENCIL, 0xA0,
+            # Mark a triangle without touching colour or depth (never/replace).
+            CMD_SET_STENCIL_STATE, 1, 0, 0x03, 0xFF, 0x0F, 2, 0, 0,
+            CMD_DRAW_TRIANGLE_Z, 0, 0, 10, 4, 0, 10, 0, 4, 10, 0xFF0000FF,
+            # Ignore the high bits and draw the overlap only (equal/keep).
+            CMD_SET_STENCIL_STATE, 1, 2, 0x03, 0x0F, 0, 0, 0, 0,
+            CMD_DRAW_TRIANGLE_Z, 0, 0, 20, 8, 0, 20, 0, 8, 20, 0xFF00FF00,
+            CMD_END,
+        ]
+        write_commands(memory, words)
+        self.assertEqual(device.submit(BUFFER, len(words)), 1)
+        self.assertEqual(device.stencil[0], 0xA3)
+        self.assertEqual(device.pixel(0, 0), 0xFF00FF00)
+        self.assertEqual(device.depth[0], 20)
+        self.assertEqual(device.stencil[4], 0xA0)
+        self.assertEqual(device.pixel(4, 0), 0)
+        self.assertEqual(device.depth[4], DEPTH_MAX)
+
+    def test_stencil_selects_depth_fail_or_pass_and_can_be_disabled(self):
+        device = GpuDevice(make_memory())
+        device.clear_depth(5)
+        self.assertTrue(device.clear_stencil(12))
+        self.assertTrue(device.set_stencil_state(1, 7, 0x47, 255, 255, 0, 3, 2))
+        device.draw_triangle_z(0, 0, 7, 4, 0, 7, 0, 4, 7, 1)
+        self.assertEqual((device.stencil[0], device.depth[0], device.pixel(0, 0)),
+                         (13, 5, 0))
+        device.draw_triangle_z(0, 0, 3, 4, 0, 3, 0, 4, 3, 2)
+        self.assertEqual((device.stencil[0], device.depth[0], device.pixel(0, 0)),
+                         (0x47, 3, 2))
+        self.assertTrue(device.set_stencil_state(0, 0, 0, 255, 255, 1, 1, 1))
+        device.draw_triangle_z(0, 0, 2, 4, 0, 2, 0, 4, 2, 3)
+        self.assertEqual((device.stencil[0], device.depth[0], device.pixel(0, 0)),
+                         (0x47, 2, 3))
+
+    def test_stencil_operations_bound_values_and_reject_invalid_state(self):
+        device = GpuDevice(make_memory())
+        for op, (at_zero, at_max) in enumerate((
+                (0, 255), (0, 0), (42, 42), (1, 255), (0, 254), (255, 0),
+                (1, 0), (255, 254))):
+            for old, expected in ((0, at_zero), (255, at_max)):
+                with self.subTest(op=op, old=old):
+                    self.assertTrue(device.clear_stencil(old))
+                    self.assertTrue(device.set_stencil_state(
+                        1, 0, 42, 255, 255, op, 0, 0))
+                    self.assertFalse(device.set_stencil_state(
+                        1, 0, 42, 255, 255, 8, 0, 0))
+                    self.assertFalse(device.clear_stencil(256))
+                    device.draw_triangle_z(0, 0, 0, 2, 0, 0, 0, 2, 0, 1)
+                    self.assertEqual(device.stencil[0], expected)
+                    self.assertEqual(device.stencil[2], old)
+
     def test_present_returns_the_framebuffer_rows(self):
         memory = make_memory()
         device = GpuDevice(memory)
@@ -766,6 +823,26 @@ class GpuDeviceTests(unittest.TestCase):
                                                        INDEX_OFFSET, 3))
         self.assertEqual(device.pixel(0, 0), 0)
         self.assertEqual(device.depth[0], 5)
+
+    def test_transparent_textured_fragment_does_not_change_stencil(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        write_texels(memory, TEXTURE_ADDRESS, 1, 1, [0x00AABBCC])
+        put_vertices(memory, VERTEX_OFFSET, [(0, 0, 7, 0, 0, 256),
+                                            (4, 0, 7, 0, 0, 256),
+                                            (0, 4, 7, 0, 0, 256)])
+        put_indices(memory, INDEX_OFFSET, [0, 1, 2])
+        self.assertTrue(device.set_texture(TEXTURE_OFFSET, 1, 1))
+        self.assertTrue(device.set_stencil_state(1, 7, 5, 255, 255, 0, 0, 2))
+        self.assertTrue(device.draw_textured_triangles(VERTEX_OFFSET,
+                                                       INDEX_OFFSET, 3))
+        self.assertEqual((device.stencil[0], device.depth[0], device.pixel(0, 0)),
+                         (0, DEPTH_MAX, 0))
+        write_texels(memory, TEXTURE_ADDRESS, 1, 1, [0xFFAABBCC])
+        self.assertTrue(device.draw_textured_triangles(VERTEX_OFFSET,
+                                                       INDEX_OFFSET, 3))
+        self.assertEqual((device.stencil[0], device.depth[0], device.pixel(0, 0)),
+                         (5, 7, 0xFFAABBCC))
 
     def test_textured_triangles_reject_bad_buffers(self):
         memory = make_memory()

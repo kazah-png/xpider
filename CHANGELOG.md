@@ -19,6 +19,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Depth-tested triangles can mark and test an 8-bit stencil buffer with
+  masked writes and distinct operations for each test outcome. A synthetic
+  command buffer draws only the overlap of two passes; transparent texels
+  leave stencil unchanged.
+
 - Synthetic GPU depth-tested draws can choose the comparison and keep the
   depth buffer read-only. Solid and textured triangles share the same state;
   their previous less-than comparison and depth writes remain the default.

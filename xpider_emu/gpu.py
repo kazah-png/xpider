@@ -38,6 +38,8 @@ CMD_DRAW_TRIANGLE_Z = 15
 CMD_DRAW_TEXTURED_TRIANGLES = 16
 CMD_SET_WRAP = 17
 CMD_SET_DEPTH_STATE = 18
+CMD_CLEAR_STENCIL = 19
+CMD_SET_STENCIL_STATE = 20
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -48,6 +50,17 @@ _DEPTH_COMPARISONS = (
     lambda _incoming, _stored: False,
     operator.lt, operator.eq, operator.le, operator.gt, operator.ne, operator.ge,
     lambda _incoming, _stored: True,
+)
+STENCIL_MAX = 0xFF
+_STENCIL_OPERATIONS = (
+    lambda old, _ref: old,
+    lambda _old, _ref: 0,
+    lambda _old, ref: ref,
+    lambda old, _ref: min(old + 1, STENCIL_MAX),
+    lambda old, _ref: max(old - 1, 0),
+    lambda old, _ref: old ^ STENCIL_MAX,
+    lambda old, _ref: (old + 1) & STENCIL_MAX,
+    lambda old, _ref: (old - 1) & STENCIL_MAX,
 )
 BLEND_COPY = 0
 BLEND_ALPHA = 1
@@ -84,6 +97,8 @@ class GpuDevice:
         self.depth_compare = _DEPTH_COMPARISONS[DEPTH_LESS]
         self.depth_write = True
         self.depth = [DEPTH_MAX] * (FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT)
+        self.stencil = bytearray(FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT)
+        self.stencil_state = None
 
     def create_queue(self) -> int:
         """Create an extra command queue; return its 1-based handle or 0."""
@@ -160,6 +175,47 @@ class GpuDevice:
 
     def clear_depth(self, value: int = DEPTH_MAX) -> None:
         self.depth = [value & DEPTH_MAX] * (FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT)
+
+    def clear_stencil(self, value: int) -> bool:
+        if not 0 <= value <= STENCIL_MAX:
+            return False
+        self.stencil[:] = bytes((value,)) * len(self.stencil)
+        return True
+
+    def set_stencil_state(self, enabled: int, comparison: int, reference: int,
+                          read_mask: int, write_mask: int, fail: int,
+                          depth_fail: int, passed: int) -> bool:
+        """Configure one stencil state for both triangle windings."""
+        if (enabled not in (0, 1)
+                or not 0 <= comparison < len(_DEPTH_COMPARISONS)
+                or any(not 0 <= v <= STENCIL_MAX
+                       for v in (reference, read_mask, write_mask))
+                or any(not 0 <= op < len(_STENCIL_OPERATIONS)
+                       for op in (fail, depth_fail, passed))):
+            return False
+        self.stencil_state = (
+            _DEPTH_COMPARISONS[comparison], reference, read_mask, write_mask,
+            _STENCIL_OPERATIONS[fail], _STENCIL_OPERATIONS[depth_fail],
+            _STENCIL_OPERATIONS[passed],
+        ) if enabled else None
+        return True
+
+    def _fragment_passes(self, index: int, depth: int) -> bool:
+        if self.stencil_state is None:
+            return self.depth_compare(depth, self.depth[index])
+        compare, ref, read_mask, write_mask, fail, depth_fail, passed = (
+            self.stencil_state)
+        old = self.stencil[index]
+        if not compare(ref & read_mask, old & read_mask):
+            operation, draw = fail, False
+        elif not self.depth_compare(depth, self.depth[index]):
+            operation, draw = depth_fail, False
+        else:
+            operation, draw = passed, True
+        if write_mask:
+            new = operation(old, ref)
+            self.stencil[index] = (old & ~write_mask) | (new & write_mask)
+        return draw
 
     def _clip_bounds(self):
         """Intersection of viewport, scissor and framebuffer as l/t/r/b."""
@@ -257,7 +313,7 @@ class GpuDevice:
             total = depths[2] * w0 + depths[0] * w1 + depths[1] * w2
             depth = (total + scale // 2) // scale
             index = self._depth_index(x, y)
-            if not self.depth_compare(depth, self.depth[index]):
+            if not self._fragment_passes(index, depth):
                 return
             if self.depth_write:
                 self.depth[index] = depth
@@ -479,7 +535,7 @@ class GpuDevice:
             depth = (w0 * cz + w1 * az + w2 * bz + scale // 2) // scale
             depth = 0 if depth < 0 else min(DEPTH_MAX, depth)
             index = self._depth_index(x, y)
-            if not self.depth_compare(depth, self.depth[index]):
+            if self.stencil_state is None and not self._fragment_passes(index, depth):
                 return
             # w1 weights the first vertex, w2 the second and w0 the third, so
             # every term is scaled by the other two homogeneous weights.
@@ -496,6 +552,8 @@ class GpuDevice:
                                          v0, v0 + 1, v & 0xFF)
             alpha = (texel >> 24) & 0xFF
             if alpha == 0:
+                return
+            if self.stencil_state is not None and not self._fragment_passes(index, depth):
                 return
             if self.blend == BLEND_COPY:
                 result = texel
@@ -587,6 +645,8 @@ class GpuDevice:
         CMD_DRAW_TEXTURED_TRIANGLES: (4, "draw_textured_triangles", True),
         CMD_SET_WRAP: (2, "set_wrap", True),
         CMD_SET_DEPTH_STATE: (3, "set_depth_state", True),
+        CMD_CLEAR_STENCIL: (2, "clear_stencil", True),
+        CMD_SET_STENCIL_STATE: (9, "set_stencil_state", True),
         CMD_FENCE: (2, None, False),
     }
 
