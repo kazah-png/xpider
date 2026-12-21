@@ -45,12 +45,37 @@ class WaveProgramTests(unittest.TestCase):
         self.assertEqual(execute_wave32(dwords(0x7E020281, 0x02000280, 0xBF810000)),
                          (0,) * WAVE_LANES)
 
+    def test_cmpx_intersects_exec_and_masked_writes_preserve_inactive_lanes(self):
+        # Restrict execution to lanes 0..15, then intersect with lanes > 7.
+        code = dwords(0x7E020290, 0x7DA20300, 0x7DA20087,
+                      0x7E0002A0, 0x4A000081, 0xBF810000)
+        self.assertEqual(execute_wave32(code), (*range(8), *([33] * 8), *range(16, 32)))
+
+    def test_vcc_and_exec_are_independent(self):
+        # VCC starts with every bit set. CMPX restricts writes to lanes <16
+        # without touching VCC. Another CMP then clears the inactive VCC bits.
+        code = dwords(0x7E020290, 0x7D8C00C1, 0x7DA20300, 0x02000280,
+                      0x7D8C00C1, 0xBEFE03C1, 0x02000280, 0xBF810000)
+        self.assertEqual(execute_wave32(code), (*([16] * 16), *([0] * 16)))
+        # Without the second CMP, the old VCC survives both CMPX and scalar MOV.
+        code = dwords(0x7E020290, 0x7D8C00C1, 0x7DA20300,
+                      0xBEFE03C1, 0x02000280, 0xBF810000)
+        self.assertEqual(execute_wave32(code), (16,) * 32)
+
+    def test_empty_exec_can_be_restored_and_lane_31_is_addressable(self):
+        code = dwords(0xBEFE0380, 0x7E000285, 0xBEFE03FF, 0x80000000,
+                      0x7E000283, 0xBF810000)
+        self.assertEqual(execute_wave32(code), (*range(31), 3))
+        self.assertEqual(execute_wave32(dwords(0x7E000282, 0xBF810000)), (2,) * 32)
+
     def test_program_rejects_unsupported_operands_and_truncation(self):
         for code in (b"", b"\x00", dwords(0x7E0002FF), dwords(0x7E000280),
                      dwords(0x7E000200, 0xBF810000),  # SGPR is outside the subset
                      dwords(0x4A004100, 0xBF810000),  # v32 as VOP2 source
                      dwords(0x7E400300, 0xBF810000),  # v32 as destination
                      dwords(0x7D824100, 0xBF810000),  # v32 as VOPC source
+                     dwords(0xBEFE03FF),  # missing EXEC immediate
+                     dwords(0xBEFE0300, 0xBF810000),  # SGPR source is unsupported
                      dwords(0x7D8200FF),  # missing compare literal
                      dwords(0x02004100, 0xBF810000),  # v32 as CNDMASK source
                      dwords(0x4C000300, 0xBF810000),  # sub is outside the subset

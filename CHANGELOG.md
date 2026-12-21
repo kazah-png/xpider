@@ -22,6 +22,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Synthetic wave32 programs can control EXEC. Vector writes leave inactive
+  lanes alone, and a guest draws two independently written halves of a row
+  without losing the values produced by the other lanes.
+
 - Synthetic wave32 programs can compare unsigned values independently in
   each lane and select results using VCC. A self-authored PE uses this to
   draw two colors on one row, without changing the execution mask.

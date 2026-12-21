@@ -1299,6 +1299,23 @@ class GpuRunnerTests(unittest.TestCase):
         self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)],
                          [0xFF00FF00] * 16 + [0xFF0000FF] * 16)
 
+    def test_guest_draws_masked_writes_without_losing_other_lanes(self):
+        output = TEXTURE_OFFSET + 48
+        # Compare indices in v0, then let both masked colors be written to
+        # v0 while the opposite half retains its previous value.
+        wave = [0x7E020290, 0x7DA20300, 0x7E0002FF, 0xFF0000FF,
+                0xBEFE03FF, 0xFFFF0000, 0x7E0002FF, 0xFFFF0000, 0xBF810000]
+        commands = [CMD_RUN_WAVE32, TEXTURE_OFFSET, len(wave), output,
+                    CMD_SET_TEXTURE, output, 32, 1,
+                    CMD_DRAW_TEXTURED_QUAD, 0, 0, 32, 1, CMD_END]
+        cpu = create_pe_cpu(parse_pe(make_gpu_pe(commands)),
+                            return_from_entry=True, gpu=True)
+        write_commands(cpu.memory, wave, TEXTURE_ADDRESS)
+        cpu.run(max_steps=100)
+        self.assertEqual(cpu.regs["rax"], 1)
+        self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)],
+                         [0xFF0000FF] * 16 + [0xFFFF0000] * 16)
+
     def test_cli_samples_a_padded_texture_view_of_an_offscreen_target(self):
         width, height = FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT
         target = width * height * 4

@@ -1,8 +1,8 @@
 """Straight-line RDNA 2 integer operations on one synthetic 32-lane wave.
 
-Every lane is active. The synthetic ABI supplies the lane ID in v0 and
-returns v0 on termination. Comparisons update the low 32 bits of VCC; the
-subset does not model EXEC, memory or scheduling.
+Every lane starts active. The synthetic ABI supplies the lane ID in v0 and
+returns v0 on termination. EXEC controls vector writes independently of VCC;
+the subset does not model memory or hardware scheduling.
 """
 
 import operator
@@ -21,6 +21,8 @@ VOPC_MASK = 0xFE000000
 V_CNDMASK_B32 = 1
 V_MOV_B32 = 1
 V_ADD_NC_U32 = 37
+CMPX_OPCODE_OFFSET = 16
+S_MOV_EXEC_LO = 0xBEFE0300
 COMPARE_U32 = {
     193: operator.lt,
     194: operator.eq,
@@ -43,21 +45,28 @@ def execute_wave32(code: bytes) -> tuple[int, ...]:
     registers = [tuple(range(WAVE_LANES))] + [(0,) * WAVE_LANES] * (VGPR_COUNT - 1)
     index = 0
     vcc = 0
+    exec_mask = MASK32
 
-    def source(selector: int) -> tuple[int, ...]:
+    def immediate(selector: int) -> int:
         nonlocal index
-        if VGPR_SELECTOR_BASE <= selector < VGPR_SELECTOR_BASE + VGPR_COUNT:
-            return registers[selector - VGPR_SELECTOR_BASE]
         if 128 <= selector <= 192:
-            value = selector - 128
-        elif 193 <= selector <= 208:
-            value = (192 - selector) & MASK32
-        elif selector == LITERAL and index < len(words):
+            return selector - 128
+        if 193 <= selector <= 208:
+            return (192 - selector) & MASK32
+        if selector == LITERAL and index < len(words):
             value = words[index]
             index += 1
-        else:
-            raise WaveProgramError("unsupported vector source or missing literal")
-        return (value,) * WAVE_LANES
+            return value
+        raise WaveProgramError("unsupported wave source or missing literal")
+
+    def source(selector: int) -> tuple[int, ...]:
+        if VGPR_SELECTOR_BASE <= selector < VGPR_SELECTOR_BASE + VGPR_COUNT:
+            return registers[selector - VGPR_SELECTOR_BASE]
+        return (immediate(selector),) * WAVE_LANES
+
+    def write(dest: int, values: tuple[int, ...]) -> None:
+        registers[dest] = tuple(new if exec_mask & (1 << lane) else old
+                                for lane, (old, new) in enumerate(zip(registers[dest], values)))
 
     while index < len(words):
         word = words[index]
@@ -66,26 +75,36 @@ def execute_wave32(code: bytes) -> tuple[int, ...]:
             if index != len(words):
                 raise WaveProgramError("unexpected data after S_ENDPGM")
             return registers[0]
+        if word & 0xFFFFFF00 == S_MOV_EXEC_LO:
+            exec_mask = immediate(word & 0xFF)
+            continue
         op, src0 = (word >> 17) & 0xFF, word & 0x1FF
         src1 = (word >> 9) & 0xFF
-        if word & VOPC_MASK == VOPC_ENCODING and op in COMPARE_U32 and src1 < VGPR_COUNT:
-            predicate = COMPARE_U32[op]
-            vcc = sum(1 << lane for lane, (a, b) in
-                      enumerate(zip(source(src0), registers[src1])) if predicate(a, b))
-            continue
+        if word & VOPC_MASK == VOPC_ENCODING and src1 < VGPR_COUNT:
+            updates_exec = op - CMPX_OPCODE_OFFSET in COMPARE_U32
+            predicate = COMPARE_U32.get(op - CMPX_OPCODE_OFFSET if updates_exec else op)
+            if predicate is not None:
+                mask = sum(1 << lane for lane, (a, b) in
+                           enumerate(zip(source(src0), registers[src1]))
+                           if exec_mask & (1 << lane) and predicate(a, b))
+                if updates_exec:
+                    exec_mask = mask
+                else:
+                    vcc = mask
+                continue
         dest = op
         if dest < VGPR_COUNT:
             if word & VOP1_MASK == VOP1_ENCODING and src1 == V_MOV_B32:
-                registers[dest] = source(src0)
+                write(dest, source(src0))
                 continue
             vop2 = word >> 25
             if vop2 in (V_ADD_NC_U32, V_CNDMASK_B32) and src1 < VGPR_COUNT:
                 left, right = source(src0), registers[src1]
                 if vop2 == V_ADD_NC_U32:
-                    registers[dest] = tuple((a + b) & MASK32 for a, b in zip(left, right))
+                    write(dest, tuple((a + b) & MASK32 for a, b in zip(left, right)))
                 else:
-                    registers[dest] = tuple(b if vcc & (1 << lane) else a
-                                            for lane, (a, b) in enumerate(zip(left, right)))
+                    write(dest, tuple(b if vcc & (1 << lane) else a
+                                      for lane, (a, b) in enumerate(zip(left, right))))
                 continue
         raise WaveProgramError(f"unsupported vector word {word:#010x}")
     raise WaveProgramError("missing S_ENDPGM")
