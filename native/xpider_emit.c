@@ -114,6 +114,7 @@
 #define OP_ALU_MEM 34u
 #define OP_BSWAP 35u
 #define OP_CMP_MEM_IMM 36u
+#define OP_CMOV_REG 37u
 #define OP_NOP 24u
 #define OP_TEST_REG 25u
 #define OP_STORE_IMM 26u
@@ -1131,6 +1132,20 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
     }
     if (dst >= 16) return 0;
 
+    if (id == OP_CMOV_REG) {
+        if (src >= 16 || imm >= 16) return 0;
+        /* Load the old destination at its operand width: the upper half of
+         * a guest 32-bit destination becomes zero even if the move is false. */
+        emit_load_guest(e, wide, HOST_ACC, dst);
+        emit_load_guest(e, wide, HOST_OPERAND, src);
+        emit_rex(e, wide, 0, 0, 0);
+        emit_byte(e, 0x0F);
+        emit_byte(e, 0x40u | (unsigned)imm);
+        emit_byte(e, 0xC0u | (HOST_ACC << 3) | HOST_OPERAND);
+        emit_store_guest(e, 1, HOST_ACC, dst);
+        emit_count_one(e);
+        return 1;
+    }
     if (id == OP_BSWAP) {
         emit_load_guest(e, wide, HOST_ACC, dst);
         emit_rex(e, wide, 0, 0, 0);

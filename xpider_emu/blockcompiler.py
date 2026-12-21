@@ -270,6 +270,10 @@ def _decode_one(reader):
             operand, field = _modrm(reader, rex)
             return _widening(field, operand, widening[0], widening[1], reader,
                              width)
+        if 0x40 <= second <= 0x4F:
+            operand, field = _modrm(reader, rex)
+            return codegen.conditional_move(second & 0xF, field,
+                                            _register_operand(operand), width)
         if second == 0xAF:
             operand, field = _modrm(reader, rex)
             return codegen.multiply(field, src=_register_operand(operand),

@@ -22,6 +22,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The block emitter executes 32-bit and 64-bit register conditional moves
+  without changing flags. The interpreter and native core also now clear
+  the high half of a 32-bit destination when the condition is false.
+
 - Synthetic GPU textures can use a row pitch larger than their visible width.
   Both quad and triangle sampling skip padding; a self-authored PE samples
   a two-by-two view of an off-screen target.

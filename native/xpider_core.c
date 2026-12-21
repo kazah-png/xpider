@@ -1264,6 +1264,8 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
         if (!read_operand(cpu, &op, width, next_rip, &source)) return 0;
         if (condition_met(cpu, second & 0xF))
             write_reg(cpu, reg, source, width);
+        else if (width == 32)
+            write_reg(cpu, reg, cpu->regs[reg], 32);
         return 1;
     }
     return -1;

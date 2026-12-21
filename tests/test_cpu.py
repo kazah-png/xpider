@@ -1170,7 +1170,7 @@ class CPUTests(unittest.TestCase):
                     cpu.step()
                     self.assertEqual(
                         cpu.regs["rax"],
-                        0x12345678 if take_source else 0x11223344aabbccdd,
+                        0x12345678 if take_source else 0xaabbccdd,
                     )
                     self.assertEqual(cpu.flags, original_flags)
 

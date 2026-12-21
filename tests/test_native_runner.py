@@ -66,6 +66,31 @@ class NativeRunnerTests(unittest.TestCase):
         self.assertEqual(states[1:], [states[0], states[0]])
 
     @unittest.skipUnless(codegen.available(), "the block emitter is unavailable")
+    def test_register_cmov_keeps_flags_and_uses_the_destination_width(self):
+        for width, prefix in ((32, "45"), (64, "4d")):
+            for taken in (False, True):
+                with self.subTest(width=width, taken=taken):
+                    # cmovz r10d,r11d or cmovz r10,r11; hlt
+                    data = executable_fixture(bytes.fromhex(prefix + " 0f 44 d3 f4"))
+                    states = []
+                    old = 0x11223344AABBCCDD
+                    source = 0xDEADBEEF12345678
+                    expected = (source if taken else old) & ((1 << width) - 1)
+                    for backend in ("interpreter", "native", "block"):
+                        cpu = self.run_pe(data, backend)
+                        cpu.regs.update(r10=old, r11=source)
+                        cpu.flags.update(zf=taken, cf=True, sf=True, of=True)
+                        flags = dict(cpu.flags)
+                        self.assertEqual(cpu.run(2), 2)
+                        self.assertEqual(cpu.regs["r10"], expected)
+                        self.assertEqual(cpu.regs["r11"], source)
+                        self.assertEqual(cpu.flags, flags)
+                        states.append(state(cpu))
+                        if backend == "block":
+                            self.assertEqual(cpu.native_runner.executed, 1)
+                    self.assertEqual(states[1:], [states[0], states[0]])
+
+    @unittest.skipUnless(codegen.available(), "the block emitter is unavailable")
     def test_cmp_memory_immediate_drives_branches_in_blocks(self):
         for prefix, immediate, raw in (
                 (b"\x48\x83\x3d", b"\xff", b"\xff" * 8),

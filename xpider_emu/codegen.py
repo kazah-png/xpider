@@ -64,6 +64,7 @@ GROUP3 = 33
 ALU_MEM = 34
 BSWAP = 35
 CMP_MEM_IMM = 36
+CMOV_REG = 37
 
 # The source width of a widening load, as it travels in the address word.
 WIDTH_BITS = {8: 0, 16: 1, 32: 2, 64: 3}
@@ -338,6 +339,13 @@ def load_widened(dst, source_width=8, signed=False, width=64, **address):
     if signed:
         word |= ADDRESS_SIGN
     return (plain[0], plain[1], plain[2], plain[3], word)
+
+
+def conditional_move(condition, dst, src, width=64):
+    """Select a register value using one of the guest's 16 conditions."""
+    if not 0 <= condition < 16:
+        raise ValueError("a condition code runs from 0 to 15")
+    return operation(CMOV_REG, dst, src, immediate=condition, width=width)
 
 
 def jump(target):

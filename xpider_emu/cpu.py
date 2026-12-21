@@ -4292,6 +4292,9 @@ class CPU:
                 source = self._read_operand(rm, width)
                 if self._condition(second & 0xf, start):
                     self._write_reg(reg, source, width)
+                elif width == 32:
+                    # CMOV r32 clears the high half even on a false condition.
+                    self._write_reg(reg, self._read_reg(reg, 32), 32)
                 return
             if 0x90 <= second <= 0x9f:
                 # SETcc writes a byte result and deliberately preserves flags.
