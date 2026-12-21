@@ -90,7 +90,8 @@ def parse_script(text: str):
 
     Blank lines and ``#`` comments are ignored. ``buttons`` accepts button
     names joined with ``+`` or a numeric mask; ``lt``/``rt`` are triggers and
-    ``lx``/``ly``/``rx``/``ry`` are stick axes.
+    ``lx``/``ly``/``rx``/``ry`` are stick axes. ``connected=0|1`` changes
+    whether the controller is visible to the guest.
     """
     events = []
     for number, raw in enumerate(text.splitlines(), start=1):
@@ -117,6 +118,11 @@ def parse_script(text: str):
             key = key.lower()
             if key == "buttons":
                 changes["buttons"] = parse_buttons(value)
+                continue
+            if key == "connected":
+                if value not in ("0", "1"):
+                    raise ValueError(f"line {number}: connected must be 0 or 1")
+                changes[key] = int(value)
                 continue
             if key not in _AXES:
                 raise ValueError(f"line {number}: unknown key {key!r}")
@@ -156,7 +162,9 @@ class InputDevice:
             return False
         state = self.states[index]
         for key, value in changes.items():
-            if key == "buttons":
+            if key == "connected":
+                self.connect(index, bool(value))
+            elif key == "buttons":
                 state.buttons = value & 0xFFFFFFFF
             elif key == "lt":
                 state.left_trigger = value

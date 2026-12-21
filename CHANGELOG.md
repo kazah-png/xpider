@@ -15,6 +15,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Controller timelines can connect and disconnect a device at guest ticks.
+  State changes latch while it is disconnected and become visible when it
+  reconnects. A synthetic PE checks both sides of the guest-facing behavior.
+
 - Synthetic audio voices can pause and resume without losing their buffer
   position; other voices and capture continue to follow guest time. A
   self-authored PE fixture exercises the pause and resume in a WAV capture.

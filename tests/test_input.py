@@ -62,6 +62,8 @@ class ScriptParsingTests(unittest.TestCase):
             "trigger range": "0 0 lt=256\n",
             "axis range": "0 0 lx=32768\n",
             "axis value": "0 0 rx=left\n",
+            "bad connection number": "0 0 connected=2\n",
+            "bad connection word": "0 0 connected=true\n",
         }
         for name, script in cases.items():
             with self.subTest(name):
@@ -100,6 +102,26 @@ class InputDeviceTests(unittest.TestCase):
         clock.ticks = 250
         self.assertEqual(device.state(0).buttons, 0)
         self.assertEqual(device.sync(), 0)
+
+    def test_scripted_reconnect_restores_latest_latched_state(self):
+        clock = Clock()
+        device = InputDevice(clock, parse_script(
+            "10 1 connected=1 buttons=a\n"
+            "20 1 connected=0\n"
+            "30 1 buttons=b\n"
+            "40 1 connected=1\n"
+            "40 1 lt=17\n"))
+        for tick, count, buttons in ((9, 1, None), (10, 2, BUTTON_BITS["a"]),
+                                     (20, 1, None), (39, 1, None),
+                                     (40, 2, BUTTON_BITS["b"])):
+            with self.subTest(tick=tick):
+                clock.ticks = tick
+                self.assertEqual(device.count(), count)
+                state = device.state(1)
+                self.assertEqual(None if state is None else state.buttons,
+                                 buttons)
+        self.assertEqual(device.state(1).left_trigger, 17)
+        self.assertEqual(device.state(0), ControllerState())
 
     def test_packed_layout_matches_the_guest_documentation(self):
         state = ControllerState(buttons=0x1000, left_trigger=0x40,
@@ -145,6 +167,20 @@ class InputGuestTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"RAX: {BUTTON_BITS['a']}", result.stdout)
 
+    def test_guest_observes_scripted_connection_and_disconnection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "input.exe"
+            path.write_bytes(make_input_pe(controller=1))
+            script = Path(directory) / "timeline.txt"
+            for rows, value in (("0 1 connected=1 buttons=b\n", BUTTON_BITS["b"]),
+                                ("0 1 connected=1 buttons=b\n0 1 connected=0\n", 0)):
+                with self.subTest(rows=rows):
+                    script.write_text(rows, encoding="utf-8")
+                    result = run_cli("run-pe", str(path), "--input",
+                                     "--input-script", str(script))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f"RAX: {value}", result.stdout.splitlines())
+
     def test_invalid_scripts_are_reported(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "input.exe"
@@ -164,7 +200,7 @@ class InputGuestTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
 
 
-def make_input_pe():
+def make_input_pe(controller=0):
     """Build a fixture importing input.dll!GetControllerButtons."""
     data = make_pe()
     IMAGE_BASE = 0x140000000
@@ -177,7 +213,7 @@ def make_input_pe():
     data[0x382:0x382 + 21] = b"GetControllerButtons\0"
 
     code = bytearray(b"\x48\x83\xec\x28")              # sub rsp, 0x28
-    code.extend(b"\x31\xc9")                           # xor ecx, ecx
+    code.extend(b"\xb9" + struct.pack("<I", controller))  # mov ecx, index
     start = IMAGE_BASE + 0x1000 + len(code)
     code.extend(b"\xff\x15\x00\x00\x00\x00")             # call [rip+disp32]
     struct.pack_into("<i", code, len(code) - 4,
