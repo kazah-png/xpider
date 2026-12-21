@@ -1232,6 +1232,24 @@ class GpuRunnerTests(unittest.TestCase):
         self.assertEqual(cpu.memory.read(VRAM_BASE + output, 4), b"\x42\x00\x00\xff")
         self.assertEqual(cpu.gpu.pixel(0, 0), 0xFF000042)
 
+    def test_guest_packs_rgba_channels_with_scalar_masks_and_shifts(self):
+        output = TEXTURE_OFFSET + 64
+        # Compose opaque RGBA from separate 8-bit channels; clear red's high bits.
+        shader = [0xBE8003FF, 0xFFFFFF42, 0x8700FF00, 0xFF,
+                  0xBE8103FF, 0xC8, 0x8F018801, 0x88000100,
+                  0xBE8103FF, 0x5E, 0x8F019001, 0x88000100,
+                  0x8800FF00, 0xFF000000, 0xBF810000]
+        commands = [CMD_RUN_SCALAR, TEXTURE_OFFSET, len(shader), output,
+                    CMD_SET_TEXTURE, output, 1, 1,
+                    CMD_DRAW_TEXTURED_QUAD, 0, 0, 1, 1, CMD_END]
+        cpu = create_pe_cpu(parse_pe(make_gpu_pe(commands)),
+                            return_from_entry=True, gpu=True)
+        write_commands(cpu.memory, shader, TEXTURE_ADDRESS)
+        cpu.run(max_steps=100)
+        self.assertEqual(cpu.regs["rax"], 1)
+        self.assertEqual(cpu.memory.read(VRAM_BASE + output, 4), b"\x42\xc8\x5e\xff")
+        self.assertEqual(cpu.gpu.pixel(0, 0), 0xFF5EC842)
+
     def test_cli_samples_a_padded_texture_view_of_an_offscreen_target(self):
         width, height = FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT
         target = width * height * 4

@@ -22,6 +22,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The synthetic scalar GPU runner can mask and shift 32-bit values. A guest
+  packs separate RGBA channels into a texel, and arithmetic versus logical
+  shifts and the resulting SCC are tested.
+
 - The synthetic scalar GPU runner can branch on SCC and run bounded loops.
   Branch targets cannot land on a literal, and exhausting the instruction
   budget leaves the previous VRAM result intact.

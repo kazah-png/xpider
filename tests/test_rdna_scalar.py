@@ -44,6 +44,33 @@ class ScalarProgramTests(unittest.TestCase):
                                                17, 0x82008000, 0xBF810000)), 17)
         self.assertEqual(execute_scalar(dwords(0x85008781, 0xBF810000)), 7)
 
+    def test_bitwise_masks_and_shift_counts(self):
+        cases = (
+            (0x8700FF01, 0xDEADBEEF, 0x00FF00FF, 0x00AD00EF),  # AND
+            (0x8800FF01, 0xFF000000, 0x0000C800, 0xFF00C800),  # OR
+            (0x8900FF01, 0xFFFFFFFF, 0xAAAA5555, 0x5555AAAA),  # XOR
+            (0x8F00FF01, 0x80000001, 33, 2),  # LSHL: 33 -> 1
+            (0x9000FF01, 0x80000000, 0xFFFFFFFF, 1),  # LSHR: -1 -> 31
+            (0x9100FF01, 0x80000000, 0xFFFFFFFF, 0xFFFFFFFF),  # ASHR
+            (0x9100FF01, 0x80000000, 32, 0x80000000),  # ASHR: 32 -> 0
+            (0x9100FF01, 0x7FFFFFFF, 4, 0x07FFFFFF),  # ASHR positive
+        )
+        for word, a, b, expected in cases:
+            with self.subTest(word=hex(word), a=a, b=b):
+                self.assertEqual(execute_scalar(dwords(0xBE8103FF, a, word, b, 0xBF810000)),
+                                 expected)
+
+    def test_bitwise_scc_uses_the_truncated_result(self):
+        # Overflowed left shift gives zero despite the nonzero untruncated value.
+        # Nonzero XOR gives one despite arithmetic carry having started clear.
+        for word, a, b, expected in (
+                (0x8F01FF01, 0x80000000, 1, 0),
+                (0x8901FF01, 0, 3, 1)):
+            with self.subTest(word=hex(word)):
+                code = dwords(0xBF068181 if not expected else 0xBF068180,
+                              0xBE8103FF, a, word, b, 0x85008081, 0xBF810000)
+                self.assertEqual(execute_scalar(code), expected)
+
     def test_backward_loop_and_forward_scc_branch(self):
         # Skip a literal load on SCC0, sum 3+2+1, then take SCC0 at zero.
         code = dwords(0xBF840002, 0xBE8003FF, 99, 0xBE810383,

@@ -28,6 +28,12 @@ S_MOV_B32 = 3
 S_ADD_U32 = 0
 S_ADDC_U32 = 4
 S_CSELECT_B32 = 10
+S_AND_B32 = 14
+S_OR_B32 = 16
+S_XOR_B32 = 18
+S_LSHL_B32 = 30
+S_LSHR_B32 = 32
+S_ASHR_I32 = 34
 # SOPC 0..5 compare signed values; 6..11 repeat the predicates unsigned.
 COMPARE = (operator.eq, operator.ne, operator.gt, operator.ge,
            operator.lt, operator.le)
@@ -36,6 +42,22 @@ LITERAL = 255
 
 class ScalarProgramError(ValueError):
     """The program falls outside the supported scalar subset."""
+
+
+def _signed32(value: int) -> int:
+    return (value ^ (1 << 31)) - (1 << 31)
+
+
+# These SOP2 instructions set SCC from the truncated result, unlike ADD.
+BITWISE = {
+    S_AND_B32: operator.and_,
+    S_OR_B32: operator.or_,
+    S_XOR_B32: operator.xor,
+    S_LSHL_B32: lambda a, b: a << (b & 31),
+    S_LSHR_B32: lambda a, b: a >> (b & 31),
+    S_ASHR_I32: lambda a, b: _signed32(a) >> (b & 31),
+}
+BINARY_OPS = frozenset((S_ADD_U32, S_ADDC_U32, S_CSELECT_B32, *BITWISE))
 
 
 def _source(selector: int, registers: list[int], literal: int) -> int:
@@ -78,8 +100,7 @@ def _decode(words: tuple[int, ...]) -> dict[int, Instruction]:
         elif word & SOPC_MASK == SOPC_ENCODING and sopc_op < 2 * len(COMPARE):
             kind, op, selectors = "compare", sopc_op, (src0, src1)
             dst = 0
-        elif (word & SOP2_MASK == SOP2_ENCODING
-              and sop2_op in (S_ADD_U32, S_ADDC_U32, S_CSELECT_B32)):
+        elif word & SOP2_MASK == SOP2_ENCODING and sop2_op in BINARY_OPS:
             kind, op, selectors = "binary", sop2_op, (src0, src1)
         else:
             raise ScalarProgramError(f"unsupported scalar word {word:#010x}")
@@ -129,11 +150,13 @@ def execute_scalar(code: bytes) -> int:
         a, b = operands
         if kind == "compare":
             if op < len(COMPARE):
-                a = (a ^ (1 << 31)) - (1 << 31)
-                b = (b ^ (1 << 31)) - (1 << 31)
+                a, b = _signed32(a), _signed32(b)
             scc = int(COMPARE[op % len(COMPARE)](a, b))
         elif op == S_CSELECT_B32:
             registers[dst] = a if scc else b
+        elif op in BITWISE:
+            registers[dst] = BITWISE[op](a, b) & MASK32
+            scc = int(registers[dst] != 0)
         else:
             total = a + b + (scc if op == S_ADDC_U32 else 0)
             registers[dst] = total & MASK32

@@ -490,8 +490,11 @@ any specific processor's undefined behavior.
   It reads at most 64 little-endian words in VRAM and starts with `s0` to
   `s31` and the scalar condition code (SCC) clear. The subset includes `S_MOV_B32`,
   `S_ADD_U32`, `S_ADDC_U32`, the six `S_CMP_*` predicates for each of
-  signed and unsigned 32-bit operands, `S_CSELECT_B32`, and terminal
-  `S_ENDPGM`. Comparisons set SCC; select reads it without changing it.
+  signed and unsigned 32-bit operands, `S_CSELECT_B32`, `S_AND_B32`,
+  `S_OR_B32`, `S_XOR_B32`, `S_LSHL_B32`, `S_LSHR_B32`, `S_ASHR_I32`,
+  and terminal `S_ENDPGM`. Comparisons set SCC; select reads it without
+  changing it. The bitwise operations and shifts set SCC when their 32-bit
+  result is nonzero. Shift counts use the low five bits.
   Sources can be an ordinary scalar register, an inline integer, or one
   literal operand per instruction. `S_BRANCH` and `S_CBRANCH_SCC0/1` use a
   signed word displacement relative to the next instruction. Targets must
