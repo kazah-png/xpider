@@ -24,6 +24,12 @@ VOPC_MASK = 0xFE000000
 V_CNDMASK_B32 = 1
 V_MOV_B32 = 1
 V_READFIRSTLANE_B32 = 2
+V_LSHRREV_B32 = 22
+V_ASHRREV_I32 = 24
+V_LSHLREV_B32 = 26
+V_AND_B32 = 27
+V_OR_B32 = 28
+V_XOR_B32 = 29
 V_ADD_NC_U32 = 37
 CMPX_OPCODE_OFFSET = 16
 VCC_LO = 106
@@ -33,6 +39,17 @@ S_XOR_SAVEEXEC_B32 = 62
 S_CBRANCH_EXECZ = 0xBF880000
 S_CBRANCH_EXECNZ = 0xBF890000
 BRANCH_OPS = (S_BRANCH, S_CBRANCH_EXECZ, S_CBRANCH_EXECNZ)
+# Reverse shifts take the count from the first source, independently per lane.
+BINARY_U32 = {
+    V_LSHRREV_B32: lambda count, value: value >> (count & 31),
+    V_ASHRREV_I32: lambda count, value: ((value ^ 0x80000000) - 0x80000000) >> (count & 31),
+    V_LSHLREV_B32: lambda count, value: value << (count & 31),
+    V_AND_B32: operator.and_,
+    V_OR_B32: operator.or_,
+    V_XOR_B32: operator.xor,
+    V_ADD_NC_U32: operator.add,
+}
+VOP2_OPS = frozenset((V_CNDMASK_B32, *BINARY_U32))
 COMPARE_U32 = {
     193: operator.lt,
     194: operator.eq,
@@ -97,7 +114,7 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             elif (word & VOP1_MASK == VOP1_ENCODING and dst < VGPR_COUNT
                   and src1 == V_MOV_B32):
                 kind, op = "move", V_MOV_B32
-            elif vop2 in (V_ADD_NC_U32, V_CNDMASK_B32) and dst < VGPR_COUNT and src1 < VGPR_COUNT:
+            elif vop2 in VOP2_OPS and dst < VGPR_COUNT and src1 < VGPR_COUNT:
                 kind, op = "binary", vop2
             else:
                 raise WaveProgramError(f"unsupported vector word {word:#010x}")
@@ -192,11 +209,12 @@ def execute_wave32(code: bytes) -> tuple[int, ...]:
             continue
         if kind == "move":
             values = left
-        elif op == V_ADD_NC_U32:
-            values = tuple((a + b) & MASK32 for a, b in zip(left, registers[src1]))
-        else:
+        elif op == V_CNDMASK_B32:
             values = tuple(b if vcc & (1 << lane) else a
                            for lane, (a, b) in enumerate(zip(left, registers[src1])))
+        else:
+            operation = BINARY_U32[op]
+            values = tuple(operation(a, b) & MASK32 for a, b in zip(left, registers[src1]))
         registers[dst] = tuple(new if exec_mask & (1 << lane) else old
                                for lane, (old, new) in enumerate(zip(registers[dst], values)))
     raise WaveProgramError("wave instruction budget exhausted")

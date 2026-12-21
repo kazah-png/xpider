@@ -1368,6 +1368,23 @@ class GpuRunnerTests(unittest.TestCase):
         self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)],
                          [0xFF000008 + lane for lane in range(32)])
 
+    def test_guest_packs_two_independent_channels_per_wave_lane(self):
+        output = TEXTURE_OFFSET + 32
+        # The low three lane-index bits make green; the remaining two make blue.
+        wave = [0x36020087, 0x34020288, 0x2C040083, 0x34040490,
+                0x38000501, 0x380000FF, 0xFF000008, 0xBF810000]
+        commands = [CMD_RUN_WAVE32, TEXTURE_OFFSET, len(wave), output,
+                    CMD_SET_TEXTURE, output, 32, 1,
+                    CMD_DRAW_TEXTURED_QUAD, 0, 0, 32, 1, CMD_END]
+        cpu = create_pe_cpu(parse_pe(make_gpu_pe(commands)),
+                            return_from_entry=True, gpu=True)
+        write_commands(cpu.memory, wave, TEXTURE_ADDRESS)
+        cpu.run(max_steps=100)
+        self.assertEqual(cpu.regs["rax"], 1)
+        self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)],
+                         [0xFF000008 | ((x & 7) << 8) | ((x >> 3) << 16)
+                          for x in range(32)])
+
     def test_cli_samples_a_padded_texture_view_of_an_offscreen_target(self):
         width, height = FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT
         target = width * height * 4

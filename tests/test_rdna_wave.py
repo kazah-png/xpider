@@ -121,6 +121,29 @@ class WaveProgramTests(unittest.TestCase):
                       0x02000201, 0xBF810000)
         self.assertEqual(execute_wave32(code), (7,) * 16 + (9,) * 16)
 
+    def test_reverse_shifts_use_the_first_operands_low_five_bits(self):
+        for word, value, count, expected in (
+                (0x340002A1, 0x80000001, None, 2),  # left: 33 -> 1
+                (0x2C0002C1, 0x80000000, None, 1),  # logical right: -1 -> 31
+                (0x300002C1, 0x80000000, None, 0xFFFFFFFF),  # arithmetic right
+                (0x300002FF, 0x7FFFFFFF, 36, 0x07FFFFFF),  # literal count 36 -> 4
+                (0x2C0002A0, 0x80000000, None, 0x80000000)):
+            with self.subTest(word=hex(word), count=count):
+                extra = () if count is None else (count,)
+                code = dwords(0x7E0202FF, value, word, *extra, 0xBF810000)
+                self.assertEqual(execute_wave32(code), (expected,) * 32)
+        # Each lane supplies its own count; check bits 0 through 31.
+        code = dwords(0x7E020281, 0x34000300, 0xBF810000)
+        self.assertEqual(execute_wave32(code), tuple(1 << lane for lane in range(32)))
+
+    def test_bitwise_ops_preserve_vcc_and_inactive_destinations(self):
+        # Lane zero updates only: ((0x55 XOR 0xff) AND 0x0f) OR 0x80 == 0x8a.
+        # All VCC bits from the earlier compare must survive these ALU ops.
+        code = dwords(0x7D8C00C1, 0xBEFE0381, 0x7E0002FF, 0x55,
+                      0x3A0000FF, 0xFF, 0x3600008F, 0x380000FF, 0x80,
+                      0xBEFE03C1, 0x02000080, 0xBF810000)
+        self.assertEqual(execute_wave32(code), (0x8A, *range(1, 32)))
+
     def test_program_rejects_unsupported_operands_and_truncation(self):
         for code in (b"", b"\x00", dwords(0x7E0002FF), dwords(0x7E000280),
                      dwords(0x7E000220, 0xBF810000),  # s32 is outside the subset

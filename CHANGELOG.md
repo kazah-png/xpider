@@ -22,6 +22,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Synthetic wave32 programs can mask and shift channels independently
+  per lane. A guest shader packs two channels from the lane index and
+  draws all 32 texels in one row.
+
 - Synthetic wave32 programs can read the first active lane into a scalar
   register and broadcast it in later vector instructions. A guest shader
   uses the selected lane to bias every texel in a row.
