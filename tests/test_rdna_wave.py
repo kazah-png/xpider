@@ -144,6 +144,24 @@ class WaveProgramTests(unittest.TestCase):
                       0xBEFE03C1, 0x02000080, 0xBF810000)
         self.assertEqual(execute_wave32(code), (0x8A, *range(1, 32)))
 
+    def test_signed_and_unsigned_minmax_differ_across_the_sign_bit(self):
+        for word, expected in ((0x220002FF, 0x80000000), (0x240002FF, 0x7FFFFFFF),
+                               (0x260002FF, 0x7FFFFFFF), (0x280002FF, 0x80000000)):
+            for a, b in ((0x80000000, 0x7FFFFFFF), (0x7FFFFFFF, 0x80000000)):
+                with self.subTest(word=hex(word), a=a):
+                    code = dwords(0x7E0202FF, b, word, a, 0xBF810000)
+                    self.assertEqual(execute_wave32(code), (expected,) * 32)
+
+    def test_subtraction_directions_wrap_without_clobbering_vcc(self):
+        normal = dwords(0x4C000081, 0xBF810000)  # 1 - lane
+        reverse = dwords(0x4E000081, 0xBF810000)  # lane - 1
+        self.assertEqual(execute_wave32(normal), tuple((1 - i) & 0xFFFFFFFF for i in range(32)))
+        self.assertEqual(execute_wave32(reverse), (0xFFFFFFFF, *range(31)))
+
+        # Set VCC for lane zero, then a subtract should preserve that condition.
+        code = dwords(0x7D840080, 0x4E000081, 0x02000080, 0xBF810000)
+        self.assertEqual(execute_wave32(code), (0xFFFFFFFF, *([0] * 31)))
+
     def test_program_rejects_unsupported_operands_and_truncation(self):
         for code in (b"", b"\x00", dwords(0x7E0002FF), dwords(0x7E000280),
                      dwords(0x7E000220, 0xBF810000),  # s32 is outside the subset
@@ -158,7 +176,7 @@ class WaveProgramTests(unittest.TestCase):
                      dwords(0xBE803CFF),  # missing SAVEEXEC literal
                      dwords(0x7D8200FF),  # missing compare literal
                      dwords(0x02004100, 0xBF810000),  # v32 as CNDMASK source
-                     dwords(0x4C000300, 0xBF810000),  # sub is outside the subset
+                     dwords(0x50000300, 0xBF810000),  # add-with-carry is outside the subset
                      dwords(0xBF810000, 0),
                      dwords(*([0x7E000300] * MAX_PROGRAM_WORDS), 0xBF810000)):
             with self.subTest(code=code[:12]):

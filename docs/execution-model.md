@@ -523,7 +523,10 @@ any specific processor's undefined behavior.
   `V_AND_B32`, `V_OR_B32`, `V_XOR_B32`, `V_LSHLREV_B32`, `V_LSHRREV_B32`
   and `V_ASHRREV_I32` operate independently on active lanes without changing
   VCC. The reverse shifts take the low five bits of their first source as
-  the count. No instruction reads SCC in this subset.
+  the count. `V_SUB_NC_U32` and `V_SUBREV_NC_U32` wrap at 32 bits and
+  leave VCC unchanged. `V_MIN_{I32,U32}` and `V_MAX_{I32,U32}` compare
+  either signed or unsigned values and return the selected 32-bit operand.
+  No instruction reads SCC in this subset.
   In this synthetic ABI `v0` starts with each lane's index and `v1` through
   `v31` start at zero. Successful completion writes all 32 final `v0`
   values to a separate aligned 128-byte VRAM span, lowest lane first.

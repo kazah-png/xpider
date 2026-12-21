@@ -24,6 +24,10 @@ VOPC_MASK = 0xFE000000
 V_CNDMASK_B32 = 1
 V_MOV_B32 = 1
 V_READFIRSTLANE_B32 = 2
+V_MIN_I32 = 17
+V_MAX_I32 = 18
+V_MIN_U32 = 19
+V_MAX_U32 = 20
 V_LSHRREV_B32 = 22
 V_ASHRREV_I32 = 24
 V_LSHLREV_B32 = 26
@@ -31,6 +35,8 @@ V_AND_B32 = 27
 V_OR_B32 = 28
 V_XOR_B32 = 29
 V_ADD_NC_U32 = 37
+V_SUB_NC_U32 = 38
+V_SUBREV_NC_U32 = 39
 CMPX_OPCODE_OFFSET = 16
 VCC_LO = 106
 EXEC_LO = 126
@@ -39,15 +45,27 @@ S_XOR_SAVEEXEC_B32 = 62
 S_CBRANCH_EXECZ = 0xBF880000
 S_CBRANCH_EXECNZ = 0xBF890000
 BRANCH_OPS = (S_BRANCH, S_CBRANCH_EXECZ, S_CBRANCH_EXECNZ)
+
+
+def _signed32(value: int) -> int:
+    return (value ^ 0x80000000) - 0x80000000
+
+
 # Reverse shifts take the count from the first source, independently per lane.
 BINARY_U32 = {
+    V_MIN_I32: lambda a, b: min(_signed32(a), _signed32(b)),
+    V_MAX_I32: lambda a, b: max(_signed32(a), _signed32(b)),
+    V_MIN_U32: min,
+    V_MAX_U32: max,
     V_LSHRREV_B32: lambda count, value: value >> (count & 31),
-    V_ASHRREV_I32: lambda count, value: ((value ^ 0x80000000) - 0x80000000) >> (count & 31),
+    V_ASHRREV_I32: lambda count, value: _signed32(value) >> (count & 31),
     V_LSHLREV_B32: lambda count, value: value << (count & 31),
     V_AND_B32: operator.and_,
     V_OR_B32: operator.or_,
     V_XOR_B32: operator.xor,
     V_ADD_NC_U32: operator.add,
+    V_SUB_NC_U32: operator.sub,
+    V_SUBREV_NC_U32: lambda a, b: b - a,
 }
 VOP2_OPS = frozenset((V_CNDMASK_B32, *BINARY_U32))
 COMPARE_U32 = {

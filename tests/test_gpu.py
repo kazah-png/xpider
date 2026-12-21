@@ -681,7 +681,7 @@ class GpuDeviceTests(unittest.TestCase):
         memory = make_memory()
         device = GpuDevice(memory)
         output = TEXTURE_OFFSET + 16
-        write_commands(memory, [0x7E000281, 0x4C000300, 0xBF810000], TEXTURE_ADDRESS)
+        write_commands(memory, [0x7E000281, 0x50000300, 0xBF810000], TEXTURE_ADDRESS)
         before = b"\xA5" * 128
         memory.write(VRAM_BASE + output, before)
         write_commands(memory, [CMD_RUN_WAVE32, TEXTURE_OFFSET, 3, output, CMD_END])
@@ -1384,6 +1384,22 @@ class GpuRunnerTests(unittest.TestCase):
         self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)],
                          [0xFF000008 | ((x & 7) << 8) | ((x >> 3) << 16)
                           for x in range(32)])
+
+    def test_guest_draws_a_clipped_integer_gradient(self):
+        output = TEXTURE_OFFSET + 32
+        # Bias the lane index, clamp negative values to zero and cap at 16.
+        wave = [0x4E000088, 0x24000080, 0x26000090,
+                0x380000FF, 0xFF000000, 0xBF810000]
+        commands = [CMD_RUN_WAVE32, TEXTURE_OFFSET, len(wave), output,
+                    CMD_SET_TEXTURE, output, 32, 1,
+                    CMD_DRAW_TEXTURED_QUAD, 0, 0, 32, 1, CMD_END]
+        cpu = create_pe_cpu(parse_pe(make_gpu_pe(commands)),
+                            return_from_entry=True, gpu=True)
+        write_commands(cpu.memory, wave, TEXTURE_ADDRESS)
+        cpu.run(max_steps=100)
+        self.assertEqual(cpu.regs["rax"], 1)
+        self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)],
+                         [0xFF000000 | min(16, max(0, x - 8)) for x in range(32)])
 
     def test_cli_samples_a_padded_texture_view_of_an_offscreen_target(self):
         width, height = FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT

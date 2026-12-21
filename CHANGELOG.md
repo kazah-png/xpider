@@ -22,6 +22,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Synthetic wave32 programs can subtract and take signed or unsigned
+  minima and maxima. A guest shader uses these operations to draw a
+  gradient clipped at both ends.
+
 - Synthetic wave32 programs can mask and shift channels independently
   per lane. A guest shader packs two channels from the lane index and
   draws all 32 texels in one row.
