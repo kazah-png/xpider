@@ -117,6 +117,41 @@ class JitEquivalenceTests(unittest.TestCase):
                 self.assertEqual(state(plain), state(fast))
                 self.assertEqual(fast.native_runner.executed, 3)  # Only HLT is stepped.
 
+    def test_memory_first_compare_keeps_signed_and_unsigned_order(self):
+        from xpider_emu import codegen
+        from xpider_emu.native_runner import BlockRunner
+
+        if not codegen.available():
+            self.skipTest("the block emitter is unavailable")
+        address = 0x3000
+        setup = bytes.fromhex("b801000000")  # EAX=1; the upper half of RAX is zero.
+        conditions = bytes.fromhex("0f92c10f9cc2f4")  # SETB CL, SETL DL, HLT
+        for prefix, value, less_unsigned, less_signed, overflow in (
+                (bytes.fromhex("3905"), 0x80000000, 0, 1, True),
+                (bytes.fromhex("483905"), 0x8000000000000000, 0, 1, True),
+                (bytes.fromhex("483905"), 0, 1, 1, False),
+                (bytes.fromhex("483905"), 1, 0, 0, False),
+                (bytes.fromhex("483b05"), 0x8000000000000000, 1, 0, True)):
+            with self.subTest(opcode=prefix.hex(), value=value):
+                after = CODE + len(setup) + len(prefix) + 4
+                disp = (address - after).to_bytes(4, "little", signed=True)
+                code = setup + prefix + disp + conditions
+                data = value.to_bytes(8, "little")
+                plain, fast = build(code), build(code)
+                fast.native_runner = BlockRunner(fast)
+                self.addCleanup(fast.native_runner.close)
+                for cpu in (plain, fast):
+                    cpu.memory.map(address, 0x1000, "r", data)
+                    self.assertEqual(cpu.run(100), 5)
+                    self.assertEqual(cpu.memory.read(address, 8), data)
+                    self.assertEqual(cpu.regs["rax"], 1)
+                    self.assertEqual(cpu.regs["rcx"], less_unsigned)
+                    self.assertEqual(cpu.regs["rdx"], less_signed)
+                    self.assertEqual(cpu.flags["of"], overflow)
+                    self.assertEqual(cpu.flags["zf"], value == 1)
+                self.assertEqual(state(plain), state(fast))
+                self.assertEqual(fast.native_runner.executed, 4)
+
     def test_unsupported_instructions_fall_back_to_the_interpreter(self):
         # RDTSC is outside the subset, so the block must fall back for it.
         code = (bytes([0x48, 0xB8]) + (7).to_bytes(8, "little")

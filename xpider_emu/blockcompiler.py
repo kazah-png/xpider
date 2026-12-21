@@ -297,6 +297,9 @@ def _decode_one(reader):
                                  immediate=immediate, width=width)
     if opcode in ALU_RM_DESTINATION:
         operand, field = _modrm(reader, rex)
+        if opcode == 0x39 and not operand.is_register:
+            return codegen.compare_memory_register(field, width=width,
+                                                   **_address_fields(operand, reader))
         return codegen.operation(ALU_RM_DESTINATION[opcode],
                                  dst=_register_operand(operand), src=field,
                                  width=width)

@@ -899,12 +899,13 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
          * operation runs in the host and sets the flags itself. */
         static const unsigned char ALU_CODE[7] = { ALU_ADD, ALU_OR, ALU_AND,
                                                   ALU_SUB, ALU_XOR, ALU_CMP, ALU_TEST };
+        const unsigned cmp_memory_first = 7u;
         unsigned kind = ((unsigned)op[4] >> ADDR_KIND_SHIFT) & 7u;
         unsigned reg = (unsigned)op[1];
         unsigned bits = wide ? 64u : 32u;
         int writes = kind < 5;
         struct fixups to_slow, over_slow;
-        if (id == OP_ALU_MEM && (reg >= 16 || kind > 6)) return 0;
+        if (id == OP_ALU_MEM && reg >= 16) return 0;
         if (!emit_address(e, op)) return 0;
         emit_save_flags_for_call(e);
         to_slow.count = 0;
@@ -928,7 +929,10 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
                          HOST_OPERAND, HOST_ACC);
         } else {
             emit_load_guest(e, wide, HOST_ACC, reg);
-            emit_alu_reg(e, wide, ALU_CODE[kind], HOST_ACC, HOST_OPERAND);
+            if (kind == cmp_memory_first)
+                emit_alu_reg(e, wide, ALU_CMP, HOST_OPERAND, HOST_ACC);
+            else
+                emit_alu_reg(e, wide, ALU_CODE[kind], HOST_ACC, HOST_OPERAND);
             if (writes) emit_store_guest(e, 1, HOST_ACC, reg);
         }
         emit_count_one(e);

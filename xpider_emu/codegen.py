@@ -305,6 +305,12 @@ def alu_memory(code, dst, width=64, **address):
             plain[3], word)
 
 
+def compare_memory_register(register, width=64, **address):
+    """Compare memory minus a register without writing either operand."""
+    plain = memory_operation(ALU_MEM, register, width=width, **address)
+    return (*plain[:4], plain[4] | (7 << ADDRESS_KIND_SHIFT))
+
+
 def group3(extension, operand, width=64):
     """The one-operand forms: 4 is mul, 5 is imul, 6 is div, 7 is idiv.
 
