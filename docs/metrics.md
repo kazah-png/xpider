@@ -125,7 +125,8 @@ is the closest thing this project has to a hardware oracle: on this host all
 
 On Linux x86-64, `python -m unittest tests.test_gcc_workload -v` checks an
 independent height-field histogram compiled with GCC at `-O2` and `-Os`.
-GNU ld's `i386pep` target links each guest as a freestanding PE. The Python
+GNU ld's `i386pep` target links each guest as a freestanding PE. Only the
+guest build excludes compiler-inserted CET instructions. The Python
 interpreter, native core and block emitter must recover the same return value
 and all 16 bins as a separate `-O0` Linux build executed on the host. This
 checks another compiler's actual calls, branches and image data; it is not a

@@ -51,9 +51,13 @@ class GccWorkloadTests(unittest.TestCase):
         for optimization in OPT_LEVELS:
             obj = work / ("guest" + optimization + ".o")
             exe = obj.with_suffix(".exe")
+            # Keep the freestanding guest on the baseline ISA even when the
+            # distribution's GCC defaults to CET. The Linux oracle keeps
+            # the toolchain's defaults.
             run_tool("gcc", optimization, "-ffreestanding", "-fno-stack-protector",
                      "-fno-asynchronous-unwind-tables", "-fno-tree-vectorize",
-                     "-fno-ident", "-mno-red-zone", "-c", str(SOURCE), "-o", str(obj))
+                     "-fno-ident", "-mno-red-zone", "-fcf-protection=none",
+                     "-c", str(SOURCE), "-o", str(obj))
             run_tool("ld", "-mi386pep", "--entry=entry", "--subsystem=console",
                      "--image-base=0x140000000", "-o", str(exe), str(obj))
             cls.images[optimization] = parse_pe(exe.read_bytes())
