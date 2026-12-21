@@ -19,6 +19,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Linux checks a GCC-built histogram at two optimization levels against an
+  executable running on the host. The interpreter, native core and block
+  engine must match the score and all 16 histogram bins.
+
 - Synthetic audio voices can queue up to four copied PCM buffers behind an
   active one-shot. Playback crosses the boundary without a silent frame; a
   guest fixture checks the resulting WAV.

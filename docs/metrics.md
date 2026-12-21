@@ -123,9 +123,18 @@ sources `vcvars64` for each command, so a plain checkout runs them too. That
 is the closest thing this project has to a hardware oracle: on this host all
 41 agree with the real machine.
 
+On Linux x86-64, `python -m unittest tests.test_gcc_workload -v` checks an
+independent height-field histogram compiled with GCC at `-O2` and `-Os`.
+GNU ld's `i386pep` target links each guest as a freestanding PE. The Python
+interpreter, native core and block emitter must recover the same return value
+and all 16 bins as a separate `-O0` Linux build executed on the host. This
+checks another compiler's actual calls, branches and image data; it is not a
+compatibility or speed benchmark. Run `python scripts/build_native.py` first
+to include both accelerated engines.
+
 ## Distance to an emulator
 
-`python -m xpider_emu.progress` prints the weighted estimate: **25.0%**. The
+`python -m xpider_emu.progress` prints the current weighted estimate. The
 weights, the per-subsystem completions and the rule that a subsystem only
 counts as done when code and tests exist are in
 [xpider_emu/progress.py](../xpider_emu/progress.py) and
