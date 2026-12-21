@@ -19,6 +19,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- A block can compare a 32-bit or 64-bit guest memory value with an immediate
+  without falling back or writing memory. Memory ALU operations now leave their
+  result flags live even when followed by a plain load or store.
+
 - The native core and block compiler now execute 32-bit and 64-bit `BSWAP`
   without falling back to Python. A synthetic PE compares all three backends,
   and the emitted-block tests check zero extension and unchanged flags.

@@ -5,6 +5,7 @@ supports and hands everything else back to the interpreter, so a guest must end
 in exactly the state the interpreter alone produces.
 """
 
+import struct
 import unittest
 
 from tests.test_pe_loader import make_pe
@@ -63,6 +64,41 @@ class NativeRunnerTests(unittest.TestCase):
                 elif backend == "block":
                     self.assertEqual(cpu.native_runner.executed, 2)
         self.assertEqual(states[1:], [states[0], states[0]])
+
+    @unittest.skipUnless(codegen.available(), "the block emitter is unavailable")
+    def test_cmp_memory_immediate_drives_branches_in_blocks(self):
+        for prefix, immediate, raw in (
+                (b"\x48\x83\x3d", b"\xff", b"\xff" * 8),
+                (b"\x81\x3d", b"\x00\x00\x00\x80", b"\x00\x00\x00\x80"),
+                (b"\x48\x81\x3d", b"\x00\x00\x00\x80",
+                 b"\x00\x00\x00\x80\xff\xff\xff\xff")):
+            for equal in (True, False):
+                suffix = bytes.fromhex("75 06 b8 2a 00 00 00 f4 b8 00 00 00 00 f4")
+                value = raw if equal else bytes((1,)) + raw[1:]
+                code = prefix + struct.pack("<i", len(suffix)) + immediate + suffix + value
+                data = executable_fixture(code)
+                with self.subTest(prefix=prefix, equal=equal):
+                    results = []
+                    for backend in ("interpreter", "native", "block"):
+                        cpu = self.run_pe(data, backend)
+                        self.assertEqual(cpu.run(10), 4)
+                        self.assertEqual(cpu.regs["rax"], 42 if equal else 0)
+                        results.append(state(cpu))
+                        if backend == "block":
+                            self.assertEqual(cpu.native_runner.executed, 3)
+                    self.assertEqual(results[1:], [results[0], results[0]])
+
+    @unittest.skipUnless(codegen.available(), "the block emitter is unavailable")
+    def test_memory_alu_flags_survive_a_following_load(self):
+        # xor eax,eax; add eax,[rip+7]; mov ecx,[rip+1]; hlt; dd 1
+        code = bytes.fromhex("31 c0 03 05 07 00 00 00 8b 0d 01 00 00 00 f4 01 00 00 00")
+        plain = self.run_pe(executable_fixture(code), "interpreter")
+        block = self.run_pe(executable_fixture(code), "block")
+        self.assertEqual(plain.run(10), block.run(10))
+        self.assertEqual(state(plain), state(block))
+        self.assertEqual(block.regs["rax"], 1)
+        self.assertFalse(block.flags["zf"])
+        self.assertEqual(block.native_runner.executed, 3)
 
     def test_unknown_backend_is_rejected(self):
         with self.assertRaises(ValueError):

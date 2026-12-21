@@ -353,6 +353,9 @@ def _decode_one(reader):
         if code is None:
             raise DecoderError(f"group 1 digit {field}")
         immediate = reader.s32() if opcode == 0x81 else reader.signed_byte()
+        if code == codegen.CMP_IMM and not operand.is_register:
+            return codegen.compare_memory_immediate(
+                immediate, width=width, **_address_fields(operand, reader))
         return codegen.operation(code, dst=_register_operand(operand),
                                  immediate=immediate, width=width)
     if opcode == 0xFF:

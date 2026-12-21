@@ -457,6 +457,23 @@ left is a boundary cost: 19 blocks, each entered once from Python, and three
 instructions handed over. Further speed from here is not a question of more
 instructions.
 
+## An immediate compared with memory
+
+The block decoder accepts the 32-bit and 64-bit `CMP [memory], immediate`
+forms with an 8-bit or 32-bit signed immediate. It uses the checked read path
+and never stores back to the guest: this is a read, not read-modify-write.
+For RIP-relative addressing the base is the end of the entire instruction,
+including the immediate. The synthetic PE tests cover both encodings and
+compare taken and not-taken branches across the three engines.
+
+A memory ALU instruction must not share the saved-flags group for plain loads
+and stores. It saves incoming flags for the fault path, but must leave the
+operation's new flags live on success. A regression test follows an addition
+from memory with a load and checks that the result flags survive to block exit.
+
+The earlier MSVC benchmark numbers above are historical; they were not
+remeasured for this change.
+
 ## What to build next
 
 Coverage is no longer the problem: the fixture executes 99.8% of its
@@ -471,9 +488,8 @@ of the generated code itself.
    on.
 2. **Vector operations**, which do not exist in the block engine at all, and
    which also mean teaching the runner to sync the vector file again.
-3. The read-modify-write memory forms and the tail of encodings, when
-   something measured needs them: one `cmp` of an immediate against memory is
-   all this fixture has left.
+3. The remaining read-modify-write memory forms and branch boundaries, when
+   something measured needs them.
 
 ## What this is not
 

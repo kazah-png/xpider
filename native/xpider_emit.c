@@ -113,6 +113,7 @@
 #define OP_GROUP3_REG 33u
 #define OP_ALU_MEM 34u
 #define OP_BSWAP 35u
+#define OP_CMP_MEM_IMM 36u
 #define OP_NOP 24u
 #define OP_TEST_REG 25u
 #define OP_STORE_IMM 26u
@@ -889,7 +890,7 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         emit_count_one(e);
         return 1;
     }
-    if (id == OP_ALU_MEM) {
+    if (id == OP_ALU_MEM || id == OP_CMP_MEM_IMM) {
         /* add, or, and, sub, xor or cmp against a value in guest memory. The
          * value is read through the window like any other access, and then the
          * operation runs in the host and sets the flags itself. */
@@ -900,7 +901,7 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         unsigned bits = wide ? 64u : 32u;
         int writes = kind != 5;
         struct fixups to_slow, over_slow;
-        if (reg >= 16 || kind > 5) return 0;
+        if (id == OP_ALU_MEM && (reg >= 16 || kind > 5)) return 0;
         if (!emit_address(e, op)) return 0;
         emit_save_flags_for_call(e);
         to_slow.count = 0;
@@ -916,9 +917,16 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         emit_u32(e, 0);
         emit_load_frame_value(e, HOST_OPERAND);
         resolve_fixups(e, &over_slow, e->size);
-        emit_load_guest(e, wide, HOST_ACC, reg);
-        emit_alu_reg(e, wide, ALU_CODE[kind], HOST_ACC, HOST_OPERAND);
-        if (writes) emit_store_guest(e, 1, HOST_ACC, reg);
+        if (id == OP_CMP_MEM_IMM) {
+            /* The memory value is the left operand, and op[1] carries the
+             * sign-extended immediate rather than a guest register. */
+            emit_mov_immediate(e, wide, HOST_ACC, op[1]);
+            emit_alu_reg(e, wide, ALU_CMP, HOST_OPERAND, HOST_ACC);
+        } else {
+            emit_load_guest(e, wide, HOST_ACC, reg);
+            emit_alu_reg(e, wide, ALU_CODE[kind], HOST_ACC, HOST_OPERAND);
+            if (writes) emit_store_guest(e, 1, HOST_ACC, reg);
+        }
         emit_count_one(e);
         return 1;
     }
@@ -1262,8 +1270,11 @@ long xpider_block_compile(xpider_block *block, const uint64_t *ops,
     for (index = 0; index < count && status == 0; index++) {
         const uint64_t *op = ops + index * OP_WORDS;
         unsigned id = (unsigned)(op[0] & 0xFFu);
+        /* Only flag-neutral accesses can share a saved copy of the flags.
+         * Memory ALU operations save their own flags for the fault path and
+         * leave their newly computed flags live on success. */
         int memory = id == OP_LOAD || id == OP_STORE || id == OP_STORE_IMM ||
-                     id == OP_LOAD_EXTEND || id == OP_ALU_MEM;
+                     id == OP_LOAD_EXTEND;
         if (memory && !flags_in_r15) {
             emit_save_flags_for_call(&e);
             flags_in_r15 = 1;

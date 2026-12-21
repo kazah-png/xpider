@@ -63,6 +63,7 @@ EXTEND_REG = 32
 GROUP3 = 33
 ALU_MEM = 34
 BSWAP = 35
+CMP_MEM_IMM = 36
 
 # The source width of a widening load, as it travels in the address word.
 WIDTH_BITS = {8: 0, 16: 1, 32: 2, 64: 3}
@@ -222,13 +223,18 @@ def memory_operation(code, register_index, base=None, index=None, scale=1,
         address |= NO_INDEX
     else:
         address |= _index(index) | (SCALES[scale] << ADDRESS_SCALE_SHIFT)
-    if code & 0xFF == STORE_IMM:
+    if code & 0xFF in (STORE_IMM, CMP_MEM_IMM):
         # The destination word carries the value rather than a register.
         destination = register_index & MASK64
     else:
         destination = _index(register_index)
     return (code | (0 if width == 64 else WIDTH_32), destination,
             0 if base is None else _index(base), displacement & MASK64, address)
+
+
+def compare_memory_immediate(immediate, width=64, **address):
+    """Compare a memory value with an immediate without writing either."""
+    return memory_operation(CMP_MEM_IMM, immediate, width=width, **address)
 
 
 def load(dst, **address):
