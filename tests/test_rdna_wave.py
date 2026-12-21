@@ -68,6 +68,19 @@ class WaveProgramTests(unittest.TestCase):
         self.assertEqual(execute_wave32(code), (*range(31), 3))
         self.assertEqual(execute_wave32(dwords(0x7E000282, 0xBF810000)), (2,) * 32)
 
+    def test_saveexec_with_aliasing_source_restores_the_original_mask(self):
+        # s0 contains a mask for lane zero. AND_SAVEEXEC takes its old value
+        # and then overwrites s0 with the original all-lanes mask.
+        code = dwords(0xBE800381, 0xBE803C00, 0x7E000287,
+                      0xBEFE0300, 0x4A000081, 0xBF810000)
+        self.assertEqual(execute_wave32(code), (8, *range(2, 33)))
+
+    def test_saveexec_can_restore_a_nested_mask_even_if_exec_is_empty(self):
+        # Save a subset while narrowing to empty; a scalar move still runs.
+        code = dwords(0xBEFE03FF, 0x80000000, 0xBE813C80,
+                      0x7E000287, 0xBEFE0301, 0x7E000283, 0xBF810000)
+        self.assertEqual(execute_wave32(code), (*range(31), 3))
+
     def test_program_rejects_unsupported_operands_and_truncation(self):
         for code in (b"", b"\x00", dwords(0x7E0002FF), dwords(0x7E000280),
                      dwords(0x7E000200, 0xBF810000),  # SGPR is outside the subset
@@ -75,7 +88,9 @@ class WaveProgramTests(unittest.TestCase):
                      dwords(0x7E400300, 0xBF810000),  # v32 as destination
                      dwords(0x7D824100, 0xBF810000),  # v32 as VOPC source
                      dwords(0xBEFE03FF),  # missing EXEC immediate
-                     dwords(0xBEFE0300, 0xBF810000),  # SGPR source is unsupported
+                     dwords(0xBEFE0320, 0xBF810000),  # s32 is outside the subset
+                     dwords(0xBEFE3C80, 0xBF810000),  # EXEC is not a save destination
+                     dwords(0xBE803CFF),  # missing SAVEEXEC literal
                      dwords(0x7D8200FF),  # missing compare literal
                      dwords(0x02004100, 0xBF810000),  # v32 as CNDMASK source
                      dwords(0x4C000300, 0xBF810000),  # sub is outside the subset

@@ -1316,6 +1316,24 @@ class GpuRunnerTests(unittest.TestCase):
         self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)],
                          [0xFF0000FF] * 16 + [0xFFFF0000] * 16)
 
+    def test_guest_saves_flips_and_restores_a_shader_execution_mask(self):
+        output = TEXTURE_OFFSET + 48
+        # Compare indices; save and narrow EXEC for the first half, flip it
+        # against saved EXEC for the other half, then resume all lanes.
+        wave = [0x7E020290, 0x7D820300, 0xBE803C6A,
+                0x7E0002FF, 0xFF000010, 0xBE813E00,
+                0x7E0002FF, 0xFF002000, 0xBEFE0300, 0x4A000081, 0xBF810000]
+        commands = [CMD_RUN_WAVE32, TEXTURE_OFFSET, len(wave), output,
+                    CMD_SET_TEXTURE, output, 32, 1,
+                    CMD_DRAW_TEXTURED_QUAD, 0, 0, 32, 1, CMD_END]
+        cpu = create_pe_cpu(parse_pe(make_gpu_pe(commands)),
+                            return_from_entry=True, gpu=True)
+        write_commands(cpu.memory, wave, TEXTURE_ADDRESS)
+        cpu.run(max_steps=100)
+        self.assertEqual(cpu.regs["rax"], 1)
+        self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)],
+                         [0xFF000011] * 16 + [0xFF002001] * 16)
+
     def test_cli_samples_a_padded_texture_view_of_an_offscreen_target(self):
         width, height = FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT
         target = width * height * 4

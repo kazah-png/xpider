@@ -507,12 +507,16 @@ any specific processor's undefined behavior.
   a hardware command stream or shader container.
 - `RUN_WAVE32` uses the same aligned, bounded code window. It supports
   `V_MOV_B32`, `V_ADD_NC_U32`, `V_CNDMASK_B32`, unsigned `V_CMP_*_U32`
-  and `V_CMPX_*_U32` predicates, direct `S_MOV_B32` to EXEC_LO from an
-  inline or literal integer, and terminal `S_ENDPGM`. All 32 lanes start
+  and `V_CMPX_*_U32` predicates, scalar mask save/restore, and terminal
+  `S_ENDPGM`. All 32 lanes start
   active and VCC starts clear. Comparisons only count active lanes.
   `V_CMP` replaces VCC, whose bits select an operand in `V_CNDMASK_B32`;
   `V_CMPX` narrows EXEC without writing VCC. Inactive lanes keep their vector
-  register values. A scalar move to EXEC can enable any combination of lanes.
+  register values. `S_AND_SAVEEXEC_B32` and `S_XOR_SAVEEXEC_B32` save
+  the old mask into an SGPR before combining EXEC with the source mask.
+  `S_MOV_B32` writes an SGPR or EXEC_LO from an SGPR, EXEC_LO, VCC_LO,
+  inline integer or literal. The 32 SGPRs start zero; scalar operations
+  continue with empty EXEC. No instruction reads SCC in this subset.
   In this synthetic ABI `v0` starts with each lane's index and `v1` through
   `v31` start at zero. Successful completion writes all 32 final `v0`
   values to a separate aligned 128-byte VRAM span, lowest lane first.

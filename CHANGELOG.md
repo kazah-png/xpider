@@ -22,6 +22,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Synthetic wave32 programs can save, intersect, flip and restore execution
+  masks using scalar registers. A guest shader takes both sides of a
+  lane-dependent choice and then resumes work across all 32 lanes.
+
 - Synthetic wave32 programs can control EXEC. Vector writes leave inactive
   lanes alone, and a guest draws two independently written halves of a row
   without losing the values produced by the other lanes.
