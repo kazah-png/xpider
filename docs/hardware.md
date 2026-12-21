@@ -38,7 +38,7 @@ Honest state, subsystem by subsystem:
 | --- | --- |
 | CPU | x86-64 subset, interpreted, block-recompiled and compiled to host code. No SMT, no cache model, no frequency |
 | Clock | synthetic and deterministic: one retired instruction is one microsecond. The real core retires on the order of one instruction per cycle at 3.8 GHz |
-| GPU | a synthetic device: command buffer, rasteriser, depth, texturing, queues and a doorbell ring. Separate demos of RDNA 2 scalar operations and two vector operations on 32 always-active lanes; no compute units, wave scheduling or full shader pipeline |
+| GPU | a synthetic device: command buffer, rasteriser, depth, texturing, queues and a doorbell ring. Separate demos of RDNA 2 scalar operations and vector arithmetic and selection on 32 always-active lanes; no compute units, wave scheduling or full shader pipeline |
 | Memory | flat host buffers per mapped span, with permission checks. No split pools, no bandwidth, no GDDR timing |
 | Storage | explicit read-only virtual files. No NVMe, no XVD, no decompression |
 | Security, boot, hypervisor | explicitly out of scope (see `ROADMAP.md`) |

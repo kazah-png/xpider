@@ -22,6 +22,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Synthetic wave32 programs can compare unsigned values independently in
+  each lane and select results using VCC. A self-authored PE uses this to
+  draw two colors on one row, without changing the execution mask.
+
 - A synthetic GPU command runs two RDNA 2 vector instructions across 32
   active lanes. A self-authored PE turns all 32 results into a texture row;
   no hardware scheduling or lane masking is modeled.

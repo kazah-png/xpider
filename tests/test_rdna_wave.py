@@ -21,11 +21,38 @@ class WaveProgramTests(unittest.TestCase):
         code = dwords(0x7E020300, 0x4A0002C1, 0xBF810000)
         self.assertEqual(execute_wave32(code), (0xFFFFFFFF, *range(31)))
 
+    def test_unsigned_predicates_replace_vcc_for_all_lanes(self):
+        # v_cmp_*_u32 vcc_lo, 16, v0; v_cndmask_b32 v0, 0, v1, vcc_lo.
+        true_lanes = {
+            193: range(17, 32),
+            194: (16,),
+            195: range(16, 32),
+            196: range(16),
+            197: (*range(16), *range(17, 32)),
+            198: range(17),
+        }
+        for op, active in true_lanes.items():
+            with self.subTest(op=op):
+                code = dwords(0x7E020281, 0x7D8C00C1,  # first comparison sets every bit
+                              0x7C000090 | (op << 17), 0x4A080280,
+                              0x02000280, 0xBF810000)
+                self.assertEqual(execute_wave32(code), tuple(int(i in active) for i in range(32)))
+
+    def test_compare_literal_is_unsigned_and_vcc_resets_on_dispatch(self):
+        # 0xffffffff is greater than every lane ID, despite being negative signed.
+        code = dwords(0x7E020281, 0x7D8800FF, 0xFFFFFFFF, 0x02000280, 0xBF810000)
+        self.assertEqual(execute_wave32(code), (1,) * WAVE_LANES)
+        self.assertEqual(execute_wave32(dwords(0x7E020281, 0x02000280, 0xBF810000)),
+                         (0,) * WAVE_LANES)
+
     def test_program_rejects_unsupported_operands_and_truncation(self):
         for code in (b"", b"\x00", dwords(0x7E0002FF), dwords(0x7E000280),
                      dwords(0x7E000200, 0xBF810000),  # SGPR is outside the subset
                      dwords(0x4A004100, 0xBF810000),  # v32 as VOP2 source
                      dwords(0x7E400300, 0xBF810000),  # v32 as destination
+                     dwords(0x7D824100, 0xBF810000),  # v32 as VOPC source
+                     dwords(0x7D8200FF),  # missing compare literal
+                     dwords(0x02004100, 0xBF810000),  # v32 as CNDMASK source
                      dwords(0x4C000300, 0xBF810000),  # sub is outside the subset
                      dwords(0xBF810000, 0),
                      dwords(*([0x7E000300] * MAX_PROGRAM_WORDS), 0xBF810000)):

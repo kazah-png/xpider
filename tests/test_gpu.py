@@ -1283,6 +1283,22 @@ class GpuRunnerTests(unittest.TestCase):
                          struct.pack("<32I", *expected))
         self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)], expected)
 
+    def test_guest_draws_vector_predicates_as_two_colors(self):
+        output = TEXTURE_OFFSET + 32
+        # The first sixteen lanes satisfy v0 < 16 and select v2 rather than v1.
+        wave = [0x7E0202FF, 0xFF0000FF, 0x7E0402FF, 0xFF00FF00,
+                0x7E060290, 0x7D820700, 0x02000501, 0xBF810000]
+        commands = [CMD_RUN_WAVE32, TEXTURE_OFFSET, len(wave), output,
+                    CMD_SET_TEXTURE, output, 32, 1,
+                    CMD_DRAW_TEXTURED_QUAD, 0, 0, 32, 1, CMD_END]
+        cpu = create_pe_cpu(parse_pe(make_gpu_pe(commands)),
+                            return_from_entry=True, gpu=True)
+        write_commands(cpu.memory, wave, TEXTURE_ADDRESS)
+        cpu.run(max_steps=100)
+        self.assertEqual(cpu.regs["rax"], 1)
+        self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)],
+                         [0xFF00FF00] * 16 + [0xFF0000FF] * 16)
+
     def test_cli_samples_a_padded_texture_view_of_an_offscreen_target(self):
         width, height = FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT
         target = width * height * 4

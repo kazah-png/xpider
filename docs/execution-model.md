@@ -506,11 +506,14 @@ any specific processor's undefined behavior.
   A synthetic PE dispatches a program that generates a texel. This is not
   a hardware command stream or shader container.
 - `RUN_WAVE32` uses the same aligned, bounded code window, but executes
-  `V_MOV_B32`, `V_ADD_NC_U32` and terminal `S_ENDPGM` on 32 always-active
-  lanes. In this synthetic ABI, `v0` starts with each lane's index and
+  `V_MOV_B32`, `V_ADD_NC_U32`, six unsigned `V_CMP_*_U32` predicates,
+  `V_CNDMASK_B32` and terminal `S_ENDPGM` on 32 always-active lanes.
+  A comparison replaces all 32 low VCC bits; each bit selects the second
+  operand for its lane when set and the first when clear. VCC starts at zero
+  each dispatch. This does not change which lanes execute. In this synthetic ABI, `v0` starts with each lane's index and
   `v1` through `v31` start at zero. Successful completion writes all 32
   final `v0` values to a separate aligned 128-byte VRAM span, lowest lane
-  first. No EXEC/VCC masks, branches, memory operations or hardware
+  first. No EXEC control, branches, memory operations or hardware
   scheduling are supported. A synthetic PE draws the 32 outputs as texels.
 - `SET_RENDER_TARGET(offset)` binds the display at zero or a disjoint 64x64
   RGBA colour target at a four-byte-aligned offset inside readable, writable
