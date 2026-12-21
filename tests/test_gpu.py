@@ -13,7 +13,8 @@ from xpider_emu.gpu import (CMD_CLEAR, CMD_CLEAR_DEPTH, CMD_CLEAR_STENCIL,
                             CMD_DRAW_TEXTURED_QUAD, CMD_DRAW_TEXTURED_TRIANGLES,
                             CMD_DRAW_TRIANGLE,
                             CMD_DRAW_TRIANGLE_Z, CMD_DRAW_SHADED_TRIANGLE, CMD_END,
-                            CMD_FENCE, CMD_RUN_SCALAR, CMD_SET_BLEND, CMD_SET_COLOR_MASK, CMD_SET_CULL,
+                            CMD_FENCE, CMD_RUN_SCALAR, CMD_RUN_WAVE32, CMD_SET_BLEND,
+                            CMD_SET_COLOR_MASK, CMD_SET_CULL,
                             CMD_SET_FILTER,
                             CMD_SET_DEPTH_STATE, CMD_SET_RENDER_TARGET, CMD_SET_SCISSOR,
                             CMD_SET_STENCIL_STATE, CMD_SET_TEXTURE,
@@ -676,6 +677,22 @@ class GpuDeviceTests(unittest.TestCase):
         self.assertEqual(device.submit(BUFFER, 5), 0)
         self.assertEqual(memory.read(VRAM_BASE + output, 4), b"\x06\x00\x00\x00")
 
+    def test_wave32_rejects_overlap_and_preserves_output_on_failure(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        output = TEXTURE_OFFSET + 16
+        write_commands(memory, [0x7E000281, 0x4C000300, 0xBF810000], TEXTURE_ADDRESS)
+        before = b"\xA5" * 128
+        memory.write(VRAM_BASE + output, before)
+        write_commands(memory, [CMD_RUN_WAVE32, TEXTURE_OFFSET, 3, output, CMD_END])
+        self.assertEqual(device.submit(BUFFER, 5), 0)
+        self.assertEqual(memory.read(VRAM_BASE + output, len(before)), before)
+
+        write_commands(memory, [0xBF810000], TEXTURE_ADDRESS)
+        self.assertFalse(device.run_wave32(TEXTURE_OFFSET, 1, TEXTURE_OFFSET - 4))
+        self.assertFalse(device.run_wave32(TEXTURE_OFFSET, 1, VRAM_SIZE - 124))
+        self.assertEqual(memory.read(TEXTURE_ADDRESS, 4), b"\x00\x00\x81\xbf")
+
     def test_pitched_texture_samples_rows_not_padding(self):
         memory = make_memory()
         device = GpuDevice(memory)
@@ -1249,6 +1266,22 @@ class GpuRunnerTests(unittest.TestCase):
         self.assertEqual(cpu.regs["rax"], 1)
         self.assertEqual(cpu.memory.read(VRAM_BASE + output, 4), b"\x42\xc8\x5e\xff")
         self.assertEqual(cpu.gpu.pixel(0, 0), 0xFF5EC842)
+
+    def test_guest_draws_all_wave32_lanes_as_a_texture(self):
+        output = TEXTURE_OFFSET + 16
+        wave = [0x7E0202FF, 0xFF000040, 0x4A000300, 0xBF810000]
+        commands = [CMD_RUN_WAVE32, TEXTURE_OFFSET, len(wave), output,
+                    CMD_SET_TEXTURE, output, 32, 1,
+                    CMD_DRAW_TEXTURED_QUAD, 0, 0, 32, 1, CMD_END]
+        cpu = create_pe_cpu(parse_pe(make_gpu_pe(commands)),
+                            return_from_entry=True, gpu=True)
+        write_commands(cpu.memory, wave, TEXTURE_ADDRESS)
+        cpu.run(max_steps=100)
+        self.assertEqual(cpu.regs["rax"], 1)
+        expected = [0xFF000040 + lane for lane in range(32)]
+        self.assertEqual(cpu.memory.read(VRAM_BASE + output, 128),
+                         struct.pack("<32I", *expected))
+        self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)], expected)
 
     def test_cli_samples_a_padded_texture_view_of_an_offscreen_target(self):
         width, height = FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT

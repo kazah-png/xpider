@@ -8,9 +8,11 @@ with a console GPU.
 """
 
 import operator
+import struct
 
 from .memory import MemoryFault
 from .rdna_scalar import MAX_PROGRAM_WORDS, ScalarProgramError, execute_scalar
+from .rdna_wave import WAVE_LANES, WaveProgramError, execute_wave32
 
 
 VRAM_BASE = 0x7FFA00000000
@@ -45,6 +47,7 @@ CMD_SET_RENDER_TARGET = 21
 CMD_SET_COLOR_MASK = 22
 CMD_SET_TEXTURE_PITCH = 23
 CMD_RUN_SCALAR = 24
+CMD_RUN_WAVE32 = 25
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -666,22 +669,33 @@ class GpuDevice:
                                           for index in indices[position:position + 3]])
         return True
 
-    def run_scalar(self, code_offset: int, word_count: int, output_offset: int) -> bool:
-        """Run an isolated scalar program, writing s0 only on completion."""
+    def _run_program(self, code_offset: int, word_count: int, output_offset: int,
+                     output_words: int, execute) -> bool:
         size = word_count * 4
+        output_size = output_words * 4
         if (not 1 <= word_count <= MAX_PROGRAM_WORDS
                 or code_offset % 4 or not 0 <= code_offset <= VRAM_SIZE - size
-                or output_offset % 4 or not 0 <= output_offset <= VRAM_SIZE - 4
-                or (code_offset < output_offset + 4
+                or output_offset % 4 or not 0 <= output_offset <= VRAM_SIZE - output_size
+                or (code_offset < output_offset + output_size
                     and output_offset < code_offset + size)):
             return False
         try:
             code = self.memory.read(VRAM_BASE + code_offset, size)
-            result = execute_scalar(code)
-            self.memory.write(VRAM_BASE + output_offset, result.to_bytes(4, "little"))
-        except (MemoryFault, ScalarProgramError):
+            result = execute(code)
+            self.memory.write(VRAM_BASE + output_offset, struct.pack(f"<{output_words}I", *result))
+        except (MemoryFault, ScalarProgramError, WaveProgramError):
             return False
         return True
+
+    def run_scalar(self, code_offset: int, word_count: int, output_offset: int) -> bool:
+        """Run an isolated scalar program, writing s0 only on completion."""
+        return self._run_program(code_offset, word_count, output_offset, 1,
+                                 lambda code: (execute_scalar(code),))
+
+    def run_wave32(self, code_offset: int, word_count: int, output_offset: int) -> bool:
+        """Run 32 lanes, publishing the final v0 as adjacent little-endian words."""
+        return self._run_program(code_offset, word_count, output_offset, WAVE_LANES,
+                                 execute_wave32)
 
     def pixel(self, x: int, y: int) -> int:
         offset = self._pixel_address(x, y)
@@ -719,6 +733,7 @@ class GpuDevice:
         CMD_SET_COLOR_MASK: (2, "set_color_mask", True),
         CMD_SET_TEXTURE_PITCH: (5, "set_texture_pitch", True),
         CMD_RUN_SCALAR: (4, "run_scalar", True),
+        CMD_RUN_WAVE32: (4, "run_wave32", True),
         CMD_FENCE: (2, None, False),
     }
 

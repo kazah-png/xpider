@@ -483,7 +483,8 @@ any specific processor's undefined behavior.
   reference, read mask, write mask, fail, depth fail, pass),
   `21` SET_RENDER_TARGET(offset), `22` SET_COLOR_MASK(channels),
   `23` SET_TEXTURE_PITCH(offset, width, height, pitch),
-  `24` RUN_SCALAR(code offset, word count, output offset) and
+  `24` RUN_SCALAR(code offset, word count, output offset),
+  `25` RUN_WAVE32(code offset, word count, output offset) and
   `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -503,7 +504,14 @@ any specific processor's undefined behavior.
   `S_ENDPGM`. Only successful termination writes `s0` to a separate aligned
   VRAM word.
   A synthetic PE dispatches a program that generates a texel. This is not
-  a hardware command stream, shader container, or wavefront model.
+  a hardware command stream or shader container.
+- `RUN_WAVE32` uses the same aligned, bounded code window, but executes
+  `V_MOV_B32`, `V_ADD_NC_U32` and terminal `S_ENDPGM` on 32 always-active
+  lanes. In this synthetic ABI, `v0` starts with each lane's index and
+  `v1` through `v31` start at zero. Successful completion writes all 32
+  final `v0` values to a separate aligned 128-byte VRAM span, lowest lane
+  first. No EXEC/VCC masks, branches, memory operations or hardware
+  scheduling are supported. A synthetic PE draws the 32 outputs as texels.
 - `SET_RENDER_TARGET(offset)` binds the display at zero or a disjoint 64x64
   RGBA colour target at a four-byte-aligned offset inside readable, writable
   video memory.
@@ -620,8 +628,8 @@ any specific processor's undefined behavior.
   A command whose words straddle the end of the ring is assembled across the
   wrap, and one that is not fully written yet waits for the next doorbell
   rather than being dropped or half-executed.
-- The command stream is specific to this project. The scalar subset above
-  is not a full RDNA 2 shader pipeline, graphics API, display driver, or
+- The command stream is specific to this project. The instruction subsets above
+  are not a full RDNA 2 shader pipeline, graphics API, display driver, or
   console interface.
 
 ## Synthetic audio device

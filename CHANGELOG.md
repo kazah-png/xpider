@@ -22,6 +22,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- A synthetic GPU command runs two RDNA 2 vector instructions across 32
+  active lanes. A self-authored PE turns all 32 results into a texture row;
+  no hardware scheduling or lane masking is modeled.
+
 - The synthetic scalar GPU runner can mask and shift 32-bit values. A guest
   packs separate RGBA channels into a texel, and arithmetic versus logical
   shifts and the resulting SCC are tested.
