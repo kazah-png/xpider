@@ -19,6 +19,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Synthetic GPU depth-tested draws can choose the comparison and keep the
+  depth buffer read-only. Solid and textured triangles share the same state;
+  their previous less-than comparison and depth writes remain the default.
+
 - Controller timelines can connect and disconnect a device at guest ticks.
   State changes latch while it is disconnected and become visible when it
   reconnects. A synthetic PE checks both sides of the guest-facing behavior.

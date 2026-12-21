@@ -13,7 +13,7 @@ from xpider_emu.gpu import (CMD_CLEAR, CMD_CLEAR_DEPTH, CMD_DRAW_INDEXED,
                             CMD_DRAW_TRIANGLE,
                             CMD_DRAW_TRIANGLE_Z, CMD_DRAW_SHADED_TRIANGLE, CMD_END,
                             CMD_FENCE, CMD_SET_BLEND, CMD_SET_CULL, CMD_SET_FILTER,
-                            CMD_SET_SCISSOR, CMD_SET_TEXTURE, CMD_SET_WRAP,
+                            CMD_SET_DEPTH_STATE, CMD_SET_SCISSOR, CMD_SET_TEXTURE, CMD_SET_WRAP,
                             BLEND_ALPHA, CULL_BACK, CULL_FRONT, DEPTH_MAX,
                             FILTER_BILINEAR, WRAP_REPEAT,
                             CMD_FILL_RECT, CMD_NOP, CMD_SET_VIEWPORT,
@@ -608,6 +608,40 @@ class GpuDeviceTests(unittest.TestCase):
         self.assertEqual(device.submit(BUFFER, 1), 0)
 
 
+    def test_depth_state_command_compares_and_writes_independently(self):
+        for mode, visible in enumerate((
+                (), (9,), (10,), (9, 10), (11,), (9, 11), (10, 11), (9, 10, 11))):
+            for depth in (9, 10, 11):
+                for write in (0, 1):
+                    with self.subTest(mode=mode, depth=depth, write=write):
+                        memory = make_memory()
+                        device = GpuDevice(memory)
+                        words = [CMD_CLEAR_DEPTH, 10,
+                                 CMD_SET_DEPTH_STATE, mode, write,
+                                 CMD_DRAW_TRIANGLE_Z, 0, 0, depth, 4, 0, depth,
+                                 0, 4, depth, 0xFFFFFFFF, CMD_END]
+                        write_commands(memory, words)
+                        self.assertEqual(device.submit(BUFFER, len(words)), 1)
+                        self.assertEqual(device.pixel(0, 0),
+                                         0xFFFFFFFF if depth in visible else 0)
+                        self.assertEqual(device.depth[0],
+                                         depth if depth in visible and write else 10)
+
+    def test_invalid_depth_state_commands_leave_previous_state(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        self.assertTrue(device.set_depth_state(7, 0))
+        for words in ([CMD_SET_DEPTH_STATE, 8, 1],
+                      [CMD_SET_DEPTH_STATE, 0, 2],
+                      [CMD_SET_DEPTH_STATE, 0]):
+            with self.subTest(words=words):
+                write_commands(memory, words)
+                self.assertEqual(device.submit(BUFFER, len(words)), 0)
+                device.clear_depth(10)
+                device.draw_triangle_z(0, 0, 11, 4, 0, 11, 0, 4, 11, 123)
+                self.assertEqual(device.pixel(0, 0), 123)
+                self.assertEqual(device.depth[0], 10)
+
     def test_present_returns_the_framebuffer_rows(self):
         memory = make_memory()
         device = GpuDevice(memory)
@@ -710,6 +744,28 @@ class GpuDeviceTests(unittest.TestCase):
         self.assertTrue(device.draw_textured_triangles(VERTEX_OFFSET,
                                                        INDEX_OFFSET, 3))
         self.assertEqual(device.depth[1 * FRAMEBUFFER_WIDTH + 1], 10)
+
+    def test_textured_triangle_honours_read_only_depth_state(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        device.clear_depth(5)
+        write_texels(memory, TEXTURE_ADDRESS, 1, 1, [0xFFAABBCC])
+        put_vertices(memory, VERTEX_OFFSET, [(0, 0, 7, 0, 0, 256),
+                                            (4, 0, 7, 0, 0, 256),
+                                            (0, 4, 7, 0, 0, 256)])
+        put_indices(memory, INDEX_OFFSET, [0, 1, 2])
+        self.assertTrue(device.set_texture(TEXTURE_OFFSET, 1, 1))
+        self.assertTrue(device.set_depth_state(4, 0))   # greater, no writes
+        self.assertTrue(device.draw_textured_triangles(VERTEX_OFFSET,
+                                                       INDEX_OFFSET, 3))
+        self.assertEqual(device.pixel(0, 0), 0xFFAABBCC)
+        self.assertEqual(device.depth[0], 5)
+        device.clear(0)
+        self.assertTrue(device.set_depth_state(1, 1))   # default less
+        self.assertTrue(device.draw_textured_triangles(VERTEX_OFFSET,
+                                                       INDEX_OFFSET, 3))
+        self.assertEqual(device.pixel(0, 0), 0)
+        self.assertEqual(device.depth[0], 5)
 
     def test_textured_triangles_reject_bad_buffers(self):
         memory = make_memory()

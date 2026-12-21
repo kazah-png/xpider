@@ -7,6 +7,8 @@ on. The command encoding below is this project's own and has nothing to do
 with a console GPU.
 """
 
+import operator
+
 from .memory import MemoryFault
 
 
@@ -35,11 +37,18 @@ CMD_CLEAR_DEPTH = 14
 CMD_DRAW_TRIANGLE_Z = 15
 CMD_DRAW_TEXTURED_TRIANGLES = 16
 CMD_SET_WRAP = 17
+CMD_SET_DEPTH_STATE = 18
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
 CULL_FRONT = 2
 DEPTH_MAX = 0xFFFFFFFF
+DEPTH_LESS = 1
+_DEPTH_COMPARISONS = (
+    lambda _incoming, _stored: False,
+    operator.lt, operator.eq, operator.le, operator.gt, operator.ne, operator.ge,
+    lambda _incoming, _stored: True,
+)
 BLEND_COPY = 0
 BLEND_ALPHA = 1
 FILTER_NEAREST = 0
@@ -72,6 +81,8 @@ class GpuDevice:
         self.queues = [{"fence": 0, "buffers": 0}]
         self.scissor = (0, 0, FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT)
         self.cull = CULL_NONE
+        self.depth_compare = _DEPTH_COMPARISONS[DEPTH_LESS]
+        self.depth_write = True
         self.depth = [DEPTH_MAX] * (FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT)
 
     def create_queue(self) -> int:
@@ -137,6 +148,14 @@ class GpuDevice:
         if mode not in (CULL_NONE, CULL_BACK, CULL_FRONT):
             return False
         self.cull = mode
+        return True
+
+    def set_depth_state(self, comparison: int, write: int) -> bool:
+        """Select a depth comparison and whether passing draws store depth."""
+        if not 0 <= comparison < len(_DEPTH_COMPARISONS) or write not in (0, 1):
+            return False
+        self.depth_compare = _DEPTH_COMPARISONS[comparison]
+        self.depth_write = bool(write)
         return True
 
     def clear_depth(self, value: int = DEPTH_MAX) -> None:
@@ -220,7 +239,7 @@ class GpuDevice:
     def draw_triangle_z(self, x0: int, y0: int, z0: int,
                         x1: int, y1: int, z1: int,
                         x2: int, y2: int, z2: int, color: int) -> None:
-        """Draw a solid triangle with interpolated depth and a less test.
+        """Draw a solid triangle with interpolated depth and the selected test.
 
         Depth values are unsigned 32-bit and smaller means nearer. Coverage and
         depth come from the same integer edge functions, so the result is exact
@@ -238,9 +257,10 @@ class GpuDevice:
             total = depths[2] * w0 + depths[0] * w1 + depths[1] * w2
             depth = (total + scale // 2) // scale
             index = self._depth_index(x, y)
-            if depth >= self.depth[index]:
+            if not self.depth_compare(depth, self.depth[index]):
                 return
-            self.depth[index] = depth
+            if self.depth_write:
+                self.depth[index] = depth
             self._write_pixel(x, y, color)
 
         self._rasterize(x0, y0, x1, y1, x2, y2, shade)
@@ -459,7 +479,7 @@ class GpuDevice:
             depth = (w0 * cz + w1 * az + w2 * bz + scale // 2) // scale
             depth = 0 if depth < 0 else min(DEPTH_MAX, depth)
             index = self._depth_index(x, y)
-            if depth >= self.depth[index]:
+            if not self.depth_compare(depth, self.depth[index]):
                 return
             # w1 weights the first vertex, w2 the second and w0 the third, so
             # every term is scaled by the other two homogeneous weights.
@@ -486,7 +506,8 @@ class GpuDevice:
                     result |= self._blend_channel((texel >> shift) & 0xFF,
                                                   (destination >> shift) & 0xFF,
                                                   alpha) << shift
-            self.depth[index] = depth
+            if self.depth_write:
+                self.depth[index] = depth
             self._write_pixel(x, y, result)
 
         self._rasterize(ax, ay, bx, by, cx, cy, shade)
@@ -565,6 +586,7 @@ class GpuDevice:
         CMD_DRAW_TRIANGLE_Z: (11, "draw_triangle_z", False),
         CMD_DRAW_TEXTURED_TRIANGLES: (4, "draw_textured_triangles", True),
         CMD_SET_WRAP: (2, "set_wrap", True),
+        CMD_SET_DEPTH_STATE: (3, "set_depth_state", True),
         CMD_FENCE: (2, None, False),
     }
 

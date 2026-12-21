@@ -472,7 +472,8 @@ any specific processor's undefined behavior.
   color1, x2, y2, color2), `12` SET_SCISSOR(x, y, w, h), `13` SET_CULL(mode),
   `14` CLEAR_DEPTH(value), `15` DRAW_TRIANGLE_Z(x0, y0, z0, x1, y1, z1, x2,
   y2, z2, color), `16` DRAW_TEXTURED_TRIANGLES(vertex offset, index offset,
-  index count), `17` SET_WRAP(mode) and `0xFFFFFFFF` END.
+  index count), `17` SET_WRAP(mode), `18` SET_DEPTH_STATE(comparison, write)
+  and `0xFFFFFFFF` END.
 - Textures are RGBA8888 pixel arrays inside video memory, at most 256x256.
   Drawing samples them with the current filter: nearest-neighbour by default,
   or bilinear with integer 1/256 weights so the result is exact and
@@ -504,14 +505,20 @@ any specific processor's undefined behavior.
   front-face culling (`2`). A positive signed area is front facing in this
   y-down framebuffer, so the mode discards the opposite winding for solid,
   shaded and depth-tested triangles; an unknown mode rejects the buffer.
-- `DRAW_TRIANGLE_Z` writes depth as well as colour. Depth is a 32-bit unsigned
-  value where a smaller number is nearer, interpolated with the same integer
-  barycentric numerators as the shaded triangles and normalised by four times
-  the area, so the result is exact, rounded once and independent of winding.
-  A pixel is written only when the new depth is strictly smaller than the
-  stored one; `CLEAR_DEPTH(value)` resets the whole 64x64 depth buffer (far
-  plane `0xFFFFFFFF` by default, and `0` rejects every later draw). The depth
-  buffer is not part of video memory and the guest cannot read it back.
+- `DRAW_TRIANGLE_Z` interpolates unsigned 32-bit depth with the same integer
+  barycentric numerators as the shaded triangles and rounds once. By default,
+  a fragment passes if its depth is strictly smaller than the stored depth;
+  a passing fragment stores both colour and depth.
+- `SET_DEPTH_STATE(comparison, write)` applies to solid depth-tested and
+  textured triangles. Comparison codes `0` through `7` are never, less,
+  equal, less-or-equal, greater, not-equal, greater-or-equal and always.
+  The incoming depth is the left operand. Write `0` retains the stored depth
+  even on a passing fragment; write `1` stores the new depth. Other values
+  reject the command without changing depth state. The default is `(1, 1)`.
+- `CLEAR_DEPTH(value)` always fills the whole 64x64 depth buffer, regardless
+  of the current comparison and write setting. Its default far plane is
+  `0xFFFFFFFF`. The buffer is not part of video memory and the guest cannot
+  read it back.
 - Shaded triangles interpolate one colour per vertex (Gouraud): each channel is
   weighted by the integer barycentric numerators and rounded once, and colours
   follow the vertex swap the rasteriser performs for clockwise input. An unknown or truncated
