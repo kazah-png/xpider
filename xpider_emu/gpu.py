@@ -10,6 +10,7 @@ with a console GPU.
 import operator
 
 from .memory import MemoryFault
+from .rdna_scalar import MAX_PROGRAM_WORDS, ScalarProgramError, execute_scalar
 
 
 VRAM_BASE = 0x7FFA00000000
@@ -43,6 +44,7 @@ CMD_SET_STENCIL_STATE = 20
 CMD_SET_RENDER_TARGET = 21
 CMD_SET_COLOR_MASK = 22
 CMD_SET_TEXTURE_PITCH = 23
+CMD_RUN_SCALAR = 24
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -664,6 +666,23 @@ class GpuDevice:
                                           for index in indices[position:position + 3]])
         return True
 
+    def run_scalar(self, code_offset: int, word_count: int, output_offset: int) -> bool:
+        """Run an isolated scalar program, writing s0 only on completion."""
+        size = word_count * 4
+        if (not 1 <= word_count <= MAX_PROGRAM_WORDS
+                or code_offset % 4 or not 0 <= code_offset <= VRAM_SIZE - size
+                or output_offset % 4 or not 0 <= output_offset <= VRAM_SIZE - 4
+                or (code_offset < output_offset + 4
+                    and output_offset < code_offset + size)):
+            return False
+        try:
+            code = self.memory.read(VRAM_BASE + code_offset, size)
+            result = execute_scalar(code)
+            self.memory.write(VRAM_BASE + output_offset, result.to_bytes(4, "little"))
+        except (MemoryFault, ScalarProgramError):
+            return False
+        return True
+
     def pixel(self, x: int, y: int) -> int:
         offset = self._pixel_address(x, y)
         return int.from_bytes(self.memory.read(offset, PIXEL_BYTES), "little")
@@ -699,6 +718,7 @@ class GpuDevice:
         CMD_SET_RENDER_TARGET: (2, "set_render_target", True),
         CMD_SET_COLOR_MASK: (2, "set_color_mask", True),
         CMD_SET_TEXTURE_PITCH: (5, "set_texture_pitch", True),
+        CMD_RUN_SCALAR: (4, "run_scalar", True),
         CMD_FENCE: (2, None, False),
     }
 

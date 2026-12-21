@@ -13,7 +13,7 @@ from xpider_emu.gpu import (CMD_CLEAR, CMD_CLEAR_DEPTH, CMD_CLEAR_STENCIL,
                             CMD_DRAW_TEXTURED_QUAD, CMD_DRAW_TEXTURED_TRIANGLES,
                             CMD_DRAW_TRIANGLE,
                             CMD_DRAW_TRIANGLE_Z, CMD_DRAW_SHADED_TRIANGLE, CMD_END,
-                            CMD_FENCE, CMD_SET_BLEND, CMD_SET_COLOR_MASK, CMD_SET_CULL,
+                            CMD_FENCE, CMD_RUN_SCALAR, CMD_SET_BLEND, CMD_SET_COLOR_MASK, CMD_SET_CULL,
                             CMD_SET_FILTER,
                             CMD_SET_DEPTH_STATE, CMD_SET_RENDER_TARGET, CMD_SET_SCISSOR,
                             CMD_SET_STENCIL_STATE, CMD_SET_TEXTURE,
@@ -646,6 +646,18 @@ class GpuDeviceTests(unittest.TestCase):
                 self.assertEqual(device.pixel(0, 0), 123)
                 self.assertEqual(device.depth[0], 10)
 
+    def test_scalar_command_only_writes_a_completed_result(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        output = TEXTURE_OFFSET + 16
+        write_commands(memory, [0xBE8003A0], TEXTURE_ADDRESS)  # mov s0, 32, no END
+        memory.write(VRAM_BASE + output, b"keep")
+        words = [CMD_RUN_SCALAR, TEXTURE_OFFSET, 1, output, CMD_END]
+        write_commands(memory, words)
+        self.assertEqual(device.submit(BUFFER, len(words)), 0)
+        self.assertEqual(memory.read(VRAM_BASE + output, 4), b"keep")
+        self.assertFalse(device.run_scalar(TEXTURE_OFFSET, 1, TEXTURE_OFFSET))
+
     def test_pitched_texture_samples_rows_not_padding(self):
         memory = make_memory()
         device = GpuDevice(memory)
@@ -1185,6 +1197,20 @@ class GpuRunnerTests(unittest.TestCase):
         self.assertEqual(pixels[:4], b"\x00\x00\x00\xff")
         self.assertEqual(pixels[16:20], b"\x00\xff\x00\xff")
         self.assertEqual(pixels[-4:], b"\x00\x00\x00\xff")
+
+    def test_guest_dispatches_scalar_code_that_produces_a_texel(self):
+        output = TEXTURE_OFFSET + 16
+        shader = [0xBE8003FF, 0xFF000040, 0x80008200, 0xBF810000]
+        commands = [CMD_RUN_SCALAR, TEXTURE_OFFSET, len(shader), output,
+                    CMD_SET_TEXTURE, output, 1, 1,
+                    CMD_DRAW_TEXTURED_QUAD, 0, 0, 1, 1, CMD_END]
+        cpu = create_pe_cpu(parse_pe(make_gpu_pe(commands)),
+                            return_from_entry=True, gpu=True)
+        write_commands(cpu.memory, shader, TEXTURE_ADDRESS)
+        cpu.run(max_steps=100)
+        self.assertEqual(cpu.regs["rax"], 1)
+        self.assertEqual(cpu.memory.read(VRAM_BASE + output, 4), b"\x42\x00\x00\xff")
+        self.assertEqual(cpu.gpu.pixel(0, 0), 0xFF000042)
 
     def test_cli_samples_a_padded_texture_view_of_an_offscreen_target(self):
         width, height = FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT

@@ -482,8 +482,18 @@ any specific processor's undefined behavior.
   `19` CLEAR_STENCIL(value), `20` SET_STENCIL_STATE(enabled, comparison,
   reference, read mask, write mask, fail, depth fail, pass),
   `21` SET_RENDER_TARGET(offset), `22` SET_COLOR_MASK(channels),
-  `23` SET_TEXTURE_PITCH(offset, width, height, pitch) and
+  `23` SET_TEXTURE_PITCH(offset, width, height, pitch),
+  `24` RUN_SCALAR(code offset, word count, output offset) and
   `0xFFFFFFFF` END.
+- `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
+  [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
+  It reads at most 64 little-endian words in VRAM and starts with `s0` to
+  `s31` and the scalar carry clear. The subset is `S_MOV_B32`, `S_ADD_U32`,
+  `S_ADDC_U32` and terminal `S_ENDPGM`. Sources can be an ordinary scalar
+  register, an inline integer, or one literal operand per instruction.
+  Only successful termination writes `s0` to a separate aligned VRAM word.
+  A synthetic PE dispatches a program that generates a texel. This is not
+  a hardware command stream, shader container, or wavefront model.
 - `SET_RENDER_TARGET(offset)` binds the display at zero or a disjoint 64x64
   RGBA colour target at a four-byte-aligned offset inside readable, writable
   video memory.

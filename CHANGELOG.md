@@ -22,6 +22,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- A synthetic GPU command runs a bounded RDNA 2 scalar program and writes
+  its result to VRAM. A self-authored PE uses it to generate a texel; this
+  does not add wavefront, shader container or hardware dispatch support.
+
 - The block emitter executes register `SETcc`, including legacy high bytes
   and the low bytes selected by REX. It leaves every other byte and all flags
   unchanged; a synthetic PE checks both outcomes on all three engines.
