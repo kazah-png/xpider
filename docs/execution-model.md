@@ -598,8 +598,9 @@ any specific processor's undefined behavior.
 ## Synthetic audio device
 
 - `--audio` enables an `audio.dll` endpoint with up to eight voices. Each voice
-  holds one guest PCM buffer of at most one second of interleaved 16-bit stereo
-  at 48 kHz, a volume in 1/65536 units and a read position.
+  holds a current PCM buffer and up to four pending buffers. Each contains at
+  most one second of interleaved 16-bit stereo at 48 kHz. The voice has a
+  volume in 1/65536 units and a read position.
 - Playback time comes from the guest instruction counter (one instruction is
   one microsecond) and never from the host, so `FramesRendered` and
   `VoicePosition` only move when the guest executes.
@@ -608,7 +609,13 @@ any specific processor's undefined behavior.
   loop)` copies the guest buffer out of memory so later guest writes cannot
   change it, and `SetVoiceVolume(handle, volume)` clamps to the unity range.
   An invalid handle, an empty or oversized buffer or unreadable guest memory
-  rejects the call.
+  rejects the call. Submitting a replacement discards pending buffers.
+- `QueueBuffer(handle, address, frames)` copies a one-shot buffer, returning 1
+  on success or 0 for an invalid buffer, full queue or looping voice. It
+  starts right away on an idle voice. Otherwise buffers play in order without
+  a silent frame between them. `VoicePosition` resets to zero when playback
+  advances to the next buffer and stays at the final buffer's length after
+  the queue is exhausted.
 - `SetVoicePaused(handle, paused)` returns 1 for an existing voice and 0 for
   an unknown handle. A nonzero 32-bit value pauses that voice; zero resumes it
   at its current position. It contributes silence while paused without

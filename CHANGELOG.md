@@ -19,6 +19,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Synthetic audio voices can queue up to four copied PCM buffers behind an
+  active one-shot. Playback crosses the boundary without a silent frame; a
+  guest fixture checks the resulting WAV.
+
 - Synthetic GPU draws can mask individual RGBA writes or disable colour
   entirely. A self-authored PE verifies a depth-only prepass and the
   resulting display pixels.

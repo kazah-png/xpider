@@ -10,6 +10,8 @@ microseconds (the runtime passes the guest instruction counter), so the same
 program always renders the same samples.
 """
 
+from collections import deque
+
 from .memory import MemoryFault
 
 SAMPLE_RATE = 48000
@@ -18,6 +20,7 @@ BYTES_PER_FRAME = CHANNELS * 2
 SAMPLE_MIN = -0x8000
 SAMPLE_MAX = 0x7FFF
 MAX_VOICES = 8
+MAX_PENDING_BUFFERS = 4
 MAX_BUFFER_FRAMES = SAMPLE_RATE          # one second per submitted buffer
 MAX_CAPTURE_FRAMES = 2 * SAMPLE_RATE     # the capture keeps the latest 2 s
 VOLUME_UNITY = 0x10000
@@ -27,7 +30,8 @@ MICROSECONDS_PER_SECOND = 1_000_000
 class AudioVoice:
     """One synthetic voice: PCM data, a volume and a read position."""
 
-    __slots__ = ("handle", "pcm", "frames", "loop", "volume", "position", "active", "paused")
+    __slots__ = ("handle", "pcm", "frames", "loop", "volume", "position",
+                 "active", "paused", "pending")
 
     def __init__(self, handle: int) -> None:
         self.handle = handle
@@ -38,10 +42,16 @@ class AudioVoice:
         self.position = 0
         self.active = False
         self.paused = False
+        self.pending = deque()
+
+    def start(self, pcm: bytes, frames: int, loop: bool = False) -> None:
+        self.pcm, self.frames, self.loop = pcm, frames, loop
+        self.position = 0
+        self.active = True
 
     @property
     def played(self) -> int:
-        """Frames consumed so far, clamped to the buffer length."""
+        """Frames consumed in the current or most recently finished buffer."""
         return min(self.position, self.frames)
 
 
@@ -113,23 +123,44 @@ class AudioDevice:
         if voice is None:
             return False
         self.sync()
-        voice.pcm = bytes(pcm)
-        voice.frames = frames
-        voice.loop = bool(loop)
-        voice.position = 0
-        voice.active = True
+        voice.pending.clear()
+        voice.start(bytes(pcm), frames, bool(loop))
+        return True
+
+    def queue(self, handle: int, pcm: bytes, frames: int) -> bool:
+        """Append a one-shot buffer, starting immediately if no buffer is active."""
+        if not 0 < frames <= MAX_BUFFER_FRAMES or len(pcm) != frames * BYTES_PER_FRAME:
+            return False
+        voice = self.voices.get(handle)
+        if voice is None:
+            return False
+        self.sync()
+        if voice.loop or len(voice.pending) >= MAX_PENDING_BUFFERS:
+            return False
+        if voice.active:
+            voice.pending.append((bytes(pcm), frames))
+        else:
+            voice.start(bytes(pcm), frames)
         return True
 
     def _advance(self, voice: AudioVoice, frames: int) -> None:
         if not voice.active or voice.paused:
             return
-        if voice.loop and voice.frames:
+        if voice.loop:
             voice.position = (voice.position + frames) % voice.frames
             return
+        # Both mixed frames and jumps across the capture window use this path.
+        # Each iteration finishes a buffer, so work is bounded by the queue.
+        remaining = voice.frames - voice.position
+        while frames >= remaining:
+            frames -= remaining
+            if not voice.pending:
+                voice.position = voice.frames
+                voice.active = False
+                return
+            voice.start(*voice.pending.popleft())
+            remaining = voice.frames
         voice.position += frames
-        if voice.position >= voice.frames:
-            voice.position = voice.frames
-            voice.active = False
 
     def _mix_frame(self) -> None:
         left = 0
@@ -187,7 +218,7 @@ class AudioDevice:
 
 
 AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
-                 "SetVoiceVolume", "SetVoicePaused", "VoicePosition",
+                 "QueueBuffer", "SetVoiceVolume", "SetVoicePaused", "VoicePosition",
                  "FramesRendered")
 
 
@@ -199,14 +230,21 @@ def audio_services(device: AudioDevice, memory):
     def release_voice(handle=0, *_rest):
         return 1 if device.release_voice(handle) else 0
 
-    def submit_buffer(handle=0, address=0, frames=0, loop=0, *_rest):
-        if memory is None or frames <= 0:
-            return 0
+    def read_pcm(address, frames):
+        if memory is None or not 0 < frames <= MAX_BUFFER_FRAMES:
+            return None
         try:
-            pcm = memory.read(address, frames * BYTES_PER_FRAME)
+            return memory.read(address, frames * BYTES_PER_FRAME)
         except MemoryFault:
-            return 0
-        return 1 if device.submit(handle, pcm, frames, bool(loop & 1)) else 0
+            return None
+
+    def submit_buffer(handle=0, address=0, frames=0, loop=0, *_rest):
+        pcm = read_pcm(address, frames)
+        return int(pcm is not None and device.submit(handle, pcm, frames, bool(loop & 1)))
+
+    def queue_buffer(handle=0, address=0, frames=0, *_rest):
+        pcm = read_pcm(address, frames)
+        return int(pcm is not None and device.queue(handle, pcm, frames))
 
     def set_voice_volume(handle=0, volume=0, *_rest):
         return 1 if device.set_volume(handle, volume) else 0
@@ -224,6 +262,7 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "CreateVoice"): create_voice,
         ("audio.dll", "ReleaseVoice"): release_voice,
         ("audio.dll", "SubmitBuffer"): submit_buffer,
+        ("audio.dll", "QueueBuffer"): queue_buffer,
         ("audio.dll", "SetVoiceVolume"): set_voice_volume,
         ("audio.dll", "SetVoicePaused"): set_voice_paused,
         ("audio.dll", "VoicePosition"): voice_position,

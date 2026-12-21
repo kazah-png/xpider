@@ -7,7 +7,8 @@ from pe_loader import parse_pe
 from tests.test_cli import run_cli
 from tests.test_pe_loader import make_pe
 from xpider_emu.audio import (AUDIO_SYMBOLS, BYTES_PER_FRAME, CHANNELS,
-                              MAX_BUFFER_FRAMES, MAX_CAPTURE_FRAMES, MAX_VOICES,
+                              MAX_BUFFER_FRAMES, MAX_CAPTURE_FRAMES,
+                              MAX_PENDING_BUFFERS, MAX_VOICES,
                               SAMPLE_RATE, VOLUME_UNITY, AudioDevice,
                               audio_service_placeholders, audio_services)
 from xpider_emu.memory import Memory
@@ -160,6 +161,52 @@ class AudioDeviceTests(unittest.TestCase):
         # Frames older than the capture window still advanced the loop.
         self.assertEqual(device.position(handle), 0)
 
+    def test_queue_is_bounded_and_submit_replaces_it(self):
+        device, clock = self.make()
+        handle = device.create_voice()
+        self.assertTrue(device.queue(handle, constant_pcm(1, 1), 1))
+        for value in range(MAX_PENDING_BUFFERS):
+            self.assertTrue(device.queue(handle, constant_pcm(1, 2 + value), 1))
+        self.assertFalse(device.queue(handle, constant_pcm(1, 99), 1))
+        clock.set_frames(1)
+        self.assertEqual(device.position(handle), 0)
+        self.assertTrue(device.queue(handle, constant_pcm(1, 88), 1))
+        self.assertTrue(device.submit(handle, constant_pcm(1, 11), 1, loop=True))
+        self.assertFalse(device.queue(handle, constant_pcm(1, 22), 1))
+        clock.set_frames(3)
+        device.sync()
+        self.assertEqual(frames_of(device), [(1, 1), (11, 11), (11, 11)])
+
+    def test_clock_jump_keeps_the_position_inside_queued_audio(self):
+        device, clock = self.make()
+        handle = device.create_voice()
+        self.assertTrue(device.submit(handle, constant_pcm(2, 1), 2))
+        queued = b"".join(constant_pcm(1, value) for value in (2, 3, 4))
+        self.assertTrue(device.queue(handle, queued, 3))
+        self.assertTrue(device.queue(handle, constant_pcm(1, 5), 1))
+        clock.set_frames(MAX_CAPTURE_FRAMES + 3)
+        self.assertEqual(device.sync(), MAX_CAPTURE_FRAMES + 3)
+        self.assertEqual(device.position(handle), 1)
+        self.assertEqual(device.capture_pcm()[:16],
+                         constant_pcm(1, 3) + constant_pcm(1, 4)
+                         + constant_pcm(1, 5) + constant_pcm(1, 0))
+
+    def test_service_copies_queued_pcm_and_validates_the_frame_count(self):
+        memory = Memory()
+        memory.map(BUFFER, 0x1000, "rw")
+        memory.write(BUFFER, constant_pcm(1, 20))
+        device, clock = self.make()
+        handle = device.create_voice()
+        queue = audio_services(device, memory)[("audio.dll", "QueueBuffer")]
+        self.assertTrue(device.submit(handle, constant_pcm(1, 10), 1))
+        self.assertEqual(queue(handle, BUFFER, 1), 1)
+        self.assertEqual(queue(handle, BUFFER, MAX_BUFFER_FRAMES + 1), 0)
+        self.assertEqual(queue(handle, 0x5000, 1), 0)
+        memory.write(BUFFER, constant_pcm(1, 99))
+        clock.set_frames(3)
+        device.sync()
+        self.assertEqual(frames_of(device), [(10, 10), (20, 20), (0, 0)])
+
     def test_submit_rejects_bad_buffers(self):
         device, _clock = self.make()
         handle = device.create_voice()
@@ -236,6 +283,22 @@ class AudioGuestTests(unittest.TestCase):
         played = [frame for frame in frames if frame != (0, 0)]
         self.assertEqual(played, [(0x1000, -0x1000), (-0x1000, 0x1000)] * 4)
 
+    def test_guest_queues_a_second_buffer_without_a_gap(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "queued-audio.exe"
+            path.write_bytes(make_audio_pe(queue=True))
+            wav = Path(directory) / "capture.wav"
+            preflight = run_cli("check-pe", str(path), "--audio")
+            result = run_cli("run-pe", str(path), "--audio", "--audio-wav",
+                             str(wav))
+            self.assertEqual(preflight.returncode, 0,
+                             preflight.stdout + preflight.stderr)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            _, _, pcm = decode_wav(wav.read_bytes())
+        frames = list(struct.iter_unpack("<hh", pcm))
+        self.assertEqual(frames[:11], [(0x1000, -0x1000), (-0x1000, 0x1000)] * 4
+                         + [(300, -400), (500, -600), (0, 0)])
+
     def test_audio_wav_requires_the_device(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "audio.exe"
@@ -291,8 +354,8 @@ class WavTests(unittest.TestCase):
                 self.assertRaises(ValueError, decode_wav, payload)
 
 
-def make_audio_pe(pause=False):
-    """Build a fixture that submits PCM and either adjusts volume or pauses."""
+def make_audio_pe(pause=False, queue=False):
+    """Build a fixture that submits PCM and then changes or extends playback."""
     data = make_pe()
     IMAGE_BASE = 0x140000000
     # The import directory holds the descriptor and its null terminator, so the
@@ -302,13 +365,18 @@ def make_audio_pe(pause=False):
     for start in (0x328, 0x348):                     # ILT and IAT
         struct.pack_into("<QQQQ", data, start, 0x1172, 0x1180, 0x1190, 0)
     data[0x368:0x372] = b"audio.dll\0"
-    control = b"SetVoicePaused\0" if pause else b"SetVoiceVolume\0"
+    if queue:
+        control = b"QueueBuffer\0"
+    else:
+        control = b"SetVoicePaused\0" if pause else b"SetVoiceVolume\0"
     for start, name in ((0x372, b"CreateVoice\0"), (0x380, b"SubmitBuffer\0"),
                         (0x390, control)):
         struct.pack_into("<H", data, start, 0)
         data[start + 2:start + 2 + len(name)] = name
     pcm = b"".join(struct.pack("<hh", value, -value)
                    for value in (0x1000, -0x1000) * 4)
+    if queue:
+        pcm += struct.pack("<hhhh", 300, -400, 500, -600)
     data[0x3A8:0x3A8 + len(pcm)] = pcm
 
     code = bytearray(b"\x48\x83\xec\x28")          # sub rsp, 0x28
@@ -333,7 +401,11 @@ def make_audio_pe(pause=False):
     code.extend(b"\x45\x31\xc9")                      # xor r9d, r9d
     call(0x1150)                                      # SubmitBuffer(...)
     code.extend(b"\x89\xf1")                       # mov ecx, esi
-    if pause:
+    if queue:
+        lea_rdx(0x11C8)                              # start of second buffer
+        code.extend(bytes.fromhex("41 b8 02 00 00 00"))  # mov r8d, 2
+        call(0x1158)                                  # QueueBuffer(...)
+    elif pause:
         code.extend(b"\xba\x01\x00\x00\x00")     # mov edx, 1
         call(0x1158)                                  # SetVoicePaused(..., 1)
         code.extend(bytes.fromhex("b9 00 02 00 00 ff c9 75 fc"))  # wait 512 loops
