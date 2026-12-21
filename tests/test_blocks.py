@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 from xpider_emu import blockcompiler, codegen
-from xpider_emu.cpu import CPU
+from xpider_emu.cpu import CPU, StepLimitExceeded
 from xpider_emu.memory import Memory
 
 # The guest assembler used to write the programs below lives with the other
@@ -510,6 +510,38 @@ class BlockBackend(unittest.TestCase):
         runner = self.check(code, data=data)
         self.assertEqual(runner.executed, 43)
         self.assertEqual(runner.fallbacks, 1)
+
+    def test_a_new_block_respects_a_short_budget(self):
+        from xpider_emu.native_runner import BlockRunner
+
+        code = bytes.fromhex("b807000000" "83c001" "83c002" "f4")
+        plain, guest = self.build(code), self.build(code)
+        runner = BlockRunner(guest)
+        self.addCleanup(runner.close)
+        for execute in (plain.run, runner.run):
+            with self.assertRaises(StepLimitExceeded):
+                execute(1)
+        self.assertEqual((guest.regs, guest.rip, guest.tsc),
+                         (plain.regs, plain.rip, plain.tsc))
+        self.assertEqual((guest.regs["rax"], guest.tsc, runner.executed), (7, 1, 1))
+        self.assertEqual(runner.run(3), plain.run(3))
+        self.assertEqual(guest.regs["rax"], 10)
+
+    def test_a_cached_branch_does_not_run_past_the_budget(self):
+        from xpider_emu.native_runner import BlockRunner
+
+        code = bytes.fromhex("b905000000" "ffc9" "75fc" "f4")
+        plain, guest = self.build(code), self.build(code)
+        runner = BlockRunner(guest)
+        self.addCleanup(runner.close)
+        for budget in (5, 1, 1):
+            for execute in (plain.run, runner.run):
+                with self.assertRaises(StepLimitExceeded):
+                    execute(budget)
+            self.assertEqual((guest.regs, guest.flags, guest.rip, guest.tsc),
+                             (plain.regs, plain.flags, plain.rip, plain.tsc))
+        self.assertEqual(guest.tsc, 7)
+        self.assertEqual(runner.run(5), plain.run(5))
 
     def test_a_fault_reaches_the_caller(self):
         from xpider_emu.memory import MemoryFault

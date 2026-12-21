@@ -286,7 +286,17 @@ class BlockRunner(NativeRunner):
             if cpu.halted:
                 break
             start = cpu.rip
-            decoded = blockcompiler.decode_block(cpu.memory, start)
+            remaining = max_steps - steps
+            cached = self.decoded.get(start)
+            if cached is not None and len(cached.operations) > remaining:
+                # The dispatcher left the whole block untouched. Interpret the
+                # short tail without shrinking the cached block for later runs.
+                while steps < max_steps and not cpu.halted:
+                    self._fallback_step()
+                    steps += 1
+                break
+            decoded = blockcompiler.decode_block(cpu.memory, start,
+                                                 limit=min(32, remaining))
             if not decoded.operations:
                 self._fallback_step()
                 steps += 1
@@ -295,16 +305,14 @@ class BlockRunner(NativeRunner):
             block = codegen.compile_block(decoded.operations, self.library,
                                           start=start)
             block.set_span(start, decoded.length)
-            self.decoded[start] = decoded
-            self.compiled += 1
-            if not self.dispatch.insert(start, block):
-                # The table is full of other blocks; run this one directly so
-                # the guest still makes progress.
-                done = block.run(self.core)
-                self.executed += done
-                steps += done
-                self._sync_out()
-                self._adopt()
+            if self.dispatch.insert(start, block):
+                self.decoded[start] = decoded
+                self.compiled += 1
+            else:
+                # The table is full. Use the interpreter's normal single-step
+                # path rather than running a block outside the dispatcher.
+                self._fallback_step()
+                steps += 1
                 need_sync = True
         if not cpu.halted:
             raise StepLimitExceeded(f"execution exceeded {max_steps} instructions")

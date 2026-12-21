@@ -244,7 +244,10 @@ Python. It no longer does: the core keeps a dispatch table from guest address to
 compiled block, and `xpider_run_blocks` looks the current address up, runs the
 block and goes again with the address that block left behind. Python is only
 reached when the guest arrives somewhere nothing has been compiled for, when a
-block faults, or when the instruction is outside the subset.
+block faults, when the instruction is outside the subset, or when the next
+cached block is longer than the remaining instruction budget. In the last
+case the interpreter runs only the remaining instructions, leaving the full
+block cached for the next run.
 
     interpreter:  78779 instructions in 495.6 ms, rax 0xd3a6
     block engine: 25 blocks compiled in 1195.4 ms, 67000 instructions,

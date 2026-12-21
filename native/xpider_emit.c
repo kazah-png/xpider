@@ -1485,6 +1485,7 @@ long xpider_run_blocks(xpider_cpu *cpu, const xpider_dispatch *dispatch,
         xpider_block *block = xpider_dispatch_find(dispatch, *rip);
         long done;
         if (block == NULL) break;
+        if (block->instructions > max_steps - retired) break;
         if (last_start != NULL) *last_start = block->guest_start;
         done = xpider_block_run(cpu, block);
         if (last_done != NULL) *last_done = done;

@@ -6,6 +6,9 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- The block runner stops at the exact guest instruction budget. It no longer
+  runs the rest of a cached block when the budget ends inside it.
+
 - Adjacent synthetic GPU triangles now cover their shared edge once. The
   top-left coverage rule makes a tessellated rectangle independent of draw
   order without changing its interior interpolation.
