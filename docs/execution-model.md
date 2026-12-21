@@ -516,7 +516,11 @@ any specific processor's undefined behavior.
   the old mask into an SGPR before combining EXEC with the source mask.
   `S_MOV_B32` writes an SGPR or EXEC_LO from an SGPR, EXEC_LO, VCC_LO,
   inline integer or literal. The 32 SGPRs start zero; scalar operations
-  continue with empty EXEC. No instruction reads SCC in this subset.
+  continue with empty EXEC. `V_READFIRSTLANE_B32` copies the value of the
+  lowest active lane from a VGPR to an SGPR, or lane zero when EXEC is
+  empty. Vector instructions with a general first source can broadcast an
+  SGPR to all lanes; their second source, if any, is still a VGPR.
+  No instruction reads SCC in this subset.
   In this synthetic ABI `v0` starts with each lane's index and `v1` through
   `v31` start at zero. Successful completion writes all 32 final `v0`
   values to a separate aligned 128-byte VRAM span, lowest lane first.

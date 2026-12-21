@@ -22,6 +22,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Synthetic wave32 programs can read the first active lane into a scalar
+  register and broadcast it in later vector instructions. A guest shader
+  uses the selected lane to bias every texel in a row.
+
 - Synthetic wave32 programs can branch on whether EXEC is empty. A guest
   draws a row with a different loop count in each lane. The interpreter
   rejects branches into literal operands and bounds execution at 256 steps.

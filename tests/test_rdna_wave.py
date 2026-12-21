@@ -104,9 +104,28 @@ class WaveProgramTests(unittest.TestCase):
                       0x4A000081, 0x4A0202C1, 0xBF89FFFB, 0xBF810000)
         self.assertEqual(execute_wave32(code), tuple(range(32)))
 
+    def test_read_first_lane_uses_lowest_active_lane_then_broadcasts_the_sgpr(self):
+        # Only lanes 8 and 31 are active. Reading v0 into s31 picks lane 8.
+        code = dwords(0xBEFE03FF, 0x80000100, 0x7E3E0500, 0xBEFE03C1,
+                      0x4A00001F, 0xBF810000)
+        self.assertEqual(execute_wave32(code), tuple(range(8, 40)))
+
+    def test_read_first_lane_still_copies_lane_zero_with_empty_exec(self):
+        code = dwords(0x7E00028B, 0xBEFE0380, 0x7E000500,
+                      0xBEFE03C1, 0x7E000200, 0xBF810000)
+        self.assertEqual(execute_wave32(code), (11,) * 32)
+        self.assertEqual(execute_wave32(dwords(0x7E000200, 0xBF810000)), (0,) * 32)
+
+    def test_scalar_operand_is_shared_by_vector_compare_and_select(self):
+        code = dwords(0xBE800390, 0xBE810389, 0x7E020287, 0x7D880000,
+                      0x02000201, 0xBF810000)
+        self.assertEqual(execute_wave32(code), (7,) * 16 + (9,) * 16)
+
     def test_program_rejects_unsupported_operands_and_truncation(self):
         for code in (b"", b"\x00", dwords(0x7E0002FF), dwords(0x7E000280),
-                     dwords(0x7E000200, 0xBF810000),  # SGPR is outside the subset
+                     dwords(0x7E000220, 0xBF810000),  # s32 is outside the subset
+                     dwords(0x7E400500, 0xBF810000),  # read-first lane into s32
+                     dwords(0x7E000480, 0xBF810000),  # read-first requires a VGPR
                      dwords(0x4A004100, 0xBF810000),  # v32 as VOP2 source
                      dwords(0x7E400300, 0xBF810000),  # v32 as destination
                      dwords(0x7D824100, 0xBF810000),  # v32 as VOPC source

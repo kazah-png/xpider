@@ -23,6 +23,7 @@ VOPC_ENCODING = 0x7C000000
 VOPC_MASK = 0xFE000000
 V_CNDMASK_B32 = 1
 V_MOV_B32 = 1
+V_READFIRSTLANE_B32 = 2
 V_ADD_NC_U32 = 37
 CMPX_OPCODE_OFFSET = 16
 VCC_LO = 106
@@ -89,6 +90,10 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             if (word & VOPC_MASK == VOPC_ENCODING and src1 < VGPR_COUNT
                     and (dst in COMPARE_U32 or dst - CMPX_OPCODE_OFFSET in COMPARE_U32)):
                 kind, op = "compare", dst
+            elif (word & VOP1_MASK == VOP1_ENCODING and src1 == V_READFIRSTLANE_B32
+                  and dst < SGPR_COUNT
+                  and VGPR_SELECTOR_BASE <= src0 < VGPR_SELECTOR_BASE + VGPR_COUNT):
+                kind, op = "read-first-lane", V_READFIRSTLANE_B32
             elif (word & VOP1_MASK == VOP1_ENCODING and dst < VGPR_COUNT
                   and src1 == V_MOV_B32):
                 kind, op = "move", V_MOV_B32
@@ -96,7 +101,8 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                 kind, op = "binary", vop2
             else:
                 raise WaveProgramError(f"unsupported vector word {word:#010x}")
-            register_source = VGPR_SELECTOR_BASE <= src0 < VGPR_SELECTOR_BASE + VGPR_COUNT
+            register_source = (src0 < SGPR_COUNT
+                               or VGPR_SELECTOR_BASE <= src0 < VGPR_SELECTOR_BASE + VGPR_COUNT)
         literal = 0
         if src0 == LITERAL:
             if index == len(words):
@@ -162,8 +168,16 @@ def execute_wave32(code: bytes) -> tuple[int, ...]:
             scalar_registers[dst] = exec_mask
             exec_mask = (exec_mask & value) if op == S_AND_SAVEEXEC_B32 else (exec_mask ^ value)
             continue
+        if kind == "read-first-lane":
+            # READFIRSTLANE ignores the mask for the access itself. When EXEC
+            # is empty it still reads lane zero and updates the scalar register.
+            lane = ((exec_mask & -exec_mask).bit_length() - 1) if exec_mask else 0
+            scalar_registers[dst] = registers[src0 - VGPR_SELECTOR_BASE][lane]
+            continue
         if src0 >= VGPR_SELECTOR_BASE:
             left = registers[src0 - VGPR_SELECTOR_BASE]
+        elif src0 < SGPR_COUNT:
+            left = (scalar_registers[src0],) * WAVE_LANES
         else:
             left = (_immediate(src0, literal),) * WAVE_LANES
         if kind == "compare":
