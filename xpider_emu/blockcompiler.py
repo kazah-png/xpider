@@ -249,6 +249,9 @@ def _decode_one(reader):
             return codegen.operation(codegen.NOP)
         if operand_size:
             raise DecoderError("a 16-bit operand size")
+        if 0xC8 <= second <= 0xCF:
+            register = (second - 0xC8) | (8 if rex & 1 else 0)
+            return codegen.operation(codegen.BSWAP, dst=register, width=width)
         widening = {0xB6: (8, False), 0xB7: (16, False),
                     0xBE: (8, True), 0xBF: (16, True)}.get(second)
         if widening is not None:

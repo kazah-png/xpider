@@ -71,6 +71,8 @@ class DecoderRoundTrip(unittest.TestCase):
             make(codegen.INC, dst=3),
             make(codegen.DEC, dst=4, width=32),
             make(codegen.NOT, dst=5),
+            make(codegen.BSWAP, dst=9, width=32),
+            make(codegen.BSWAP, dst=15),
             make(codegen.SHL_IMM, dst=6, immediate=3),
             make(codegen.SHR_IMM, dst=7, immediate=1, width=32),
             make(codegen.SAR_IMM, dst=8, immediate=5),

@@ -744,6 +744,8 @@ def guest_operation(item):
         out.append(0x85)
         out.append(0xC0 | ((src & 7) << 3) | (dst & 7))
         return out
+    if code_id == codegen.BSWAP:
+        return bytes([rex | (1 if dst >= 8 else 0), 0x0F, 0xC8 | (dst & 7)])
     if code_id == codegen.MOV_IMM:
         out.append(rex | (1 if dst >= 8 else 0))
         out.append((0xB8 if wide else 0xB8) + (dst & 7))
@@ -895,6 +897,19 @@ class EmittedBlockTests(unittest.TestCase):
         ]
         core = self.check(operations, regs={"rax": 0xFFFF_FFFF_FFFF_FFFF})
         self.assertEqual(core.get_reg(0) >> 32, 0)
+
+    def test_byte_swap_agrees_with_the_core_and_preserves_flags(self):
+        operations = [codegen.operation(codegen.BSWAP, dst="rax", width=32),
+                      codegen.operation(codegen.BSWAP, dst="r15")]
+        core = self.check(operations,
+                          regs={"rax": 0xDEADBEEF12345678,
+                                "r15": 0x0102030405060708},
+                          flags={"cf": True, "of": True, "sf": True})
+        self.assertEqual(core.get_reg(0), 0x78563412)
+        self.assertEqual(core.get_reg(15), 0x0807060504030201)
+        for flag in ("cf", "of", "sf"):
+            self.assertTrue(core.flags()[flag])
+        core.close()
 
     def test_flags_survive_a_block_that_does_not_touch_them(self):
         make = codegen.operation

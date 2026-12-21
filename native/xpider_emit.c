@@ -112,6 +112,7 @@
 #define OP_EXTEND_REG 32u
 #define OP_GROUP3_REG 33u
 #define OP_ALU_MEM 34u
+#define OP_BSWAP 35u
 #define OP_NOP 24u
 #define OP_TEST_REG 25u
 #define OP_STORE_IMM 26u
@@ -1122,6 +1123,15 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
     }
     if (dst >= 16) return 0;
 
+    if (id == OP_BSWAP) {
+        emit_load_guest(e, wide, HOST_ACC, dst);
+        emit_rex(e, wide, 0, 0, 0);
+        emit_byte(e, 0x0F);
+        emit_byte(e, 0xC8u | HOST_ACC);
+        emit_store_guest(e, 1, HOST_ACC, dst);
+        emit_count_one(e);
+        return 1;
+    }
     if (id == OP_MOV_IMM || id == OP_MOV_REG) {
         if (id == OP_MOV_REG) {
             if (src >= 16) return 0;

@@ -19,6 +19,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The native core and block compiler now execute 32-bit and 64-bit `BSWAP`
+  without falling back to Python. A synthetic PE compares all three backends,
+  and the emitted-block tests check zero extension and unchanged flags.
+
 - The synthetic GPU can render to an off-screen colour target, then sample
   it into the display in a second pass. A self-authored PE verifies the
   resulting PNG; a draw rejects overlap between source and destination.

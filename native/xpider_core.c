@@ -1198,6 +1198,19 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
             || second == 0xBD))
         return run_count_bits(cpu, rex, width, second);
     if (mandatory) return -1;
+    if (second >= 0xC8 && second <= 0xCF) {
+        uint64_t reversed = 0;
+        reg = (second - 0xC8) | ((rex & 1u) ? 8 : 0);
+        value = cpu->regs[reg];
+        for (unsigned byte = 0; byte < width / 8; ++byte) {
+            reversed = (reversed << 8) | (value & 0xFFu);
+            value >>= 8;
+        }
+        /* For r32 the accumulator contains only four bytes, so this full
+         * write clears the upper half. BSWAP never changes flags. */
+        cpu->regs[reg] = reversed;
+        return 1;
+    }
     if (second == 0xBC || second == 0xBD)
         return run_bit_scan(cpu, rex, width, second);
     if (second == 0xA4 || second == 0xA5

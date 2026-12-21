@@ -62,6 +62,7 @@ LOAD_EXTEND = 31
 EXTEND_REG = 32
 GROUP3 = 33
 ALU_MEM = 34
+BSWAP = 35
 
 # The source width of a widening load, as it travels in the address word.
 WIDTH_BITS = {8: 0, 16: 1, 32: 2, 64: 3}

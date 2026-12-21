@@ -68,7 +68,11 @@ against the same expectations rather than one being trusted.
 
 The operations covered today are the register and immediate forms of add, sub,
 and, or, xor and cmp, the moves, the three shifts by a literal count, and inc,
-dec and not, in both 32-bit and 64-bit operand sizes. `xpider_emu/codegen.py`
+dec and not, in both 32-bit and 64-bit operand sizes. Both the native
+decoder and blocks also run [BSWAP](https://www.intel.com/content/dam/support/us/en/documents/processors/pentium4/sb/25366621.pdf#page=114).
+This reverses bytes in a register at its operand width without touching
+flags, and the 32-bit form clears the upper half. The undefined 16-bit
+form is not compiled. `xpider_emu/codegen.py`
 is the Python face: it validates the list, caches one block per distinct list,
 and refuses anything the emitter does not cover.
 

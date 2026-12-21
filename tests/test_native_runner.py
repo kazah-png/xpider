@@ -9,6 +9,7 @@ import unittest
 
 from tests.test_pe_loader import make_pe
 from tests.test_pe_runner import executable_fixture
+from xpider_emu import codegen
 from xpider_emu.native import load_library
 from pe_loader import parse_pe
 from xpider_emu.pe_runner import create_pe_cpu
@@ -43,6 +44,25 @@ class NativeRunnerTests(unittest.TestCase):
         self.assertEqual(plain.regs["rax"], 42)
         self.assertEqual(native.regs["rax"], 42)
         self.assertEqual(native.native_runner.executed, 1003)
+
+    @unittest.skipUnless(codegen.available(), "the block emitter is unavailable")
+    def test_byte_swap_runs_in_all_backends(self):
+        code = bytes.fromhex("41 0F C9 49 0F CF F4")   # bswap r9d; bswap r15; hlt
+        states = []
+        for backend in ("interpreter", "native", "block"):
+            with self.subTest(backend=backend):
+                cpu = self.run_pe(executable_fixture(code), backend)
+                cpu.regs["r9"] = 0xDEADBEEF12345678
+                cpu.regs["r15"] = 0x0102030405060708
+                self.assertEqual(cpu.run(10), 3)
+                self.assertEqual(cpu.regs["r9"], 0x78563412)
+                self.assertEqual(cpu.regs["r15"], 0x0807060504030201)
+                states.append(state(cpu))
+                if backend == "native":
+                    self.assertEqual(cpu.native_runner.fallbacks, 0)
+                elif backend == "block":
+                    self.assertEqual(cpu.native_runner.executed, 2)
+        self.assertEqual(states[1:], [states[0], states[0]])
 
     def test_unknown_backend_is_rejected(self):
         with self.assertRaises(ValueError):
