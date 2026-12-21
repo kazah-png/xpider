@@ -6,6 +6,10 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Adjacent synthetic GPU triangles now cover their shared edge once. The
+  top-left coverage rule makes a tessellated rectangle independent of draw
+  order without changing its interior interpolation.
+
 - The VEX per-lane shift groups (`VPSLLW/D/Q`, `VPSRLW/D/Q`, `VPSRAW/D`,
   `VPSLLDQ`/`VPSRLDQ`) wrote their result back into the ModRM r/m operand
   instead of VEX.vvvv. Every fixture used the same register on both sides, so

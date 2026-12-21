@@ -184,6 +184,15 @@ class GpuDevice:
         ax, ay = x0 * 2, y0 * 2
         bx, by = x1 * 2, y1 * 2
         cx, cy = x2 * 2, y2 * 2
+        # In positive winding on a y-down screen, upward and horizontal
+        # rightward edges include samples exactly on the edge. The opposite
+        # directed edge excludes them, so adjacent triangles shade once.
+        def edge_minimum(dx, dy):
+            return 0 if dy < 0 or (dy == 0 and dx > 0) else 1
+
+        min0 = edge_minimum(bx - ax, by - ay)
+        min1 = edge_minimum(cx - bx, cy - by)
+        min2 = edge_minimum(ax - cx, ay - cy)
         for y in range(top, bottom + 1):
             py = y * 2 + 1
             for x in range(left, right + 1):
@@ -191,7 +200,7 @@ class GpuDevice:
                 w0 = (bx - ax) * (py - ay) - (by - ay) * (px - ax)
                 w1 = (cx - bx) * (py - by) - (cy - by) * (px - bx)
                 w2 = (ax - cx) * (py - cy) - (ay - cy) * (px - cx)
-                if w0 >= 0 and w1 >= 0 and w2 >= 0:
+                if w0 >= min0 and w1 >= min1 and w2 >= min2:
                     shade(x, y, w0, w1, w2, area)
 
     def draw_triangle(self, x0: int, y0: int, x1: int, y1: int,
@@ -199,8 +208,8 @@ class GpuDevice:
         """Rasterise a solid triangle with integer edge functions.
 
         Pixel centres are sampled at (x + 0.5, y + 0.5) using doubled
-        coordinates, so coverage is exact and deterministic. Degenerate
-        triangles draw nothing and everything is clipped to the viewport.
+        coordinates with top-left edge coverage. Degenerate triangles draw
+        nothing and everything is clipped to the viewport and scissor.
         """
         self._rasterize(x0, y0, x1, y1, x2, y2,
                         lambda x, y, w0, w1, w2, area: self._write_pixel(x, y, color))

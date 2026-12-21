@@ -183,8 +183,7 @@ class GpuDeviceTests(unittest.TestCase):
         covered = sum(1 for y in range(FRAMEBUFFER_HEIGHT)
                       for x in range(FRAMEBUFFER_WIDTH)
                       if device.pixel(x, y) == 0xFFFFFFFF)
-        self.assertGreaterEqual(covered, 36)             # interior plus the edge
-        self.assertLessEqual(covered, 50)
+        self.assertEqual(covered, 28)                   # shared diagonal excluded
         # Winding order does not matter and degenerate triangles draw nothing.
         device.clear(0)
         device.draw_triangle(0, 8, 8, 0, 0, 0, 1)
@@ -195,6 +194,30 @@ class GpuDeviceTests(unittest.TestCase):
         self.assertEqual(sum(1 for y in range(FRAMEBUFFER_HEIGHT)
                              for x in range(FRAMEBUFFER_WIDTH)
                              if device.pixel(x, y)), 0)
+
+    def test_shared_triangle_edge_has_one_owner_in_either_draw_order(self):
+        for reversed_winding in (False, True):
+            first = (0, 0, 4, 0, 0, 4)
+            second = (4, 0, 4, 4, 0, 4)
+            if reversed_winding:
+                first = first[:2] + first[4:] + first[2:4]
+                second = second[:2] + second[4:] + second[2:4]
+            a = [CMD_DRAW_TRIANGLE, *first, 0xFF112233]
+            b = [CMD_DRAW_TRIANGLE, *second, 0xFFCCDDEE]
+            for pair in ((a, b), (b, a)):
+                with self.subTest(winding=reversed_winding, first=pair[0]):
+                    memory = make_memory()
+                    device = GpuDevice(memory)
+                    words = [CMD_CLEAR, 0, *pair[0], *pair[1], CMD_END]
+                    write_commands(memory, words)
+                    self.assertEqual(device.submit(BUFFER, len(words)), 1)
+                    for y in range(5):
+                        for x in range(5):
+                            expected = 0
+                            if x < 4 and y < 4:
+                                expected = a[-1] if x + y < 3 else b[-1]
+                            self.assertEqual(device.pixel(x, y), expected,
+                                             (x, y))
 
     def test_state_commands_run_from_a_buffer(self):
         memory = make_memory()
@@ -392,11 +415,11 @@ class GpuDeviceTests(unittest.TestCase):
                                     8, 0, 0xFF00FF00,
                                     0, 8, 0xFFFF0000)
         origin = device.pixel(0, 0)
-        right = device.pixel(7, 0)
-        top = device.pixel(0, 7)
+        right = device.pixel(6, 0)
+        bottom = device.pixel(0, 6)
         self.assertGreater(origin & 0xFF, 0x80)              # red channel
         self.assertGreater((right >> 8) & 0xFF, 0x80)        # green channel
-        self.assertGreater((top >> 16) & 0xFF, 0x80)         # blue channel
+        self.assertGreater((bottom >> 16) & 0xFF, 0x80)         # blue channel
         centroid = device.pixel(2, 2)
         for shift in (0, 8, 16):
             self.assertGreater((centroid >> shift) & 0xFF, 0x20)

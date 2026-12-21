@@ -496,8 +496,10 @@ any specific processor's undefined behavior.
   set by `SET_SCISSOR`, and a viewport or scissor that lands entirely outside
   the target draws nothing. Triangles are rasterised with integer edge
   functions sampled at pixel centres, so coverage is exact and deterministic:
-  winding order does not matter, edges are inclusive and degenerate triangles
-  draw nothing.
+  the [top-left rule](https://learn.microsoft.com/en-us/windows/win32/direct3d11/d3d10-graphics-programming-guide-rasterizer-stage-rules)
+  assigns a pixel centre on a shared edge to exactly one of two adjacent
+  triangles. Winding does not change coverage when culling is off, and
+  degenerate triangles draw nothing.
 - `SET_CULL(mode)` selects no culling (`0`), back-face culling (`1`) or
   front-face culling (`2`). A positive signed area is front facing in this
   y-down framebuffer, so the mode discards the opposite winding for solid,
