@@ -27,7 +27,7 @@ experiment, the GPU and the virtual file system stay separate.
 | `--win32-threads` | `CreateThread` with per-thread stacks and TEBs | 8 threads, 2000-instruction quantum, no parallelism |
 | `--win32-sync` | events, mutexes, semaphores, `WaitForSingleObject`, `WaitForMultipleObjects` | 24 objects, 16 handles per wait, no timeouts |
 | `--win32-memory` | `VirtualAlloc`, `VirtualFree` | 16 MiB heap, 64 KiB granularity, always read/write |
-| `--win32-clock` | `GetTickCount64`, `QueryPerformanceCounter`/`Frequency`, `Sleep` | derived from the instruction counter |
+| `--win32-clock` | `GetTickCount`, `GetTickCount64`, `QueryPerformanceCounter`/`Frequency`, `Sleep` | derived from the instruction counter |
 | `--gpu` | video memory and the device API | synthetic 2D device, not RDNA2 |
 | `--framebuffer PNG` | the rendered frame as an RGBA PNG file | needs `--gpu`; 64x64, no window |
 | `--audio` | voices, a saturating mixer and a capture buffer | 8 voices, 16-bit stereo PCM at 48 kHz, no hardware |

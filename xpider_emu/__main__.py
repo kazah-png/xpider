@@ -352,7 +352,7 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--win32-sync", action="store_true",
                        help="enable synthetic events and WaitForSingleObject")
     check.add_argument("--win32-clock", action="store_true",
-                       help="enable deterministic GetTickCount64/QPC/Sleep")
+                       help="enable deterministic GetTickCount/GetTickCount64/QPC/Sleep")
     check.add_argument("--win32-memory", action="store_true",
                        help="enable a synthetic VirtualAlloc/VirtualFree guest heap")
     check.add_argument("--vfs-dir", type=Path, metavar="DIR",
@@ -383,7 +383,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--win32-sync", action="store_true",
                      help="enable synthetic events and WaitForSingleObject")
     run.add_argument("--win32-clock", action="store_true",
-                       help="enable deterministic GetTickCount64/QPC/Sleep")
+                       help="enable deterministic GetTickCount/GetTickCount64/QPC/Sleep")
     run.add_argument("--win32-memory", action="store_true",
                        help="enable a synthetic VirtualAlloc/VirtualFree guest heap")
     run.add_argument("--vfs-dir", type=Path, metavar="DIR",

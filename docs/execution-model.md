@@ -404,7 +404,9 @@ any specific processor's undefined behavior.
 ## Synthetic clock
 
 - With `--win32-clock`, time comes from the instruction counter: one executed
-  instruction is one microsecond. `GetTickCount64` returns `tsc / 1000`,
+  instruction is one microsecond. `GetTickCount64` returns whole milliseconds
+  (`tsc // 1000`); [`GetTickCount`](https://learn.microsoft.com/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount)
+  returns the low 32 bits of that value and wraps after `2^32` guest milliseconds.
   `QueryPerformanceCounter` writes `tsc` and `QueryPerformanceFrequency`
   reports 1 MHz, so every timestamp is reproducible.
 - `Sleep(n)` blocks the calling thread until the clock has advanced `n`

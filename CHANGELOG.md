@@ -15,6 +15,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The synthetic clock also resolves `GetTickCount` when enabled. It reads
+  the same guest milliseconds as `GetTickCount64` and wraps at 32 bits;
+  synthetic PE and rollover tests exercise the opt-in path and the boundary.
+
 - Multi-byte nops (`0F 1F /0`, sometimes behind an operand-size prefix) and the
   byte store from a register are decoded. They were 133 of the 136 instructions
   the fixture still interpreted, and because they sat inside loops they cost

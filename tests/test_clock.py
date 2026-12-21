@@ -15,7 +15,7 @@ from xpider_emu.threads import TICKS_PER_MILLISECOND, Scheduler
 
 
 IAT_RVAS = {"GetTickCount64": 0x20A0, "Sleep": 0x20A8}
-NAME_RVAS = {"GetTickCount64": 0x2100, "Sleep": 0x2120}
+NAME_RVAS = (0x2100, 0x2120)
 DLL_RVA = 0x20E0
 
 
@@ -43,6 +43,19 @@ class ClockServiceTests(unittest.TestCase):
                          QUERY_FREQUENCY)
         self.assertEqual(
             services[("kernel32.dll", "QueryPerformanceCounter")](0), 0)
+
+    def test_32_bit_tick_count_wraps_in_milliseconds(self):
+        cpu, memory = make_host()
+        services = clock_services(cpu, None, memory)
+        tick32 = services[("kernel32.dll", "GetTickCount")]
+        tick64 = services[("kernel32.dll", "GetTickCount64")]
+        wrap = (1 << 32) * TICKS_PER_MILLISECOND
+        for tsc, expected in ((wrap - 1, 0xFFFFFFFF), (wrap, 0),
+                              (wrap + TICKS_PER_MILLISECOND, 1)):
+            with self.subTest(tsc=tsc):
+                cpu.tsc = tsc
+                self.assertEqual(tick32(), expected)
+                self.assertEqual(tick64(), tsc // TICKS_PER_MILLISECOND)
 
     def test_sleep_without_a_scheduler_is_a_no_op(self):
         cpu, memory = make_host()
@@ -112,14 +125,14 @@ def assemble_entry():
     return bytes(code)
 
 
-def make_clock_pe():
+def make_clock_pe(tick_symbol="GetTickCount64"):
     data = build_image(code=assemble_entry(), callbacks=(), directory=(0, 0))
     struct.pack_into("<II", data, 0x98 + 112 + 8, 0x2040, 40)
     struct.pack_into("<IIIII", data, 0x440, 0x2080, 0, 0, DLL_RVA, 0x20A0)
-    for index, symbol in enumerate(IAT_RVAS):
-        struct.pack_into("<Q", data, 0x480 + index * 8, NAME_RVAS[symbol])
-        struct.pack_into("<Q", data, 0x4A0 + index * 8, NAME_RVAS[symbol])
-        offset = 0x400 + (NAME_RVAS[symbol] - 0x2000)
+    for index, (symbol, rva) in enumerate(zip((tick_symbol, "Sleep"), NAME_RVAS)):
+        struct.pack_into("<Q", data, 0x480 + index * 8, rva)
+        struct.pack_into("<Q", data, 0x4A0 + index * 8, rva)
+        offset = 0x400 + (rva - 0x2000)
         struct.pack_into("<H", data, offset, 0)
         data[offset + 2:offset + 2 + len(symbol) + 1] = (
             symbol.encode("ascii") + bytes(1))
@@ -138,10 +151,22 @@ class ClockRunnerTests(unittest.TestCase):
         self.assertNotEqual(disabled.returncode, 0)
 
     def test_guest_reads_a_monotonic_clock(self):
-        cpu = create_pe_cpu(parse_pe(make_clock_pe()), return_from_entry=True,
-                            win32_clock=True)
-        cpu.run(max_steps=5000)
-        self.assertEqual(cpu.regs["rax"], 1)
+        for symbol in ("GetTickCount64", "GetTickCount"):
+            with self.subTest(symbol=symbol):
+                cpu = create_pe_cpu(parse_pe(make_clock_pe(symbol)),
+                                    return_from_entry=True, win32_clock=True)
+                cpu.run(max_steps=5000)
+                self.assertEqual(cpu.regs["rax"], 1)
+
+    def test_32_bit_tick_count_requires_clock_opt_in(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "clock32.exe"
+            path.write_bytes(make_clock_pe("GetTickCount"))
+            denied = run_cli("check-pe", str(path))
+            enabled = run_cli("check-pe", str(path), "--win32-clock")
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertIn("GetTickCount", denied.stdout + denied.stderr)
+        self.assertEqual(enabled.returncode, 0, enabled.stdout + enabled.stderr)
 
 
 if __name__ == "__main__":

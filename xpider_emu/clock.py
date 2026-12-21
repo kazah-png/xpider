@@ -17,6 +17,7 @@ from .threads import TICKS_PER_MILLISECOND
 
 
 QUERY_FREQUENCY = 1_000_000
+MASK32 = (1 << 32) - 1
 MASK64 = (1 << 64) - 1
 
 
@@ -24,6 +25,9 @@ def clock_services(cpu, scheduler=None, memory=None):
     """Return the ``(dll, symbol)`` mapping for the synthetic timer API."""
     def get_tick_count64(*_args):
         return (cpu.tsc // TICKS_PER_MILLISECOND) & MASK64
+
+    def get_tick_count(*_args):
+        return get_tick_count64() & MASK32
 
     def query_performance_counter(pointer=0, *_rest):
         if memory is None or not pointer:
@@ -53,6 +57,7 @@ def clock_services(cpu, scheduler=None, memory=None):
         raise Blocked()
 
     return {
+        ("kernel32.dll", "GetTickCount"): get_tick_count,
         ("kernel32.dll", "GetTickCount64"): get_tick_count64,
         ("kernel32.dll", "QueryPerformanceCounter"): query_performance_counter,
         ("kernel32.dll", "QueryPerformanceFrequency"): query_performance_frequency,
@@ -60,8 +65,8 @@ def clock_services(cpu, scheduler=None, memory=None):
     }
 
 
-CLOCK_SYMBOLS = ("GetTickCount64", "QueryPerformanceCounter",
-                 "QueryPerformanceFrequency", "Sleep")
+CLOCK_SYMBOLS = ("GetTickCount", "GetTickCount64",
+                 "QueryPerformanceCounter", "QueryPerformanceFrequency", "Sleep")
 
 
 def clock_service_placeholders():
