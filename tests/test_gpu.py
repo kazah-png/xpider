@@ -13,7 +13,8 @@ from xpider_emu.gpu import (CMD_CLEAR, CMD_CLEAR_DEPTH, CMD_CLEAR_STENCIL,
                             CMD_DRAW_TEXTURED_QUAD, CMD_DRAW_TEXTURED_TRIANGLES,
                             CMD_DRAW_TRIANGLE,
                             CMD_DRAW_TRIANGLE_Z, CMD_DRAW_SHADED_TRIANGLE, CMD_END,
-                            CMD_FENCE, CMD_SET_BLEND, CMD_SET_CULL, CMD_SET_FILTER,
+                            CMD_FENCE, CMD_SET_BLEND, CMD_SET_COLOR_MASK, CMD_SET_CULL,
+                            CMD_SET_FILTER,
                             CMD_SET_DEPTH_STATE, CMD_SET_RENDER_TARGET, CMD_SET_SCISSOR,
                             CMD_SET_STENCIL_STATE, CMD_SET_TEXTURE, CMD_SET_WRAP,
                             BLEND_ALPHA, CULL_BACK, CULL_FRONT, DEPTH_MAX,
@@ -644,6 +645,42 @@ class GpuDeviceTests(unittest.TestCase):
                 self.assertEqual(device.pixel(0, 0), 123)
                 self.assertEqual(device.depth[0], 10)
 
+    def test_color_mask_preserves_channels_after_blending_and_on_rects(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        self.assertTrue(device.set_color_mask(0b0101))
+        self.assertFalse(device.set_color_mask(0x10))
+        device.clear(0x40203040)
+        device.fill_rect(0, 0, 1, 1, 0xFFAABBCC)
+        self.assertEqual(device.pixel(0, 0), 0x40AA30CC)
+        self.assertEqual(device.pixel(1, 0), 0x40203040)
+
+        write_texels(memory, TEXTURE_ADDRESS, 1, 1, [0x80C0A080])
+        self.assertTrue(device.set_texture(TEXTURE_OFFSET, 1, 1))
+        self.assertTrue(device.set_blend(BLEND_ALPHA))
+        self.assertTrue(device.draw_textured_quad(1, 0, 1, 1))
+        # R and B blend with the destination; G and A stay unchanged.
+        self.assertEqual(device.pixel(1, 0), 0x40703060)
+        self.assertTrue(device.set_color_mask(0xF))
+        device.fill_rect(1, 0, 1, 1, 0xFF010203)
+        self.assertEqual(device.pixel(1, 0), 0xFF010203)
+
+    def test_masked_textured_draw_still_updates_depth_and_stencil(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        device.clear(0xFF123456)
+        write_texels(memory, TEXTURE_ADDRESS, 1, 1, [0xFF0000FF])
+        put_vertices(memory, VERTEX_OFFSET, [(0, 0, 5, 0, 0, 256),
+                                            (4, 0, 5, 0, 0, 256),
+                                            (0, 4, 5, 0, 0, 256)])
+        put_indices(memory, INDEX_OFFSET, [0, 1, 2])
+        self.assertTrue(device.set_texture(TEXTURE_OFFSET, 1, 1))
+        self.assertTrue(device.set_stencil_state(1, 7, 9, 255, 255, 0, 0, 2))
+        self.assertTrue(device.set_color_mask(0))
+        self.assertTrue(device.draw_textured_triangles(VERTEX_OFFSET, INDEX_OFFSET, 3))
+        self.assertEqual((device.depth[0], device.stencil[0], device.pixel(0, 0)),
+                         (5, 9, 0xFF123456))
+
     def test_stencil_commands_mark_then_draw_an_overlap(self):
         memory = make_memory()
         device = GpuDevice(memory)
@@ -983,11 +1020,12 @@ def make_gpu_pe(commands=None):
         code = bytes.fromhex(CODE)
     else:
         payload = struct.pack("<" + "I" * len(commands), *commands)
-        if len(payload) > 0x60:
-            raise ValueError("fixture command buffer exceeds the section")
-        data[0x3A0:0x3A0 + len(payload)] = payload
+        # Leave room for code before the payload and imports after it.
+        if len(payload) > 0xC0:
+            raise ValueError("fixture command buffer overlaps the imports")
+        data[0x240:0x240 + len(payload)] = payload
         code = (b"\x48\x83\xec\x28"                     # sub rsp, 0x28
-                b"\x48\x8d\x0d" + struct.pack("<i", 0x11A0 - 0x100B)
+                b"\x48\x8d\x0d" + struct.pack("<i", 0x1040 - 0x100B)
                 + b"\xba" + struct.pack("<I", len(commands))  # mov edx, count
                 + b"\x45\x31\xc0"                      # xor r8d, r8d
                 + b"\xff\x15" + struct.pack("<i", 0x1150 - 0x1019)
@@ -1091,6 +1129,27 @@ class GpuRunnerTests(unittest.TestCase):
         self.assertEqual((width, height), (FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT))
         self.assertEqual(pixels[:4], b"\x44\x33\x22\x11")
         self.assertEqual(pixels[-4:], b"\x44\x33\x22\x11")
+
+    def test_cli_renders_a_depth_only_prepass(self):
+        commands = [CMD_CLEAR, 0xFF000000,
+                    CMD_SET_COLOR_MASK, 0,
+                    CMD_DRAW_TRIANGLE_Z, 0, 0, 10, 4, 0, 10, 0, 4, 10, 0xFF0000FF,
+                    CMD_SET_COLOR_MASK, 0xF,
+                    CMD_DRAW_TRIANGLE_Z, 0, 0, 20, 8, 0, 20, 0, 8, 20, 0xFF00FF00,
+                    CMD_END]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "prepass.exe"
+            path.write_bytes(make_gpu_pe(commands))
+            output = Path(directory) / "frame.png"
+            result = run_cli("run-pe", str(path), "--gpu",
+                             "--framebuffer", str(output))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("RAX: 1", result.stdout.splitlines())
+            width, height, pixels = decode_png(output.read_bytes())
+        self.assertEqual((width, height), (FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT))
+        self.assertEqual(pixels[:4], b"\x00\x00\x00\xff")
+        self.assertEqual(pixels[16:20], b"\x00\xff\x00\xff")
+        self.assertEqual(pixels[-4:], b"\x00\x00\x00\xff")
 
     def test_cli_renders_offscreen_then_samples_to_the_display(self):
         width, height = FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT

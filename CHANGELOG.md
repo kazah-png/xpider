@@ -19,6 +19,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Synthetic GPU draws can mask individual RGBA writes or disable colour
+  entirely. A self-authored PE verifies a depth-only prepass and the
+  resulting display pixels.
+
 - A block can compare a 32-bit or 64-bit guest memory value with an immediate
   without falling back or writing memory. Memory ALU operations now leave their
   result flags live even when followed by a plain load or store.

@@ -41,6 +41,7 @@ CMD_SET_DEPTH_STATE = 18
 CMD_CLEAR_STENCIL = 19
 CMD_SET_STENCIL_STATE = 20
 CMD_SET_RENDER_TARGET = 21
+CMD_SET_COLOR_MASK = 22
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -63,6 +64,8 @@ _STENCIL_OPERATIONS = (
     lambda old, _ref: (old + 1) & STENCIL_MAX,
     lambda old, _ref: (old - 1) & STENCIL_MAX,
 )
+COLOR_MASK_ALL = 0xF
+_PIXEL_MASK = (1 << (8 * PIXEL_BYTES)) - 1
 BLEND_COPY = 0
 BLEND_ALPHA = 1
 FILTER_NEAREST = 0
@@ -89,6 +92,7 @@ class GpuDevice:
         self.viewport = (0, 0, FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT)
         self.texture = None          # (offset from VRAM_BASE, width, height)
         self.blend = BLEND_COPY
+        self._color_bits = _PIXEL_MASK
         self.filter = FILTER_NEAREST
         self.wrap = WRAP_CLAMP
         # One default queue plus up to MAX_QUEUES - 1 created ones, each with
@@ -133,34 +137,43 @@ class GpuDevice:
         return (VRAM_BASE + self.target_offset
                 + (y * FRAMEBUFFER_WIDTH + x) * PIXEL_BYTES)
 
+    def set_color_mask(self, channels: int) -> bool:
+        """Enable writes to R, G, B and A using bits zero through three."""
+        if not 0 <= channels <= COLOR_MASK_ALL:
+            return False
+        self._color_bits = sum(0xFF << (8 * i) for i in range(PIXEL_BYTES)
+                               if channels & (1 << i))
+        return True
+
     def _write_pixel(self, x: int, y: int, color: int) -> None:
-        if not (0 <= x < FRAMEBUFFER_WIDTH and 0 <= y < FRAMEBUFFER_HEIGHT):
+        mask = self._color_bits
+        if not mask or not (0 <= x < FRAMEBUFFER_WIDTH and 0 <= y < FRAMEBUFFER_HEIGHT):
             return
+        if mask != _PIXEL_MASK:
+            color = (color & mask) | (self.pixel(x, y) & (_PIXEL_MASK ^ mask))
         offset = self._pixel_address(x, y)
-        self.memory.write(offset, (color & 0xFFFFFFFF).to_bytes(PIXEL_BYTES, "little"))
+        self.memory.write(offset, (color & _PIXEL_MASK).to_bytes(PIXEL_BYTES, "little"))
 
     def clear(self, color: int) -> None:
-        row = (color & 0xFFFFFFFF).to_bytes(PIXEL_BYTES, "little") * FRAMEBUFFER_WIDTH
+        row = (color & _PIXEL_MASK).to_bytes(PIXEL_BYTES, "little") * FRAMEBUFFER_WIDTH
         for y in range(FRAMEBUFFER_HEIGHT):
             self.memory.write(self._pixel_address(0, y), row)
 
     def fill_rect(self, x: int, y: int, width: int, height: int, color: int) -> None:
-        if width <= 0 or height <= 0:
+        if not self._color_bits or width <= 0 or height <= 0:
             return
         clipped = self._clip_rect(x, y, width, height)
         if clipped is None:
             return
         x, y, width, height = clipped
-        row = bytearray(FRAMEBUFFER_WIDTH * PIXEL_BYTES)
-        pixel = (color & 0xFFFFFFFF).to_bytes(PIXEL_BYTES, "little")
-        left = max(0, x)
-        right = min(FRAMEBUFFER_WIDTH, x + width)
-        for column in range(left, right):
-            row[column * PIXEL_BYTES:(column + 1) * PIXEL_BYTES] = pixel
-        for line in range(max(0, y), min(FRAMEBUFFER_HEIGHT, y + height)):
-            self.memory.write(self._pixel_address(left, line),
-                              bytes(row[left * PIXEL_BYTES:
-                                         right * PIXEL_BYTES]))
+        if self._color_bits == _PIXEL_MASK:
+            row = (color & _PIXEL_MASK).to_bytes(PIXEL_BYTES, "little") * width
+            for line in range(y, y + height):
+                self.memory.write(self._pixel_address(x, line), row)
+            return
+        for line in range(y, y + height):
+            for column in range(x, x + width):
+                self._write_pixel(column, line, color)
 
     def set_viewport(self, x: int, y: int, width: int, height: int) -> None:
         """Clip later draws to a viewport inside the framebuffer."""
@@ -675,6 +688,7 @@ class GpuDevice:
         CMD_CLEAR_STENCIL: (2, "clear_stencil", True),
         CMD_SET_STENCIL_STATE: (9, "set_stencil_state", True),
         CMD_SET_RENDER_TARGET: (2, "set_render_target", True),
+        CMD_SET_COLOR_MASK: (2, "set_color_mask", True),
         CMD_FENCE: (2, None, False),
     }
 

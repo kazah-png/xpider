@@ -476,7 +476,7 @@ any specific processor's undefined behavior.
   index count), `17` SET_WRAP(mode), `18` SET_DEPTH_STATE(comparison, write),
   `19` CLEAR_STENCIL(value), `20` SET_STENCIL_STATE(enabled, comparison,
   reference, read mask, write mask, fail, depth fail, pass),
-  `21` SET_RENDER_TARGET(offset) and
+  `21` SET_RENDER_TARGET(offset), `22` SET_COLOR_MASK(channels) and
   `0xFFFFFFFF` END.
 - `SET_RENDER_TARGET(offset)` binds the display at zero or a disjoint 64x64
   RGBA colour target at a four-byte-aligned offset inside readable, writable
@@ -485,6 +485,11 @@ any specific processor's undefined behavior.
   target. Switching targets does not reset viewport, scissor, depth or
   stencil; the depth and stencil planes are shared and can be cleared
   explicitly between passes. PNG capture always reads the display target.
+- `SET_COLOR_MASK(channels)` selects which colour bytes a draw can change:
+  bits 0 through 3 enable R, G, B and A, respectively. All four are enabled by
+  default. Disabled bytes retain their destination values even after blending.
+  A zero mask disables colour writes without disabling depth or stencil
+  updates. The mask persists across target changes; `CLEAR` ignores it.
 - Textures are RGBA8888 pixel arrays inside video memory, at most 256x256.
   An off-screen target can be bound as a texture after switching the draw
   target. A textured draw rejects any overlap between its source texture and
