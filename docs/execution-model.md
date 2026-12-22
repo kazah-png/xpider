@@ -417,8 +417,17 @@ any specific processor's undefined behavior.
   observe termination repeatedly, and `SetEvent`/`ResetEvent` cannot change
   it. If the wait-object table is full, creation fails without starting a
   worker. As before, the stack-size, creation flags and optional thread-ID
-  output arguments are not modelled. `CloseHandle` only closes file handles;
-  other objects stay allocated until the run ends.
+  output arguments are not modelled.
+- [`CloseHandle`](https://learn.microsoft.com/windows/win32/api/handleapi/nf-handleapi-closehandle)
+  closes a synthetic file, event, mutex, semaphore or issued worker handle
+  when its service family is enabled. Files, ordinary wait objects and
+  worker handles use disjoint numeric ranges; closing one cannot close a
+  handle of another kind. Closing a worker handle cannot halt the worker,
+  and that handle is no longer valid for queries or waits. Closing a wait
+  object with a registered waiter fails rather than invalidating a pending
+  wait. Capacity is returned to the wait-object table but closed numbers
+  are never reissued. A closed worker's record and stack survive until the
+  run ends; pseudo-handles and unknown handles fail.
 - With `--win32-threads`,
   [thread identity queries](https://learn.microsoft.com/windows/win32/procthread/thread-handles-and-identifiers)
   return stable synthetic IDs (`GetCurrentThreadId`, `GetThreadId`) and a
@@ -429,7 +438,7 @@ any specific processor's undefined behavior.
   `ExitThread`). Invalid handles or output pointers fail
   without writing. The pseudo-handle is not a waitable object here.
   A returned code equal to 259 is still a valid termination result: use
-  a wait to distinguish it from a running thread. Handle duplication/closure,
+  a wait to distinguish it from a running thread. Handle duplication,
   thread access rights, per-thread detach callbacks and last-error values
   remain unimplemented.
 - There is no parallelism, priority or preemption inside an instruction. A

@@ -2,7 +2,7 @@
 
 Only the caller-supplied contents exist: the runtime never reads a host path on
 its own, never writes anywhere, and never exposes the host file system. Handles
-are small integers, reads are bounded by the buffer the guest supplies, and the
+are opaque integers in their own range, reads are bounded by the buffer the guest supplies, and the
 API mirrors the shape of the Windows calls so test fixtures look familiar.
 """
 
@@ -18,6 +18,7 @@ MAX_TOTAL_BYTES = 64 * 1024 * 1024
 MAX_PATH_CODE_UNITS = 32767
 INVALID_HANDLE = 0xFFFFFFFFFFFFFFFF
 MAX_FILE_POSITION = (1 << 63) - 1
+FILE_HANDLE_BASE = 0x20000
 FILE_ATTRIBUTE_READONLY = 1
 INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
 
@@ -51,11 +52,11 @@ class VirtualFiles:
                 raise ValueError("too many files")
             self._contents[normalize_name(name)] = data
         self._handles: dict[int, list] = {}
-        self._next_handle = 1
+        self._next_handle = FILE_HANDLE_BASE
 
     def open(self, name: str) -> int:
         data = self._contents.get(normalize_name(name))
-        if data is None:
+        if data is None or self._next_handle >= INVALID_HANDLE - 1:
             return INVALID_HANDLE
         handle = self._next_handle
         self._next_handle += 1

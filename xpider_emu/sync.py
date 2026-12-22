@@ -9,7 +9,7 @@ clock deadline across every retry. Zero polls, INFINITE has no deadline.
 
 from dataclasses import dataclass, field
 
-from .threads import TICKS_PER_MILLISECOND
+from .threads import THREAD_HANDLE_BASE, TICKS_PER_MILLISECOND
 
 
 WAIT_OBJECT_0 = 0
@@ -112,7 +112,7 @@ class EventTable:
         return len(self._objects) < MAX_OBJECTS
 
     def _add(self, obj: WaitObject) -> int:
-        if not self.can_add():
+        if not self.can_add() or self._next_handle >= THREAD_HANDLE_BASE:
             return 0
         handle = self._next_handle
         self._next_handle += 1
@@ -135,6 +135,16 @@ class EventTable:
         if isinstance(obj, ThreadCompletion):
             obj.signaled = True
             self._wake(obj)
+
+    def close(self, handle: int) -> int:
+        """Release one issued handle; refuse a close during a registered wait."""
+        obj = self._objects.get(handle)
+        if obj is None or obj.waiters:
+            return 0
+        del self._objects[handle]
+        if isinstance(obj, ThreadCompletion):
+            self.scheduler.thread_handles.pop(handle, None)
+        return 1
 
     def create_mutex(self, initial_owner: bool = False) -> int:
         mutex = Mutex()
@@ -314,12 +324,13 @@ def event_services(table: EventTable, memory=None):
         ("kernel32.dll", "ReleaseSemaphore"): release_semaphore,
         ("kernel32.dll", "WaitForSingleObject"): wait_for_single_object,
         ("kernel32.dll", "WaitForMultipleObjects"): wait_for_multiple_objects,
+        ("kernel32.dll", "CloseHandle"): lambda handle, *_args: table.close(handle),
     }
 
 
 SYNC_SYMBOLS = ("CreateEventW", "CreateMutexW", "CreateSemaphoreW", "SetEvent",
                 "ResetEvent", "ReleaseMutex", "ReleaseSemaphore",
-                "WaitForSingleObject", "WaitForMultipleObjects")
+                "WaitForSingleObject", "WaitForMultipleObjects", "CloseHandle")
 
 
 def sync_service_placeholders():

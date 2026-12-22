@@ -318,6 +318,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     callbacks = []
     occupied = set()
     thread_addresses = {}
+    close_addresses = []
     sync_addresses = {}
     tls_addresses = {}
     gpu_addresses = {}
@@ -343,6 +344,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
             patches[symbol.iat_rva] = address.to_bytes(8, "little")
             callbacks.append((address, registry[key]))
             if module.name.casefold() == "kernel32.dll":
+                if symbol.name == "CloseHandle":
+                    close_addresses.append(address)
                 if symbol.name in THREAD_SYMBOLS:
                     thread_addresses.setdefault(symbol.name, []).append(address)
                 elif symbol.name in TLS_SYMBOLS:
@@ -550,11 +553,24 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
             address = memory_addresses.get(key[1])
             if address is not None:
                 cpu.replace_service(address, callback)
+    file_table = None
     if files is not None:
-        table = VirtualFiles(files)
+        table = file_table = VirtualFiles(files)
         cpu.files = table
         for key, callback in file_services(table, memory).items():
             address = file_addresses.get(key[1])
             if address is not None:
                 cpu.replace_service(address, callback)
+    if close_addresses and (win32_threads or win32_sync or files is not None):
+        def close_handle(handle, *_args):
+            # Handle spaces are disjoint. A rejected close (e.g. active
+            # waiter) must not fall through to a different object table.
+            if event_table is not None and event_table.get(handle) is not None:
+                return event_table.close(handle)
+            if win32_threads and handle in cpu.scheduler.thread_handles:
+                return cpu.scheduler.close_thread_handle(handle, event_table)
+            return file_table.close(handle) if file_table is not None else 0
+
+        for address in close_addresses:
+            cpu.replace_service(address, close_handle)
     return cpu

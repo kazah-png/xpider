@@ -189,6 +189,20 @@ class EventTableTests(unittest.TestCase):
         self.assertEqual(table.create(), 0)
 
 
+    def test_close_releases_capacity_and_never_reuses_handle(self):
+        table = EventTable(self.FakeScheduler())
+        handles = [table.create() for _ in range(MAX_OBJECTS)]
+        self.assertEqual(table.create(), 0)
+        self.assertEqual(table.close(handles[0]), 1)
+        self.assertEqual(table.close(handles[0]), 0)
+        self.assertEqual(table.wait(handles[0], 0), WAIT_FAILED)
+        new = table.create_mutex()
+        self.assertGreater(new, max(handles))
+        self.assertEqual(table.close(new), 1)
+        semaphore = table.create_semaphore(1, 2)
+        self.assertEqual(table.close(semaphore), 1)
+        self.assertEqual(table.release_semaphore(semaphore, 1), None)
+
     def test_mutex_is_owned_and_recursive(self):
         table = EventTable(self.FakeScheduler())
         handle = table.create_mutex()

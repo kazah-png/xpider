@@ -24,14 +24,14 @@ missing code that a title would execute immediately.
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, XOR and dword add/compare; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 19% | 4.8 | synthetic rasteriser, depth/stencil, texture sampling and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 16% | 0.5 | deterministic mixer with queued PCM, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
-| Kernel and OS services | 15% | 8% | 1.2 | KernelX experiment, cooperative threads with identity and explicit exit/status queries, sync with finite waits, heap, files and a deterministic clock |
+| Kernel and OS services | 15% | 9% | 1.4 | KernelX experiment, cooperative threads with identity and explicit exit/status queries, sync with finite waits, typed handle closure, heap, files and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
 | Input and peripherals | 3% | 12% | 0.4 | scripted controllers with buttons, triggers and sticks; no host hooks or force feedback |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 32.0% (no commercial title runs yet)
+Total estimated progress: 32.2% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -275,6 +275,18 @@ does not prevent a join. Kernel remains at 8% and the weighted total at
 32.05% (32.0% displayed): this extends the existing termination/status
 path, without adding handle reclamation, thread-detach callbacks, process
 services or native parallelism.
+
+### Synthetic handle lifecycle review
+
+Kernel moves from 8% to 9%: `CloseHandle` now dispatches to distinct file,
+wait-object and worker handle ranges, returns wait-object capacity, and
+invalidates a worker handle without terminating the worker. Closing during
+an active registered wait is rejected; stale handles are never reissued.
+[Thread tests](../tests/test_threads.py) cover combined file/event/thread
+services in a synthetic PE, and [sync tests](../tests/test_sync.py) verify
+capacity reclamation and stale-handle rejection. This adds 0.15 weighted
+points, taking the exact total to 32.2%. Record/stack reclamation, duplicate
+handles, process services and native parallelism remain absent.
 
 ## Related work: decomp.dev
 

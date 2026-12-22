@@ -23,7 +23,7 @@ THREAD_HANDLE_BASE = 0x10000
 CURRENT_THREAD = (1 << 64) - 2
 STILL_ACTIVE = 259
 THREAD_SYMBOLS = frozenset(("CreateThread", "GetCurrentThread", "GetCurrentThreadId",
-                            "GetThreadId", "GetExitCodeThread", "ExitThread"))
+                            "GetThreadId", "GetExitCodeThread", "ExitThread", "CloseHandle"))
 
 
 class ThreadExit(Exception):
@@ -166,6 +166,15 @@ class Scheduler:
         self.cpu.blocked = False
         self.cpu.halted = True
 
+    def close_thread_handle(self, handle: int, events=None) -> int:
+        """Invalidate an issued handle, without altering the worker's lifetime."""
+        if handle not in self.thread_handles:
+            return 0
+        if events is not None:
+            return events.close(handle)
+        del self.thread_handles[handle]
+        return 1
+
     def set_halt_notifier(self, index: int, callback) -> None:
         """Run ``callback`` once when the thread at ``index`` halts."""
         self._halt_notifiers[index] = callback
@@ -297,5 +306,6 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
         "GetThreadId": get_thread_id,
         "GetExitCodeThread": get_exit_code,
         "ExitThread": exit_thread,
+        "CloseHandle": lambda handle, *_args: scheduler.close_thread_handle(handle, events),
     }
     return {("kernel32.dll", name): callback for name, callback in callbacks.items()}

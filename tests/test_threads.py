@@ -7,7 +7,8 @@ from pe_loader import parse_pe
 from tests.test_cli import run_cli
 from tests.test_tls import build_image
 from xpider_emu.pe_runner import create_pe_cpu
-from xpider_emu.sync import EventTable, MAX_OBJECTS, WAIT_OBJECT_0, WAIT_TIMEOUT
+from xpider_emu.sync import (Blocked, EventTable, MAX_OBJECTS, WAIT_FAILED,
+                             WAIT_OBJECT_0, WAIT_TIMEOUT)
 from xpider_emu.threads import (CURRENT_THREAD, MAX_THREADS, QUANTUM_STEPS,
                                 STILL_ACTIVE, THREAD_STACK_BASE, THREAD_STACK_SIZE,
                                 thread_services)
@@ -152,6 +153,73 @@ def make_thread_query_pe(*, explicit_exit=False, main_exit=False, worker_code=0x
     return data
 
 
+def make_close_handle_pe():
+    """Close each handle kind in a guest with all three tables enabled."""
+    names = ("CreateEventW", "CreateFileW", "CreateThread", "CloseHandle",
+             "GetThreadId", "WaitForSingleObject", "GetFileSize")
+    iat = {name: 0x20D0 + i * 8 for i, name in enumerate(names)}
+    code = bytearray()
+
+    def emit(hex_code):
+        code.extend(bytes.fromhex(hex_code))
+
+    def relative(prefix, target):
+        emit(prefix)
+        code.extend(struct.pack("<i", target - (0x1000 + len(code) + 4)))
+
+    def call(name):
+        relative("ff 15", iat[name])
+
+    def save(slot):
+        relative("89 05", FLAG_RVA + slot * 4)
+
+    emit("48 83 ec 28 31 c9 31 d2 45 31 c0 45 31 c9")
+    call("CreateEventW")
+    emit("49 89 c4")                      # r12 = event
+    relative("48 8d 0d", 0x3180)
+    call("CreateFileW")
+    emit("49 89 c5")                      # r13 = file
+    emit("31 c9 31 d2 49 b8")
+    code.extend(struct.pack("<Q", IMAGE_BASE + THREAD_FN_RVA))
+    emit("45 31 c9")
+    call("CreateThread")
+    emit("48 89 c3")                      # rbx = worker
+
+    for slot, name, args in (
+            (0, "CloseHandle", "48 89 d9"),
+            (1, "CloseHandle", "48 89 d9"),
+            (2, "GetThreadId", "48 89 d9"),
+            (3, "WaitForSingleObject", "48 89 d9 31 d2"),
+            (4, "CloseHandle", "4c 89 e1"),
+            (5, "WaitForSingleObject", "4c 89 e1 31 d2"),
+            (6, "GetFileSize", "4c 89 e9 31 d2"),
+            (7, "CloseHandle", "4c 89 e9"),
+            (8, "GetFileSize", "4c 89 e9 31 d2")):
+        emit(args)
+        call(name)
+        save(slot)
+    emit("f4")
+    assert len(code) < THREAD_FN_RVA - 0x1000
+    code.extend(bytes(THREAD_FN_RVA - 0x1000 - len(code)))
+    emit("b8 2a 00 00 00")
+    save(9)                              # worker still ran despite closed handle
+    emit("c3")
+
+    data = build_image(code=bytes(code), callbacks=(), directory=(0, 0))
+    struct.pack_into("<II", data, 0x98 + 112 + 8, 0x2040, 40)
+    struct.pack_into("<IIIII", data, 0x440, 0x2080, 0, 0, 0x2120, 0x20D0)
+    data[0x520:0x52D] = b"kernel32.dll\0"
+    for index, name in enumerate(names):
+        rva = 0x2140 + 0x20 * index
+        struct.pack_into("<Q", data, 0x480 + index * 8, rva)
+        struct.pack_into("<Q", data, 0x4D0 + index * 8, rva)
+        offset = 0x400 + rva - 0x2000
+        data[offset:offset + 2 + len(name) + 1] = b"\0\0" + name.encode("ascii") + b"\0"
+    name = "data.txt".encode("utf-16-le") + bytes(2)
+    data[0xB80:0xB80 + len(name)] = name
+    return data
+
+
 def make_cpu(**kwargs):
     return create_pe_cpu(parse_pe(build_image(callbacks=(), directory=(0, 0))),
                          return_from_entry=True, win32_threads=True, **kwargs)
@@ -229,6 +297,48 @@ class ThreadServiceTests(unittest.TestCase):
                     self.assertEqual(events.wait(handle, 0), WAIT_OBJECT_0)
                     self.assertEqual(events.wait(handle, 0), WAIT_OBJECT_0)
 
+    def test_close_thread_handle_keeps_worker_runnable_and_invalidates_queries(self):
+        for with_sync in (False, True):
+            with self.subTest(with_sync=with_sync):
+                cpu = make_cpu()
+                scheduler = cpu.scheduler
+                events = EventTable(scheduler) if with_sync else None
+                services = thread_services(scheduler, events=events)
+                create = services[("kernel32.dll", "CreateThread")]
+                close = services[("kernel32.dll", "CloseHandle")]
+                query = services[("kernel32.dll", "GetThreadId")]
+                handle = create(0, 0, IMAGE_BASE + THREAD_FN_RVA)
+                self.assertEqual(close(handle), 1)
+                self.assertEqual(close(handle), 0)
+                self.assertEqual(close(CURRENT_THREAD), 0)
+                self.assertEqual(query(handle), 0)
+                self.assertFalse(scheduler.threads[1].halted)
+                if with_sync:
+                    self.assertEqual(events.wait(handle, 0), WAIT_FAILED)
+                self.assertTrue(scheduler.switch())
+                self.assertEqual(scheduler.index, 1)
+                cpu.halted = True
+                self.assertTrue(scheduler.switch())
+                self.assertNotEqual(create(0, 0, IMAGE_BASE + THREAD_FN_RVA), handle)
+
+    def test_close_thread_handle_during_registered_wait_fails_without_losing_waiter(self):
+        cpu = make_cpu()
+        scheduler = cpu.scheduler
+        events = EventTable(scheduler)
+        services = thread_services(scheduler, events=events)
+        handle = services[("kernel32.dll", "CreateThread")](0, 0, IMAGE_BASE + THREAD_FN_RVA)
+        with self.assertRaises(Blocked):
+            events.wait(handle, 0xFFFFFFFF)
+        self.assertEqual(scheduler.index, 1)
+        close = services[("kernel32.dll", "CloseHandle")]
+        self.assertEqual(close(handle), 0)
+        self.assertTrue(scheduler.threads[0].blocked)
+        self.assertEqual(events.get(handle).waiters, {0})
+        cpu.halted = True
+        self.assertTrue(scheduler.switch())
+        self.assertEqual(events.wait(handle, 0), WAIT_OBJECT_0)
+        self.assertEqual(close(handle), 1)
+
     def test_object_exhaustion_does_not_create_an_unwaitable_worker(self):
         cpu = make_cpu()
         scheduler = cpu.scheduler
@@ -290,6 +400,15 @@ class ThreadRunnerTests(unittest.TestCase):
                          [0x98765432, 0x12345678])
         self.assertTrue(all(thread.halted for thread in cpu.scheduler.threads))
         self.assertIsNone(cpu.exit_code)
+
+    def test_guest_closes_distinct_thread_event_and_file_handles(self):
+        cpu = create_pe_cpu(parse_pe(make_close_handle_pe()), return_from_entry=True,
+                             win32_threads=True, win32_sync=True, files={"data.txt": b"abc"})
+        cpu.run(max_steps=1000)
+        self.assertEqual(struct.unpack("<10I", cpu.memory.read(IMAGE_BASE + FLAG_RVA, 40)),
+                         (1, 0, 0, WAIT_FAILED, 1, WAIT_FAILED, 3, 1, 0xFFFFFFFF, 42))
+        self.assertTrue(cpu.scheduler.threads[1].halted)
+        self.assertEqual(cpu.scheduler.thread_handles, {})
 
     def test_cli_flag_enables_threads(self):
         with tempfile.TemporaryDirectory() as directory:
