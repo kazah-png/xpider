@@ -22,7 +22,7 @@ missing code that a title would execute immediately.
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads; no AVX or x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks and dword add/compare; wider SIMD and register allocation remain |
-| GPU (RDNA2 command processing and shaders) | 25% | 19% | 4.8 | synthetic rasteriser, depth/stencil, texture sampling and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
+| GPU (RDNA2 command processing and shaders) | 25% | 20% | 5.0 | synthetic rasteriser, independently bound depth/stencil attachments, texture sampling and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 16% | 0.5 | deterministic mixer with queued mono/stereo PCM, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
 | Kernel and OS services | 15% | 9% | 1.4 | KernelX experiment, cooperative threads with identity and explicit exit/status queries, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, files and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
@@ -31,7 +31,7 @@ missing code that a title would execute immediately.
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 32.2% (no commercial title runs yet)
+Total estimated progress: 32.5% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -323,6 +323,21 @@ uses relaxed alignment, matching the interpreter rather than modeling
 hardware alignment exceptions. CPU execution stays at 37%, recompiler
 at 98%, and the weighted total at 32.2%: additional legacy logical forms
 do not establish wider SIMD, register allocation or new hardware coverage.
+
+### Independent render-pass attachments review
+
+GPU moves from 19% to 20%: a synthetic command binds one of four bounded
+depth/stencil pairs independently of the colour target. Independently
+cleared and rasterized planes survive later passes without aliasing or
+requiring a clear when the earlier pair is rebound.
+[Device tests](../tests/test_gpu.py) verify depth and stencil operations,
+invalid/truncated binds, fresh slots, persistent values and ring completion.
+A guest PE draws a nearer display triangle, draws a farther triangle to a
+separate colour/depth pair, and returns to the original pair where the
+nearer display triangle still rejects a later draw. This adds 0.25 weighted
+points, taking the exact total to 32.45% (32.5% displayed).
+Guest-addressable depth/stencil images, multisampling, hardware surface
+descriptors, workgroup scheduling and a graphics driver remain absent.
 
 ## Related work: decomp.dev
 

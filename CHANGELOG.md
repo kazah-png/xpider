@@ -22,6 +22,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The synthetic GPU exposes four persistent depth/stencil attachment
+  slots, independently bound from colour targets. A second render pass
+  can now retain its own depth and stencil values and return to the
+  display pass without clearing or sharing those planes.
+
 - Native blocks and the direct decoder handle packed AND, AND NOT and OR
   across both 64-bit halves of an XMM register, in PS, PD and SSE2 integer
   forms. Checked memory operands, source aliasing and unchanged flags

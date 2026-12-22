@@ -51,6 +51,7 @@ CMD_RUN_SCALAR = 24
 CMD_RUN_WAVE32 = 25
 CMD_RUN_WAVE32_BUFFER = 26
 CMD_RUN_WAVE32_MUTABLE = 27
+CMD_SET_DEPTH_STENCIL_ATTACHMENT = 28
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -88,6 +89,7 @@ MAX_TEXTURE_SIZE = 256
 TEXTURED_VERTEX_WORDS = 6              # x, y, z, u, v, w
 TEXTURED_VERTEX_BYTES = TEXTURED_VERTEX_WORDS * 4
 MAX_QUEUES = 4
+MAX_DEPTH_STENCIL_ATTACHMENTS = 4
 
 
 class GpuDevice:
@@ -111,8 +113,8 @@ class GpuDevice:
         self.cull = CULL_NONE
         self.depth_compare = _DEPTH_COMPARISONS[DEPTH_LESS]
         self.depth_write = True
-        self.depth = [DEPTH_MAX] * (FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT)
-        self.stencil = bytearray(FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT)
+        self._depth_stencil_attachments = {}
+        self.set_depth_stencil_attachment(0)
         self.stencil_state = None
 
     def create_queue(self) -> int:
@@ -215,8 +217,20 @@ class GpuDevice:
         self.depth_write = bool(write)
         return True
 
+    def set_depth_stencil_attachment(self, slot: int) -> bool:
+        """Bind one bounded persistent depth/stencil pair independently of colour."""
+        if type(slot) is not int or not 0 <= slot < MAX_DEPTH_STENCIL_ATTACHMENTS:
+            return False
+        if slot not in self._depth_stencil_attachments:
+            pixels = FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT
+            self._depth_stencil_attachments[slot] = (
+                [DEPTH_MAX] * pixels, bytearray(pixels))
+        self.depth, self.stencil = self._depth_stencil_attachments[slot]
+        self.depth_stencil_attachment = slot
+        return True
+
     def clear_depth(self, value: int = DEPTH_MAX) -> None:
-        self.depth = [value & DEPTH_MAX] * (FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT)
+        self.depth[:] = [value & DEPTH_MAX] * len(self.depth)
 
     def clear_stencil(self, value: int) -> bool:
         if not 0 <= value <= STENCIL_MAX:
@@ -779,6 +793,7 @@ class GpuDevice:
         CMD_RUN_WAVE32: (4, "run_wave32", True),
         CMD_RUN_WAVE32_BUFFER: (6, "run_wave32_buffer", True),
         CMD_RUN_WAVE32_MUTABLE: (5, "run_wave32_mutable", True),
+        CMD_SET_DEPTH_STENCIL_ATTACHMENT: (2, "set_depth_stencil_attachment", True),
         CMD_FENCE: (2, None, False),
     }
 

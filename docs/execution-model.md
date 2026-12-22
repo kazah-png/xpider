@@ -567,7 +567,8 @@ any specific processor's undefined behavior.
   `26` RUN_WAVE32_BUFFER(code offset, word count, output offset,
   data offset, data size in bytes),
   `27` RUN_WAVE32_MUTABLE(code offset, word count, data offset,
-  data size in bytes) and `0xFFFFFFFF` END.
+  data size in bytes), `28` SET_DEPTH_STENCIL_ATTACHMENT(slot) and
+  `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
   It reads at most 64 little-endian words in VRAM and starts with `s0` to
@@ -704,9 +705,19 @@ any specific processor's undefined behavior.
   RGBA colour target at a four-byte-aligned offset inside readable, writable
   video memory.
   Clear, colour draws and destination reads for blending use the selected
-  target. Switching targets does not reset viewport, scissor, depth or
-  stencil; the depth and stencil planes are shared and can be cleared
-  explicitly between passes. PNG capture always reads the display target.
+  target. Switching colour targets does not reset viewport, scissor, depth
+  or stencil bindings; PNG capture always reads the display target.
+- `SET_DEPTH_STENCIL_ATTACHMENT(slot)` selects one of four persistent
+  64x64 pairs of private synthetic depth/stencil planes (slots 0–3).
+  Slot 0 is bound by default, preserving the original shared-plane behavior.
+  A slot starts with far depth and zero stencil on first use; subsequent
+  binds retain its contents. `CLEAR_DEPTH` and `CLEAR_STENCIL` affect only
+  the selected pair, as do the depth/stencil tests and updates of solid
+  depth and textured triangles. Color targets and attachment bindings are
+  independent, and depth/stencil comparison and write states persist across
+  both changes. Invalid slot indices or incomplete commands leave the
+  binding alone. These are private emulator arrays, not RDNA 2 surface
+  descriptors, guest-addressable planes or multisample targets.
 - `SET_COLOR_MASK(channels)` selects which colour bytes a draw can change:
   bits 0 through 3 enable R, G, B and A, respectively. All four are enabled by
   default. Disabled bytes retain their destination values even after blending.

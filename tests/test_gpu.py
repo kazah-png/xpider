@@ -18,11 +18,12 @@ from xpider_emu.gpu import (CMD_CLEAR, CMD_CLEAR_DEPTH, CMD_CLEAR_STENCIL,
                             CMD_SET_BLEND,
                             CMD_SET_COLOR_MASK, CMD_SET_CULL,
                             CMD_SET_FILTER,
-                            CMD_SET_DEPTH_STATE, CMD_SET_RENDER_TARGET, CMD_SET_SCISSOR,
+                            CMD_SET_DEPTH_STATE, CMD_SET_DEPTH_STENCIL_ATTACHMENT,
+                            CMD_SET_RENDER_TARGET, CMD_SET_SCISSOR,
                             CMD_SET_STENCIL_STATE, CMD_SET_TEXTURE,
                             CMD_SET_TEXTURE_PITCH, CMD_SET_WRAP,
                             BLEND_ALPHA, CULL_BACK, CULL_FRONT, DEPTH_MAX,
-                            FILTER_BILINEAR, WRAP_REPEAT,
+                            FILTER_BILINEAR, WRAP_REPEAT, MAX_DEPTH_STENCIL_ATTACHMENTS,
                             CMD_FILL_RECT, CMD_NOP, CMD_SET_VIEWPORT,
                             FRAMEBUFFER_HEIGHT, FRAMEBUFFER_WIDTH, VRAM_BASE, VRAM_SIZE,
                             GpuDevice, gpu_services, ring_services)
@@ -999,6 +1000,84 @@ class GpuDeviceTests(unittest.TestCase):
         self.assertEqual(device.present()[:4], b"\x03\x02\x01\xff")
         self.assertEqual(device.present()[-4:], b"\x03\x02\x01\xff")
 
+    def test_depth_stencil_bindings_persist_independently_of_colour(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        target = FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT * 4
+        # Slot zero is the legacy shared attachment. Write via a passing
+        # triangle so both stencil and depth are exercised, not just clears.
+        self.assertTrue(device.set_stencil_state(1, 7, 9, 255, 255, 0, 0, 2))
+        device.draw_triangle_z(0, 0, 5, 4, 0, 5, 0, 4, 5, 0xFF0000FF)
+        self.assertEqual((device.depth[0], device.stencil[0]), (5, 9))
+        self.assertTrue(device.set_render_target(target))
+        self.assertEqual((device.depth[0], device.stencil[0]), (5, 9))
+        self.assertTrue(device.set_depth_stencil_attachment(1))
+        self.assertEqual((device.depth[0], device.stencil[0]), (DEPTH_MAX, 0))
+        device.clear_depth(40)
+        self.assertTrue(device.clear_stencil(12))
+        self.assertTrue(device.set_stencil_state(1, 2, 12, 255, 255, 0, 0, 3))
+        device.draw_triangle_z(0, 0, 20, 4, 0, 20, 0, 4, 20, 0xFFFF0000)
+        self.assertEqual((device.depth[0], device.stencil[0]), (20, 13))
+        self.assertEqual(device.pixel(0, 0), 0xFFFF0000)
+        for invalid in (-1, MAX_DEPTH_STENCIL_ATTACHMENTS, 0xFFFFFFFF, 0.5, True):
+            self.assertFalse(device.set_depth_stencil_attachment(invalid))
+            self.assertEqual(device.depth_stencil_attachment, 1)
+        self.assertTrue(device.set_render_target(0))
+        self.assertEqual((device.depth[0], device.stencil[0]), (20, 13))
+        self.assertTrue(device.set_depth_stencil_attachment(0))
+        self.assertEqual((device.depth[0], device.stencil[0]), (5, 9))
+        self.assertEqual(device.pixel(0, 0), 0xFF0000FF)
+        self.assertTrue(device.set_stencil_state(1, 2, 9, 255, 255, 0, 3, 0))
+        device.draw_triangle_z(0, 0, 6, 4, 0, 6, 0, 4, 6, 0xFF00FF00)
+        self.assertEqual(device.pixel(0, 0), 0xFF0000FF)
+        self.assertEqual((device.depth[0], device.stencil[0]), (5, 10))
+        self.assertTrue(device.set_depth_stencil_attachment(1))
+        self.assertEqual((device.depth[0], device.stencil[0]), (20, 13))
+
+    def test_depth_stencil_slots_are_bounded_and_clear_only_selected_slot(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        for slot in range(MAX_DEPTH_STENCIL_ATTACHMENTS):
+            self.assertTrue(device.set_depth_stencil_attachment(slot))
+            self.assertTrue(all(value == DEPTH_MAX for value in device.depth))
+            self.assertEqual(set(device.stencil), {0})
+            device.clear_depth(slot + 1)
+            device.clear_stencil(slot + 1)
+        for slot in range(MAX_DEPTH_STENCIL_ATTACHMENTS):
+            self.assertTrue(device.set_depth_stencil_attachment(slot))
+            self.assertEqual(set(device.depth), {slot + 1})
+            self.assertEqual(set(device.stencil), {slot + 1})
+        previous = device.depth_stencil_attachment
+        for words in ([CMD_SET_DEPTH_STENCIL_ATTACHMENT],
+                      [CMD_SET_DEPTH_STENCIL_ATTACHMENT, MAX_DEPTH_STENCIL_ATTACHMENTS,
+                       CMD_END]):
+            write_commands(memory, words)
+            self.assertEqual(device.submit(BUFFER, len(words)), 0)
+            self.assertEqual(device.depth_stencil_attachment, previous)
+        self.assertEqual(len(device._depth_stencil_attachments),
+                         MAX_DEPTH_STENCIL_ATTACHMENTS)
+
+    def test_textured_triangles_use_selected_depth_stencil_attachment(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        device.clear_depth(0)
+        device.clear_stencil(42)
+        write_texels(memory, TEXTURE_ADDRESS, 1, 1, [0xFF776655])
+        self.assertTrue(device.set_texture(TEXTURE_OFFSET, 1, 1))
+        put_vertices(memory, VERTEX_OFFSET, [(0, 0, 3, 0, 0, 256),
+                     (4, 0, 3, 0, 0, 256), (0, 4, 3, 0, 0, 256)])
+        put_indices(memory, INDEX_OFFSET, [0, 1, 2])
+        self.assertTrue(device.set_stencil_state(1, 7, 5, 255, 255, 0, 0, 2))
+        self.assertTrue(device.draw_textured_triangles(VERTEX_OFFSET, INDEX_OFFSET, 3))
+        self.assertEqual(device.pixel(0, 0), 0)
+        self.assertEqual((device.depth[0], device.stencil[0]), (0, 42))
+        self.assertTrue(device.set_depth_stencil_attachment(2))
+        self.assertTrue(device.draw_textured_triangles(VERTEX_OFFSET, INDEX_OFFSET, 3))
+        self.assertEqual(device.pixel(0, 0), 0xFF776655)
+        self.assertEqual((device.depth[0], device.stencil[0]), (3, 5))
+        self.assertTrue(device.set_depth_stencil_attachment(0))
+        self.assertEqual((device.depth[0], device.stencil[0]), (0, 42))
+
     def test_texture_feedback_does_not_change_the_active_target(self):
         memory = make_memory()
         device = GpuDevice(memory)
@@ -1373,6 +1452,26 @@ class GpuRingTests(unittest.TestCase):
         self.assertEqual(ring.read_pointer, 2)
         self.assertEqual(memory.read(VRAM_BASE + data_offset, 128),
                          struct.pack("<32I", *range(32)))
+
+    def test_depth_stencil_binding_ring_consumes_only_complete_valid_command(self):
+        memory, device, rings, services = self.build()
+        handle = services[("gpu.dll", "CreateRing")](self.RING, 16)
+        ring = rings[0]
+        ring.read_pointer = ring.write_pointer = 15
+        self.write(memory, ring, 15, [CMD_SET_DEPTH_STENCIL_ATTACHMENT])
+        ring.write_pointer = 0
+        self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 0)
+        self.assertEqual(ring.read_pointer, 15)
+        self.assertEqual(device.depth_stencil_attachment, 0)
+        self.write(memory, ring, 0, [MAX_DEPTH_STENCIL_ATTACHMENTS])
+        ring.write_pointer = 1
+        self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 0)
+        self.assertEqual(ring.read_pointer, 15)
+        self.assertEqual(device.depth_stencil_attachment, 0)
+        self.write(memory, ring, 0, [2])
+        self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 1)
+        self.assertEqual(ring.read_pointer, 1)
+        self.assertEqual(device.depth_stencil_attachment, 2)
 
     def test_an_unknown_command_stops_the_ring_without_consuming_it(self):
         memory, device, rings, services = self.build()
@@ -1842,6 +1941,28 @@ class GpuRunnerTests(unittest.TestCase):
         self.assertEqual((actual_width, actual_height), (width, height))
         self.assertEqual(pixels[:8], b"\xff\x00\x00\xff" * 2)
         self.assertEqual(pixels[width * 4:width * 4 + 8], b"\x00\x00\xff\xff" * 2)
+
+    def test_guest_two_colour_passes_retain_separate_depth_and_stencil(self):
+        target = FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT * 4
+        def triangle(depth, colour):
+            return [CMD_DRAW_TRIANGLE_Z, 0, 0, depth, 4, 0, depth,
+                    0, 4, depth, colour]
+        commands = [*triangle(5, 0xFF0000FF), CMD_CLEAR_STENCIL, 9,
+                    CMD_SET_RENDER_TARGET, target,
+                    CMD_SET_DEPTH_STENCIL_ATTACHMENT, 1,
+                    *triangle(7, 0xFFFF0000), CMD_CLEAR_STENCIL, 3,
+                    CMD_SET_RENDER_TARGET, 0, CMD_SET_DEPTH_STENCIL_ATTACHMENT, 0,
+                    *triangle(6, 0xFF00FF00), CMD_END]
+        cpu = create_pe_cpu(parse_pe(make_gpu_pe(commands)),
+                            return_from_entry=True, gpu=True)
+        cpu.run(max_steps=100)
+        self.assertEqual(cpu.regs["rax"], 1)
+        self.assertEqual(cpu.gpu.pixel(0, 0), 0xFF0000FF) # depth 6 failed
+        self.assertEqual(cpu.gpu.present()[:4], b"\xff\x00\x00\xff")
+        self.assertEqual(cpu.memory.read(VRAM_BASE + target, 4), b"\x00\x00\xff\xff")
+        self.assertEqual((cpu.gpu.depth[0], cpu.gpu.stencil[0]), (5, 9))
+        self.assertTrue(cpu.gpu.set_depth_stencil_attachment(1))
+        self.assertEqual((cpu.gpu.depth[0], cpu.gpu.stencil[0]), (7, 3))
 
     def test_cli_renders_offscreen_then_samples_to_the_display(self):
         width, height = FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT
