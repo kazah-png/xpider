@@ -118,6 +118,7 @@
 #define OP_SET_REG 38u
 #define OP_TEST_MEM_IMM 39u
 #define OP_TEST_IMM 40u
+#define OP_CALL_REL 41u
 #define OP_NOP 24u
 #define OP_TEST_REG 25u
 #define OP_STORE_IMM 26u
@@ -1102,17 +1103,23 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         resolve_fixups(e, &over_slow, e->size);
         return 1;
     }
-    if (id == OP_STORE_IMM) {
-        /* A store of a 32-bit immediate, which is the only form the guest has
-         * and is sign-extended when the store is eight bytes wide. The
-         * immediate travels in the destination word of the operation. */
-        int byte_store = ((unsigned)op[4] & ADDR_BYTE) != 0;
-        unsigned bits = byte_store ? 8u : (wide ? 64u : 32u);
-        uint64_t value = byte_store ? (uint64_t)(op[1] & 0xFFu)
+    if (id == OP_STORE_IMM || id == OP_CALL_REL) {
+        /* A direct call writes the full return address at RSP-8, like a
+         * store, but commits RSP and RIP only after that write succeeds.
+         * Ordinary stores use the sign-extended immediate at qword width. */
+        int call = id == OP_CALL_REL;
+        int byte_store = !call && ((unsigned)op[4] & ADDR_BYTE) != 0;
+        unsigned bits = call ? 64u : byte_store ? 8u : wide ? 64u : 32u;
+        uint64_t value = call ? op[1] : byte_store ? (uint64_t)(op[1] & 0xFFu)
                        : wide ? (uint64_t)(int64_t)(int32_t)(uint32_t)op[1]
                               : (uint64_t)(uint32_t)op[1];
         struct fixups to_slow, over_slow;
-        if (!emit_address(e, op)) return 0;
+        if (call) {
+            emit_load_guest(e, 1, HOST_ADDRESS, 4); /* guest RSP */
+            emit_lea(e, HOST_ADDRESS, HOST_ADDRESS, 0, 0, -8, 0);
+        } else if (!emit_address(e, op)) {
+            return 0;
+        }
         if (!flags_in_r15) emit_save_flags_for_call(e);
         to_slow.count = 0;
         over_slow.count = 0;
@@ -1121,15 +1128,19 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         emit_mov_immediate(e, 1, HOST_OPERAND, value);
         emit_store_through(e, bits, HOST_OPERAND);
         emit_note_write(e, e->writes_offset);
-        emit_count_one(e);
         emit_jump(e, &over_slow);
         resolve_fixups(e, &to_slow, e->size);
         emit_write_immediate_arguments(e, bits, value);
         emit_access_check(e);
         if (!add_patch(e, e->size)) return 0;
         emit_u32(e, 0);
-        emit_count_one(e);
         resolve_fixups(e, &over_slow, e->size);
+        if (call) {
+            emit_store_guest(e, 1, HOST_ADDRESS, 4);
+            emit_mov_immediate(e, 1, HOST_ACC, op[3]);
+            emit_store_next_rip(e);
+        }
+        emit_count_one(e);
         return 1;
     }
     if (id == OP_LEA) {
@@ -1310,7 +1321,7 @@ long xpider_block_compile(xpider_block *block, const uint64_t *ops,
          * Memory ALU operations save their own flags for the fault path and
          * leave their newly computed flags live on success. */
         int memory = id == OP_LOAD || id == OP_STORE || id == OP_STORE_IMM ||
-                     id == OP_LOAD_EXTEND;
+                     id == OP_LOAD_EXTEND || id == OP_CALL_REL;
         if (memory && !flags_in_r15) {
             emit_save_flags_for_call(&e);
             flags_in_r15 = 1;
@@ -1318,7 +1329,7 @@ long xpider_block_compile(xpider_block *block, const uint64_t *ops,
             emit_restore_flags_after_call(&e);
             flags_in_r15 = 0;
         }
-        if ((id == OP_JCC || id == OP_JMP) && index + 1 != count) {
+        if ((id == OP_JCC || id == OP_JMP || id == OP_CALL_REL) && index + 1 != count) {
             /* A branch ends the block: operations after it would run after the
              * guest had already moved somewhere else. */
             status = XPIDER_BLOCK_BAD_OPERATION;
@@ -1356,7 +1367,7 @@ long xpider_block_compile(xpider_block *block, const uint64_t *ops,
      * one that falls through leaves that to whoever runs it. */
     {
         unsigned last = (unsigned)(ops[(count - 1) * OP_WORDS] & 0xFFu);
-        block->writes_rip = last == OP_JCC || last == OP_JMP;
+        block->writes_rip = last == OP_JCC || last == OP_JMP || last == OP_CALL_REL;
     }
     return (long)count;
 }

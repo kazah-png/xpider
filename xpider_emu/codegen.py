@@ -68,6 +68,7 @@ CMOV_REG = 37
 SET_REG = 38
 TEST_MEM_IMM = 39
 TEST_IMM = 40
+CALL_REL = 41
 
 # The source width of a widening load, as it travels in the address word.
 WIDTH_BITS = {8: 0, 16: 1, 32: 2, 64: 3}
@@ -375,6 +376,11 @@ def set_condition(condition, dst, high_byte=False):
 def jump(target):
     """An unconditional branch; it has to be the block's last operation."""
     return (JMP, 0, 0, target & MASK64, 0)
+
+
+def call_direct(target, return_address):
+    """Push the next guest address and transfer to the direct call target."""
+    return (CALL_REL, return_address & MASK64, 0, target & MASK64, 0)
 
 
 def branch(condition, target, fall_through):

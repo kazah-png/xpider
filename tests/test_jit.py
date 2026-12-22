@@ -181,6 +181,41 @@ class JitEquivalenceTests(unittest.TestCase):
                 self.assertEqual(state(plain), state(fast))
                 self.assertEqual(fast.native_runner.executed, 4)
 
+    def test_direct_call_retires_as_a_block_and_pushes_the_guest_return_address(self):
+        from xpider_emu import codegen
+        from xpider_emu.native_runner import BlockRunner
+
+        if not codegen.available():
+            self.skipTest("the block emitter is unavailable")
+        # A nonzero high half ensures the emitted stack write takes all 64 bits.
+        base, stack = 0x140001000, 0x5000
+        body = bytes.fromhex("b82a000000c3")  # MOV EAX,42; RET
+        for code, entry in ((bytes.fromhex("e801000000f4") + body, base),
+                            (body + bytes.fromhex("e8f5fffffff4"), base + len(body))):
+            with self.subTest(entry=entry):
+                cpus = []
+                for compiled in (False, True):
+                    memory = Memory()
+                    memory.map(base, 0x1000, "rx", code)
+                    memory.map(stack, 0x1000, "rw")
+                    cpu = CPU(memory, rip=entry)
+                    cpu.regs["rsp"] = stack + 0x100
+                    cpu.flags["cf"] = True
+                    if compiled:
+                        cpu.native_runner = BlockRunner(cpu)
+                        self.addCleanup(cpu.native_runner.close)
+                    self.assertEqual(cpu.run(100), 4)
+                    self.assertEqual(cpu.regs["rax"], 42)
+                    self.assertEqual(cpu.regs["rsp"], stack + 0x100)
+                    self.assertTrue(cpu.flags["cf"])
+                    self.assertEqual(cpu.memory.read(stack + 0xF8, 8),
+                                     (entry + 5).to_bytes(8, "little"))
+                    cpus.append(cpu)
+                plain, fast = cpus
+                self.assertEqual(state(plain), state(fast))
+                self.assertEqual(fast.native_runner.executed, 2)  # CALL and MOV
+                self.assertNotIn(entry, fast.native_runner.fallback_sites)
+
     def test_unsupported_instructions_fall_back_to_the_interpreter(self):
         # RDTSC is outside the subset, so the block must fall back for it.
         code = (bytes([0x48, 0xB8]) + (7).to_bytes(8, "little")

@@ -22,6 +22,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The block emitter handles direct relative `CALL`. It writes the full
+  return address to the guest stack before committing the new stack pointer
+  and instruction address. Indirect calls and returns remain fallbacks.
+
 - The block emitter handles 32-bit and 64-bit register `TEST` with an
   immediate mask, including the accumulator encoding. The 64-bit form
   sign-extends the mask, and neither form writes back to the register.
