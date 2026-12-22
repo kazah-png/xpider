@@ -837,6 +837,26 @@ class GpuDeviceTests(unittest.TestCase):
                                                            data_offset, len(original)))
                 self.assertEqual(memory.read(VRAM_BASE + data_offset, 128), original)
 
+    def test_failed_multi_dword_global_store_preserves_entire_window(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        data_offset = TEXTURE_OFFSET + 512
+        original = b"\xa5" * 512
+        memory.write(VRAM_BASE + data_offset, original)
+        # A previous valid dword store must not be published if the next
+        # multiword instruction overlaps its lanes or overruns the window.
+        for addr, op in ((0x34020082, 0xDC748000),
+                         (0x34020084, 0xDC788004),
+                         (0x34020084, 0xDC7C8008)):
+            with self.subTest(op=op):
+                wave = [0x34020084, 0xDC708000, 0x007D0001,
+                        addr, op, 0x007D0001, 0xBF810000]
+                write_commands(memory, wave, TEXTURE_ADDRESS)
+                self.assertFalse(device.run_wave32_mutable(TEXTURE_OFFSET, len(wave),
+                                                           data_offset, len(original)))
+                self.assertEqual(memory.read(VRAM_BASE + data_offset, len(original)),
+                                 original)
+
     def test_pitched_texture_samples_rows_not_padding(self):
         memory = make_memory()
         device = GpuDevice(memory)
@@ -1762,6 +1782,27 @@ class GpuRunnerTests(unittest.TestCase):
         self.assertEqual(cpu.memory.read(VRAM_BASE + data_offset, 128),
                          struct.pack("<32I", *expected))
         self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)], expected)
+
+    def test_guest_draws_two_texels_per_lane_from_multi_dword_global_stores(self):
+        data_offset = TEXTURE_OFFSET + 512
+        # Build two texels per lane, with red or green in alternating
+        # pixels. Store the two consecutive dwords directly into VRAM.
+        wave = [0x34020083, 0x380600FF, 0xFF000000,
+                0x34080088, 0x380808FF, 0xFF000000,
+                0xDC748000, 0x007D0301, 0xBF8C3F70, 0xBF810000]
+        commands = [CMD_RUN_WAVE32_MUTABLE, TEXTURE_OFFSET, len(wave),
+                    data_offset, 256, CMD_SET_TEXTURE, data_offset, 64, 1,
+                    CMD_DRAW_TEXTURED_QUAD, 0, 0, 64, 1, CMD_END]
+        cpu = create_pe_cpu(parse_pe(make_gpu_pe(commands)),
+                            return_from_entry=True, gpu=True)
+        write_commands(cpu.memory, wave, TEXTURE_ADDRESS)
+        cpu.run(max_steps=100)
+        self.assertEqual(cpu.regs["rax"], 1)
+        expected = [color for lane in range(32)
+                    for color in (0xFF000000 | lane, 0xFF000000 | (lane << 8))]
+        self.assertEqual(cpu.memory.read(VRAM_BASE + data_offset, 256),
+                         struct.pack("<64I", *expected))
+        self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(64)], expected)
 
     def test_guest_draws_a_float_scaled_gradient(self):
         output = TEXTURE_OFFSET + 32

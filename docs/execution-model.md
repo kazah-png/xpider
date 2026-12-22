@@ -640,18 +640,22 @@ any specific processor's undefined behavior.
   4 bytes to 64 KiB, a multiple of four; unlike the previous command there
   is no v0 output span. It executes against a private copy of that window
   and publishes exactly that span once, only on successful termination.
-  `GLOBAL_STORE_DWORD`, `GLOBAL_STORE_BYTE` and `GLOBAL_STORE_SHORT`
-  with operands `v[addr:addr+1], vdata, off` write the active lane's low
-  32, 8 or 16 bits, little-endian, at its 64-bit window-relative offset
-  plus a signed 12-bit displacement. All active stores must be naturally
-  aligned, in range and distinct within each instruction; adjacent narrow
-  writes can share a dword, but conflicting stores are rejected.
+  `GLOBAL_STORE_DWORD`, `GLOBAL_STORE_BYTE`, `GLOBAL_STORE_SHORT` and
+  `GLOBAL_STORE_DWORDX2/X3/X4` write one narrow value or a group of
+  consecutive data VGPRs in little-endian memory order, at the active
+  lane's 64-bit window-relative offset plus a signed 12-bit displacement.
+  Narrow stores truncate the low 8 or 16 bits and require natural alignment;
+  dword records require four-byte alignment. All active records must fit
+  entirely inside the window and be disjoint within each instruction;
+  adjacent narrow writes can share a dword, but even partially overlapping
+  lane records are rejected.
   Inactive lanes do not touch data; EXEC and VCC are unchanged. Later loads
   from that same window see earlier stores, and `S_WAITCNT vmcnt(0)` remains
   synchronous. If any instruction fails, times out or cannot be decoded,
   the original VRAM remains unchanged. A synthetic PE writes 32 texels
   directly through the global stores and draws from the completed window;
-  another mixes dword, byte and halfword writes to pack RGBA texels.
+  another mixes dword, byte and halfword writes to pack RGBA texels,
+  and a third renders 64 pixels from two-dword stores, two texels per lane.
   Ring tests cover partial commands. There is still no hardware address
   translation, coherency, atomics, multiple waves or hardware scheduling.
 - `SET_RENDER_TARGET(offset)` binds the display at zero or a disjoint 64x64

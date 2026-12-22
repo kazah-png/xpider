@@ -609,6 +609,53 @@ class WaveProgramTests(unittest.TestCase):
         with self.assertRaises(WaveProgramError):
             execute_wave32_mutable(code, global_data=bytes(4))
 
+    def test_global_multi_dword_stores_preserve_record_order_and_gaps(self):
+        for op, count in ((0xDC748000, 2), (0xDC7C8000, 3), (0xDC788000, 4)):
+            with self.subTest(op=op):
+                # v1 = lane * 16; v2 = 0. v3..v6 contain lane plus a
+                # component-specific constant. Offset by one dword.
+                setup = tuple(0x4A000000 | (reg << 17) | (128 + reg)
+                              for reg in range(3, 3 + count))
+                code = dwords(0x34020084, *setup, op | 4, 0x007D0301,
+                              0xBF8C3F70, 0xBF810000)
+                original = b"\xa5" * (32 * 16 + 4)
+                expected = bytearray(original)
+                for lane in range(32):
+                    struct.pack_into(f"<{count}I", expected, 16 * lane + 4,
+                                     *(lane + reg for reg in range(3, 3 + count)))
+                self.assertEqual(execute_wave32_mutable(code, global_data=original),
+                                 bytes(expected))
+
+    def test_global_multi_dword_store_can_alias_address_and_honor_exec(self):
+        for op, count in ((0xDC748000, 2), (0xDC7C8000, 3), (0xDC788000, 4)):
+            with self.subTest(op=op):
+                # v1 = lane * 16, v2 = 0, v3 and v4 are constants.
+                # Select lane 1, use address pair as start of source group.
+                code = dwords(0x34020084, 0x7E060287, 0x7E080288,
+                              0xBEFE0382, op | 0xFF0, 0x007D0101, 0xBF810000)
+                expected = dwords(*(16, 0, 7, 8)[:count])
+                self.assertEqual(execute_wave32_mutable(code, global_data=b"\xa5" * 16),
+                                 expected + b"\xa5" * (16 - len(expected)))
+
+    def test_global_multi_dword_stores_check_full_source_and_disjoint_ranges(self):
+        for op, count in ((0xDC748000, 2), (0xDC7C8000, 3), (0xDC788000, 4)):
+            data = bytes(512)
+            last_source = 32 - count
+            code = dwords(0xBEFE0381, op | 4, 0x007D0001 | (last_source << 8), 0xBF810000)
+            self.assertEqual(execute_wave32_mutable(code, global_data=data), data)
+            for words in ((0x34020082, op, 0x007D0301),  # distinct but overlapping records
+                          (0xBEFE0381, op | 2, 0x007D0301),  # misaligned
+                          (0xBEFE0381, op | 4, 0x007D0001 | ((last_source + 1) << 8)),
+                          (op | 0x1000, 0x007D0301),  # cache flag
+                          (0xBF820001, op, 0x007D0301)):  # operand boundary
+                with self.subTest(words=words), self.assertRaises(WaveProgramError):
+                    execute_wave32_mutable(dwords(*words, 0xBF810000), global_data=data)
+            with self.assertRaises(WaveProgramError):
+                execute_wave32_mutable(dwords(0xBEFE0381, op | 4, 0x007D0301, 0xBF810000),
+                                       global_data=bytes(count * 4))
+            with self.assertRaises(WaveProgramError):
+                execute_wave32(dwords(op, 0x007D0301, 0xBF810000), global_data=data)
+
     def test_global_store_requires_explicit_mutable_dispatch_even_if_unreachable(self):
         code = dwords(0xBF820002, 0xDC708000, 0x007D0001, 0xBF810000)
         with self.assertRaises(WaveProgramError):
