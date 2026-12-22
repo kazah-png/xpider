@@ -402,6 +402,9 @@ def _decode_one(reader):
         code = UNARY.get(field)
         if code is None:
             raise DecoderError(f"opcode FF /{field}")
+        if not operand.is_register:
+            return codegen.incdec_memory(code == codegen.DEC, width=width,
+                                         **_address_fields(operand, reader))
         return codegen.operation(code, dst=_register_operand(operand),
                                  width=width)
     if opcode == 0xF7:

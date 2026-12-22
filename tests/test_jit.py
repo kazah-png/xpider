@@ -265,6 +265,72 @@ class JitEquivalenceTests(unittest.TestCase):
         self.assertEqual(cpu.native_runner.executed, 0)
         self.assertIn(CODE, cpu.native_runner.fallback_sites)
 
+    def test_memory_incdec_keeps_the_carry_from_the_previous_operation(self):
+        from xpider_emu import codegen
+        from xpider_emu.native_runner import BlockRunner
+
+        if not codegen.available():
+            self.skipTest("the block emitter is unavailable")
+        address = 0x3000
+        padding = bytes.fromhex("1122334455667788")
+        for opcode, size, before, expected, carry, overflow in (
+                ("ff05", 4, 0xFFFFFFFF, 0, False, False),
+                ("ff0d", 4, 0x80000000, 0x7FFFFFFF, True, True),
+                ("48ff05", 8, 0x7FFFFFFFFFFFFFFF, 0x8000000000000000, True, True),
+                ("48ff0d", 8, 0, 0xFFFFFFFFFFFFFFFF, False, False)):
+            with self.subTest(opcode=opcode):
+                # Incoming CF is deliberately the opposite of the one set
+                # by CMP in this block.
+                setup = bytes.fromhex("83f802" if carry else "83f800")
+                prefix = bytes.fromhex(opcode)
+                end = CODE + len(setup) + len(prefix) + 4
+                disp = (address - end).to_bytes(4, "little", signed=True)
+                program = setup + prefix + disp + bytes.fromhex("0f92c1f4")  # SETB CL; HLT
+                data = before.to_bytes(size, "little") + padding
+                plain, fast = build(program), build(program)
+                for cpu in (plain, fast):
+                    cpu.memory.map(address, 0x1000, "rw", data)
+                    cpu.regs["rax"] = 1
+                    cpu.flags["cf"] = not carry
+                fast.native_runner = BlockRunner(fast)
+                self.addCleanup(fast.native_runner.close)
+                for cpu in (plain, fast):
+                    self.assertEqual(cpu.run(10), 4)
+                    self.assertEqual(cpu.memory.read(address, len(data)),
+                                     expected.to_bytes(size, "little") + padding)
+                    self.assertEqual(cpu.regs["rcx"], int(carry))
+                    self.assertEqual(cpu.flags["cf"], carry)
+                    self.assertEqual(cpu.flags["of"], overflow)
+                    self.assertEqual(cpu.flags["zf"], expected == 0)
+                self.assertEqual(state(plain), state(fast))
+                self.assertEqual(fast.native_runner.executed, 3)
+
+    def test_memory_dec_fault_keeps_the_old_data_and_flags(self):
+        from xpider_emu import codegen
+        from xpider_emu.native_runner import BlockRunner
+
+        if not codegen.available():
+            self.skipTest("the block emitter is unavailable")
+        # CMP EAX,2 ; DEC dword [0x3000] ; HLT
+        program = bytes.fromhex("83f802ff0df71f0000f4")
+        data = bytes.fromhex("00000080")
+        plain, fast = build(program), build(program)
+        for cpu in (plain, fast):
+            cpu.memory.map(0x3000, 0x1000, "r", data)
+            cpu.regs["rax"] = 1
+        fast.native_runner = BlockRunner(fast)
+        self.addCleanup(fast.native_runner.close)
+        for cpu in (plain, fast):
+            with self.assertRaises(MemoryFault):
+                cpu.run(10)
+            self.assertEqual(cpu.last_instruction_address, CODE + 3)
+            self.assertEqual(cpu.memory.read(0x3000, 4), data)
+            self.assertTrue(cpu.flags["cf"])
+            self.assertFalse(cpu.flags["of"])
+        self.assertEqual(state(plain), state(fast))
+        self.assertEqual(fast.native_runner.executed, 1)
+        self.assertEqual(fast.native_runner.fallback_sites, {CODE + 3})
+
     def test_direct_call_retires_as_a_block_and_pushes_the_guest_return_address(self):
         from xpider_emu import codegen
         from xpider_emu.native_runner import BlockRunner

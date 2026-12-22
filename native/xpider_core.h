@@ -169,6 +169,10 @@ XPIDER_API int xpider_memory_write(xpider_cpu *cpu, uint64_t address,
  * only when both accesses succeed. Executable spans use the interpreter. */
 XPIDER_API int xpider_add_memory_immediate(xpider_cpu *cpu, uint64_t address,
                                            unsigned width, uint64_t immediate);
+/* Increment (decrement=0) or decrement (decrement=1) guest data,
+ * preserving carry and using the same checked access as immediate ADD. */
+XPIDER_API int xpider_incdec_memory(xpider_cpu *cpu, uint64_t address,
+                                    unsigned width, uint64_t decrement);
 /* The three pieces of state an emitted block operates on. A block that ends in
  * a branch writes the next instruction's address here. */
 XPIDER_API uint64_t *xpider_register_file(xpider_cpu *cpu);

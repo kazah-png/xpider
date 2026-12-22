@@ -121,6 +121,7 @@
 #define OP_CALL_REL 41u
 #define OP_RET_NEAR 42u
 #define OP_ADD_MEM_IMM 43u
+#define OP_INCDEC_MEM 44u
 #define OP_NOP 24u
 #define OP_TEST_REG 25u
 #define OP_STORE_IMM 26u
@@ -483,9 +484,11 @@ static void emit_count_one(struct emitter *e) {
 /* Read the guest's flags word and install it. Used at the entry, and again
  * after a call that changed them, which is what the multiply and divide forms
  * do: they set the carry and overflow flags themselves. */
-static void emit_flags_from_core(struct emitter *e) {
+static void emit_flags_from_core(struct emitter *e, int preserve_carry) {
     emit_load_flags(e, HOST_ACC);                    /* mov eax, [r13] */
-    emit_mov_reg_reg(e, 0, HOST_OPERAND, HOST_ACC);  /* mov ecx, eax */
+    /* CF occupies the same bit in the core word and in saved host RFLAGS.
+     * After INC/DEC take the live carry from the previous block operation. */
+    emit_mov_reg_reg(e, 0, HOST_OPERAND, preserve_carry ? HOST_SAVED_FLAGS : HOST_ACC);
     emit_alu_immediate(e, 0, GROUP_AND, HOST_OPERAND, GUEST_CF);
     emit_mov_reg_reg(e, 0, HOST_SCRATCH, HOST_ACC);
     emit_alu_immediate(e, 0, GROUP_AND, HOST_SCRATCH, GUEST_PF);
@@ -512,7 +515,7 @@ static void emit_flags_in(struct emitter *e) {
     emit_byte(e, 0x48); emit_byte(e, 0x89);
     emit_byte(e, 0x44); emit_byte(e, 0x24);
     emit_byte(e, FRAME_CALLER_FLAGS);                /* mov [rsp+40], rax */
-    emit_flags_from_core(e);
+    emit_flags_from_core(e, 0);
 }
 
 /* A shift leaves the overflow flag alone unless the count is one, and the
@@ -896,15 +899,18 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         emit_count_one(e);
         return 1;
     }
-    if (id == OP_ADD_MEM_IMM) {
+    if (id == OP_ADD_MEM_IMM || id == OP_INCDEC_MEM) {
+        int incdec = id == OP_INCDEC_MEM;
+        if (incdec && op[1] > 1) return 0;
         if (!emit_address(e, op)) return 0;
         emit_save_flags_for_call(e);
         emit_immediate_memory_arguments(e, wide ? 64u : 32u, op[1]);
-        emit_call(e, (const void *)&xpider_add_memory_immediate);
+        if (incdec) emit_call(e, (const void *)&xpider_incdec_memory);
+        else emit_call(e, (const void *)&xpider_add_memory_immediate);
         emit_access_check(e);
         if (!add_patch(e, e->size)) return 0;
         emit_u32(e, 0);
-        emit_flags_from_core(e);
+        emit_flags_from_core(e, incdec);
         emit_count_one(e);
         return 1;
     }
@@ -992,7 +998,7 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         emit_byte(e, 0xE9);                         /* jmp exit, patched */
         if (!add_patch(e, e->size)) return 0;
         emit_u32(e, 0);
-        emit_flags_from_core(e);
+        emit_flags_from_core(e, 0);
         emit_count_one(e);
         return 1;
     }

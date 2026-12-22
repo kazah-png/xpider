@@ -445,8 +445,9 @@ static uint64_t arith(xpider_cpu *cpu, int kind, uint64_t left, uint64_t right,
 
 /* Read and write through the checked data path. Leave executable writes
  * to the interpreter; an emitted block may contain already-decoded bytes. */
-int xpider_add_memory_immediate(xpider_cpu *cpu, uint64_t address,
-                                unsigned width, uint64_t immediate) {
+static int update_arith_memory(xpider_cpu *cpu, uint64_t address,
+                               unsigned width, uint64_t right, int kind,
+                               int preserve_carry) {
     uint64_t left, result;
     unsigned original_flags;
     if (cpu == NULL || (width != 32 && width != 64)) return 0;
@@ -456,10 +457,24 @@ int xpider_add_memory_immediate(xpider_cpu *cpu, uint64_t address,
         return 0;
     }
     original_flags = cpu->flags;
-    result = arith(cpu, ARITH_ADD, left, immediate, width);
-    if (store_n(cpu, address, width / 8, result)) return 1;
+    result = arith(cpu, kind, left, right, width);
+    if (store_n(cpu, address, width / 8, result)) {
+        if (preserve_carry) set_flag(cpu, XPIDER_FLAG_CF, original_flags & XPIDER_FLAG_CF);
+        return 1;
+    }
     cpu->flags = original_flags;
     return 0;
+}
+
+int xpider_add_memory_immediate(xpider_cpu *cpu, uint64_t address,
+                                unsigned width, uint64_t immediate) {
+    return update_arith_memory(cpu, address, width, immediate, ARITH_ADD, 0);
+}
+
+int xpider_incdec_memory(xpider_cpu *cpu, uint64_t address,
+                         unsigned width, uint64_t decrement) {
+    return update_arith_memory(cpu, address, width, 1,
+                               decrement ? ARITH_SUB : ARITH_ADD, 1);
 }
 
 #define SHIFT_SHL 4

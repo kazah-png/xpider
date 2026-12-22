@@ -511,6 +511,19 @@ still interprets 738 instructions: it uses the distinct `INC [memory]` form.
 Both builds take the same number of guest steps as before and still match
 the native Linux oracle.
 
+## The other histogram update
+
+The 32- and 64-bit `INC [memory]` and `DEC [memory]` forms (`FF /0`
+and `FF /1`) now use the same checked data path as the immediate ADD.
+The runtime publishes arithmetic flags after the store succeeds, keeping
+the carry live from the preceding instruction in the block. The byte and
+locked forms stay outside this subset.
+
+The `-Os` build of the GCC 14.2 histogram now also interprets 25
+instructions instead of 738. Both optimisations still take the same step
+counts and match all 16 bins and the score from the Linux oracle. The
+remaining fallbacks are outside the histogram update loop.
+
 ## What to build next
 
 Coverage is no longer the problem: the fixture executes 99.8% of its

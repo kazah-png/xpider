@@ -71,6 +71,7 @@ TEST_IMM = 40
 CALL_REL = 41
 RET_NEAR = 42
 ADD_MEM_IMM = 43
+INCDEC_MEM = 44
 
 # The source width of a widening load, as it travels in the address word.
 WIDTH_BITS = {8: 0, 16: 1, 32: 2, 64: 3}
@@ -230,8 +231,8 @@ def memory_operation(code, register_index, base=None, index=None, scale=1,
         address |= NO_INDEX
     else:
         address |= _index(index) | (SCALES[scale] << ADDRESS_SCALE_SHIFT)
-    if code & 0xFF in (STORE_IMM, CMP_MEM_IMM, TEST_MEM_IMM, ADD_MEM_IMM):
-        # The destination word carries the value rather than a register.
+    if code & 0xFF in (STORE_IMM, CMP_MEM_IMM, TEST_MEM_IMM, ADD_MEM_IMM, INCDEC_MEM):
+        # The destination word carries a value or a group digit, not a register.
         destination = register_index & MASK64
     else:
         destination = _index(register_index)
@@ -242,6 +243,11 @@ def memory_operation(code, register_index, base=None, index=None, scale=1,
 def add_memory_immediate(immediate, width=64, **address):
     """Add an immediate to a memory value and write back the sum."""
     return memory_operation(ADD_MEM_IMM, immediate, width=width, **address)
+
+
+def incdec_memory(decrement, width=64, **address):
+    """Increment or decrement guest memory without changing carry."""
+    return memory_operation(INCDEC_MEM, int(bool(decrement)), width=width, **address)
 
 
 def compare_memory_immediate(immediate, width=64, **address):
