@@ -144,9 +144,10 @@ class HostServiceCPU(CPU):
         scheduler = self.scheduler
         steps = quantum = 0
         while True:
-            if self.halted or self.blocked or quantum >= QUANTUM_STEPS:
+            if (self.halted or self.blocked or quantum >= QUANTUM_STEPS
+                    or scheduler.threads[scheduler.index].suspend_count):
                 quantum = 0
-                if not scheduler.switch():
+                while not scheduler.switch():
                     if not scheduler.all_blocked():
                         return steps
                     deadline = scheduler.next_deadline()
@@ -156,8 +157,8 @@ class HostServiceCPU(CPU):
                     # only its virtual clock to the next timed wakeup.
                     self.tsc = max(self.tsc, deadline)
                     scheduler.wake_sleepers(self.tsc)
-                    if not scheduler.switch():
-                        raise CPUError("every guest thread is blocked")
+                    # A timed wait may have ended while its thread is still
+                    # suspended. Continue to the next deadline, if any.
             if steps >= max_steps:
                 raise StepLimitExceeded(f"execution exceeded {max_steps} instructions")
             index = scheduler.index

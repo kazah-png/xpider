@@ -431,15 +431,27 @@ any specific processor's undefined behavior.
   unknown flags or an unwritable output fail before allocation and set
   synthetic `ERROR_INVALID_PARAMETER` (87). Stack sizes and security
   attributes remain ignored.
-- An initially suspended worker is not runnable until
+- An initially suspended worker starts with a suspend count of one.
+  [`SuspendThread`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-suspendthread)
+  increments a live synthetic thread's count;
   [`ResumeThread`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-resumethread)
-  admits it at a later cooperative boundary. It has a live unsignalled
-  completion object, so a finite wait can time out before it is resumed.
-  `ResumeThread` returns the previous initial suspension count (1 or 0);
-  an invalid, closed or terminated thread handle fails with DWORD -1 and
-  `ERROR_INVALID_HANDLE`. No `SuspendThread`, stacked suspension counts
-  or native preemption are modelled. An unfinished suspended worker with
-  no runnable thread or wake deadline is a deadlock, not normal completion.
+  decrements it to a minimum of zero. Both return the previous count.
+  Issued, unclosed worker handles and the current-thread pseudo-handle
+  are accepted. Invalid or terminated handles return DWORD -1 and set
+  synthetic `ERROR_INVALID_HANDLE`; incrementing beyond the synthetic
+  bound of 127 returns DWORD -1 and sets `ERROR_INVALID_PARAMETER`
+  without changing the count. Success preserves the caller's last error.
+  A thread can execute only when its counter is zero and it is not blocked
+  or halted. A self-suspending call records its return value and address
+  before the scheduler switches away; only a later resume permits the
+  next guest instruction. Object wakeups and timed deadlines are separate
+  from suspension: a wait can end while suspended, and resuming cannot
+  satisfy a still-blocked wait. Idle execution advances through successive
+  deadlines until a thread is runnable or no further timed wake is possible.
+  The unfinished worker's completion object remains unsignalled until it
+  actually halts. No host threads, native preemption or access rights are
+  modelled; an unfinished suspended guest with no runnable thread or wake
+  deadline is a deadlock, not normal completion.
 - [`CloseHandle`](https://learn.microsoft.com/windows/win32/api/handleapi/nf-handleapi-closehandle)
   closes a synthetic file, event, mutex, semaphore or issued worker handle
   when its service family is enabled. Files, ordinary wait objects and

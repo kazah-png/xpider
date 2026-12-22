@@ -28,6 +28,7 @@ CLIENT_PROCESS_OFFSET = 0x40
 CLIENT_THREAD_OFFSET = 0x48
 STILL_ACTIVE = 259
 CREATE_SUSPENDED = 4
+MAX_SUSPEND_COUNT = 127  # bounded synthetic suspend counter
 RESUME_FAILED = 0xFFFFFFFF
 LAST_ERROR_OFFSET = 0x68  # DWORD in the synthetic TEB
 ERROR_INVALID_HANDLE = 6
@@ -36,7 +37,7 @@ THREAD_SYMBOLS = frozenset(("CreateThread", "GetCurrentThread", "GetCurrentThrea
                             "GetThreadId", "GetExitCodeThread", "ExitThread", "CloseHandle",
                             "GetLastError", "SetLastError", "GetCurrentProcess",
                             "GetCurrentProcessId", "GetProcessId", "GetProcessIdOfThread",
-                            "ResumeThread"))
+                            "SuspendThread", "ResumeThread"))
 
 
 class ThreadExit(Exception):
@@ -60,13 +61,13 @@ class ThreadState:
         self.halted = False
         self.exit_code: int | None = None
         self.blocked = False
-        self.start_suspended = False
+        self.suspend_count = 0
         self.sleeping_until: int | None = None
         self.waiting_until: int | None = None
 
     @property
     def runnable(self) -> bool:
-        return not (self.halted or self.blocked or self.start_suspended)
+        return not (self.halted or self.blocked or self.suspend_count)
 
     def capture(self, cpu) -> None:
         self.regs = dict(cpu.regs)
@@ -130,7 +131,7 @@ class Scheduler:
         thread.gs_base = teb
         thread.halted = False
         thread.blocked = False
-        thread.start_suspended = start_suspended
+        thread.suspend_count = int(start_suspended)
         if return_address:
             self.memory.write(thread.regs["rsp"],
                               return_address.to_bytes(8, "little"))
@@ -347,14 +348,30 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
             return 0
         return SYNTHETIC_PROCESS_ID
 
+    def suspend_thread(handle, *_args):
+        index = thread_index(handle)
+        if index is None or scheduler.threads[index].halted:
+            set_last_error(ERROR_INVALID_HANDLE)
+            return RESUME_FAILED
+        thread = scheduler.threads[index]
+        previous = thread.suspend_count
+        if previous == MAX_SUSPEND_COUNT:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return RESUME_FAILED
+        # Do not switch inside the callback: the service must first return
+        # to its caller, even if it is suspending the currently running thread.
+        thread.suspend_count += 1
+        return previous
+
     def resume_thread(handle, *_args):
         index = thread_index(handle)
         if index is None or scheduler.threads[index].halted:
             set_last_error(ERROR_INVALID_HANDLE)
             return RESUME_FAILED
         thread = scheduler.threads[index]
-        previous = int(thread.start_suspended)
-        thread.start_suspended = False
+        previous = thread.suspend_count
+        if previous:
+            thread.suspend_count -= 1
         return previous
 
     def get_exit_code(handle, pointer, *_args):
@@ -386,6 +403,7 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
         "GetCurrentProcessId": lambda *_args: SYNTHETIC_PROCESS_ID,
         "GetProcessId": get_process_id,
         "GetProcessIdOfThread": get_process_id_of_thread,
+        "SuspendThread": suspend_thread,
         "ResumeThread": resume_thread,
         "GetExitCodeThread": get_exit_code,
         "ExitThread": exit_thread,

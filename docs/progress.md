@@ -24,7 +24,7 @@ missing code that a title would execute immediately.
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes and equality masks; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 21% | 5.2 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit texture mip generation and selection, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 16% | 0.5 | deterministic mixer with queued mono/stereo PCM, independent per-channel gains, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
-| Kernel and OS services | 15% | 11% | 1.6 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, initially suspended creation/resume, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, files and a deterministic clock |
+| Kernel and OS services | 15% | 11% | 1.6 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, files and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
 | Input and peripherals | 3% | 12% | 0.4 | scripted controllers with buttons, triggers and sticks; no host hooks or force feedback |
@@ -450,6 +450,22 @@ the exact 2x1 and 1x1 texels without guest-uploaded lower levels.
 GPU stays at 21% and the weighted total at 33.0%: this adds a synthetic
 texture preparation operation, not real GPU dispatch, automatic level
 selection, trilinear filtering, hardware formats or a driver.
+
+### Counted synthetic thread suspension review
+
+The cooperative scheduler now has an independent bounded suspend count
+rather than the initial-suspension flag. A synthetic thread can stop
+itself after a service return and continue only after the final resume;
+wait and sleep wakeups cannot remove suspension. [Thread tests](../tests/test_threads.py)
+check the count limit and error returns, last-error preservation, wait
+and resume in both orders, a lone suspended thread, and an idle scheduler
+that must advance beyond a suspended thread's earlier deadline. A
+self-authored PE starts a worker, suspends it twice, observes a timed
+join failing after one resume, then lets the worker suspend itself and
+checks the preserved return value and exit code after another resume.
+Kernel stays at 11% and the weighted total at 33.0%: this extends the
+existing cooperative thread model, not native preemption, priorities,
+host handles or process isolation.
 
 ## Related work: decomp.dev
 

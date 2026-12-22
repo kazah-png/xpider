@@ -14,7 +14,7 @@ from xpider_emu.threads import (CLIENT_PROCESS_OFFSET, CLIENT_THREAD_OFFSET,
                                 CREATE_SUSPENDED, CURRENT_PROCESS, CURRENT_THREAD,
                                 ERROR_INVALID_HANDLE,
                                 ERROR_INVALID_PARAMETER, LAST_ERROR_OFFSET,
-                                MAX_THREADS, QUANTUM_STEPS,
+                                MAX_SUSPEND_COUNT, MAX_THREADS, QUANTUM_STEPS,
                                 RESUME_FAILED, STILL_ACTIVE, SYNTHETIC_PROCESS_ID,
                                 THREAD_STACK_BASE, THREAD_STACK_SIZE,
                                 thread_services)
@@ -220,6 +220,84 @@ def make_suspended_thread_pe():
     emit("b8 01 00 00 00")
     save(0)
     emit("b8 4d 00 00 00 c3")
+
+    data = build_image(code=bytes(code), callbacks=(), directory=(0, 0))
+    struct.pack_into("<II", data, 0x98 + 112 + 8, 0x2040, 40)
+    struct.pack_into("<IIIII", data, 0x440, 0x2080, 0, 0, 0x2120, 0x20D0)
+    data[0x520:0x52D] = b"kernel32.dll\0"
+    for index, name in enumerate(names):
+        rva = 0x2140 + 0x20 * index
+        struct.pack_into("<Q", data, 0x480 + index * 8, rva)
+        struct.pack_into("<Q", data, 0x4D0 + index * 8, rva)
+        offset = 0x400 + rva - 0x2000
+        data[offset:offset + 2 + len(name) + 1] = b"\0\0" + name.encode("ascii") + b"\0"
+    return data
+
+
+def make_nested_suspension_pe():
+    """Suspend a worker twice and then let it suspend itself inside a call."""
+    names = ("CreateThread", "SuspendThread", "ResumeThread", "GetCurrentThread",
+             "WaitForSingleObject")
+    iat = {name: 0x20D0 + i * 8 for i, name in enumerate(names)}
+    code = bytearray()
+
+    def emit(hex_code):
+        code.extend(bytes.fromhex(hex_code))
+
+    def relative(prefix, target):
+        emit(prefix)
+        code.extend(struct.pack("<i", target - (0x1000 + len(code) + 4)))
+
+    def call(name):
+        relative("ff 15", iat[name])
+
+    def save(slot):
+        relative("89 05", FLAG_RVA + slot * 4)
+
+    def copy(source, dest):
+        relative("8b 05", FLAG_RVA + source * 4)
+        save(dest)
+
+    def worker_call(name, slot):
+        emit("48 89 d9")                   # issued worker handle
+        call(name)
+        save(slot)
+
+    def wait(milliseconds, slot):
+        emit("48 89 d9 ba")
+        code.extend(struct.pack("<I", milliseconds))
+        call("WaitForSingleObject")
+        save(slot)
+
+    emit("48 83 ec 38 31 c9 31 d2 49 b8")
+    code.extend(struct.pack("<Q", IMAGE_BASE + THREAD_FN_RVA))
+    emit("45 31 c9 48 c7 44 24 20 00 00 00 00 48 c7 44 24 28 00 00 00 00")
+    call("CreateThread")
+    emit("48 89 c3")
+    worker_call("SuspendThread", 0)
+    worker_call("SuspendThread", 1)
+    worker_call("ResumeThread", 2)
+    wait(1, 3)
+    copy(12, 4)
+    worker_call("ResumeThread", 5)
+    wait(1, 6)
+    copy(12, 7)
+    copy(14, 8)
+    worker_call("ResumeThread", 9)
+    wait(0xFFFFFFFF, 10)
+    copy(14, 11)
+    emit("f4")
+    assert len(code) < THREAD_FN_RVA - 0x1000
+    code.extend(bytes(THREAD_FN_RVA - 0x1000 - len(code)))
+    emit("48 83 ec 28 b8 01 00 00 00")
+    save(12)                               # entered worker
+    call("GetCurrentThread")
+    emit("48 89 c1")
+    call("SuspendThread")                  # resume at the next instruction
+    save(13)
+    emit("b8 01 00 00 00")
+    save(14)
+    emit("48 83 c4 28 b8 4d 00 00 00 c3")
 
     data = build_image(code=bytes(code), callbacks=(), directory=(0, 0))
     struct.pack_into("<II", data, 0x98 + 112 + 8, 0x2040, 40)
@@ -601,6 +679,109 @@ class ThreadServiceTests(unittest.TestCase):
         self.assertEqual(scheduler.index, 1)
         self.assertEqual(call("ResumeThread", CURRENT_THREAD), 0)
 
+    def test_nested_suspend_counts_remain_independent_of_object_waits(self):
+        cpu = make_cpu()
+        scheduler = cpu.scheduler
+        events = EventTable(scheduler)
+        services = thread_services(scheduler, events=events)
+        def call(name, *args):
+            return services[("kernel32.dll", name)](*args)
+        handle = call("CreateThread", 0, 0, IMAGE_BASE + THREAD_FN_RVA)
+        event = events.create()
+        self.assertTrue(scheduler.switch())
+        self.assertEqual(scheduler.index, 1)
+        with self.assertRaises(Blocked):
+            events.wait(event, 1)
+        self.assertEqual(scheduler.index, 0)
+        self.assertEqual(call("SuspendThread", handle), 0)
+        self.assertEqual(call("SuspendThread", handle), 1)
+        self.assertEqual(call("ResumeThread", handle), 2)
+        self.assertTrue(scheduler.threads[1].blocked)
+        self.assertEqual(events.set(event), 1)
+        self.assertFalse(scheduler.threads[1].blocked)
+        self.assertFalse(scheduler.other_runnable())
+        self.assertEqual(call("ResumeThread", handle), 1)
+        self.assertEqual(call("ResumeThread", handle), 0)
+        self.assertTrue(scheduler.switch())
+        self.assertEqual(scheduler.index, 1)
+        self.assertEqual(events.wait(event, 1), WAIT_OBJECT_0)
+
+        # Resuming to zero also cannot satisfy a separate unfinished wait.
+        second = events.create()
+        with self.assertRaises(Blocked):
+            events.wait(second, 0xFFFFFFFF)
+        self.assertEqual(scheduler.index, 0)
+        self.assertEqual(call("SuspendThread", handle), 0)
+        self.assertEqual(call("ResumeThread", handle), 1)
+        self.assertTrue(scheduler.threads[1].blocked)
+        self.assertFalse(scheduler.other_runnable())
+        self.assertEqual(events.set(second), 1)
+        self.assertTrue(scheduler.other_runnable())
+
+    def test_lone_self_suspended_thread_does_not_execute_or_finish(self):
+        cpu = make_cpu()
+        scheduler = cpu.scheduler
+        services = thread_services(scheduler)
+        suspend = services[("kernel32.dll", "SuspendThread")]
+        initial_rip, initial_tsc = cpu.rip, cpu.tsc
+        self.assertEqual(suspend(CURRENT_THREAD), 0)
+        with self.assertRaisesRegex(CPUError, "every guest thread is blocked"):
+            cpu.run(max_steps=100)
+        self.assertEqual((cpu.rip, cpu.tsc), (initial_rip, initial_tsc))
+        self.assertTrue(scheduler.all_blocked())
+        self.assertFalse(scheduler.threads[0].halted)
+
+    def test_suspend_limit_invalid_handles_and_last_error(self):
+        cpu = make_cpu()
+        scheduler = cpu.scheduler
+        services = thread_services(scheduler)
+        def call(name, *args):
+            return services[("kernel32.dll", name)](*args)
+        handle = call("CreateThread", 0, 0, IMAGE_BASE + THREAD_FN_RVA,
+                      0, CREATE_SUSPENDED, 0)
+        call("SetLastError", 99)
+        for previous in range(1, MAX_SUSPEND_COUNT):
+            self.assertEqual(call("SuspendThread", handle), previous)
+        self.assertEqual(call("GetLastError"), 99)
+        self.assertEqual(call("SuspendThread", handle), RESUME_FAILED)
+        self.assertEqual(call("GetLastError"), ERROR_INVALID_PARAMETER)
+        self.assertEqual(scheduler.threads[1].suspend_count, MAX_SUSPEND_COUNT)
+        for previous in range(MAX_SUSPEND_COUNT, 0, -1):
+            self.assertEqual(call("ResumeThread", handle), previous)
+        self.assertEqual(call("ResumeThread", handle), 0)
+        self.assertEqual(call("GetLastError"), ERROR_INVALID_PARAMETER)
+        for invalid in (0, CURRENT_PROCESS, 0x20000):
+            self.assertEqual(call("SuspendThread", invalid), RESUME_FAILED)
+            self.assertEqual(call("GetLastError"), ERROR_INVALID_HANDLE)
+        self.assertTrue(scheduler.switch())
+        cpu.halted = True
+        self.assertTrue(scheduler.switch())
+        self.assertEqual(call("SuspendThread", handle), RESUME_FAILED)
+        self.assertEqual(call("CloseHandle", handle), 1)
+        self.assertEqual(call("SuspendThread", handle), RESUME_FAILED)
+
+    def test_idle_scheduler_skips_an_earlier_deadline_on_suspended_thread(self):
+        cpu = create_pe_cpu(parse_pe(build_image(code=b"\xf4", callbacks=(), directory=(0, 0))),
+                            return_from_entry=True, win32_threads=True)
+        scheduler = cpu.scheduler
+        services = thread_services(scheduler)
+        create = services[("kernel32.dll", "CreateThread")]
+        suspend = services[("kernel32.dll", "SuspendThread")]
+        handle = create(0, 0, IMAGE_BASE + THREAD_FN_RVA)
+        # Main has a finite wait and its saved RIP points to HLT.
+        # The worker's earlier deadline expires while it remains suspended.
+        scheduler.block_current()
+        scheduler.threads[0].waiting_until = 200
+        scheduler.threads[1].blocked = True
+        scheduler.threads[1].waiting_until = 100
+        self.assertEqual(suspend(handle), 0)
+        with self.assertRaisesRegex(CPUError, "every guest thread is blocked"):
+            cpu.run(max_steps=100)
+        self.assertGreaterEqual(cpu.tsc, 200)
+        self.assertTrue(scheduler.threads[0].halted)
+        self.assertFalse(scheduler.threads[1].blocked)
+        self.assertEqual(scheduler.threads[1].suspend_count, 1)
+
     def test_only_initially_suspended_worker_is_not_mistaken_for_completion(self):
         cpu = make_cpu()
         scheduler = cpu.scheduler
@@ -613,7 +794,7 @@ class ThreadServiceTests(unittest.TestCase):
             cpu.run(max_steps=100)
         self.assertTrue(scheduler.all_blocked())
         self.assertFalse(scheduler.threads[1].halted)
-        self.assertTrue(scheduler.threads[1].start_suspended)
+        self.assertEqual(scheduler.threads[1].suspend_count, 1)
 
     def test_last_error_is_dword_local_to_teb_and_query_failures_set_it(self):
         cpu = make_cpu()
@@ -737,6 +918,23 @@ class ThreadRunnerTests(unittest.TestCase):
                           WAIT_OBJECT_0, 77, RESUME_FAILED, ERROR_INVALID_HANDLE))
         self.assertGreaterEqual(cpu.tsc, 1000)
         self.assertTrue(cpu.scheduler.threads[1].halted)
+
+    def test_guest_nested_suspend_and_self_suspend_return_at_service_boundary(self):
+        image = make_nested_suspension_pe()
+        cpu = create_pe_cpu(parse_pe(image), return_from_entry=True,
+                            win32_threads=True, win32_sync=True)
+        self.assertLess(cpu.run(max_steps=1000), 1000)
+        self.assertEqual(struct.unpack("<15I", cpu.memory.read(IMAGE_BASE + FLAG_RVA, 60)),
+                         (0, 1, 2, WAIT_TIMEOUT, 0, 1, WAIT_TIMEOUT, 1, 0, 1,
+                          WAIT_OBJECT_0, 1, 1, 0, 1))
+        self.assertGreaterEqual(cpu.tsc, 2000)
+        self.assertEqual(cpu.scheduler.threads[1].exit_code, 77)
+        self.assertEqual(cpu.scheduler.threads[1].suspend_count, 0)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "nested-suspension.exe"
+            path.write_bytes(image)
+            result = run_cli("check-pe", str(path), "--win32-threads", "--win32-sync")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_guest_process_queries_match_both_thread_client_ids(self):
         image = make_process_identity_pe()
