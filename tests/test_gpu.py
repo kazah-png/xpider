@@ -820,6 +820,23 @@ class GpuDeviceTests(unittest.TestCase):
         self.assertEqual(memory.read(VRAM_BASE + data_offset, 128),
                          struct.pack("<32I", *range(32)))
 
+    def test_failed_narrow_global_store_discards_earlier_writes(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        data_offset = TEXTURE_OFFSET + 512
+        original = b"\xa5" * 128
+        memory.write(VRAM_BASE + data_offset, original)
+        # Each lane first writes its dword; the later narrow store runs
+        # past the window for the last lane, or is misaligned.
+        for op in (0xDC608004, 0xDC688004, 0xDC688001):
+            with self.subTest(op=op):
+                wave = [0x34020082, 0xDC708000, 0x007D0001,
+                        op, 0x007D0001, 0xBF810000]
+                write_commands(memory, wave, TEXTURE_ADDRESS)
+                self.assertFalse(device.run_wave32_mutable(TEXTURE_OFFSET, len(wave),
+                                                           data_offset, len(original)))
+                self.assertEqual(memory.read(VRAM_BASE + data_offset, 128), original)
+
     def test_pitched_texture_samples_rows_not_padding(self):
         memory = make_memory()
         device = GpuDevice(memory)
@@ -1720,6 +1737,28 @@ class GpuRunnerTests(unittest.TestCase):
         cpu.run(max_steps=100)
         self.assertEqual(cpu.regs["rax"], 1)
         expected = [0xFF000000 | lane for lane in range(32)]
+        self.assertEqual(cpu.memory.read(VRAM_BASE + data_offset, 128),
+                         struct.pack("<32I", *expected))
+        self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)], expected)
+
+    def test_guest_draws_a_texture_written_by_mixed_width_global_stores(self):
+        data_offset = TEXTURE_OFFSET + 512
+        # Write base color, then replace red and blue/alpha with narrow
+        # stores to the same packed record.
+        wave = [0x34020082, 0x7E0602FF, 0xFF112200,
+                0xDC708000, 0x007D0301,
+                0x4C06009F, 0xDC608000, 0x007D0301,
+                0x4A0600FF, 0x0000FF00, 0xDC688002, 0x007D0301,
+                0xBF8C3F70, 0xBF810000]
+        commands = [CMD_RUN_WAVE32_MUTABLE, TEXTURE_OFFSET, len(wave),
+                    data_offset, 128, CMD_SET_TEXTURE, data_offset, 32, 1,
+                    CMD_DRAW_TEXTURED_QUAD, 0, 0, 32, 1, CMD_END]
+        cpu = create_pe_cpu(parse_pe(make_gpu_pe(commands)),
+                            return_from_entry=True, gpu=True)
+        write_commands(cpu.memory, wave, TEXTURE_ADDRESS)
+        cpu.run(max_steps=100)
+        self.assertEqual(cpu.regs["rax"], 1)
+        expected = [0xFF002200 | (x << 16) | (31 - x) for x in range(32)]
         self.assertEqual(cpu.memory.read(VRAM_BASE + data_offset, 128),
                          struct.pack("<32I", *expected))
         self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)], expected)

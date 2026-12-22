@@ -559,6 +559,56 @@ class WaveProgramTests(unittest.TestCase):
         with self.assertRaises(WaveProgramError):
             execute_wave32_mutable(dwords(0xDC708000), global_data=bytes(128))
 
+    def test_global_narrow_stores_truncate_and_allow_adjacent_lane_writes(self):
+        for op, width, addr in ((0xDC608000, 1, 0x7E020300),
+                                (0xDC688000, 2, 0x34020081)):
+            with self.subTest(op=op):
+                # v1 = lane * width. Set high bits in v0 without
+                # changing its lane-specific low bits.
+                code = dwords(addr, 0x380000FF, 0xFFFF80F0,
+                              op, 0x007D0001, 0xBF8C3F70, 0xBF810000)
+                mask = (1 << (8 * width)) - 1
+                expected = b"".join(((0xFFFF80F0 | lane) & mask).to_bytes(width, "little")
+                                    for lane in range(32))
+                self.assertEqual(execute_wave32_mutable(code, global_data=bytes(32 * width)),
+                                 expected)
+
+    def test_global_narrow_stores_share_bytes_with_loads_and_dword_stores(self):
+        # Establish full dwords, modify one byte and one halfword, read
+        # back through the dword load, then copy to a second record array.
+        code = dwords(0x34020082, 0x7E0602FF, 0xFF112200,
+                      0xDC708000, 0x007D0301,
+                      0xDC608000, 0x007D0001,
+                      0x7E0602FF, 0xABCD00EE, 0xDC688002, 0x007D0301,
+                      0xBF8C3F70, 0xDC308000, 0x037D0001,
+                      0xDC708080, 0x007D0301, 0xBF810000)
+        expected = dwords(*(0x00EE2200 | lane for lane in range(32)))
+        self.assertEqual(execute_wave32_mutable(code, global_data=bytes(256)),
+                         expected + expected)
+
+    def test_global_narrow_stores_check_width_bounds_and_mask(self):
+        for op, offset, expected in ((0xDC608000, 3, bytes.fromhex("a5a5a500")),
+                                     (0xDC688000, 2, bytes.fromhex("a5a50000"))):
+            with self.subTest(op=op):
+                code = dwords(0xBEFE0381, op | offset, 0x007D0001, 0xBF810000)
+                self.assertEqual(execute_wave32_mutable(code, global_data=b"\xa5" * 4),
+                                 expected)
+                for words in ((op, 0x007D0001),  # collision
+                              (0xBEFE0381, op | 4, 0x007D0001),  # past end
+                              (0xBEFE0381, op | 0xFFF, 0x007D0001),  # below start
+                              (op | 0x1000, 0x007D0001),  # cache flag
+                              (op, 0x007D2001)):  # invalid source
+                    with self.assertRaises(WaveProgramError):
+                        execute_wave32_mutable(dwords(*words, 0xBF810000),
+                                               global_data=bytes(4))
+                # Both ordinary dispatches must reject even skipped stores.
+                code = dwords(0xBF820002, op, 0x007D0001, 0xBF810000)
+                with self.assertRaises(WaveProgramError):
+                    execute_wave32(code, global_data=bytes(4))
+        code = dwords(0xBEFE0381, 0xDC688001, 0x007D0001, 0xBF810000)
+        with self.assertRaises(WaveProgramError):
+            execute_wave32_mutable(code, global_data=bytes(4))
+
     def test_global_store_requires_explicit_mutable_dispatch_even_if_unreachable(self):
         code = dwords(0xBF820002, 0xDC708000, 0x007D0001, 0xBF810000)
         with self.assertRaises(WaveProgramError):

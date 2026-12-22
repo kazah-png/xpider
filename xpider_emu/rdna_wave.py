@@ -48,7 +48,11 @@ GLOBAL_LOAD_WIDTHS = {GLOBAL_LOAD_UBYTE: 1, GLOBAL_LOAD_SBYTE: 1,
                       GLOBAL_LOAD_DWORD: 4, GLOBAL_LOAD_DWORDX2: 8,
                       GLOBAL_LOAD_DWORDX3: 12, GLOBAL_LOAD_DWORDX4: 16}
 GLOBAL_LOAD_SIGNED = frozenset((GLOBAL_LOAD_SBYTE, GLOBAL_LOAD_SSHORT))
+GLOBAL_STORE_BYTE = 0xDC608000
+GLOBAL_STORE_SHORT = 0xDC688000
 GLOBAL_STORE_DWORD = 0xDC708000
+GLOBAL_STORE_WIDTHS = {GLOBAL_STORE_BYTE: 1, GLOBAL_STORE_SHORT: 2,
+                       GLOBAL_STORE_DWORD: 4}
 GLOBAL_LOAD_MASK = 0xFFFFF000
 GLOBAL_SADDR_OFF = 0x7D
 S_WAIT_LGKMCNT_ZERO = 0xBF8CC07F
@@ -200,14 +204,14 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             result[pc] = _Instruction("wait", 0, 0, 0, 0, 0, index)
             continue
         global_op = word & GLOBAL_LOAD_MASK
-        if global_op in GLOBAL_LOAD_WIDTHS or global_op == GLOBAL_STORE_DWORD:
+        if global_op in GLOBAL_LOAD_WIDTHS or global_op in GLOBAL_STORE_WIDTHS:
             if index == len(words):
                 raise WaveProgramError("missing global memory operand word")
             operands = words[index]
             index += 1
             addr, data, saddr, dst = ((operands >> shift) & 0xFF
                                       for shift in (0, 8, 16, 24))
-            store = global_op == GLOBAL_STORE_DWORD
+            store = global_op in GLOBAL_STORE_WIDTHS
             count = max(1, GLOBAL_LOAD_WIDTHS.get(global_op, 4) // 4)
             if (addr + 1 >= VGPR_COUNT or saddr != GLOBAL_SADDR_OFF
                     or (store and (data >= VGPR_COUNT or dst))
@@ -353,18 +357,20 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
             # All active addresses must be aligned, in range and distinct.
             # The entire wave works on a private copy, so a later instruction
             # fault cannot publish writes even from an earlier store.
+            width = GLOBAL_STORE_WIDTHS[op]
+            mask = (1 << (width * 8)) - 1
             writes = []
             for lane, (low, high) in enumerate(zip(registers[src0], registers[src0 + 1])):
                 if not exec_mask & (1 << lane):
                     continue
                 address = (low | (high << 32)) + literal
-                if address % 4 or not 0 <= address <= len(global_data) - 4:
+                if address % width or not 0 <= address <= len(global_data) - width:
                     raise WaveProgramError("unaligned or out-of-range global address")
                 writes.append((address, registers[src1][lane]))
             if len({address for address, _ in writes}) != len(writes):
                 raise WaveProgramError("conflicting global lane writes")
             for address, value in writes:
-                struct.pack_into("<I", global_data, address, value)
+                global_data[address:address + width] = (value & mask).to_bytes(width, "little")
             continue
         if kind == "global-load":
             # Use both address registers; overflow/underflow must not alias
