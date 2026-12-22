@@ -720,7 +720,7 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
         return length, handler, False
     if second in (0x10, 0x11, 0x28, 0x29, 0x57, 0x6F, 0x7F, 0x6E, 0x7E,
                   0xD7, 0xEF, 0xFE, 0x76, 0x70, 0x58, 0x59, 0x5C, 0x5E,
-                  0x2E, 0x2F, 0x5A, 0x5B, 0x2A, 0x2C, 0x2D):
+                  0x2E, 0x2F, 0x5A, 0x5B, 0x2A, 0x2C, 0x2D) or second in _LANEWISE:
         return _decode_sse(window, address, length, rex, width, mandatory, second)
     if 0x40 <= second <= 0x4F or 0x90 <= second <= 0x9F or second == 0xAF:
         decoded = _decode_modrm(window, length, rex)
@@ -1596,7 +1596,15 @@ def _sse_xor(reg, operand, next_rip):
     return handler
 
 
-_LANEWISE = {0x57: "xor", 0xEF: "xor", 0xFE: "add", 0x76: "equal"}
+_LANEWISE = {
+    0x54: ("and", 128), 0x55: ("andn", 128), 0x56: ("or", 128),
+    0x57: ("xor", 128), 0xDB: ("and", 128), 0xDF: ("andn", 128),
+    0xEB: ("or", 128), 0xEF: ("xor", 128),
+    0xFC: ("add", 8), 0xFD: ("add", 16), 0xFE: ("add", 32),
+    0xD4: ("add", 64), 0xF8: ("sub", 8), 0xF9: ("sub", 16),
+    0xFA: ("sub", 32), 0xFB: ("sub", 64),
+    0x74: ("eq", 8), 0x75: ("eq", 16), 0x76: ("eq", 32),
+}
 
 
 def _decode_sse(window, address, length, rex, width, mandatory, second):
@@ -1672,7 +1680,10 @@ def _decode_sse(window, address, length, rex, width, mandatory, second):
         return (length, _fp_compare_handler(operand, reg, fp_width,
                                             address + length), False)
     if second in _LANEWISE or second == 0x70:
-        if mandatory not in (0, 0x66):
+        if 0x54 <= second <= 0x57:
+            if mandatory not in (0, 0x66):
+                return None
+        elif mandatory != 0x66:
             return None
         decoded = _decode_modrm(window, length, rex)
         if decoded is None:
@@ -1720,26 +1731,14 @@ def _decode_sse(window, address, length, rex, width, mandatory, second):
 
 
 def _sse_lanewise(kind, reg, operand, next_rip):
-    """PXOR/XORPS, PADDD and PCMPEQD: lanewise, no flags."""
+    """Packed logical and wrapping integer operations: no scalar flags."""
+    operation, bits = kind
 
-    def handler(cpu, _k=kind, _r=reg, _o=operand, _n=next_rip):
+    def handler(cpu, _k=operation, _b=bits, _r=reg, _o=operand, _n=next_rip):
         cpu.rip = _n
         source = _vector_read(cpu, _o, _n, False)
-        current = cpu.xmm[f"xmm{_r}"]
-        if _k == "xor":
-            cpu.xmm[f"xmm{_r}"] = current ^ source
-            return False
-        result = 0
-        for lane in range(4):
-            shift = 32 * lane
-            left = (current >> shift) & 0xFFFFFFFF
-            right = (source >> shift) & 0xFFFFFFFF
-            if _k == "add":
-                value = (left + right) & 0xFFFFFFFF
-            else:
-                value = 0xFFFFFFFF if left == right else 0
-            result |= value << shift
-        cpu.xmm[f"xmm{_r}"] = result
+        register = f"xmm{_r}"
+        cpu.xmm[register] = cpu._xmm_lane_combine(cpu.xmm[register], source, _b, _k)
         return False
     return handler
 

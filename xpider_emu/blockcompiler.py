@@ -280,7 +280,12 @@ def _decode_one(reader):
         elif operand_size:  # the 66-prefixed integer forms
             packed = {0xEF: codegen.XMM_XOR, 0xFE: codegen.XMM_ADD32,
                       0x76: codegen.XMM_EQ32, 0xDB: codegen.XMM_AND,
-                      0xDF: codegen.XMM_ANDN, 0xEB: codegen.XMM_OR}.get(second)
+                      0xDF: codegen.XMM_ANDN, 0xEB: codegen.XMM_OR,
+                      0xFC: codegen.XMM_ADD8, 0xFD: codegen.XMM_ADD16,
+                      0xD4: codegen.XMM_ADD64, 0xF8: codegen.XMM_SUB8,
+                      0xF9: codegen.XMM_SUB16, 0xFA: codegen.XMM_SUB32,
+                      0xFB: codegen.XMM_SUB64, 0x74: codegen.XMM_EQ8,
+                      0x75: codegen.XMM_EQ16}.get(second)
         if packed is not None and not code_segment:
             operand, field = _modrm(reader, rex)
             if operand.is_register:

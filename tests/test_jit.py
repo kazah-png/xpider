@@ -349,7 +349,7 @@ class JitEquivalenceTests(unittest.TestCase):
         move_at("440f1005", address + 1)     # MOVUPS XMM8,[unaligned]
         program.extend(bytes.fromhex("450f28c8"))  # MOVAPS XMM9,XMM8
         move_at("440f290d", address + 0x20)  # MOVAPS [aligned],XMM9
-        program.extend(bytes.fromhex("66450ffac9"))  # PSUBD XMM9,XMM9; fallback
+        program.extend(bytes.fromhex("66410f72d120"))  # PSRLD XMM9,32; fallback
         move_at("66440f110d", address + 0x41)  # MOVUPD [unaligned],XMM9
         move_at("66440f2815", address + 0x20)  # MOVAPD XMM10,[aligned]
         program.extend(bytes.fromhex("66450f29d3f4"))  # MOVAPD XMM11,XMM10; HLT
@@ -471,6 +471,63 @@ class JitEquivalenceTests(unittest.TestCase):
                     self.assertEqual(state(plain), state(fast))
                     self.assertEqual(fast.native_runner.executed, 2)
 
+    def test_all_wrapping_sse2_lane_widths_and_equality_stay_in_blocks(self):
+        from xpider_emu import codegen
+        from xpider_emu.native_runner import BlockRunner
+
+        if not codegen.available():
+            self.skipTest("the block emitter is unavailable")
+        address = 0x3001
+        for bits, add, sub, eq in ((8, "fc", "f8", "74"),
+                                   (16, "fd", "f9", "75"),
+                                   (32, "fe", "fa", "76"),
+                                   (64, "d4", "fb", None)):
+            mask = (1 << bits) - 1
+            left = ([mask, 0, 1 << (bits - 1), 7] * 4)[:128 // bits]
+            right = ([1, 1, 1 << (bits - 1), 2] * 4)[:128 // bits]
+
+            def packed(values):
+                return sum((value & mask) << (bits * i) for i, value in enumerate(values))
+
+            cases = [(add, lambda x, y: (x + y) & mask),
+                     (sub, lambda x, y: (x - y) & mask)]
+            if eq is not None:
+                cases.append((eq, lambda x, y: mask if x == y else 0))
+            for opcode, operation in cases:
+                for form in ("reg", "mem", "alias"):
+                    with self.subTest(bits=bits, opcode=opcode, form=form):
+                        setup = bytes.fromhex("83f802")  # CMP EAX,2 sets CF/SF.
+                        if form == "mem":
+                            prefix = bytes.fromhex("66440f" + opcode + "05")
+                            end = CODE + len(setup) + len(prefix) + 4
+                            op = prefix + (address - end).to_bytes(4, "little", signed=True)
+                        else:
+                            op = bytes.fromhex("66450f" + opcode
+                                               + ("c0" if form == "alias" else "c1"))
+                        expected = packed(operation(x, y) for x, y in zip(
+                            left, left if form == "alias" else right))
+                        program = setup + op + b"\xf4"
+                        plain, jit, block = build(program), jitted(program), build(program)
+                        block.native_runner = BlockRunner(block)
+                        self.addCleanup(block.native_runner.close)
+                        for cpu in (plain, jit, block):
+                            cpu.regs["rax"] = 1
+                            cpu.xmm.update(xmm8=packed(left), xmm9=packed(right))
+                            cpu.ymm_high[8] = 0x1234567887654321
+                            cpu.memory.map(address, 16, "r", packed(right).to_bytes(16, "little"))
+                            self.assertEqual(cpu.run(10), 3)
+                            self.assertEqual(cpu.xmm["xmm8"], expected)
+                            self.assertEqual(cpu.xmm["xmm9"], packed(right))
+                            self.assertEqual(cpu.ymm_high[8], 0x1234567887654321)
+                            self.assertTrue(cpu.flags["cf"])
+                            self.assertTrue(cpu.flags["sf"])
+                            self.assertEqual(cpu.memory.read(address, 16),
+                                             packed(right).to_bytes(16, "little"))
+                        self.assertEqual(state(plain), state(jit))
+                        self.assertEqual(state(plain), state(block))
+                        self.assertEqual(block.native_runner.executed, 2)
+                        self.assertNotIn(CODE + len(setup), jit.jit_runner.fallback_sites)
+
     def test_packed_xmm_compare_with_itself_and_faulting_memory_operand(self):
         from xpider_emu import codegen
         from xpider_emu.native_runner import BlockRunner
@@ -483,6 +540,9 @@ class JitEquivalenceTests(unittest.TestCase):
                 (bytes.fromhex("0f55c0f4"), False, 0),
                 (bytes.fromhex("660ffe05f81f0000f4"), True, None),
                 (bytes.fromhex("660fdf05f81f0000f4"), True, None),
+                (bytes.fromhex("660ffc05f81f0000f4"), True, None),
+                (bytes.fromhex("660ffb05f81f0000f4"), True, None),
+                (bytes.fromhex("660f7505f81f0000f4"), True, None),
                 (bytes.fromhex("0f5605f91f0000f4"), True, None)):
             plain, fast = build(program), build(program)
             for cpu in (plain, fast):

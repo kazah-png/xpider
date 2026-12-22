@@ -21,7 +21,7 @@ missing code that a title would execute immediately.
 | Subsystem | Weight | Done | Points | Notes |
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads; no AVX or x87 |
-| Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks and dword add/compare; wider SIMD and register allocation remain |
+| Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes and equality masks; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 21% | 5.2 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit texture mip selection, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 16% | 0.5 | deterministic mixer with queued mono/stereo PCM, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
 | Kernel and OS services | 15% | 11% | 1.6 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, initially suspended creation/resume, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, files and a deterministic clock |
@@ -408,6 +408,20 @@ an initially suspended worker's finite wait timing out, resume returning
 0.15 weighted points, taking the exact total to 33.00%.
 The loader estimate is unchanged; floating-point arguments, general
 suspend counts, native scheduling and process creation remain absent.
+
+### Packed integer lane-width review
+
+Legacy SSE2 wrapping adds and subtracts at byte, word, dword and qword
+widths, and equality at byte, word and dword widths, now stay in native
+blocks and the direct native decoder. The Python recompiler understands the
+same encodings. [Block tests](../tests/test_jit.py) check every width and
+register, unaligned checked memory and self-aliasing form, scalar flags,
+upper YMM halves and faulting reads. [Native tests](../tests/test_native.py)
+compare exact stored lanes and reject unprefixed MMX or wrong mandatory
+prefixes. CPU execution remains 37% and recompiler 98%, so the weighted
+total stays 33.0%: these operations already existed in the byte interpreter,
+and this extends compiled coverage without establishing wider SIMD,
+register allocation or new hardware compatibility.
 
 ## Related work: decomp.dev
 

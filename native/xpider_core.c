@@ -1203,6 +1203,29 @@ static int run_bit_test(xpider_cpu *cpu, unsigned rex, unsigned width,
 static int run_string(xpider_cpu *cpu, uint64_t start, unsigned opcode,
                       unsigned rex, unsigned mandatory);
 
+/* One mapping for the legacy 128-bit packed logical/integer opcodes.
+ * run_sse separately enforces the mandatory prefix for each family. */
+static int packed_xmm_kind(unsigned opcode) {
+    switch (opcode) {
+        case 0x54: case 0xDB: return XPIDER_VEC_AND;
+        case 0x55: case 0xDF: return XPIDER_VEC_ANDN;
+        case 0x56: case 0xEB: return XPIDER_VEC_OR;
+        case 0x57: case 0xEF: return XPIDER_VEC_XOR;
+        case 0xFC: return XPIDER_VEC_ADD8;
+        case 0xFD: return XPIDER_VEC_ADD16;
+        case 0xFE: return XPIDER_VEC_ADD32;
+        case 0xD4: return XPIDER_VEC_ADD64;
+        case 0xF8: return XPIDER_VEC_SUB8;
+        case 0xF9: return XPIDER_VEC_SUB16;
+        case 0xFA: return XPIDER_VEC_SUB32;
+        case 0xFB: return XPIDER_VEC_SUB64;
+        case 0x74: return XPIDER_VEC_EQ8;
+        case 0x75: return XPIDER_VEC_EQ16;
+        case 0x76: return XPIDER_VEC_EQ32;
+        default: return -1;
+    }
+}
+
 static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
                        unsigned mandatory) {
     struct operand op;
@@ -1221,10 +1244,8 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
     if (second == 0x5A || second == 0x5B || second == 0x2A || second == 0x2C)
         return run_conversion(cpu, rex, mandatory, second);
     if (second == 0x10 || second == 0x11 || second == 0x28 || second == 0x29
-            || (second >= 0x54 && second <= 0x57) || second == 0x6F || second == 0x7F
+            || packed_xmm_kind(second) >= 0 || second == 0x6F || second == 0x7F
             || second == 0x6E || second == 0x7E || second == 0xD7
-            || second == 0xEF || second == 0xFE || second == 0x76
-            || second == 0xDB || second == 0xDF || second == 0xEB
             || second == 0x70 || second == 0x58 || second == 0x59
             || second == 0x5C || second == 0x5E || second == 0x2E
             || second == 0x2F)
@@ -1392,7 +1413,9 @@ int xpider_xmm_move(xpider_cpu *cpu, uint64_t operand,
 
 static void xmm_apply_lanes(xpider_cpu *cpu, unsigned reg, unsigned kind,
                             uint64_t low, uint64_t high) {
-    unsigned lane;
+    unsigned bits, half_index, shift;
+    int subtract, equal;
+    uint64_t mask, source[2] = {low, high};
     switch (kind) {
         case XPIDER_VEC_XOR:
             cpu->xmm[reg][0] ^= low;
@@ -1410,17 +1433,34 @@ static void xmm_apply_lanes(xpider_cpu *cpu, unsigned reg, unsigned kind,
             cpu->xmm[reg][0] |= low;
             cpu->xmm[reg][1] |= high;
             return;
-        default: break;
+        case XPIDER_VEC_ADD8: case XPIDER_VEC_SUB8: case XPIDER_VEC_EQ8:
+            bits = 8; break;
+        case XPIDER_VEC_ADD16: case XPIDER_VEC_SUB16: case XPIDER_VEC_EQ16:
+            bits = 16; break;
+        case XPIDER_VEC_ADD32: case XPIDER_VEC_SUB32: case XPIDER_VEC_EQ32:
+            bits = 32; break;
+        case XPIDER_VEC_ADD64: case XPIDER_VEC_SUB64:
+            bits = 64; break;
+        default: return;
     }
-    for (lane = 0; lane < 4; lane++) {
-        unsigned shift = 32 * (lane % 2);
-        uint64_t *half = &cpu->xmm[reg][lane < 2 ? 0 : 1];
-        uint32_t left = (uint32_t)(*half >> shift);
-        uint32_t right = (uint32_t)((lane < 2 ? low : high) >> shift);
-        uint32_t result = kind == XPIDER_VEC_ADD32 ? left + right
-                          : (left == right ? 0xFFFFFFFFu : 0);
-        *half = (*half & ~((uint64_t)0xFFFFFFFFu << shift))
-                | ((uint64_t)result << shift);
+    mask = width_mask(bits);
+    subtract = kind == XPIDER_VEC_SUB8 || kind == XPIDER_VEC_SUB16
+               || kind == XPIDER_VEC_SUB32 || kind == XPIDER_VEC_SUB64;
+    equal = kind == XPIDER_VEC_EQ8 || kind == XPIDER_VEC_EQ16
+            || kind == XPIDER_VEC_EQ32;
+    /* Each lane wraps independently, even when a carry/borrow crosses a
+     * byte or dword boundary in the host integer representation. */
+    for (half_index = 0; half_index < 2; half_index++) {
+        uint64_t old = cpu->xmm[reg][half_index];
+        uint64_t result = 0;
+        for (shift = 0; shift < 64; shift += bits) {
+            uint64_t left = (old >> shift) & mask;
+            uint64_t right = (source[half_index] >> shift) & mask;
+            uint64_t value = equal ? (left == right ? mask : 0)
+                             : subtract ? left - right : left + right;
+            result |= (value & mask) << shift;
+        }
+        cpu->xmm[reg][half_index] = result;
     }
 }
 
@@ -1428,8 +1468,8 @@ int xpider_xmm_alu(xpider_cpu *cpu, uint64_t operand,
                    unsigned reg, uint64_t mode) {
     unsigned kind = (unsigned)(mode & ~((uint64_t)XPIDER_VEC_MEMORY));
     uint64_t low, high;
-    if (cpu == NULL || reg >= 16 || kind > XPIDER_VEC_OR
-            || (mode & ~(uint64_t)15u)) return 0;
+    if (cpu == NULL || reg >= 16 || kind > XPIDER_VEC_LAST
+            || (mode & ~(uint64_t)31u)) return 0;
     if (mode & XPIDER_VEC_MEMORY) {
         if (!load16(cpu, operand, 0, &low, &high)) return 0;
     } else {
@@ -1703,8 +1743,8 @@ static int run_conversion(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
     return -1;
 }
 
-/* SSE moves and packed logical operations. Only data movement is modeled here: no floating
- * point, no flags. Semantic notes copied from the interpreter:
+/* SSE moves, arithmetic and comparisons in the bounded native subset.
+ * Semantic notes copied from the interpreter:
  *   - MOVSS/MOVSD between registers replace the low lane and keep the rest;
  *   - MOVSS/MOVSD from memory replace the whole register (the others zero);
  *   - MOVSS/MOVSD to memory write only the low lane;
@@ -1731,9 +1771,7 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
     } else if (second >= 0x54 && second <= 0x57) {
         /* Packed PS/PD logical operations accept no prefix or 66. */
         if (mandatory != 0 && mandatory != 0x66) return -1;
-    } else if (second == 0xEF || second == 0xFE || second == 0x76
-            || second == 0x70 || second == 0xDB || second == 0xDF
-            || second == 0xEB) {
+    } else if (packed_xmm_kind(second) >= 0 || second == 0x70) {
         /* Only the SSE2 XMM forms, not unprefixed MMX encodings. */
         if (mandatory != 0x66) return -1;
     } else if (second == 0x6E || second == 0x7E || second == 0xD7) {
@@ -1844,15 +1882,8 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
         }
         return 1;
     }
-    if ((second >= 0x54 && second <= 0x57) || second == 0xEF
-            || second == 0xFE || second == 0x76 || second == 0xDB
-            || second == 0xDF || second == 0xEB) {
-        unsigned kind = second == 0xFE ? XPIDER_VEC_ADD32
-                        : second == 0x76 ? XPIDER_VEC_EQ32
-                        : second == 0x54 || second == 0xDB ? XPIDER_VEC_AND
-                        : second == 0x55 || second == 0xDF ? XPIDER_VEC_ANDN
-                        : second == 0x56 || second == 0xEB ? XPIDER_VEC_OR
-                        : XPIDER_VEC_XOR;
+    if (packed_xmm_kind(second) >= 0) {
+        unsigned kind = (unsigned)packed_xmm_kind(second);
         if (!read_vector(cpu, &op, next_rip, 0, &low, &high)) return 0;
         xmm_apply_lanes(cpu, (unsigned)reg, kind, low, high);
         return 1;

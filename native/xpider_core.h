@@ -189,7 +189,17 @@ XPIDER_API int xpider_xmm_move(xpider_cpu *cpu, uint64_t operand,
 #define XPIDER_VEC_AND 3u
 #define XPIDER_VEC_ANDN 4u
 #define XPIDER_VEC_OR 5u
-#define XPIDER_VEC_MEMORY 8u
+#define XPIDER_VEC_SUB32 6u
+#define XPIDER_VEC_ADD64 7u
+#define XPIDER_VEC_SUB64 8u
+#define XPIDER_VEC_ADD8 9u
+#define XPIDER_VEC_ADD16 10u
+#define XPIDER_VEC_SUB8 11u
+#define XPIDER_VEC_SUB16 12u
+#define XPIDER_VEC_EQ8 13u
+#define XPIDER_VEC_EQ16 14u
+#define XPIDER_VEC_LAST XPIDER_VEC_EQ16
+#define XPIDER_VEC_MEMORY 16u
 XPIDER_API int xpider_xmm_alu(xpider_cpu *cpu, uint64_t operand,
                               unsigned reg, uint64_t mode);
 /* The three pieces of state an emitted block operates on. A block that ends in

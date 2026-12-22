@@ -547,13 +547,14 @@ no speed claim is made for this first vector subset.
 
 ## The first packed ALU operations
 
-XORPS, XORPD, PXOR, PADDD and PCMPEQD now stay in emitted blocks,
-as do AND/ANDN/OR in the PS, PD and SSE2 integer forms.
+XORPS, XORPD, PXOR and AND/ANDN/OR in the PS, PD and SSE2 integer forms
+stay in emitted blocks. The wrapping SSE2 add/subtract families
+(PADDB/W/D/Q and PSUBB/W/D/Q) and equality masks (PCMPEQB/W/D) do too.
 They share the core's vector arithmetic with the direct decoder; a memory
 source is read as a checked 16-byte operand before any lane changes.
-The add wraps separately in each 32-bit lane and equality produces an
-all-ones or zero mask in each lane. Neither touches flags or the upper
-YMM halves. XORPD is also recognised by the Python interpreter, so the
+Adds and subtracts wrap independently at the 8-, 16-, 32- or 64-bit lane
+width; equality produces an all-ones or zero mask at the 8-, 16- or 32-bit
+width. No scalar flags or upper YMM halves change. XORPD is also recognised by the Python interpreter, so the
 reference and compiled paths now agree on that legacy packed form.
 The ANDN operation complements the old destination, not the source;
 self-aliasing consequently clears all 128 bits. The direct native
@@ -566,8 +567,11 @@ for hardware semantics.
 
 The differential tests run each register and memory encoding, including
 high XMM registers, wraparound, masks, self-aliasing and a faulting read.
-The mixed-mode fixture uses an unsupported vector subtraction to verify
-that fallback still carries XMM state in both directions. The integer GCC
+The mixed-mode fixture uses a not-yet-emitted packed shift to verify
+that fallback still carries XMM state in both directions. The operation
+kind occupies four bits of the internal native block descriptor; the
+separate source-memory bit is now bit 4 of the helper mode. Rebuild the
+core together with the Python decoder when changing this internal ABI. The integer GCC
 histogram remains at five interpreted instructions; these tests exercise
 additional vector work, not a new speed measurement.
 
@@ -584,8 +588,8 @@ of the generated code itself.
    largest remaining cost and the one a real code generator spends its effort
    on.
 2. **Vector arithmetic and wider operations.** Packed moves, logical masks and
-   dword add/compare provide a first slice; the broader SIMD set and YMM
-   operations are still left to the interpreter.
+   per-lane wrapping add/subtract and equality masks provide a first slice;
+   the broader SIMD set and YMM operations are still left to the interpreter.
 3. The remaining read-modify-write memory forms and branch boundaries, when
    something measured needs them.
 

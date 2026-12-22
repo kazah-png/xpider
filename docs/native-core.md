@@ -43,9 +43,10 @@ and `XORPS`/`XORPD` — because that is where a compiled function spends its
 spills and its register zeroing. The scalar merges, the alignment faults and
 the "memory source zeroes the upper lanes" rule are the interpreter's.
 
-Lanewise integer vector operations are in as well: `PXOR`, `PADDD`,
-`PCMPEQD`, `PSHUFD`, `MOVD`/`MOVQ` in both directions and `PMOVMSKB`. They are
-bit-exact and flag-free, and they are what a vectorised integer loop is made
+Lanewise integer vector operations are in as well: `PXOR`, `PAND`,
+`PANDN`, `POR`, wrapping `PADDB/W/D/Q` and `PSUBB/W/D/Q`,
+`PCMPEQB/W/D`, `PSHUFD`, `MOVD`/`MOVQ` in both directions and `PMOVMSKB`.
+They are bit-exact and flag-free, and they are what a vectorised integer loop is made
 of.
 
 Floating-point arithmetic (`ADD`/`MUL`/`SUB`/`DIV`), the `COMI*` compares and

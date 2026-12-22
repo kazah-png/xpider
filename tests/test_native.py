@@ -317,6 +317,36 @@ class NativeDifferentialTests(unittest.TestCase):
                                      expected.to_bytes(16, "little"))
                     self.assertEqual(cpu.xmm["xmm9"], right)
 
+    def test_packed_sse2_wrapping_operations_store_exact_lanes(self):
+        for bits, add, sub, eq in ((8, "fc", "f8", "74"),
+                                   (16, "fd", "f9", "75"),
+                                   (32, "fe", "fa", "76"),
+                                   (64, "d4", "fb", None)):
+            mask = (1 << bits) - 1
+            left = ([mask, 0, mask // 2, 7] * 4)[:128 // bits]
+            right = ([1, 1, mask // 2, 2] * 4)[:128 // bits]
+
+            def packed(values):
+                return sum((value & mask) << (bits * i) for i, value in enumerate(values))
+
+            data = packed(left).to_bytes(16, "little") + packed(right).to_bytes(16, "little") + bytes(16)
+            cases = [(add, lambda a, b: (a + b) & mask),
+                     (sub, lambda a, b: (a - b) & mask)]
+            if eq is not None:
+                cases.append((eq, lambda a, b: mask if a == b else 0))
+            for opcode, operation in cases:
+                for memory in (False, True):
+                    with self.subTest(bits=bits, opcode=opcode, memory=memory):
+                        code = (b"\x48\xb8" + DATA.to_bytes(8, "little")
+                                + bytes.fromhex("440f1000 440f104810 83f802")
+                                + bytes.fromhex("66" + ("440f" if memory else "450f")
+                                                + opcode + ("4010" if memory else "c1"))
+                                + bytes.fromhex("440f114020 f4"))
+                        cpu = self.run_all(code, data=data, steps=20)
+                        self.assertEqual(cpu.memory.read(DATA + 32, 16), packed(
+                            operation(a, b) for a, b in zip(left, right)).to_bytes(16, "little"))
+                        self.assertEqual(cpu.xmm["xmm9"], packed(right))
+
     def test_floating_point_arithmetic_matches(self):
         import struct
 
@@ -603,15 +633,38 @@ class NativeDifferentialTests(unittest.TestCase):
         self.assertEqual(core.get_rip(), CODE)
         self.assertEqual(core.last_instruction(), CODE)
 
-    def test_mmx_bitwise_encodings_are_not_treated_as_xmm(self):
-        for opcode in ("db", "df", "eb", "ef", "fe", "76", "70"):
+    def test_mmx_and_wrong_mandatory_prefixes_are_not_treated_as_xmm(self):
+        for opcode in ("db", "df", "eb", "ef", "fe", "76", "70",
+                       "fc", "fd", "d4", "f8", "f9", "fa", "fb", "74", "75"):
+            for prefix in ("", "f2", "f3"):
+                with self.subTest(opcode=prefix + opcode):
+                    probe = self.build(bytes.fromhex(prefix + "0f" + opcode + "c1 00 f4"))
+                    core, _regions = build_core(probe.memory)
+                    self.addCleanup(core.close)
+                    core.set_rip(CODE)
+                    core.set_xmm(0, 0x1234, 0xFEDC)
+                    self.assertEqual(core.run(10), 0)
+                    self.assertEqual(core.fault(), FAULT_UNSUPPORTED)
+                    self.assertEqual(core.get_rip(), CODE)
+                    self.assertEqual(core.get_xmm(0), (0x1234, 0xFEDC))
+
+    def test_packed_narrow_and_qword_load_faults_leave_all_lanes_intact(self):
+        for opcode in ("fc", "75", "fb"):
             with self.subTest(opcode=opcode):
-                probe = self.build(bytes.fromhex("0f" + opcode + "c1 00 f4"))
+                probe = self.build(bytes.fromhex("660f" + opcode + "00 f4"))
                 core, _regions = build_core(probe.memory)
+                self.addCleanup(core.close)
                 core.set_rip(CODE)
+                core.load_regs({"rax": DATA + 0xFF8})
+                core.set_xmm(0, 0x1234567887654321, 0xFEDCBA9876543210)
+                core.set_flags({"cf": True, "sf": True})
                 self.assertEqual(core.run(10), 0)
-                self.assertEqual(core.fault(), FAULT_UNSUPPORTED)
-                self.assertEqual(core.get_rip(), CODE)
+                self.assertEqual(core.fault(), FAULT_READ)
+                self.assertEqual(core.last_instruction(), CODE)
+                self.assertEqual(core.fault_address(), DATA + 0xFF8)
+                self.assertEqual(core.get_xmm(0), (0x1234567887654321, 0xFEDCBA9876543210))
+                self.assertTrue(core.flags()["cf"])
+                self.assertTrue(core.flags()["sf"])
 
     def test_unmapped_fetch_faults(self):
         probe = self.build(bytes([0xF4]))
@@ -847,6 +900,14 @@ class EmittedBlockTests(unittest.TestCase):
 
     def tearDown(self):
         self.core.close()
+
+    def test_invalid_packed_operation_kind_is_rejected(self):
+        for kind in (15, 16, -1):
+            with self.assertRaises(ValueError):
+                codegen.xmm_alu(kind, 0, src=1)
+        raw = codegen.operation(codegen.XMM_ALU_REG, dst=0, src=1)
+        with self.assertRaises(codegen.BlockRejected):
+            codegen.compile_block([(*raw[:4], 15 << codegen.ADDRESS_KIND_SHIFT)], LIBRARY)
 
     def start(self, core, regs=None, flags=None):
         state = {name: 0 for name in codegen.REGISTERS}
