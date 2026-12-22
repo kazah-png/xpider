@@ -52,6 +52,8 @@ CMD_RUN_WAVE32 = 25
 CMD_RUN_WAVE32_BUFFER = 26
 CMD_RUN_WAVE32_MUTABLE = 27
 CMD_SET_DEPTH_STENCIL_ATTACHMENT = 28
+CMD_SET_TEXTURE_MIPS = 29
+CMD_SET_TEXTURE_LEVEL = 30
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -102,6 +104,8 @@ class GpuDevice:
         self.target_offset = 0
         self.viewport = (0, 0, FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT)
         self.texture = None          # (offset from VRAM_BASE, width, height, pitch)
+        self.texture_levels = ()
+        self.texture_level = 0
         self.blend = BLEND_COPY
         self._color_bits = _PIXEL_MASK
         self.filter = FILTER_NEAREST
@@ -421,7 +425,38 @@ class GpuDevice:
         size = (height - 1) * pitch + row_bytes
         if not 0 <= offset <= VRAM_SIZE - size:
             return False
-        self.texture = (offset, width, height, pitch)
+        self.texture_levels = ((offset, width, height, pitch),)
+        return self.set_texture_level(0)
+
+    def set_texture_mips(self, offset: int, width: int, height: int, levels: int) -> bool:
+        """Bind consecutive tightly packed RGBA8888 mip levels, starting at zero."""
+        if not (all(type(value) is int for value in (offset, width, height, levels))
+                and 0 <= offset < VRAM_SIZE and offset % PIXEL_BYTES == 0
+                and 0 < width <= MAX_TEXTURE_SIZE and 0 < height <= MAX_TEXTURE_SIZE
+                and 1 <= levels <= max(width, height).bit_length()):
+            return False
+        chain = []
+        end = offset
+        for _ in range(levels):
+            pitch = width * PIXEL_BYTES
+            chain.append((end, width, height, pitch))
+            end += pitch * height
+            width, height = max(1, width // 2), max(1, height // 2)
+        if end > VRAM_SIZE:
+            return False
+        try:
+            self.memory.read(VRAM_BASE + offset, end - offset)
+        except MemoryFault:
+            return False
+        self.texture_levels = tuple(chain)
+        return self.set_texture_level(0)
+
+    def set_texture_level(self, level: int) -> bool:
+        """Select an existing mip; sampling coordinates use that level's texels."""
+        if type(level) is not int or not 0 <= level < len(self.texture_levels):
+            return False
+        self.texture_level = level
+        self.texture = self.texture_levels[level]
         return True
 
     def set_blend(self, mode: int) -> bool:
@@ -794,6 +829,8 @@ class GpuDevice:
         CMD_RUN_WAVE32_BUFFER: (6, "run_wave32_buffer", True),
         CMD_RUN_WAVE32_MUTABLE: (5, "run_wave32_mutable", True),
         CMD_SET_DEPTH_STENCIL_ATTACHMENT: (2, "set_depth_stencil_attachment", True),
+        CMD_SET_TEXTURE_MIPS: (5, "set_texture_mips", True),
+        CMD_SET_TEXTURE_LEVEL: (2, "set_texture_level", True),
         CMD_FENCE: (2, None, False),
     }
 

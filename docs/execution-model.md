@@ -567,8 +567,9 @@ any specific processor's undefined behavior.
   `26` RUN_WAVE32_BUFFER(code offset, word count, output offset,
   data offset, data size in bytes),
   `27` RUN_WAVE32_MUTABLE(code offset, word count, data offset,
-  data size in bytes), `28` SET_DEPTH_STENCIL_ATTACHMENT(slot) and
-  `0xFFFFFFFF` END.
+  data size in bytes), `28` SET_DEPTH_STENCIL_ATTACHMENT(slot),
+  `29` SET_TEXTURE_MIPS(offset, width, height, levels),
+  `30` SET_TEXTURE_LEVEL(level) and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
   It reads at most 64 little-endian words in VRAM and starts with `s0` to
@@ -734,6 +735,19 @@ any specific processor's undefined behavior.
   Drawing samples them with the current filter: nearest-neighbour by default,
   or bilinear with integer 1/256 weights so the result is exact and
   deterministic. A texel with zero alpha leaves the destination untouched.
+- `SET_TEXTURE_MIPS` binds a tightly packed RGBA8888 chain at an aligned
+  VRAM offset. Level zero has the specified dimensions; each following level
+  halves both dimensions by integer division, clamped to at least one.
+  There may be fewer levels than a full chain, but none after 1x1.
+  The entire chain must fit in readable VRAM; levels follow one another
+  without padding. A successful bind selects level zero, as do the older
+  single-level texture commands. `SET_TEXTURE_LEVEL` selects a zero-based
+  level without inferring one from geometry. Invalid binds and selections
+  leave the previous binding intact. Quads map pixel centres into the
+  selected level; triangles express their UVs in 1/256 of its texels.
+  The existing filter, wrap and target-overlap checks apply to that level
+  alone. This is explicit integer LOD selection, not mip generation,
+  automatic derivatives, trilinear filtering or RDNA texture descriptors.
 - `SET_WRAP(0)` clamps sampling to the texel at the edge and `SET_WRAP(1)`
   repeats the texture, addressing every fetched texel modulo its size, so
   bilinear samples blend across the seam. Clamping is the default and applies
