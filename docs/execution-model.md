@@ -424,10 +424,16 @@ any specific processor's undefined behavior.
   returns the low 32 bits of that value and wraps after `2^32` guest milliseconds.
   `QueryPerformanceCounter` writes `tsc` and `QueryPerformanceFrequency`
   reports 1 MHz, so every timestamp is reproducible.
-- `Sleep(n)` blocks the calling thread until the clock has advanced `n`
-  milliseconds. The Sleep service starts a sleep only if another thread is
-  runnable; otherwise it returns immediately. Finite object waits instead
-  advance idle virtual time to their deadlines.
+- [`Sleep(n)`](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-sleep)
+  uses the low DWORD milliseconds. A finite positive sleep suspends a
+  scheduled thread until its deadline; if no runnable thread remains,
+  virtual time jumps to the earliest pending deadline. Clock-only guests
+  advance virtual time directly, without spending instruction steps.
+  `Sleep(0)` yields the remainder of a quantum if another thread is ready
+  (no clock jump). [`SwitchToThread`](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-switchtothread)
+  uses the same yield boundary and returns 1 when it yields, 0 otherwise.
+  Both complete the host-call return before switching registers.
+  `Sleep(INFINITE)` has no deadline and reports deadlock if no thread can run.
 - Nothing reads the host clock, and virtual time depends on how much work the
   other threads do, not on wall time. It is a scheduling model, not a
   real-time clock.

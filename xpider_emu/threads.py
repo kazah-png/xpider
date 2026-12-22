@@ -68,6 +68,7 @@ class Scheduler:
         self._next_stack = THREAD_STACK_BASE
         self._next_teb = THREAD_TEB_BASE
         self._halt_notifiers: dict[int, object] = {}
+        self._yield_requested = False
         self.adopt_current()
 
     def adopt_current(self) -> None:
@@ -154,20 +155,25 @@ class Scheduler:
                    for index, thread in enumerate(self.threads)
                    if index != self.index)
 
-    def sleep_current(self, milliseconds: int) -> bool:
-        """Block the current thread until the synthetic clock advances.
-
-        Returns False when no other thread could run, in which case sleeping
-        would deadlock and the caller should simply continue.
-        """
+    def request_yield(self) -> bool:
+        """End this quantum after the current instruction or service returns."""
         if not self.other_runnable():
             return False
+        self._yield_requested = True
+        return True
+
+    def take_yield(self) -> bool:
+        requested = self._yield_requested
+        self._yield_requested = False
+        return requested
+
+    def sleep_current(self, milliseconds: int | None) -> None:
+        """Suspend the current thread until a deadline, or indefinitely."""
         thread = self.threads[self.index]
-        span = max(1, milliseconds) * TICKS_PER_MILLISECOND
-        thread.sleeping_until = self.cpu.tsc + span
+        thread.sleeping_until = (None if milliseconds is None else
+                                 self.cpu.tsc + milliseconds * TICKS_PER_MILLISECOND)
         self.block_current()
         self.switch()
-        return True
 
     def wake_sleepers(self, now: int) -> bool:
         """Wake blocked threads whose sleep or object-wait deadline elapsed."""

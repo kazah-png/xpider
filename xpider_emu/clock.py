@@ -2,8 +2,7 @@
 
 The clock advances one microsecond per instruction plus idle jumps to pending
 scheduler deadlines, keeping timestamps reproducible and independent of the
-host. Sleep starts only if another thread is runnable; finite object waits can
-wake even a lone thread.
+host. Finite sleeps and object waits can wake even a lone thread.
 
 The real machine retires on the order of one instruction per cycle at 3.8 GHz
 (see ``docs/hardware.md``), so this runs the guest's clock thousands of times
@@ -12,7 +11,8 @@ depends on the host's speed would make every differential test flaky, and the
 thing being tested here is behaviour, not throughput.
 """
 
-from .sync import Blocked
+from .cpu import CPUError
+from .sync import Blocked, INFINITE
 from .threads import TICKS_PER_MILLISECOND
 
 
@@ -41,19 +41,29 @@ def clock_services(cpu, scheduler=None, memory=None):
         memory.write(pointer, QUERY_FREQUENCY.to_bytes(8, "little"))
         return 1
 
+    def switch_to_thread(*_args):
+        return int(scheduler is not None and scheduler.request_yield())
+
     def sleep(milliseconds=0, *_rest):
+        milliseconds &= MASK32
+        if milliseconds == 0:
+            switch_to_thread()
+            return 0
         if scheduler is None:
+            if milliseconds == INFINITE:
+                raise CPUError("every guest thread is blocked")
+            cpu.tsc = (cpu.tsc + milliseconds * TICKS_PER_MILLISECOND) & MASK64
             return 0
         thread = scheduler.threads[scheduler.index]
         deadline = thread.sleeping_until
         if deadline is not None:
             if cpu.tsc < deadline:
                 scheduler.block_current()
+                scheduler.switch()
                 raise Blocked()
             thread.sleeping_until = None
             return 0
-        if not scheduler.sleep_current(milliseconds):
-            return 0
+        scheduler.sleep_current(None if milliseconds == INFINITE else milliseconds)
         raise Blocked()
 
     return {
@@ -62,11 +72,13 @@ def clock_services(cpu, scheduler=None, memory=None):
         ("kernel32.dll", "QueryPerformanceCounter"): query_performance_counter,
         ("kernel32.dll", "QueryPerformanceFrequency"): query_performance_frequency,
         ("kernel32.dll", "Sleep"): sleep,
+        ("kernel32.dll", "SwitchToThread"): switch_to_thread,
     }
 
 
 CLOCK_SYMBOLS = ("GetTickCount", "GetTickCount64",
-                 "QueryPerformanceCounter", "QueryPerformanceFrequency", "Sleep")
+                 "QueryPerformanceCounter", "QueryPerformanceFrequency", "Sleep",
+                 "SwitchToThread")
 
 
 def clock_service_placeholders():

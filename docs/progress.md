@@ -140,6 +140,16 @@ acquisition and instruction-budget preservation. This adds 0.15 points
 (31.4% total); it is still an experimental wait model, not a general OS
 scheduler or real kernel. Other tracks remain unchanged.
 
+### Sleep and yield review
+
+Finite sleeps now advance virtual time even when there is no other thread;
+zero-time sleeps and SwitchToThread voluntarily yield at a completed host
+call. [Clock and guest PE tests](../tests/test_clock.py) check elapsed
+milliseconds, unchanged instruction budgets, explicit yield ordering and
+indefinite idle deadlock. Kernel stays at 7% and the weighted total at
+31.4%: the services extend the already counted deterministic scheduler,
+rather than adding another kernel subsystem.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

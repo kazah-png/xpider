@@ -150,8 +150,9 @@ class HostServiceCPU(CPU):
                 continue
             steps += 1
             quantum = quantum + 1 if scheduler.index == index else 0
-            if scheduler.wake_sleepers(self.tsc):
-                # Timed wakes are a cooperative boundary as well.
+            woke = scheduler.wake_sleepers(self.tsc)
+            if scheduler.take_yield() or woke:
+                # A voluntary yield or timed wake ends the current quantum.
                 quantum = QUANTUM_STEPS
 
     def run(self, max_steps: int = 100_000) -> int:
