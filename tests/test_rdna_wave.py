@@ -376,6 +376,64 @@ class WaveProgramTests(unittest.TestCase):
             with self.subTest(words=words), self.assertRaises(WaveProgramError):
                 execute_wave32(dwords(*words))
 
+    def test_global_loads_use_a_64_bit_address_pair_and_signed_offset(self):
+        data = dwords(*(0xA0000000 + lane for lane in range(33)))
+        # v1 = lane * 4, v2 = 0; load with +4 then with -4.
+        code = dwords(0x34020082, 0xDC308004, 0x007D0001,
+                      0xBF8C3F70, 0xBF810000)
+        self.assertEqual(execute_wave32(code, global_data=data),
+                         tuple(0xA0000001 + lane for lane in range(32)))
+        code = dwords(0x34020082, 0x4A020284, 0xDC308FFC, 0x007D0001,
+                      0xBF8C3F70, 0xBF810000)
+        self.assertEqual(execute_wave32(code, global_data=data),
+                         tuple(0xA0000000 + lane for lane in range(32)))
+
+    def test_global_load_can_alias_the_address_register(self):
+        code = dwords(0x34020082, 0xDC308000, 0x017D0001,
+                      0x7E000301, 0xBF810000)
+        data = dwords(*range(100, 132))
+        self.assertEqual(execute_wave32(code, global_data=data), tuple(range(100, 132)))
+
+    def test_global_loads_honor_exec_and_leave_vcc_unchanged(self):
+        # Only lane 0 can access the one-dword window. VCC was set for
+        # all lanes before masking, and must stay set on restoring EXEC.
+        code = dwords(0x34020082, 0x7D8E0080, 0xBEFE0381,
+                      0xDC308000, 0x007D0001, 0xBF8C3F70,
+                      0xBEFE03C1, 0x02000080, 0xBF810000)
+        self.assertEqual(execute_wave32(code, global_data=dwords(99)), (99, *range(1, 32)))
+        empty = dwords(0xBEFE0380, 0xDC308800, 0x007D0001, 0xBF810000)
+        self.assertEqual(execute_wave32(empty, global_data=dwords(99)), tuple(range(32)))
+
+    def test_global_loads_require_a_bounded_window_and_valid_active_addresses(self):
+        load = (0xDC308000, 0x007D0001, 0xBF810000)
+        for data in (None, b"", b"123", bytes(65540), bytearray(4)):
+            with self.subTest(data_type=type(data)), self.assertRaises(WaveProgramError):
+                execute_wave32(dwords(*load), global_data=data)
+        # High dword, misalignment, last lane out of range, negative offset.
+        for words in ((0x7E040281, *load),
+                      (0x7E020281, *load),
+                      (0x34020082, *load),
+                      (0xDC308FFC, 0x007D0001, 0xBF810000)):
+            with self.subTest(words=words), self.assertRaises(WaveProgramError):
+                execute_wave32(dwords(*words), global_data=dwords(99))
+        # Last aligned dword of the maximum input is valid.
+        code = dwords(0x7E0202FF, 65532, *load)
+        self.assertEqual(execute_wave32(code, global_data=bytes(65532) + dwords(7)),
+                         (7,) * 32)
+
+    def test_global_load_rejects_unsupported_encodings_and_operand_boundaries(self):
+        for words in ((0xDC308000,),                # missing second word
+                      (0xDC309000, 0x007D0001),      # DLC flag
+                      (0xDC308000, 0x00000001),      # scalar base
+                      (0xDC308000, 0x007D0101),      # extra DATA
+                      (0xDC308000, 0x007D001F),      # pair extends past v31
+                      (0xDC308000, 0x207D0001),      # v32 destination
+                      (0xDC708000, 0x007D0100),      # global store
+                      (0xBF820001, 0xDC308000, 0x007D0001)):
+            with self.subTest(words=words), self.assertRaises(WaveProgramError):
+                code = dwords(*words) if len(words) == 1 else dwords(*words, 0xBF810000)
+                execute_wave32(code, global_data=dwords(99))
+
     def test_program_rejects_unsupported_operands_and_truncation(self):
         for code in (b"", b"\x00", dwords(0x7E0002FF), dwords(0x7E000280),
                      dwords(0x7E000220, 0xBF810000),  # s32 is outside the subset

@@ -22,7 +22,7 @@ missing code that a title would execute immediately.
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads; no AVX or x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, XOR and dword add/compare; wider SIMD and register allocation remain |
-| GPU (RDNA2 command processing and shaders) | 25% | 17% | 4.2 | synthetic rasteriser, depth/stencil, texture sampling and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded local data share, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
+| GPU (RDNA2 command processing and shaders) | 25% | 18% | 4.5 | synthetic rasteriser, depth/stencil, texture sampling and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit read-only global loads, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 16% | 0.5 | deterministic mixer with queued PCM, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
 | Kernel and OS services | 15% | 7% | 1.1 | KernelX experiment, threads, sync with finite waits, heap, files and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
@@ -31,7 +31,7 @@ missing code that a title would execute immediately.
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 31.4% (no commercial title runs yet)
+Total estimated progress: 31.6% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -179,6 +179,18 @@ seams, pause/rate changes and identical retained capture after a bulk clock
 jump; a synthetic PE requests the mode and renders an exact stereo WAV ramp.
 Audio stays at 16% and the total at 31.4%: interpolation improves the
 existing PCM conversion without adding anti-aliasing, codecs or a general sound API.
+
+### Read-only global shader input review
+
+GPU moves from 17% to 18% for the first global input path: wave32 can read
+lane-selected dwords from an explicit, read-only VRAM snapshot, rather than
+relying only on registers and private LDS. [Wave tests](../tests/test_rdna_wave.py)
+check 64-bit address pairs, signed displacements, EXEC, alignment and bounds;
+[device and guest tests](../tests/test_gpu.py) verify rejection without output,
+ring command completion and all 32 reordered input texels. This adds 0.25
+weighted points, taking the exact total to 31.65% (31.6% displayed).
+Global writes, hardware address translation, cache behavior, workgroup
+scheduling and the graphics driver remain absent.
 
 ## Related work: decomp.dev
 

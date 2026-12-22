@@ -13,7 +13,8 @@ from xpider_emu.gpu import (CMD_CLEAR, CMD_CLEAR_DEPTH, CMD_CLEAR_STENCIL,
                             CMD_DRAW_TEXTURED_QUAD, CMD_DRAW_TEXTURED_TRIANGLES,
                             CMD_DRAW_TRIANGLE,
                             CMD_DRAW_TRIANGLE_Z, CMD_DRAW_SHADED_TRIANGLE, CMD_END,
-                            CMD_FENCE, CMD_RUN_SCALAR, CMD_RUN_WAVE32, CMD_SET_BLEND,
+                            CMD_FENCE, CMD_RUN_SCALAR, CMD_RUN_WAVE32, CMD_RUN_WAVE32_BUFFER,
+                            CMD_SET_BLEND,
                             CMD_SET_COLOR_MASK, CMD_SET_CULL,
                             CMD_SET_FILTER,
                             CMD_SET_DEPTH_STATE, CMD_SET_RENDER_TARGET, CMD_SET_SCISSOR,
@@ -712,6 +713,34 @@ class GpuDeviceTests(unittest.TestCase):
                 self.assertEqual(device.submit(BUFFER, 5), 0)
                 self.assertEqual(memory.read(VRAM_BASE + output, 128), before)
 
+    def test_global_wave_dispatch_rejects_invalid_windows_and_preserves_output(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        output, data_offset = TEXTURE_OFFSET + 128, TEXTURE_OFFSET + 512
+        wave = [0x34020082, 0xDC308000, 0x007D0001, 0xBF810000]
+        write_commands(memory, wave, TEXTURE_ADDRESS)
+        before = b"\xa5" * 128
+        memory.write(VRAM_BASE + output, before)
+        for offset, size in ((data_offset, 0), (data_offset, 4),  # lane out of bounds
+                             (data_offset + 1, 128), (data_offset, 127),
+                             (data_offset, 65540), (VRAM_SIZE - 4, 8),
+                             (TEXTURE_OFFSET, 128), (output + 4, 128),
+                             (0x9000, 128)):  # unmapped
+            with self.subTest(offset=offset, size=size):
+                self.assertFalse(device.run_wave32_buffer(TEXTURE_OFFSET, len(wave),
+                                                          output, offset, size))
+                self.assertEqual(memory.read(VRAM_BASE + output, 128), before)
+        self.assertFalse(device.run_wave32(TEXTURE_OFFSET, len(wave), output))
+        self.assertEqual(memory.read(VRAM_BASE + output, 128), before)
+        data = struct.pack("<32I", *range(32))
+        memory.write(VRAM_BASE + data_offset, data)
+        words = [CMD_RUN_WAVE32_BUFFER, TEXTURE_OFFSET, len(wave),
+                 output, data_offset, len(data), CMD_END]
+        write_commands(memory, words)
+        self.assertEqual(device.submit(BUFFER, len(words)), 1)
+        self.assertEqual(memory.read(VRAM_BASE + output, 128), data)
+        self.assertEqual(memory.read(VRAM_BASE + data_offset, 128), data)
+
     def test_pitched_texture_samples_rows_not_padding(self):
         memory = make_memory()
         device = GpuDevice(memory)
@@ -1186,6 +1215,28 @@ class GpuRingTests(unittest.TestCase):
         self.assertEqual(ring.read_pointer, 3)
         self.assertEqual(device.pixel(1, 1), 0x0000FF00)
 
+    def test_buffered_wave_waits_for_a_complete_ring_command(self):
+        memory, device, rings, services = self.build(words=16)
+        handle = services[("gpu.dll", "CreateRing")](self.RING, 16)
+        ring = rings[0]
+        ring.read_pointer = ring.write_pointer = 13
+        output, data_offset = TEXTURE_OFFSET + 128, TEXTURE_OFFSET + 512
+        wave = [0x34020082, 0xDC308000, 0x007D0001, 0xBF810000]
+        write_commands(memory, wave, TEXTURE_ADDRESS)
+        data = struct.pack("<32I", *range(1, 33))
+        memory.write(VRAM_BASE + data_offset, data)
+        self.write(memory, ring, 13, [CMD_RUN_WAVE32_BUFFER, TEXTURE_OFFSET,
+                                      len(wave), output, data_offset])
+        ring.write_pointer = 2
+        self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 0)
+        self.assertEqual(ring.read_pointer, 13)
+        self.assertEqual(memory.read(VRAM_BASE + output, 128), bytes(128))
+        self.write(memory, ring, 2, [128])
+        ring.write_pointer = 3
+        self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 1)
+        self.assertEqual(ring.read_pointer, 3)
+        self.assertEqual(memory.read(VRAM_BASE + output, 128), data)
+
     def test_an_unknown_command_stops_the_ring_without_consuming_it(self):
         memory, device, rings, services = self.build()
         handle = services[("gpu.dll", "CreateRing")](self.RING, 32)
@@ -1479,6 +1530,29 @@ class GpuRunnerTests(unittest.TestCase):
         expected = [0xFF002200 | (x << 16) | (31 - x) for x in range(32)]
         self.assertEqual(cpu.memory.read(VRAM_BASE + output, 128),
                          struct.pack("<32I", *expected))
+        self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)], expected)
+
+    def test_guest_draws_texels_loaded_from_a_global_vram_window(self):
+        output, data_offset = TEXTURE_OFFSET + 128, TEXTURE_OFFSET + 512
+        # Reverse the lane index, convert to a byte address, then load
+        # data from the bound input rather than constructing literal texels.
+        wave = [0x4C02009F, 0x34020282, 0xDC308000, 0x007D0001,
+                0xBF8C3F70, 0xBF810000]
+        commands = [CMD_RUN_WAVE32_BUFFER, TEXTURE_OFFSET, len(wave),
+                    output, data_offset, 128,
+                    CMD_SET_TEXTURE, output, 32, 1,
+                    CMD_DRAW_TEXTURED_QUAD, 0, 0, 32, 1, CMD_END]
+        cpu = create_pe_cpu(parse_pe(make_gpu_pe(commands)),
+                            return_from_entry=True, gpu=True)
+        write_commands(cpu.memory, wave, TEXTURE_ADDRESS)
+        colors = [0xFF000000 | (x << 8) | ((x * 7) & 255) for x in range(32)]
+        data = struct.pack("<32I", *colors)
+        cpu.memory.write(VRAM_BASE + data_offset, data)
+        cpu.run(max_steps=100)
+        self.assertEqual(cpu.regs["rax"], 1)
+        expected = list(reversed(colors))
+        self.assertEqual(cpu.memory.read(VRAM_BASE + output, 128), struct.pack("<32I", *expected))
+        self.assertEqual(cpu.memory.read(VRAM_BASE + data_offset, 128), data)
         self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)], expected)
 
     def test_guest_draws_a_float_scaled_gradient(self):

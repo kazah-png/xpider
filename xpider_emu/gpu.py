@@ -12,7 +12,7 @@ import struct
 
 from .memory import MemoryFault
 from .rdna_scalar import MAX_PROGRAM_WORDS, ScalarProgramError, execute_scalar
-from .rdna_wave import WAVE_LANES, WaveProgramError, execute_wave32
+from .rdna_wave import MAX_GLOBAL_BYTES, WAVE_LANES, WaveProgramError, execute_wave32
 
 
 VRAM_BASE = 0x7FFA00000000
@@ -48,6 +48,7 @@ CMD_SET_COLOR_MASK = 22
 CMD_SET_TEXTURE_PITCH = 23
 CMD_RUN_SCALAR = 24
 CMD_RUN_WAVE32 = 25
+CMD_RUN_WAVE32_BUFFER = 26
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -697,6 +698,24 @@ class GpuDevice:
         return self._run_program(code_offset, word_count, output_offset, WAVE_LANES,
                                  execute_wave32)
 
+    def run_wave32_buffer(self, code_offset: int, word_count: int,
+                          output_offset: int, data_offset: int, data_size: int) -> bool:
+        """Dispatch a wave with one disjoint, read-only snapshot of VRAM."""
+        if (not 4 <= data_size <= MAX_GLOBAL_BYTES
+                or data_offset % 4 or data_size % 4
+                or not 0 <= data_offset <= VRAM_SIZE - data_size
+                or (data_offset < code_offset + word_count * 4
+                    and code_offset < data_offset + data_size)
+                or (data_offset < output_offset + WAVE_LANES * 4
+                    and output_offset < data_offset + data_size)):
+            return False
+        try:
+            data = self.memory.read(VRAM_BASE + data_offset, data_size)
+        except MemoryFault:
+            return False
+        return self._run_program(code_offset, word_count, output_offset, WAVE_LANES,
+                                 lambda code: execute_wave32(code, global_data=data))
+
     def pixel(self, x: int, y: int) -> int:
         offset = self._pixel_address(x, y)
         return int.from_bytes(self.memory.read(offset, PIXEL_BYTES), "little")
@@ -734,6 +753,7 @@ class GpuDevice:
         CMD_SET_TEXTURE_PITCH: (5, "set_texture_pitch", True),
         CMD_RUN_SCALAR: (4, "run_scalar", True),
         CMD_RUN_WAVE32: (4, "run_wave32", True),
+        CMD_RUN_WAVE32_BUFFER: (6, "run_wave32_buffer", True),
         CMD_FENCE: (2, None, False),
     }
 

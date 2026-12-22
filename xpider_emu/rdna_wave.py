@@ -3,7 +3,7 @@
 Every lane starts active. The synthetic ABI supplies the lane ID in v0 and
 returns v0 on termination. EXEC controls vector writes independently of VCC;
 a private, bounded LDS models byte-addressed local communication, not
-hardware scheduling.
+hardware scheduling. An optional read-only data window supplies global loads.
 """
 
 import math
@@ -19,6 +19,7 @@ from .rdna_scalar import (LITERAL, MASK32, MAX_PROGRAM_STEPS, MAX_PROGRAM_WORDS,
 WAVE_LANES = 32
 VGPR_COUNT = 32
 LDS_BYTES = 4096
+MAX_GLOBAL_BYTES = 65536
 DS_ENCODING = 0xD8000000
 DS_MASK = 0xFC000000
 DS_WRITE_B32 = 13
@@ -33,7 +34,11 @@ LDS_WRITES = {DS_WRITE_B32: 4, DS_WRITE_B8: 1, DS_WRITE_B16: 2}
 LDS_READS = {DS_READ_B32: 4, DS_READ_I8: 1, DS_READ_U8: 1,
              DS_READ_I16: 2, DS_READ_U16: 2}
 LDS_SIGNED = frozenset((DS_READ_I8, DS_READ_I16))
+GLOBAL_LOAD_DWORD = 0xDC308000
+GLOBAL_LOAD_MASK = 0xFFFFF000
+GLOBAL_SADDR_OFF = 0x7D
 S_WAIT_LGKMCNT_ZERO = 0xBF8CC07F
+S_WAIT_VMCNT_ZERO = 0xBF8C3F70
 VGPR_SELECTOR_BASE = 256
 VOP1_ENCODING = 0x7E000000
 VOP1_MASK = 0xFE000000
@@ -177,8 +182,22 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                 raise WaveProgramError("unexpected data after S_ENDPGM")
             result[pc] = _Instruction("end", 0, 0, 0, 0, 0, index)
             break
-        if word == S_WAIT_LGKMCNT_ZERO:
+        if word in (S_WAIT_LGKMCNT_ZERO, S_WAIT_VMCNT_ZERO):
             result[pc] = _Instruction("wait", 0, 0, 0, 0, 0, index)
+            continue
+        if word & GLOBAL_LOAD_MASK == GLOBAL_LOAD_DWORD:
+            if index == len(words):
+                raise WaveProgramError("missing global load operand word")
+            operands = words[index]
+            index += 1
+            addr, data, saddr, dst = ((operands >> shift) & 0xFF
+                                      for shift in (0, 8, 16, 24))
+            if (addr + 1 >= VGPR_COUNT or data or saddr != GLOBAL_SADDR_OFF
+                    or dst >= VGPR_COUNT):
+                raise WaveProgramError("unsupported global load operand")
+            displacement = ((word & 0xFFF) ^ 0x800) - 0x800
+            result[pc] = _Instruction("global-load", 0, dst, addr, 0,
+                                      displacement, index)
             continue
         if word & DS_MASK == DS_ENCODING:
             op = (word >> 18) & 0xFF
@@ -258,11 +277,18 @@ def _immediate(selector: int, literal: int) -> int:
     return FLOAT_INLINE.get(selector, literal)
 
 
-def execute_wave32(code: bytes) -> tuple[int, ...]:
-    """Return all v0 lanes after a successfully terminated program."""
+def execute_wave32(code: bytes, *, global_data: bytes | None = None) -> tuple[int, ...]:
+    """Return all v0 lanes after termination; global addresses are window offsets."""
     if len(code) % 4 or not 1 <= len(code) // 4 <= MAX_PROGRAM_WORDS:
         raise WaveProgramError("invalid wave program length")
+    if global_data is not None and (not isinstance(global_data, bytes)
+                                   or not 4 <= len(global_data) <= MAX_GLOBAL_BYTES
+                                   or len(global_data) % 4):
+        raise WaveProgramError("invalid global data window")
     instructions = _decode(struct.unpack(f"<{len(code) // 4}I", code))
+    if global_data is None and any(ins.kind == "global-load"
+                                   for ins in instructions.values()):
+        raise WaveProgramError("global load needs an explicit data window")
     registers = [tuple(range(WAVE_LANES))] + [(0,) * WAVE_LANES] * (VGPR_COUNT - 1)
     scalar_registers = [0] * SGPR_COUNT
     lds = bytearray(LDS_BYTES)
@@ -284,7 +310,21 @@ def execute_wave32(code: bytes) -> tuple[int, ...]:
         if kind == "end":
             return registers[0]
         if kind == "wait":
-            # All local accesses retire synchronously; no pending counters.
+            # Local and global loads retire synchronously; no pending counters.
+            continue
+        if kind == "global-load":
+            # Use both address registers; overflow/underflow must not alias
+            # the small window. Publish the destination only after all active
+            # reads succeed (the destination can alias either source).
+            values = list(registers[dst])
+            for lane, (low, high) in enumerate(zip(registers[src0], registers[src0 + 1])):
+                if not exec_mask & (1 << lane):
+                    continue
+                address = (low | (high << 32)) + literal
+                if address % 4 or not 0 <= address <= len(global_data) - 4:
+                    raise WaveProgramError("unaligned or out-of-range global address")
+                values[lane] = struct.unpack_from("<I", global_data, address)[0]
+            registers[dst] = tuple(values)
             continue
         if kind == "lds":
             # Validate every active lane before any access. Addresses are

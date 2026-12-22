@@ -521,8 +521,9 @@ any specific processor's undefined behavior.
   `21` SET_RENDER_TARGET(offset), `22` SET_COLOR_MASK(channels),
   `23` SET_TEXTURE_PITCH(offset, width, height, pitch),
   `24` RUN_SCALAR(code offset, word count, output offset),
-  `25` RUN_WAVE32(code offset, word count, output offset) and
-  `0xFFFFFFFF` END.
+  `25` RUN_WAVE32(code offset, word count, output offset),
+  `26` RUN_WAVE32_BUFFER(code offset, word count, output offset,
+  data offset, data size in bytes) and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
   It reads at most 64 little-endian words in VRAM and starts with `s0` to
@@ -606,8 +607,24 @@ any specific processor's undefined behavior.
   operation publishes no partial wave output to VRAM. A synthetic PE writes
   then reads reversed lane indices to render a reversed gradient; another
   mixes byte, halfword and dword stores to assemble RGBA texels. This is
-  local communication only: no GDS, global memory, atomics, multiple waves,
-  asynchronous counters or hardware scheduling.
+  local communication only: no GDS, atomics, multiple waves, asynchronous
+  counters or hardware scheduling.
+- `RUN_WAVE32_BUFFER` adds a disjoint, aligned read-only VRAM data span
+  (4 bytes to 64 KiB, a multiple of four) to the normal bounded dispatch.
+  The device copies the span before running the wave. The public gfx1030
+  `GLOBAL_LOAD_DWORD vdst, v[addr:addr+1], off` encoding uses both source
+  VGPRs as a 64-bit byte offset into that snapshot, plus a signed 12-bit
+  instruction offset. Only naturally aligned, entirely in-range dword reads
+  from active lanes succeed; arithmetic does not wrap into the window.
+  The scalar-address variant, cache/coherency flags, global stores, atomics
+  and accesses outside the supplied span are unsupported. The previous
+  `RUN_WAVE32` cannot use global loads. `S_WAITCNT vmcnt(0)` is a no-op
+  because loads complete synchronously. As with LDS, a failure leaves the
+  output untouched and branches cannot target an operand word. A synthetic
+  PE reverses a row of input colors using lane-addressed loads and draws
+  the resulting texture; the ring path also checks incomplete commands.
+  These offsets are a synthetic ABI, not hardware virtual addresses or
+  unrestricted VRAM access.
 - `SET_RENDER_TARGET(offset)` binds the display at zero or a disjoint 64x64
   RGBA colour target at a four-byte-aligned offset inside readable, writable
   video memory.
