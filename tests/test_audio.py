@@ -179,6 +179,109 @@ class AudioDeviceTests(unittest.TestCase):
                          [1, 2, 3, 1, 2, 3, 1])
         self.assertEqual(device.position(handle), 1)
 
+    def test_partial_loop_plays_intro_once_and_never_plays_tail(self):
+        device, clock = self.make()
+        handle = device.create_voice()
+        pcm = struct.pack("<5h", 10, 20, 30, 40, 50)
+        self.assertTrue(device.submit(handle, pcm, 5, loop=True, channels=1))
+        self.assertTrue(device.set_loop_region(handle, 1, 4))
+        clock.set_frames(10)
+        device.sync()
+        self.assertEqual(frames_of(device),
+                         [(x, x) for x in (10, 20, 30, 40, 20, 30, 40, 20, 30, 40)])
+        self.assertEqual(device.position(handle), 1)
+        self.assertFalse(device.queue(handle, constant_pcm(1, 99), 1))
+        # Replacement resets the region, even on a looping replacement.
+        self.assertTrue(device.submit(handle, pcm, 5, loop=True, channels=1))
+        clock.set_frames(16)
+        device.sync()
+        self.assertEqual(frames_of(device)[10:],
+                         [(x, x) for x in (10, 20, 30, 40, 50, 10)])
+
+    def test_partial_loop_linear_seam_and_clocked_region_change(self):
+        device, clock = self.make()
+        handle = device.create_voice()
+        device.set_sample_rate(handle, 24000)
+        device.set_resampling_mode(handle, RESAMPLE_LINEAR)
+        pcm = b"".join(constant_pcm(1, x, -x) for x in (10, 20, 40, 80))
+        device.submit(handle, pcm, 4, loop=True)
+        self.assertTrue(device.set_loop_region(handle, 1, 3))
+        clock.set_frames(6)
+        self.assertTrue(device.set_loop_region(handle, 2, 4))
+        # Old region renders first; cursor is at frame 1, so it remains
+        # in the intro rather than jumping to the new region's start.
+        self.assertEqual(device.position(handle), 1)
+        clock.set_frames(12)
+        device.sync()
+        self.assertEqual(frames_of(device), [(x, -x) for x in
+                         (10, 15, 20, 30, 40, 30, 20, 30, 40, 60, 80, 60)])
+        clock.set_frames(15)
+        self.assertTrue(device.set_loop_region(handle, 0, 2))
+        self.assertEqual(device.position(handle), 0)
+        self.assertEqual(device.voices[handle].phase, 0)
+        clock.set_frames(19)
+        device.sync()
+        self.assertEqual(frames_of(device)[15:], [(x, -x) for x in (10, 15, 20, 15)])
+
+    def test_invalid_loop_regions_leave_buffer_and_clock_unchanged(self):
+        device, clock = self.make()
+        handle = device.create_voice()
+        self.assertFalse(device.set_loop_region(handle, 0, 1))
+        device.submit(handle, constant_pcm(4, 20), 4)
+        self.assertFalse(device.set_loop_region(handle, 0, 2))
+        device.submit(handle, constant_pcm(4, 20), 4, loop=True)
+        clock.set_frames(3)
+        for start, end in ((-1, 2), (2, 2), (3, 2), (0, 5), (True, 2), (1, 2.5)):
+            self.assertFalse(device.set_loop_region(handle, start, end))
+        self.assertFalse(device.set_loop_region(99, 0, 1))
+        self.assertEqual(device.rendered, 0)
+        self.assertEqual((device.voices[handle].loop_start, device.voices[handle].loop_end), (0, 4))
+        self.assertTrue(device.set_paused(handle, True))
+        self.assertTrue(device.set_loop_region(handle, 1, 2))
+        clock.set_frames(5)
+        self.assertTrue(device.set_paused(handle, False))
+        self.assertEqual(device.position(handle), 1)
+        clock.set_frames(9)
+        device.sync()
+        self.assertEqual(frames_of(device)[3:], [(0, 0)] * 2 + [(20, 20)] * 4)
+        self.assertEqual(device.position(handle), 1)
+
+    def test_partial_loop_bulk_fractional_cursor_matches_closed_form(self):
+        def run(rate, bulk):
+            device, clock = self.make()
+            handle = device.create_voice()
+            device.set_sample_rate(handle, rate)
+            device.set_resampling_mode(handle, RESAMPLE_LINEAR)
+            pcm = b"".join(constant_pcm(1, x, -x) for x in (100, 200, 400, 800, 1600))
+            device.submit(handle, pcm, 5, loop=True)
+            device.set_loop_region(handle, 1, 4)
+            end = MAX_CAPTURE_FRAMES + 137
+            if not bulk:
+                for frame in range(1000, end, 1000):
+                    clock.set_frames(frame)
+                    device.sync()
+            clock.set_frames(end)
+            device.sync()
+            cursor, phase = divmod(end * rate, SAMPLE_RATE)
+            self.assertEqual(device.position(handle), 1 + (cursor - 4) % 3)
+            self.assertEqual(device.voices[handle].phase, phase)
+            return device.capture_pcm()
+        for rate in (44100, 96000):
+            with self.subTest(rate=rate):
+                bulk = run(rate, True)
+                self.assertEqual(bulk, run(rate, False))
+                # An independent absolute-time oracle for the start of the
+                # retained window, including fractional and multi-frame wraps.
+                samples = (200, 400, 800)
+                expected = []
+                for frame in range(137, 147):
+                    whole, fraction = divmod(frame * rate, SAMPLE_RATE)
+                    index = (whole - 1) % 3
+                    a, b = samples[index], samples[(index + 1) % 3]
+                    value = (a * (SAMPLE_RATE - fraction) + b * fraction + SAMPLE_RATE // 2) // SAMPLE_RATE
+                    expected.append((value, -value))
+                self.assertEqual(list(struct.iter_unpack("<hh", bulk[:40])), expected)
+
     def test_pause_keeps_position_while_another_voice_keeps_mixing(self):
         device, clock = self.make()
         first = device.create_voice()
@@ -653,6 +756,23 @@ class AudioGuestTests(unittest.TestCase):
         self.assertEqual(captured[first:first + 9], expected + [(0, 0)])
         self.assertTrue(all(frame == (0, 0) for frame in captured[first + 8:]))
 
+    def test_guest_sets_a_partial_loop_and_captures_the_exact_seam(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "loop.exe"
+            path.write_bytes(make_linear_audio_pe(loop_region=True))
+            wav = Path(directory) / "capture.wav"
+            checked = run_cli("check-pe", str(path), "--audio")
+            result = run_cli("run-pe", str(path), "--audio", "--audio-wav", str(wav))
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rate, channels, pcm = decode_wav(wav.read_bytes())
+        self.assertEqual((rate, channels), (SAMPLE_RATE, CHANNELS))
+        actual = list(struct.iter_unpack("<hh", pcm))
+        first = next(i for i, sample in enumerate(actual) if sample != (0, 0))
+        values = [1000, 1500] + [2000, 2500, 3000, 2500] * 5
+        self.assertEqual(actual[first:first + len(values)],
+                         [(x, -x - 1) for x in values])
+
     def test_audio_wav_requires_the_device(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "audio.exe"
@@ -782,7 +902,7 @@ def make_audio_pe(pause=False, queue=False, sample_rate=None):
     return data
 
 
-def make_linear_audio_pe(mono=False, channel_gains=False):
+def make_linear_audio_pe(mono=False, channel_gains=False, loop_region=False):
     """A synthetic PE sets the rate/mode before submitting a four-frame ramp."""
     names = ("CreateVoice", "SetVoiceSampleRate", "SetVoiceResamplingMode",
              "SubmitBuffer")
@@ -790,6 +910,8 @@ def make_linear_audio_pe(mono=False, channel_gains=False):
         names = names[:-1] + ("SubmitMonoBuffer", "QueueBuffer")
     if channel_gains:
         names += ("SetVoiceChannelVolumes", "SetVoiceVolume")
+    if loop_region:
+        names += ("SetVoiceLoopRegion",)
     iat = {name: 0x20C0 + index * 8 for index, name in enumerate(names)}
     code = bytearray.fromhex("48 83 ec 28")
 
@@ -823,8 +945,12 @@ def make_linear_audio_pe(mono=False, channel_gains=False):
         emit("41 b8 02 00 00 00")
         call("QueueBuffer")
     else:
-        emit("41 b8 04 00 00 00 45 31 c9")
+        emit("41 b8 04 00 00 00")
+        emit("41 b9 01 00 00 00" if loop_region else "45 31 c9")
         call("SubmitBuffer")
+    if loop_region:
+        emit("89 f1 ba 01 00 00 00 41 b8 03 00 00 00")
+        call("SetVoiceLoopRegion")
     emit("b9 00 4e 00 00 ff c9 75 fc f4")  # enough guest time to capture all
     data = build_image(code=bytes(code), callbacks=(), directory=(0, 0))
     struct.pack_into("<II", data, 0x98 + 112 + 8, 0x2040, 40)

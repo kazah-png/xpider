@@ -1002,10 +1002,21 @@ any specific processor's undefined behavior.
   virtual time and preserve the cursor. A new voice starts in hold mode;
   replacement buffers keep the selected mode. There is no anti-aliasing
   filter for downsampling, so linear mode is not high-quality resampling.
+- `SetVoiceLoopRegion(handle, start, end)` selects a half-open interval of
+  source frames in the current looping buffer (0 <= start < end <= frames).
+  A newly submitted looping buffer defaults to the full extent. An intro
+  before start plays once, then the cursor wraps from end to start, never
+  playing the tail after end. Linear lookahead uses start at the seam.
+  A valid change renders up to the current guest time using the old region;
+  if the cursor is already at or beyond the new end, it moves to start and
+  resets the fractional phase, otherwise its position and phase are retained.
+  Changes can be made while paused. An invalid handle, non-looping voice or
+  invalid interval returns 0 without rendering; success returns 1. Queuing
+  remains unavailable on a looping voice. Replacement resets the region.
 - The mixer sums active, unpaused voices with symmetric integer rounding and
   saturates to the 16-bit range instead of wrapping; frames with no playing
-  voice are silent. A looping voice wraps to the start of its buffer and its
-  position stays inside it.
+  voice are silent. A looping voice wraps to the start of its selected interval
+  and its position stays inside the buffer.
 - The capture buffer keeps the latest two seconds of mixed frames. Frames older
   than that are counted but not produced, so a large jump in guest time does
   not require mixing one frame per elapsed sample.

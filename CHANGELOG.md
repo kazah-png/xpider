@@ -22,6 +22,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Looping synthetic PCM voices can select a bounded source-frame region
+  through `SetVoiceLoopRegion`. The intro plays once, the tail is skipped,
+  and linear resampling looks across the chosen seam. Bulk clock jumps,
+  region changes, mono input and replacement retain deterministic results.
+
 - The synthetic GPU exposes four persistent depth/stencil attachment
   slots, independently bound from colour targets. A second render pass
   can now retain its own depth and stencil values and return to the

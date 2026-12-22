@@ -37,13 +37,14 @@ class AudioVoice:
 
     __slots__ = ("handle", "pcm", "frames", "loop", "volume", "channel_volumes", "position",
                  "active", "paused", "pending", "source_rate", "phase",
-                 "resampling_mode")
+                 "resampling_mode", "loop_start", "loop_end")
 
     def __init__(self, handle: int) -> None:
         self.handle = handle
         self.pcm = b""
         self.frames = 0
         self.loop = False
+        self.loop_start = self.loop_end = 0
         self.volume = VOLUME_UNITY
         self.channel_volumes = (VOLUME_UNITY, VOLUME_UNITY)
         self.position = 0
@@ -56,6 +57,7 @@ class AudioVoice:
 
     def start(self, pcm: bytes, frames: int, loop: bool = False) -> None:
         self.pcm, self.frames, self.loop = pcm, frames, loop
+        self.loop_start, self.loop_end = 0, frames
         self.position = 0
         self.phase = 0
         self.active = True
@@ -96,10 +98,10 @@ def _voice_frame(voice: AudioVoice) -> tuple[int, int]:
     left, right = struct.unpack_from("<hh", voice.pcm, offset)
     if voice.resampling_mode == RESAMPLE_HOLD or not voice.phase:
         return left, right
-    if voice.position + 1 < voice.frames:
+    if voice.position + 1 < (voice.loop_end if voice.loop else voice.frames):
         following = struct.unpack_from("<hh", voice.pcm, offset + BYTES_PER_FRAME)
     elif voice.loop:
-        following = struct.unpack_from("<hh", voice.pcm)
+        following = struct.unpack_from("<hh", voice.pcm, voice.loop_start * BYTES_PER_FRAME)
     elif voice.pending:
         following = struct.unpack_from("<hh", voice.pending[0][0])
     else:
@@ -191,6 +193,21 @@ class AudioDevice:
         voice.resampling_mode = mode
         return True
 
+    def set_loop_region(self, handle: int, start: int, end: int) -> bool:
+        """Select a half-open source-frame region in the current looping buffer."""
+        voice = self.voices.get(handle)
+        if (voice is None or not voice.active or not voice.loop
+                or type(start) is not int or type(end) is not int
+                or not 0 <= start < end <= voice.frames):
+            return False
+        self.sync()
+        voice.loop_start, voice.loop_end = start, end
+        # The intro may still play once. A cursor already beyond the new
+        # endpoint instead starts the selected loop at its exact first frame.
+        if voice.position >= end:
+            voice.position, voice.phase = start, 0
+        return True
+
     def set_paused(self, handle: int, paused: bool) -> bool:
         """Pause or resume one voice at the current guest time."""
         voice = self.voices.get(handle)
@@ -241,7 +258,10 @@ class AudioDevice:
                                SAMPLE_RATE)
         if voice.loop:
             voice.phase = phase
-            voice.position = (voice.position + frames) % voice.frames
+            position = voice.position + frames
+            if position >= voice.loop_end:
+                position = voice.loop_start + (position - voice.loop_end) % (voice.loop_end - voice.loop_start)
+            voice.position = position
             return
         # Both mixed frames and jumps across the capture window use this path.
         # Each iteration finishes a buffer, so work is bounded by the queue.
@@ -314,7 +334,7 @@ class AudioDevice:
 AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "QueueBuffer", "SubmitMonoBuffer", "QueueMonoBuffer",
                  "SetVoiceVolume", "SetVoiceChannelVolumes", "SetVoicePaused", "SetVoiceSampleRate",
-                 "SetVoiceResamplingMode", "VoicePosition",
+                 "SetVoiceResamplingMode", "SetVoiceLoopRegion", "VoicePosition",
                  "FramesRendered")
 
 
@@ -366,6 +386,9 @@ def audio_services(device: AudioDevice, memory):
     def set_voice_resampling_mode(handle=0, mode=0, *_rest):
         return int(device.set_resampling_mode(handle, mode))
 
+    def set_voice_loop_region(handle=0, start=0, end=0, *_rest):
+        return int(device.set_loop_region(handle, start, end))
+
     def voice_position(handle=0, *_rest):
         return device.position(handle) & 0xFFFFFFFF
 
@@ -384,6 +407,7 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "SetVoicePaused"): set_voice_paused,
         ("audio.dll", "SetVoiceSampleRate"): set_voice_sample_rate,
         ("audio.dll", "SetVoiceResamplingMode"): set_voice_resampling_mode,
+        ("audio.dll", "SetVoiceLoopRegion"): set_voice_loop_region,
         ("audio.dll", "VoicePosition"): voice_position,
         ("audio.dll", "FramesRendered"): frames_rendered,
     }

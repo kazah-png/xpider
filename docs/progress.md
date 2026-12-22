@@ -23,7 +23,7 @@ missing code that a title would execute immediately.
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes and equality masks; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 21% | 5.2 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit texture mip generation and selection, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
-| Audio | 3% | 16% | 0.5 | deterministic mixer with queued mono/stereo PCM, independent per-channel gains, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
+| Audio | 3% | 16% | 0.5 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
 | Kernel and OS services | 15% | 11% | 1.6 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, files and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
@@ -487,6 +487,21 @@ as new progress. CPU stays at 37%, recompiler at 98%, and the weighted
 total at 33.0%: these are corrections inside an existing instruction
 family, not full AVX, feature advertisement, x87 or complete vector
 compilation.
+
+### Bounded PCM loop region review
+
+Looping synthetic voices support a half-open frame interval rather than
+repeating only the entire buffer. The initial intro can play once; both
+hold and linear playback wrap at the chosen endpoint. The mixer advances
+large clock jumps arithmetically, and a time-local change retains the
+cursor unless the new endpoint is already behind it. [Audio tests](../tests/test_audio.py)
+check exact samples, mono input, replacement, invalid intervals, the
+interpolated seam, pause, and fractional/multi-frame bulk advances
+against incremental rendering and an absolute-time oracle. A synthetic
+PE selects a loop through the guest import and captures its exact
+repeated stereo WAV samples. Audio stays at 16% and the weighted total
+at 33.0%: this extends the PCM playback cursor, not finite loop counts,
+codecs, spatial sound, real APIs or hardware.
 
 ## Related work: decomp.dev
 
