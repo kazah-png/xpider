@@ -392,6 +392,9 @@ def _decode_one(reader):
         if code == codegen.CMP_IMM and not operand.is_register:
             return codegen.compare_memory_immediate(
                 immediate, width=width, **_address_fields(operand, reader))
+        if code == codegen.ADD_IMM and not operand.is_register:
+            return codegen.add_memory_immediate(
+                immediate, width=width, **_address_fields(operand, reader))
         return codegen.operation(code, dst=_register_operand(operand),
                                  immediate=immediate, width=width)
     if opcode == 0xFF:

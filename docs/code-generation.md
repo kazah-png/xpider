@@ -496,6 +496,21 @@ On the synthetic GCC 14.2 histogram fixture, both `-O2` and `-Os` go from
 the native Linux oracle. This is coverage of that fixture, not a speed
 measurement.
 
+## Adding directly to guest data
+
+The block decoder accepts `ADD r/m32, imm8/imm32` and
+`ADD r/m64, imm8/imm32` with a memory destination. The offset of a
+RIP-relative operand is based on the end of the instruction, including the
+immediate. The helper uses the checked guest read and write paths and only
+publishes the new flags when the store succeeds. Writes into an executable
+segment are left to the interpreter.
+
+GCC 14.2's `-O2` build of the synthetic histogram uses this form at the
+bin update, reducing the interpreted count from 738 to 25. The `-Os` build
+still interprets 738 instructions: it uses the distinct `INC [memory]` form.
+Both builds take the same number of guest steps as before and still match
+the native Linux oracle.
+
 ## What to build next
 
 Coverage is no longer the problem: the fixture executes 99.8% of its

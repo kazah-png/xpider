@@ -120,6 +120,7 @@
 #define OP_TEST_IMM 40u
 #define OP_CALL_REL 41u
 #define OP_RET_NEAR 42u
+#define OP_ADD_MEM_IMM 43u
 #define OP_NOP 24u
 #define OP_TEST_REG 25u
 #define OP_STORE_IMM 26u
@@ -697,8 +698,8 @@ static void emit_read_arguments(struct emitter *e, unsigned bits) {
     emit_call(e, (const void *)&xpider_memory_read);
 }
 
-static void emit_write_immediate_arguments(struct emitter *e, unsigned bits,
-                                          uint64_t value) {
+static void emit_immediate_memory_arguments(struct emitter *e, unsigned bits,
+                                            uint64_t value) {
 #if defined(_WIN32)
     emit_mov_reg_reg(e, 1, 1, HOST_CORE);       /* mov rcx, r12 */
     emit_mov_reg_reg(e, 1, 2, HOST_ADDRESS);    /* mov rdx, r14 */
@@ -710,7 +711,6 @@ static void emit_write_immediate_arguments(struct emitter *e, unsigned bits,
     emit_mov_immediate(e, 0, 2, bits);          /* mov edx, bits */
     emit_mov_immediate(e, 1, 1, value);         /* mov rcx, value */
 #endif
-    emit_call(e, (const void *)&xpider_memory_write);
 }
 
 static void emit_write_arguments(struct emitter *e, unsigned bits,
@@ -893,6 +893,18 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         emit_byte(e, 10);                        /* jcc over the fall-through */
         emit_mov_immediate(e, 1, HOST_ACC, op[2]);
         emit_store_next_rip(e);
+        emit_count_one(e);
+        return 1;
+    }
+    if (id == OP_ADD_MEM_IMM) {
+        if (!emit_address(e, op)) return 0;
+        emit_save_flags_for_call(e);
+        emit_immediate_memory_arguments(e, wide ? 64u : 32u, op[1]);
+        emit_call(e, (const void *)&xpider_add_memory_immediate);
+        emit_access_check(e);
+        if (!add_patch(e, e->size)) return 0;
+        emit_u32(e, 0);
+        emit_flags_from_core(e);
         emit_count_one(e);
         return 1;
     }
@@ -1147,7 +1159,8 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         emit_note_write(e, e->writes_offset);
         emit_jump(e, &over_slow);
         resolve_fixups(e, &to_slow, e->size);
-        emit_write_immediate_arguments(e, bits, value);
+        emit_immediate_memory_arguments(e, bits, value);
+        emit_call(e, (const void *)&xpider_memory_write);
         emit_access_check(e);
         if (!add_patch(e, e->size)) return 0;
         emit_u32(e, 0);

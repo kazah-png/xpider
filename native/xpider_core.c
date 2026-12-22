@@ -443,6 +443,25 @@ static uint64_t arith(xpider_cpu *cpu, int kind, uint64_t left, uint64_t right,
     return result;
 }
 
+/* Read and write through the checked data path. Leave executable writes
+ * to the interpreter; an emitted block may contain already-decoded bytes. */
+int xpider_add_memory_immediate(xpider_cpu *cpu, uint64_t address,
+                                unsigned width, uint64_t immediate) {
+    uint64_t left, result;
+    unsigned original_flags;
+    if (cpu == NULL || (width != 32 && width != 64)) return 0;
+    if (!load_n(cpu, address, width / 8, &left)) return 0;
+    if ((cpu->window.permissions & XPIDER_PERM_EXEC) != 0) {
+        raise_fault(cpu, XPIDER_FAULT_UNSUPPORTED, address);
+        return 0;
+    }
+    original_flags = cpu->flags;
+    result = arith(cpu, ARITH_ADD, left, immediate, width);
+    if (store_n(cpu, address, width / 8, result)) return 1;
+    cpu->flags = original_flags;
+    return 0;
+}
+
 #define SHIFT_SHL 4
 #define SHIFT_SHR 5
 #define SHIFT_SAR 7

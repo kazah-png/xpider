@@ -165,6 +165,10 @@ XPIDER_API int xpider_memory_read(xpider_cpu *cpu, uint64_t address,
                                   unsigned width, uint64_t *out);
 XPIDER_API int xpider_memory_write(xpider_cpu *cpu, uint64_t address,
                                    unsigned width, uint64_t value);
+/* Add to 32/64-bit guest data using checked read and write. Flags commit
+ * only when both accesses succeed. Executable spans use the interpreter. */
+XPIDER_API int xpider_add_memory_immediate(xpider_cpu *cpu, uint64_t address,
+                                           unsigned width, uint64_t immediate);
 /* The three pieces of state an emitted block operates on. A block that ends in
  * a branch writes the next instruction's address here. */
 XPIDER_API uint64_t *xpider_register_file(xpider_cpu *cpu);
