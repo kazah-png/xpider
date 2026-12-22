@@ -24,14 +24,14 @@ missing code that a title would execute immediately.
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes and equality masks; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 21% | 5.2 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit texture mip generation and selection, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 16% | 0.5 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
-| Kernel and OS services | 15% | 11% | 1.6 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, files and a deterministic clock |
+| Kernel and OS services | 15% | 12% | 1.8 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, read-only file lookup and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
 | Input and peripherals | 3% | 12% | 0.4 | scripted controllers with buttons, triggers and sticks; no host hooks or force feedback |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 33.0% (no commercial title runs yet)
+Total estimated progress: 33.1% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -502,6 +502,27 @@ PE selects a loop through the guest import and captures its exact
 repeated stereo WAV samples. Audio stays at 16% and the weighted total
 at 33.0%: this extends the PCM playback cursor, not finite loop counts,
 codecs, spatial sound, real APIs or hardware.
+
+### Flat virtual file enumeration review
+
+A guest can now discover the caller-mapped files without knowing each name
+in advance. `FindFirstFileW`, `FindNextFileW` and `FindClose` return
+deterministically ordered, read-only file records and use search handles
+that cannot be read, sought or closed as ordinary files. The iteration
+never consults a host path. [VFS tests](../tests/test_vfs.py) cover exact
+592-byte records, extensionless files, literal brackets and bounded
+wildcards, UTF-16 name limits, independent searches, exhaustion, bad
+output pointers, and handle type separation. A self-authored PE finds
+two assets through actual imports and closes the search after exhaustion;
+the test checks both returned records and the opt-in flag.
+
+Kernel/OS services move from 11% to 12% because the guest can now discover
+and iterate the mapped file namespace, a new service family rather than
+another query on a known file. Storage stays at 3%: the backing model is
+still flat and read-only, with no volumes or container formats. The total
+is now 33.1%. This is not a full Win32 directory search:
+no real directory tree, DOS wildcard rules, host metadata or last-error
+reporting are implemented.
 
 ## Related work: decomp.dev
 

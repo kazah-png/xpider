@@ -22,6 +22,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The virtual file endpoint enumerates caller-mapped assets with
+  `FindFirstFileW`, `FindNextFileW` and `FindClose`. Bounded wildcard
+  searches write complete Win64 file records in canonical name order,
+  with independent typed handles and no host directory access.
+
 - Looping synthetic PCM voices can select a bounded source-frame region
   through `SetVoiceLoopRegion`. The intro plays once, the tail is skipped,
   and linear resampling looks across the chosen seam. Bulk clock jumps,

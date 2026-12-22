@@ -7,7 +7,9 @@ API mirrors the shape of the Windows calls so test fixtures look familiar.
 """
 
 import struct
+from collections import deque
 from collections.abc import Mapping
+from fnmatch import fnmatchcase
 
 from .memory import MemoryFault
 
@@ -21,6 +23,9 @@ MAX_FILE_POSITION = (1 << 63) - 1
 FILE_HANDLE_BASE = 0x20000
 FILE_ATTRIBUTE_READONLY = 1
 INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
+MAX_SEARCHES = 32
+FIND_NAME_UNITS = 260
+FIND_DATA_SIZE = 592
 
 
 def normalize_name(name: str) -> str:
@@ -52,16 +57,71 @@ class VirtualFiles:
                 raise ValueError("too many files")
             self._contents[normalize_name(name)] = data
         self._handles: dict[int, list] = {}
+        self._searches: dict[int, deque[bytes]] = {}
         self._next_handle = FILE_HANDLE_BASE
 
-    def open(self, name: str) -> int:
-        data = self._contents.get(normalize_name(name))
-        if data is None or self._next_handle >= INVALID_HANDLE - 1:
+    def _allocate_handle(self) -> int:
+        # Files and searches share one non-recycling namespace, but have
+        # different object tables and cannot be used interchangeably.
+        if self._next_handle >= INVALID_HANDLE - 1:
             return INVALID_HANDLE
         handle = self._next_handle
         self._next_handle += 1
-        self._handles[handle] = [data, 0]
         return handle
+
+    def open(self, name: str) -> int:
+        data = self._contents.get(normalize_name(name))
+        if data is None:
+            return INVALID_HANDLE
+        handle = self._allocate_handle()
+        if handle != INVALID_HANDLE:
+            self._handles[handle] = [data, 0]
+        return handle
+
+    def find_first(self, pattern: str) -> tuple[int, bytes | None]:
+        """Start a bounded search of the flat mapped namespace."""
+        pattern = normalize_name(pattern)
+        if not pattern or len(self._searches) >= MAX_SEARCHES:
+            return INVALID_HANDLE, None
+        try:
+            if len(pattern.encode("utf-16-le")) >= 2 * FIND_NAME_UNITS:
+                return INVALID_HANDLE, None
+        except UnicodeEncodeError:
+            return INVALID_HANDLE, None
+        # Unlike shell globs, brackets are ordinary filename characters.
+        # The common Win32 all-files expression includes extensionless files.
+        pattern = "*" if pattern == "*.*" else pattern.replace("[", "[[]")
+        matches = deque()
+        for name, data in sorted(self._contents.items()):
+            if not name or "\0" in name or not fnmatchcase(name, pattern):
+                continue
+            try:
+                encoded = name.encode("utf-16-le")
+            except UnicodeEncodeError:
+                continue
+            if len(encoded) >= 2 * FIND_NAME_UNITS:
+                continue
+            # 44-byte fixed header, WCHAR[260] name, WCHAR[14] alternate
+            # name. No host timestamps, reserved values or short names.
+            size = len(data)
+            record = struct.pack("<I24xII8x520s28x", FILE_ATTRIBUTE_READONLY,
+                                 size >> 32, size & 0xFFFFFFFF, encoded)
+            matches.append(record)
+        if not matches:
+            return INVALID_HANDLE, None
+        handle = self._allocate_handle()
+        if handle == INVALID_HANDLE:
+            return handle, None
+        first = matches.popleft()
+        self._searches[handle] = matches
+        return handle, first
+
+    def find_next(self, handle: int) -> bytes | None:
+        matches = self._searches.get(handle)
+        return matches.popleft() if matches else None
+
+    def find_close(self, handle: int) -> int:
+        return int(self._searches.pop(handle, None) is not None)
 
     def read(self, handle: int, size: int) -> bytes | None:
         entry = self._handles.get(handle)
@@ -201,6 +261,39 @@ def file_services(table: VirtualFiles, memory):
             return 0
         return 1
 
+    def writable_find_record(output):
+        if not output:
+            return False
+        try:
+            memory.check_write(output, FIND_DATA_SIZE)
+        except MemoryFault:
+            return False
+        return True
+
+    def find_first_file(pattern_pointer=0, output=0, *_rest):
+        if not pattern_pointer or not writable_find_record(output):
+            return INVALID_HANDLE
+        pattern = _read_utf16(memory, pattern_pointer)
+        if pattern is None:
+            return INVALID_HANDLE
+        handle, record = table.find_first(pattern)
+        if record is not None:
+            memory.write(output, record)
+        return handle
+
+    def find_next_file(handle=0, output=0, *_rest):
+        # Check the whole record before consuming a match.
+        if not writable_find_record(output):
+            return 0
+        record = table.find_next(handle)
+        if record is None:
+            return 0
+        memory.write(output, record)
+        return 1
+
+    def find_close(handle=0, *_rest):
+        return table.find_close(handle)
+
     def close_handle(handle=0, *_rest):
         return table.close(handle)
 
@@ -213,13 +306,17 @@ def file_services(table: VirtualFiles, memory):
         ("kernel32.dll", "GetFileSizeEx"): get_file_size_ex,
         ("kernel32.dll", "GetFileAttributesW"): get_file_attributes,
         ("kernel32.dll", "GetFileAttributesExW"): get_file_attributes_ex,
+        ("kernel32.dll", "FindFirstFileW"): find_first_file,
+        ("kernel32.dll", "FindNextFileW"): find_next_file,
+        ("kernel32.dll", "FindClose"): find_close,
         ("kernel32.dll", "CloseHandle"): close_handle,
     }
 
 
 FILE_SYMBOLS = ("CreateFileW", "ReadFile", "SetFilePointer", "SetFilePointerEx",
                 "GetFileSize", "GetFileSizeEx", "GetFileAttributesW",
-                "GetFileAttributesExW", "CloseHandle")
+                "GetFileAttributesExW", "FindFirstFileW", "FindNextFileW",
+                "FindClose", "CloseHandle")
 
 
 def file_service_placeholders():

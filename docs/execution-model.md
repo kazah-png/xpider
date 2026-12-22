@@ -570,6 +570,25 @@ any specific processor's undefined behavior.
   record with the length and zero timestamps (no host metadata). Missing
   names, invalid pointers and unsupported information levels fail without
   changing the output, allocating handles or moving any cursor.
+- `FindFirstFileW(pattern, output)`, `FindNextFileW(search, output)`
+  and `FindClose(search)` enumerate the same virtual contents without
+  opening any data file. The base-name pattern is case-folded and supports
+  `*` (zero or more characters), `?` (one case-folded character), and
+  `*.*` (all files); brackets are literal. This is a bounded glob subset:
+  paths still collapse to a base name, and DOS wildcard edge cases are
+  not implemented. Patterns and returned canonical names must fit a
+  NUL-terminated 260-WCHAR field; longer or unrepresentable names are
+  omitted from enumeration, not truncated. Results are ordered by
+  canonical name and written to a 592-byte Win64
+  [WIN32_FIND_DATAW](https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ns-minwinbase-win32_find_dataw)
+  record with read-only attributes, length, zero timestamps, zero reserved
+  fields and no alternate name. Each search keeps an independent cursor.
+  The first call returns a search handle or INVALID_HANDLE; the next
+  call returns 1 for a match or 0 for exhaustion/rejection without writing
+  or advancing on rejection. No VFS last-error reporting is implemented.
+  Up to 32 searches may be live, including exhausted searches until
+  FindClose. FindClose, not CloseHandle, releases them; ordinary file
+  operations reject search handles. No host paths or metadata are read.
 - Limits: 32 files, 16 MiB each and 64 MiB in total. There are no directories,
   no writes, no deletion and no sharing or locking semantics.
 

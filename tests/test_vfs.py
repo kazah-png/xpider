@@ -8,7 +8,8 @@ from tests.test_cli import run_cli
 from tests.test_tls import build_image
 from xpider_emu.memory import Memory
 from xpider_emu.pe_runner import create_pe_cpu
-from xpider_emu.vfs import (INVALID_HANDLE, MAX_FILE_BYTES, MAX_FILES,
+from xpider_emu.vfs import (FILE_HANDLE_BASE, FIND_DATA_SIZE, INVALID_HANDLE, MAX_FILE_BYTES, MAX_FILES,
+                            MAX_SEARCHES,
                             MAX_FILE_POSITION, VirtualFiles, file_services,
                             load_directory, normalize_name)
 
@@ -25,6 +26,17 @@ SIZE_RVA = 0x3030
 POSITION_RVA = 0x3038
 ILT_RVA = 0x2080
 DLL_RVA = 0x20E0
+
+
+def find_record(name, size):
+    # Independent byte layout of WIN32_FIND_DATAW for Win64.
+    expected = bytearray(592)
+    expected[0:4] = (1).to_bytes(4, "little")
+    expected[28:32] = (size >> 32).to_bytes(4, "little")
+    expected[32:36] = (size & 0xFFFFFFFF).to_bytes(4, "little")
+    encoded = name.encode("utf-16-le")
+    expected[44:44 + len(encoded)] = encoded
+    return bytes(expected)
 
 
 class VirtualFilesTests(unittest.TestCase):
@@ -122,6 +134,97 @@ class VirtualFilesTests(unittest.TestCase):
         self.assertEqual(extended(0x1000, 0, 0x2000), 0)
         self.assertEqual(extended(0x1000, 0, 0x10E0), 0)
         self.assertEqual(memory.read(0x1080, 0x80), b"\xcc" * 0x80)
+
+    def test_file_search_order_and_independent_typed_handles(self):
+        table = VirtualFiles({"Z.dat": b"zz", "A.DAT": b"", "notes": b"abc",
+                              "b.dat": b"b"})
+        file_handle = table.open("z.dat")
+        self.assertEqual(table.read(file_handle, 1), b"z")
+        first, record = table.find_first("C:/assets/?.DAT")
+        second, other_record = table.find_first("*.dat")
+        self.assertNotEqual(first, second)
+        self.assertEqual(record, find_record("a.dat", 0))
+        self.assertEqual(other_record, record)
+        self.assertEqual(table.find_next(first), find_record("b.dat", 1))
+        self.assertEqual(table.find_next(first), find_record("z.dat", 2))
+        self.assertIsNone(table.find_next(first))
+        self.assertIsNone(table.find_next(first))
+        self.assertEqual(table.find_next(second), find_record("b.dat", 1))
+        self.assertIsNone(table.read(first, 1))
+        self.assertIsNone(table.seek(first, 0))
+        self.assertIsNone(table.size(first))
+        self.assertIsNone(table.find_next(file_handle))
+        self.assertEqual(table.close(first), 0)
+        self.assertEqual(table.find_close(file_handle), 0)
+        self.assertEqual(table.read(file_handle, 1), b"z")
+        self.assertEqual(table.find_close(first), 1)
+        self.assertEqual(table.find_close(first), 0)
+        self.assertEqual(table.find_next(second), find_record("z.dat", 2))
+        self.assertEqual(table.find_close(second), 1)
+        self.assertGreater(table.open("notes"), second)
+
+    def test_flat_search_wildcards_and_utf16_name_limit(self):
+        long_name = "x" * 258 + "😀"
+        fitting = "a" * 257 + "😀"
+        table = VirtualFiles({"[a].txt": b"1", "a.txt": b"2", "README": b"3",
+                              fitting: b"4", long_name: b"5"})
+        handle, record = table.find_first("[A].txt")
+        self.assertEqual(record, find_record("[a].txt", 1))
+        self.assertIsNone(table.find_next(handle))
+        table.find_close(handle)
+        handle, record = table.find_first("*.*")
+        self.assertEqual(record, find_record("[a].txt", 1))
+        self.assertEqual(table.find_next(handle), find_record("a.txt", 1))
+        self.assertEqual(table.find_next(handle), find_record(fitting, 1))
+        self.assertEqual(table.find_next(handle), find_record("readme", 1))
+        self.assertIsNone(table.find_next(handle))
+        for pattern in ("", "no-match*", "dir/", long_name):
+            self.assertEqual(table.find_first(pattern), (INVALID_HANDLE, None))
+
+    def test_search_limit_and_exhaustion_require_find_close(self):
+        table = VirtualFiles({"a": b"x"})
+        handles = [table.find_first("*")[0] for _ in range(MAX_SEARCHES)]
+        self.assertEqual(len(set(handles)), MAX_SEARCHES)
+        self.assertNotIn(INVALID_HANDLE, handles)
+        self.assertIsNone(table.find_next(handles[0]))
+        self.assertEqual(table.find_first("*"), (INVALID_HANDLE, None))
+        self.assertEqual(table.find_close(handles[0]), 1)
+        handle, record = table.find_first("*")
+        self.assertGreater(handle, max(handles))
+        self.assertEqual(record, find_record("a", 1))
+
+    def test_search_services_validate_whole_output_before_advancing(self):
+        memory = Memory()
+        memory.map(0x1000, 0x100, "rw")
+        memory.write(0x1000, "*.dat".encode("utf-16-le") + bytes(2))
+        memory.write(0x1020, "missing".encode("utf-16-le") + bytes(2))
+        memory.write(0x1040, b"\x00\xd8\0\0")
+        memory.map(0x2000, FIND_DATA_SIZE + 1, "rw", bytes([0xCC]) * (FIND_DATA_SIZE + 1))
+        memory.map(0x3000, FIND_DATA_SIZE, "r")
+        table = VirtualFiles({"a.dat": b"a", "b.dat": b"bb"})
+        services = file_services(table, memory)
+        first = services[("kernel32.dll", "FindFirstFileW")]
+        following = services[("kernel32.dll", "FindNextFileW")]
+        close = services[("kernel32.dll", "FindClose")]
+        for address, output in ((0, 0x2000), (0x1020, 0x2000), (0x1040, 0x2000),
+                                (0x4000, 0x2000), (0x1000, 0), (0x1000, 0x3000),
+                                (0x1000, 0x2002)):
+            self.assertEqual(first(address, output), INVALID_HANDLE)
+        self.assertEqual(memory.read(0x2000, FIND_DATA_SIZE + 1),
+                         bytes([0xCC]) * (FIND_DATA_SIZE + 1))
+        handle = first(0x1000, 0x2000)
+        self.assertEqual(handle, FILE_HANDLE_BASE)
+        self.assertEqual(memory.read(0x2000, FIND_DATA_SIZE), find_record("a.dat", 1))
+        for output in (0, 0x3000, 0x2002):
+            self.assertEqual(following(handle, output), 0)
+        self.assertEqual(following(handle, 0x2000), 1)
+        self.assertEqual(memory.read(0x2000, FIND_DATA_SIZE), find_record("b.dat", 2))
+        self.assertEqual(following(handle, 0x2000), 0)
+        self.assertEqual(memory.read(0x2000, FIND_DATA_SIZE + 1),
+                         find_record("b.dat", 2) + b"\xcc")
+        self.assertEqual(close(handle), 1)
+        self.assertEqual(following(handle, 0x2000), 0)
+        self.assertEqual(close(handle), 0)
 
     def test_missing_files_and_limits(self):
         table = VirtualFiles({"a": b"x"})
@@ -235,7 +338,78 @@ def make_attributes_pe():
     return data
 
 
+def make_search_pe():
+    names = ("FindFirstFileW", "FindNextFileW", "FindClose")
+    iat = {name: 0x20B0 + index * 8 for index, name in enumerate(names)}
+    code = bytearray.fromhex("48 83 ec 28")
+
+    def address(prefix, rva):
+        code.extend(bytes.fromhex(prefix))
+        code.extend(struct.pack("<Q", IMAGE_BASE + rva))
+
+    def call(name):
+        code.extend(bytes.fromhex("ff 15"))
+        code.extend(struct.pack("<i", iat[name] - (0x1000 + len(code) + 4)))
+
+    address("48 b9", PATH_RVA)
+    address("48 ba", 0x3000)
+    call("FindFirstFileW")
+    code.extend(bytes.fromhex("48 89 c3 48 89 d9"))  # save handle, rcx=rbx
+    address("48 ba", 0x3250)
+    call("FindNextFileW")
+    code.extend(bytes.fromhex("48 89 d9"))
+    address("48 ba", 0x3250)
+    call("FindNextFileW")  # exhaustion must preserve the previous record
+    code.extend(bytes.fromhex("89 c6 48 89 d9"))  # save result in esi
+    call("FindClose")
+    code.extend(bytes.fromhex("f4"))
+    data = build_image(code=bytes(code), callbacks=(), directory=(0, 0))
+    struct.pack_into("<II", data, 0x98 + 112 + 8, 0x2040, 40)
+    struct.pack_into("<IIIII", data, 0x440, ILT_RVA, 0, 0, DLL_RVA, 0x20B0)
+    for index, name in enumerate(names):
+        rva = 0x2100 + index * 0x20
+        struct.pack_into("<Q", data, 0x480 + index * 8, rva)
+        struct.pack_into("<Q", data, 0x4B0 + index * 8, rva)
+        offset = 0x400 + rva - 0x2000
+        data[offset:offset + 2 + len(name) + 1] = bytes(2) + name.encode("ascii") + bytes(1)
+    data[0x4E0:0x4ED] = b"kernel32.dll\0"
+    path = "*.dat".encode("utf-16-le") + bytes(2)
+    data[0x600:0x600 + len(path)] = path
+    # The two 592-byte records need a larger .data section.
+    section = 0x98 + 0xF0 + 2 * 40
+    struct.pack_into("<I", data, section + 8, 0x600)
+    struct.pack_into("<I", data, section + 16, 0x600)
+    data.extend(bytes(0x400))
+    return data
+
+
 class VfsRunnerTests(unittest.TestCase):
+    def test_guest_enumerates_two_read_only_files(self):
+        data = make_search_pe()
+        cpu = create_pe_cpu(parse_pe(data), return_from_entry=True,
+                            files={"B.dat": b"bb", "a.dat": b"a", "skip": b"x"})
+        cpu.run(max_steps=500)
+        self.assertEqual(cpu.regs["rax"], 1)
+        self.assertEqual(cpu.regs["rsi"], 0)
+        self.assertEqual(cpu.memory.read(IMAGE_BASE + 0x3000, FIND_DATA_SIZE),
+                         find_record("a.dat", 1))
+        self.assertEqual(cpu.memory.read(IMAGE_BASE + 0x3250, FIND_DATA_SIZE),
+                         find_record("b.dat", 2))
+        self.assertEqual(cpu.files.find_close(cpu.regs["rbx"]), 0)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "B.dat").write_bytes(b"bb")
+            (root / "a.dat").write_bytes(b"a")
+            path = root / "search.exe"
+            path.write_bytes(data)
+            checked = run_cli("check-pe", str(path), "--vfs-dir", str(root))
+            result = run_cli("run-pe", str(path), "--vfs-dir", str(root))
+            disabled = run_cli("run-pe", str(path))
+        self.assertNotEqual(disabled.returncode, 0)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("RAX: 1", result.stdout)
+
     def test_guest_queries_attributes_without_opening_a_file(self):
         data = make_attributes_pe()
         cpu = create_pe_cpu(parse_pe(data), return_from_entry=True,
