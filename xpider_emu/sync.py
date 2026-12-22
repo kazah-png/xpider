@@ -158,9 +158,12 @@ class EventTable:
         self._wake(obj)
         return previous
 
-    def _block(self, objects) -> None:
+    def _clear_waiters(self) -> None:
         for obj in self._objects.values():
             obj.waiters.discard(self.scheduler.index)
+
+    def _block(self, objects) -> None:
+        self._clear_waiters()
         for obj in objects:
             obj.waiters.add(self.scheduler.index)
         self.scheduler.block_current()
@@ -169,9 +172,10 @@ class EventTable:
 
     def wait(self, handle: int, timeout: int = 0) -> int:
         """Poll once, or suspend the caller when it has to block."""
+        self._clear_waiters()
         obj = self._objects.get(handle)
         if obj is None:
-            return WAIT_TIMEOUT
+            return WAIT_FAILED
         index = self.scheduler.index
         if obj.can_acquire(index):
             obj.acquire(index)
@@ -183,8 +187,12 @@ class EventTable:
 
     def wait_multiple(self, handles, wait_all: bool = False, timeout: int = 0) -> int:
         """Wait on several handles; returns the satisfied object's index."""
+        self._clear_waiters()
+        handles = tuple(handles)
+        if not 0 < len(handles) <= MAX_HANDLES_PER_WAIT or len(set(handles)) != len(handles):
+            return WAIT_FAILED
         objects = [self._objects.get(handle) for handle in handles]
-        if not objects or any(obj is None for obj in objects):
+        if any(obj is None for obj in objects):
             return WAIT_FAILED
         index = self.scheduler.index
         if wait_all:
@@ -232,19 +240,22 @@ def event_services(table: EventTable, memory=None):
         return 1
 
     def wait_for_single_object(handle=0, timeout=0, *_rest):
-        return table.wait(handle, timeout)
+        return table.wait(handle, timeout & 0xFFFFFFFF)
 
     def wait_for_multiple_objects(count=0, handles_pointer=0, wait_all=0,
                                   timeout=0, *_rest):
-        if memory is None or not 0 < count <= MAX_HANDLES_PER_WAIT:
-            return WAIT_FAILED
+        count &= 0xFFFFFFFF
+        if memory is None or not handles_pointer or not 0 < count <= MAX_HANDLES_PER_WAIT:
+            return table.wait_multiple(())
         try:
-            raw = memory.read(handles_pointer, count * 4)
+            raw = memory.read(handles_pointer, count * 8)
         except Exception:
-            return WAIT_FAILED
-        handles = [int.from_bytes(raw[index:index + 4], "little")
-                   for index in range(0, len(raw), 4)]
-        return table.wait_multiple(handles, bool(wait_all), timeout)
+            return table.wait_multiple(())
+        # HANDLE is pointer-sized in the guest's Windows x64 ABI.
+        handles = [int.from_bytes(raw[index:index + 8], "little")
+                   for index in range(0, len(raw), 8)]
+        return table.wait_multiple(handles, bool(wait_all & 0xFFFFFFFF),
+                                   timeout & 0xFFFFFFFF)
 
     return {
         ("kernel32.dll", "CreateEventW"): create_event,

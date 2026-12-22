@@ -7,8 +7,10 @@ from pe_loader import parse_pe
 from tests.test_cli import run_cli
 from tests.test_tls import build_image
 from xpider_emu.pe_runner import create_pe_cpu
-from xpider_emu.sync import (MAX_OBJECTS, WAIT_OBJECT_0, WAIT_TIMEOUT, Blocked,
-                             EventTable, Mutex, Semaphore)
+from xpider_emu.memory import Memory
+from xpider_emu.sync import (MAX_HANDLES_PER_WAIT, MAX_OBJECTS, WAIT_FAILED,
+                             WAIT_OBJECT_0, WAIT_TIMEOUT, Blocked, EventTable,
+                             Mutex, Semaphore, event_services)
 
 
 IMAGE_BASE = 0x140000000
@@ -166,7 +168,7 @@ class EventTableTests(unittest.TestCase):
 
     def test_invalid_handles_and_limits(self):
         table = EventTable(self.FakeScheduler())
-        self.assertEqual(table.wait(99, 0), WAIT_TIMEOUT)
+        self.assertEqual(table.wait(99, 0), WAIT_FAILED)
         self.assertEqual(table.set(99), 0)
         self.assertEqual(table.reset(99), 0)
         handles = [table.create() for _ in range(MAX_OBJECTS)]
@@ -228,6 +230,68 @@ class EventTableTests(unittest.TestCase):
                          WAIT_OBJECT_0)
         self.assertEqual(table.wait_multiple([], False, 0), 0xFFFFFFFF)
         self.assertEqual(table.wait_multiple([first, 99], False, 0), 0xFFFFFFFF)
+
+
+    def test_wait_all_rejects_duplicate_handles_without_consuming_objects(self):
+        table = EventTable(self.FakeScheduler())
+        semaphore = table.create_semaphore(1, 2)
+        event = table.create(signaled=True)
+        for wait_all in (False, True):
+            self.assertEqual(table.wait_multiple([semaphore, semaphore], wait_all), WAIT_FAILED)
+        self.assertEqual(table.wait_multiple([semaphore, 99], True), WAIT_FAILED)
+        self.assertEqual(table.get(semaphore).count, 1)
+        self.assertEqual(table.wait_multiple([event, semaphore], True), WAIT_OBJECT_0)
+        self.assertEqual(table.get(semaphore).count, 0)
+        self.assertFalse(table.get(event).signaled)
+
+    def test_wait_all_does_not_consume_partial_success(self):
+        scheduler = self.FakeScheduler()
+        table = EventTable(scheduler)
+        first, second = table.create(signaled=True), table.create()
+        with self.assertRaises(Blocked):
+            table.wait_multiple([first, second], True, 0xFFFFFFFF)
+        self.assertTrue(table.get(first).signaled)
+        self.assertEqual(table.get(second).waiters, {0})
+        table.set(second)
+        self.assertEqual(table.wait_multiple([first, second], True), WAIT_OBJECT_0)
+        self.assertFalse(table.get(first).signaled)
+        self.assertFalse(table.get(second).signaled)
+        self.assertEqual(table.get(first).waiters, set())
+
+    def test_wait_any_completion_removes_other_object_registrations(self):
+        scheduler = self.FakeScheduler()
+        table = EventTable(scheduler)
+        first, second = table.create(), table.create()
+        with self.assertRaises(Blocked):
+            table.wait_multiple([first, second], False, 0xFFFFFFFF)
+        self.assertEqual(table.get(first).waiters, {0})
+        self.assertEqual(table.get(second).waiters, {0})
+        table.set(second)
+        self.assertEqual(scheduler.woken, [0])
+        self.assertEqual(table.wait_multiple([first, second], False), WAIT_OBJECT_0 + 1)
+        self.assertEqual(table.get(first).waiters, set())
+        table.set(first)
+        self.assertEqual(scheduler.woken, [0])
+
+    def test_win64_handle_array_and_dword_arguments(self):
+        table = EventTable(self.FakeScheduler())
+        memory = Memory()
+        memory.map(0x1000, 0x100, "rw")
+        first, second = table.create(), table.create(signaled=True)
+        wait = event_services(table, memory)[("kernel32.dll", "WaitForMultipleObjects")]
+        memory.write(0x1000, struct.pack("<QQ", first, second))
+        # High halves of DWORD and BOOL arguments do not participate.
+        self.assertEqual(wait((1 << 32) + 2, 0x1000, 1 << 32, 1 << 32), WAIT_OBJECT_0 + 1)
+        table.set(second)
+        memory.write(0x1000, struct.pack("<QQ", first + (1 << 32), second))
+        self.assertEqual(wait(2, 0x1000, 0, 0), WAIT_FAILED)
+        self.assertTrue(table.get(second).signaled)
+        memory.write(0x10F8, struct.pack("<Q", second))
+        self.assertEqual(wait(2, 0x10F8, 0, 0), WAIT_FAILED)
+        self.assertEqual(wait(2, 0, 0, 0), WAIT_FAILED)
+        self.assertEqual(wait(MAX_HANDLES_PER_WAIT + 1, 0x1000, 0, 0), WAIT_FAILED)
+        self.assertTrue(table.get(second).signaled)
+        self.assertEqual(wait(1, 0x10F8, 0, 0), WAIT_OBJECT_0)
 
 
 WAIT_IAT = {"CreateThread": 0x20A0, "WaitForSingleObject": 0x20A8}
@@ -297,7 +361,52 @@ def make_thread_wait_pe():
     return data
 
 
+def make_multiple_wait_pe():
+    code = bytearray.fromhex("48 83 ec 28")
+    iat = {"CreateEventW": 0x20A0, "WaitForMultipleObjects": 0x20A8}
+    names = {"CreateEventW": 0x2100, "WaitForMultipleObjects": 0x2120}
+
+    def call(symbol):
+        code.extend(bytes.fromhex("ff 15"))
+        code.extend(struct.pack("<i", iat[symbol] - (0x1000 + len(code) + 4)))
+
+    code.extend(bytes.fromhex("48 bb"))
+    code.extend(struct.pack("<Q", IMAGE_BASE + FLAG_RVA))
+    code.extend(bytes.fromhex("31 c9 31 d2 45 31 c0 45 31 c9"))
+    call("CreateEventW")
+    code.extend(bytes.fromhex("48 89 03"))  # mov [rbx], rax
+    code.extend(bytes.fromhex("31 c9 31 d2 41 b8 01 00 00 00 45 31 c9"))
+    call("CreateEventW")
+    code.extend(bytes.fromhex("48 89 43 08"))  # mov [rbx+8], rax
+    code.extend(bytes.fromhex("b9 02 00 00 00 48 89 da 45 31 c0 45 31 c9"))
+    call("WaitForMultipleObjects")
+    code.extend(bytes.fromhex("f4"))
+    data = build_image(code=bytes(code), callbacks=(), directory=(0, 0))
+    struct.pack_into("<II", data, 0x98 + 112 + 8, 0x2040, 40)
+    struct.pack_into("<IIIII", data, 0x440, 0x2080, 0, 0, DLL_RVA, 0x20A0)
+    for index, symbol in enumerate(iat):
+        struct.pack_into("<Q", data, 0x480 + index * 8, names[symbol])
+        struct.pack_into("<Q", data, 0x4A0 + index * 8, names[symbol])
+        offset = 0x400 + names[symbol] - 0x2000
+        data[offset + 2:offset + 2 + len(symbol) + 1] = symbol.encode("ascii") + bytes(1)
+    data[0x4E0:0x4ED] = b"kernel32.dll" + bytes(1)
+    return data
+
+
 class SyncRunnerTests(unittest.TestCase):
+    def test_guest_waits_on_a_win64_handle_array(self):
+        data = make_multiple_wait_pe()
+        cpu = create_pe_cpu(parse_pe(data), return_from_entry=True, win32_sync=True)
+        cpu.run(max_steps=100)
+        self.assertEqual(cpu.regs["rax"], WAIT_OBJECT_0 + 1)
+        self.assertEqual(cpu.memory.read(IMAGE_BASE + FLAG_RVA, 16), struct.pack("<QQ", 1, 2))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "wait.exe"
+            path.write_bytes(data)
+            result = run_cli("check-pe", str(path), "--win32-sync")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
     def test_waiter_is_woken_by_the_worker_thread(self):
         cpu = create_pe_cpu(parse_pe(make_sync_pe()), return_from_entry=True,
                             win32_threads=True, win32_sync=True)

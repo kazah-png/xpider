@@ -384,13 +384,20 @@ any specific processor's undefined behavior.
   kernel wait objects. Mutexes are owned and recursive: a second thread blocks
   until the owner releases, and a non-owner release fails. Semaphores count
   down on acquire and cannot exceed their maximum. Multi-waits accept up to 16
-  handles with "any" or "all" semantics and return the satisfied index. A wait that cannot proceed marks
+  distinct handles with "any" or "all" semantics. The array uses eight-byte
+  HANDLE entries in the x64 ABI. "Any" returns the first satisfied index;
+  "all" acquires nothing until every object is available. Duplicate or
+  missing handles, invalid array bounds and invalid counts return
+  `WAIT_FAILED` without acquiring any object.
+  A wait that cannot proceed marks
   the calling thread blocked and switches away immediately; the woken thread
-  re-runs the same call, so the object state is always checked live. Auto-reset
+  re-runs the same call, so the object state is always checked live. Completing
+  a wait clears its registrations on all objects, not just the one that woke
+  the thread. Auto-reset
   events clear when a waiter consumes them, manual-reset events stay set.
   Timeouts are not modelled: zero polls and any positive value waits until the
   object is signalled, and `WAIT_TIMEOUT` is only returned for a zero-timeout
-  poll or an unknown handle.
+  poll; an unknown handle in either wait API returns `WAIT_FAILED`.
 - The handle returned by `CreateThread` is a manual-reset event that the
   scheduler signals when that thread halts, so `WaitForSingleObject` on a
   thread handle waits for the thread to finish and then keeps returning

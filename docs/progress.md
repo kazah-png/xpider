@@ -119,6 +119,16 @@ and unchanged VRAM output on faults. This adds 0.25 weighted points, taking
 the exact total to 31.25% (31.2% displayed). Global memory, multi-wave
 sharing, hardware scheduling and the graphics driver remain absent.
 
+### Wait-object review
+
+Multi-object waits now read the pointer-sized x64 handle array, reject
+duplicate handles before acquisition and clear stale waiter registrations
+after completion. [Object and PE tests](../tests/test_sync.py) establish
+wait-any ordering, all-or-nothing consumption and invalid-array behavior.
+The kernel track remains at 6% and the total at 31.25% (31.2% displayed):
+this corrects existing services, while finite timeouts, richer thread
+semantics and a full kernel remain absent.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:
