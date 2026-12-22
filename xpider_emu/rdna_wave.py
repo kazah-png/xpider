@@ -2,7 +2,7 @@
 
 Every lane starts active. The synthetic ABI supplies the lane ID in v0 and
 returns v0 on termination. EXEC controls vector writes independently of VCC;
-the subset does not model memory or hardware scheduling.
+a private, bounded LDS models local dword communication, not hardware scheduling.
 """
 
 import math
@@ -17,6 +17,12 @@ from .rdna_scalar import (LITERAL, MASK32, MAX_PROGRAM_STEPS, MAX_PROGRAM_WORDS,
 
 WAVE_LANES = 32
 VGPR_COUNT = 32
+LDS_BYTES = 4096
+DS_ENCODING = 0xD8000000
+DS_MASK = 0xFC000000
+DS_WRITE_B32 = 13
+DS_READ_B32 = 54
+S_WAIT_LGKMCNT_ZERO = 0xBF8CC07F
 VGPR_SELECTOR_BASE = 256
 VOP1_ENCODING = 0x7E000000
 VOP1_MASK = 0xFE000000
@@ -160,6 +166,26 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                 raise WaveProgramError("unexpected data after S_ENDPGM")
             result[pc] = _Instruction("end", 0, 0, 0, 0, 0, index)
             break
+        if word == S_WAIT_LGKMCNT_ZERO:
+            result[pc] = _Instruction("wait", 0, 0, 0, 0, 0, index)
+            continue
+        if word & DS_MASK == DS_ENCODING:
+            op = (word >> 18) & 0xFF
+            if word & 0x30000 or op not in (DS_WRITE_B32, DS_READ_B32):
+                raise WaveProgramError("unsupported data share operation")
+            if index == len(words):
+                raise WaveProgramError("missing data share operand word")
+            operands = words[index]
+            index += 1
+            addr, data, unused, dst = ((operands >> shift) & 0xFF
+                                       for shift in (0, 8, 16, 24))
+            if (addr >= VGPR_COUNT or unused
+                    or (op == DS_WRITE_B32 and (data >= VGPR_COUNT or dst))
+                    or (op == DS_READ_B32 and (dst >= VGPR_COUNT or data))):
+                raise WaveProgramError("unsupported data share operand")
+            result[pc] = _Instruction("lds", op, dst, addr, data,
+                                      word & 0xFFFF, index)
+            continue
         branch = word & SOPP_MASK
         if branch in BRANCH_OPS:
             displacement = ((word & 0xFFFF) ^ 0x8000) - 0x8000
@@ -228,6 +254,7 @@ def execute_wave32(code: bytes) -> tuple[int, ...]:
     instructions = _decode(struct.unpack(f"<{len(code) // 4}I", code))
     registers = [tuple(range(WAVE_LANES))] + [(0,) * WAVE_LANES] * (VGPR_COUNT - 1)
     scalar_registers = [0] * SGPR_COUNT
+    lds = [0] * (LDS_BYTES // 4)
     index = 0
     vcc = 0
     exec_mask = MASK32
@@ -245,6 +272,31 @@ def execute_wave32(code: bytes) -> tuple[int, ...]:
         kind, op, dst, src0, src1, literal, index = instructions[index]
         if kind == "end":
             return registers[0]
+        if kind == "wait":
+            # All local accesses retire synchronously; no pending counters.
+            continue
+        if kind == "lds":
+            # Validate every active lane before any access. Addresses are
+            # byte offsets into this wave's private, zero-initialized LDS.
+            addresses = []
+            for lane, base in enumerate(registers[src0]):
+                if not exec_mask & (1 << lane):
+                    continue
+                address = base + literal
+                if address % 4 or address + 4 > LDS_BYTES:
+                    raise WaveProgramError("unaligned or out-of-range LDS address")
+                addresses.append((lane, address // 4))
+            if op == DS_WRITE_B32:
+                if len({address for _, address in addresses}) != len(addresses):
+                    raise WaveProgramError("conflicting LDS lane writes")
+                for lane, address in addresses:
+                    lds[address] = registers[src1][lane]
+            else:
+                values = list(registers[dst])
+                for lane, address in addresses:
+                    values[lane] = lds[address]
+                registers[dst] = tuple(values)
+            continue
         if kind == "branch":
             if op == S_BRANCH or (op == S_CBRANCH_EXECZ and not exec_mask) or (
                     op == S_CBRANCH_EXECNZ and exec_mask):

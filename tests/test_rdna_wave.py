@@ -262,6 +262,51 @@ class WaveProgramTests(unittest.TestCase):
                       0x7E000F00, 0xBF810000)
         self.assertEqual(execute_wave32(code), (*range(31), 15))
 
+    def test_lds_interchanges_lanes_at_a_nonzero_byte_offset(self):
+        # v1 = lane * 4; write v0 there. Read at (31-lane)*4 instead.
+        code = dwords(0x34020082, 0xD8340100, 0x00000001, 0xBF8CC07F,
+                      0x4C02009F, 0x34020282, 0xD8D80100, 0x00000001,
+                      0xBF8CC07F, 0xBF810000)
+        self.assertEqual(execute_wave32(code), tuple(reversed(range(32))))
+
+    def test_lds_is_zeroed_per_dispatch_and_can_read_the_same_address(self):
+        write = dwords(0xBEFE0381, 0x7E020287, 0xD8340FFC, 0x00000100,
+                       0xBEFE03C1, 0x7E020280, 0xD8D80FFC, 0x00000001,
+                       0xBF810000)
+        self.assertEqual(execute_wave32(write), (7,) * 32)
+        read = dwords(0x7E020280, 0xD8D80FFC, 0x00000001, 0xBF810000)
+        self.assertEqual(execute_wave32(read), (0,) * 32)
+
+    def test_lds_masks_memory_accesses_and_preserves_inactive_destinations(self):
+        # Only lane zero has an aligned address; inactive lanes neither fault
+        # nor write. VCC is still all lanes and can be used after restoring EXEC.
+        code = dwords(0x7D8E0080, 0xBEFE0381, 0x7E020287,
+                      0xD8340000, 0x00000100, 0xD8D80000, 0x00000000,
+                      0xBEFE03C1, 0x02000080, 0xBF810000)
+        self.assertEqual(execute_wave32(code), (7, *range(1, 32)))
+        # Empty EXEC ignores even addresses that would otherwise be invalid.
+        code = dwords(0xBEFE0380, 0xD834FFFF, 0, 0xD8D8FFFF, 0, 0xBF810000)
+        self.assertEqual(execute_wave32(code), tuple(range(32)))
+
+    def test_lds_rejects_invalid_addresses_and_conflicting_stores(self):
+        for words in ((0xD8D80000, 0),  # misaligned lane ID
+                      (0xD8D81000, 1),  # offset beyond LDS
+                      (0xD8340000, 1),  # all lanes store to the same address
+                      (0x7E0202FF, 0xFFFFFFFC, 0xD8D80004, 1)):
+            with self.subTest(words=words), self.assertRaises(WaveProgramError):
+                execute_wave32(dwords(*words, 0xBF810000))
+
+    def test_lds_checks_both_words_and_branch_instruction_boundaries(self):
+        for words in ((0xD8340000,),  # missing second word
+                      (0xD8360000, 0, 0xBF810000),  # GDS is not local
+                      (0xD8350000, 0, 0xBF810000),  # reserved bit
+                      (0xD8340000, 0x00002000, 0xBF810000),  # v32 data
+                      (0xD8D80000, 0x20000000, 0xBF810000),  # v32 dest
+                      (0xD8D80000, 0x00000100, 0xBF810000),  # extra operand
+                      (0xBF820001, 0xD8D80000, 0, 0xBF810000)):
+            with self.subTest(words=words), self.assertRaises(WaveProgramError):
+                execute_wave32(dwords(*words))
+
     def test_program_rejects_unsupported_operands_and_truncation(self):
         for code in (b"", b"\x00", dwords(0x7E0002FF), dwords(0x7E000280),
                      dwords(0x7E000220, 0xBF810000),  # s32 is outside the subset

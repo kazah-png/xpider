@@ -22,7 +22,7 @@ missing code that a title would execute immediately.
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads; no AVX or x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, XOR and dword add/compare; wider SIMD and register allocation remain |
-| GPU (RDNA2 command processing and shaders) | 25% | 16% | 4.0 | synthetic rasteriser, depth/stencil, texture sampling and queues; bounded public RDNA 2 scalar and masked wave32 integer and initial FP32 subsets, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
+| GPU (RDNA2 command processing and shaders) | 25% | 17% | 4.2 | synthetic rasteriser, depth/stencil, texture sampling and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded local data share, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 16% | 0.5 | deterministic mixer with queued PCM, basic source-rate conversion and WAV capture; no codecs, higher-quality resampling, hardware or XAudio2 |
 | Kernel and OS services | 15% | 6% | 0.9 | KernelX experiment, threads, sync, heap, files and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
@@ -31,7 +31,7 @@ missing code that a title would execute immediately.
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 31.0% (no commercial title runs yet)
+Total estimated progress: 31.2% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -107,6 +107,17 @@ lanes; [the GPU fixture](../tests/test_gpu.py) checks the selected pixels.
 The GPU score stays at 16%: this extends the existing numeric path rather
 than adding a new pipeline or memory model. The weighted estimate remains
 31.0%.
+
+### Local data share review
+
+GPU moves from 16% to 17% for the first shader-memory path: a wave can
+store dwords in bounded local scratch, read from a different lane's
+address and then render the result. [Wave tests](../tests/test_rdna_wave.py)
+check alignment, bounds, conflicting stores, masks and per-dispatch reset;
+[device and guest tests](../tests/test_gpu.py) verify the reversed gradient
+and unchanged VRAM output on faults. This adds 0.25 weighted points, taking
+the exact total to 31.25% (31.2% displayed). Global memory, multi-wave
+sharing, hardware scheduling and the graphics driver remain absent.
 
 ## Related work: decomp.dev
 

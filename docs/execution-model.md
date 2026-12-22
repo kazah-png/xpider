@@ -560,8 +560,21 @@ any specific processor's undefined behavior.
   `S_BRANCH` and `S_CBRANCH_EXECZ/EXECNZ` branch to decoded instruction
   boundaries using a signed displacement in words from the next instruction.
   A 256-instruction budget also applies to wave32. A synthetic PE draws the
-  results of a loop whose lanes exit at different iterations. Memory operations
-  and hardware scheduling are not supported.
+  results of a loop whose lanes exit at different iterations.
+- The first local data share (LDS) subset accepts public 64-bit encodings
+  for `DS_WRITE_B32` and `DS_READ_B32`. The two instruction words count
+  once against the instruction budget, and branch targets cannot land in the
+  operand word. Each wave starts with a private zeroed 4 KiB scratch area;
+  active lanes supply byte addresses in VGPRs plus the unsigned 16-bit
+  instruction offset. Every active address must be dword-aligned and
+  within the scratch area. Conflicting lane writes are rejected rather than
+  guessing hardware arbitration. Inactive lanes do not access memory and
+  keep their destinations; VCC is unchanged. The access is synchronous,
+  so the exact `S_WAITCNT lgkmcnt(0)` encoding retires as a no-op. An invalid
+  operation publishes no partial wave output to VRAM. A synthetic PE writes
+  then reads reversed lane indices to render a reversed gradient. This is
+  local communication only: no GDS, global memory, atomics, multiple waves,
+  asynchronous counters or hardware scheduling.
 - `SET_RENDER_TARGET(offset)` binds the display at zero or a disjoint 64x64
   RGBA colour target at a four-byte-aligned offset inside readable, writable
   video memory.

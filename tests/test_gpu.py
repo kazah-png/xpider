@@ -693,6 +693,20 @@ class GpuDeviceTests(unittest.TestCase):
         self.assertFalse(device.run_wave32(TEXTURE_OFFSET, 1, VRAM_SIZE - 124))
         self.assertEqual(memory.read(TEXTURE_ADDRESS, 4), b"\x00\x00\x81\xbf")
 
+    def test_failed_local_data_share_does_not_publish_wave_output(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        output = TEXTURE_OFFSET + 32
+        # First store succeeds locally, then a later read exceeds the LDS bound.
+        wave = [0x34020082, 0xD8340100, 0x00000001,
+                0xD8D81000, 0x00000001, 0xBF810000]
+        write_commands(memory, wave, TEXTURE_ADDRESS)
+        before = b"\xa5" * 128
+        memory.write(VRAM_BASE + output, before)
+        write_commands(memory, [CMD_RUN_WAVE32, TEXTURE_OFFSET, len(wave), output, CMD_END])
+        self.assertEqual(device.submit(BUFFER, 5), 0)
+        self.assertEqual(memory.read(VRAM_BASE + output, 128), before)
+
     def test_pitched_texture_samples_rows_not_padding(self):
         memory = make_memory()
         device = GpuDevice(memory)
@@ -1417,6 +1431,24 @@ class GpuRunnerTests(unittest.TestCase):
         cpu.run(max_steps=100)
         self.assertEqual(cpu.regs["rax"], 1)
         expected = [0xFF0000FF] * 16 + [0xFFFF0000] * 16
+        self.assertEqual(cpu.memory.read(VRAM_BASE + output, 128),
+                         struct.pack("<32I", *expected))
+        self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)], expected)
+
+    def test_guest_reverses_a_gradient_through_local_data_share(self):
+        output = TEXTURE_OFFSET + 64
+        wave = [0x34020082, 0xD8340100, 0x00000001, 0xBF8CC07F,
+                0x4C02009F, 0x34020282, 0xD8D80100, 0x00000001,
+                0xBF8CC07F, 0x380000FF, 0xFF000000, 0xBF810000]
+        commands = [CMD_RUN_WAVE32, TEXTURE_OFFSET, len(wave), output,
+                    CMD_SET_TEXTURE, output, 32, 1,
+                    CMD_DRAW_TEXTURED_QUAD, 0, 0, 32, 1, CMD_END]
+        cpu = create_pe_cpu(parse_pe(make_gpu_pe(commands)),
+                            return_from_entry=True, gpu=True)
+        write_commands(cpu.memory, wave, TEXTURE_ADDRESS)
+        cpu.run(max_steps=100)
+        self.assertEqual(cpu.regs["rax"], 1)
+        expected = [0xFF000000 | (31 - x) for x in range(32)]
         self.assertEqual(cpu.memory.read(VRAM_BASE + output, 128),
                          struct.pack("<32I", *expected))
         self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)], expected)
