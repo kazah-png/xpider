@@ -59,10 +59,12 @@ def make_thread_pe():
     return data
 
 
-def make_thread_query_pe():
+def make_thread_query_pe(*, explicit_exit=False, main_exit=False, worker_code=0xABCDEF0012345678):
     """Create, poll and join a worker, checking identities and exit status."""
     names = ("CreateThread", "GetCurrentThreadId", "GetCurrentThread", "GetThreadId",
              "GetExitCodeThread", "WaitForSingleObject", "SetEvent")
+    if explicit_exit or main_exit:
+        names += ("ExitThread",)
     iat = {name: 0x20D0 + i * 8 for i, name in enumerate(names)}
     results = FLAG_RVA
     code = bytearray()
@@ -97,6 +99,12 @@ def make_thread_query_pe():
     call("GetThreadId")
     save(1)
     query_code(2)
+    if main_exit:
+        emit("48 b9")
+        code.extend(struct.pack("<Q", 0xABCDEF0098765432))
+        call("ExitThread")
+        emit("b8 01 00 00 00")
+        save(10)                          # must not execute
     emit("48 89 d9")
     call("SetEvent")                       # cannot forge thread completion
     save(3)
@@ -119,16 +127,24 @@ def make_thread_query_pe():
     emit("48 89 c1")
     call("GetThreadId")
     save(9)
-    emit("48 b8")
-    code.extend(struct.pack("<Q", 0xABCDEF0012345678))
-    emit("48 83 c4 28 c3")
+    if explicit_exit:
+        emit("48 b9")
+        code.extend(struct.pack("<Q", worker_code))
+        call("ExitThread")
+        emit("b8 01 00 00 00")
+        save(11)                          # must not execute
+        emit("f4")
+    else:
+        emit("48 b8")
+        code.extend(struct.pack("<Q", worker_code))
+        emit("48 83 c4 28 c3")
 
     data = build_image(code=bytes(code), callbacks=(), directory=(0, 0))
     struct.pack_into("<II", data, 0x98 + 112 + 8, 0x2040, 40)
-    struct.pack_into("<IIIII", data, 0x440, 0x2080, 0, 0, 0x2110, 0x20D0)
-    data[0x510:0x51D] = b"kernel32.dll\0"
+    struct.pack_into("<IIIII", data, 0x440, 0x2080, 0, 0, 0x2120, 0x20D0)
+    data[0x520:0x52D] = b"kernel32.dll\0"
     for index, name in enumerate(names):
-        rva = 0x2130 + 0x20 * index
+        rva = 0x2140 + 0x20 * index
         struct.pack_into("<Q", data, 0x480 + index * 8, rva)
         struct.pack_into("<Q", data, 0x4D0 + index * 8, rva)
         offset = 0x400 + rva - 0x2000
@@ -243,6 +259,37 @@ class ThreadRunnerTests(unittest.TestCase):
         self.assertEqual(struct.unpack("<10I", cpu.memory.read(IMAGE_BASE + FLAG_RVA, 40)),
                          (1, 2, STILL_ACTIVE, 0, WAIT_TIMEOUT, WAIT_OBJECT_0,
                           0x12345678, 1, WAIT_OBJECT_0, 2))
+
+    def test_worker_exit_thread_does_not_return_or_terminate_main(self):
+        cpu = create_pe_cpu(parse_pe(make_thread_query_pe(explicit_exit=True)),
+                            return_from_entry=True, win32_threads=True, win32_sync=True)
+        cpu.run(max_steps=1000)
+        self.assertEqual(struct.unpack("<12I", cpu.memory.read(IMAGE_BASE + FLAG_RVA, 48)),
+                         (1, 2, STILL_ACTIVE, 0, WAIT_TIMEOUT, WAIT_OBJECT_0,
+                          0x12345678, 1, WAIT_OBJECT_0, 2, 0, 0))
+        self.assertIsNone(cpu.exit_code)
+        self.assertEqual(cpu.scheduler.threads[1].exit_code, 0x12345678)
+
+    def test_exit_code_equal_to_still_active_does_not_prevent_join(self):
+        cpu = create_pe_cpu(parse_pe(make_thread_query_pe(explicit_exit=True,
+                                                           worker_code=STILL_ACTIVE)),
+                            return_from_entry=True, win32_threads=True, win32_sync=True)
+        cpu.run(max_steps=1000)
+        results = struct.unpack("<12I", cpu.memory.read(IMAGE_BASE + FLAG_RVA, 48))
+        self.assertEqual(results, (1, 2, STILL_ACTIVE, 0, WAIT_TIMEOUT, WAIT_OBJECT_0,
+                                   STILL_ACTIVE, 1, WAIT_OBJECT_0, 2, 0, 0))
+        self.assertTrue(cpu.scheduler.threads[1].halted)
+
+    def test_main_exit_thread_leaves_worker_runnable_and_both_codes_distinct(self):
+        cpu = create_pe_cpu(parse_pe(make_thread_query_pe(main_exit=True)),
+                            return_from_entry=True, win32_threads=True, win32_sync=True)
+        cpu.run(max_steps=1000)
+        results = struct.unpack("<12I", cpu.memory.read(IMAGE_BASE + FLAG_RVA, 48))
+        self.assertEqual(results, (1, 2, STILL_ACTIVE, 0, 0, 0, 0, 0, 0, 2, 0, 0))
+        self.assertEqual([thread.exit_code for thread in cpu.scheduler.threads],
+                         [0x98765432, 0x12345678])
+        self.assertTrue(all(thread.halted for thread in cpu.scheduler.threads))
+        self.assertIsNone(cpu.exit_code)
 
     def test_cli_flag_enables_threads(self):
         with tempfile.TemporaryDirectory() as directory:

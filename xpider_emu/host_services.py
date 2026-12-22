@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from .cpu import CPU, CPUError, MASK64, StepLimitExceeded
 from .memory import Memory, MemoryFault
 from .sync import Blocked
-from .threads import QUANTUM_STEPS
+from .threads import QUANTUM_STEPS, ThreadExit
 
 
 HostCallback = Callable[[int, int, int, int], int]
@@ -91,7 +91,8 @@ class HostServiceCPU(CPU):
     goes to RAX. The callee returns using the address at the top of the guest
     stack. Wrap a callback in GuestMemoryService to opt into guest-memory
     access. A trusted callback can raise GuestExit to halt the guest and record
-    its exit code without returning to the guest caller. Floating-point and
+    its exit code without returning to the guest caller. ThreadExit instead
+    terminates only the scheduled thread without returning. Floating-point and
     stack arguments remain unsupported.
 
     An optional one-shot exit hook runs after the guest halts normally, which
@@ -224,6 +225,11 @@ class HostServiceCPU(CPU):
         except GuestExit as exc:
             self.exit_code = exc.exit_code
             self.halted = True
+            return
+        except ThreadExit as exc:
+            if self.scheduler is None:
+                raise HostServiceError("thread exit requires a scheduler") from exc
+            self.scheduler.exit_current(exc.code)
             return
         except Blocked:
             # The service already flagged the thread and switched away; this

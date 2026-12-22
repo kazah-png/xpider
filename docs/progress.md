@@ -24,7 +24,7 @@ missing code that a title would execute immediately.
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, XOR and dword add/compare; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 19% | 4.8 | synthetic rasteriser, depth/stencil, texture sampling and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 16% | 0.5 | deterministic mixer with queued PCM, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
-| Kernel and OS services | 15% | 8% | 1.2 | KernelX experiment, cooperative threads with identity and exit queries, sync with finite waits, heap, files and a deterministic clock |
+| Kernel and OS services | 15% | 8% | 1.2 | KernelX experiment, cooperative threads with identity and explicit exit/status queries, sync with finite waits, heap, files and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
 | Input and peripherals | 3% | 12% | 0.4 | scripted controllers with buttons, triggers and sticks; no host hooks or force feedback |
@@ -264,6 +264,17 @@ and finished exit codes, invalid output pointers and repeatable joins in
 a self-authored PE. This adds 0.15 weighted points, taking the exact total
 to 32.05% (32.0% displayed). Explicit thread termination, handle lifecycle,
 access rights, process services and native parallelism remain absent.
+
+### Explicit cooperative thread exit review
+
+The non-returning `ExitThread` service records an explicit DWORD and stops
+only the calling guest thread. [Synthetic PE tests](../tests/test_threads.py)
+verify that the caller cannot resume after exit, waits observe the completion,
+a main-thread exit leaves a worker runnable, and even an exit code of 259
+does not prevent a join. Kernel remains at 8% and the weighted total at
+32.05% (32.0% displayed): this extends the existing termination/status
+path, without adding handle reclamation, thread-detach callbacks, process
+services or native parallelism.
 
 ## Related work: decomp.dev
 

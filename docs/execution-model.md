@@ -379,9 +379,13 @@ any specific processor's undefined behavior.
   interleaving is deterministic and reproducible. Timed wakes also create a
   scheduling boundary. The scheduled path interprets instructions directly
   rather than running native blocks across thread boundaries.
-- A thread ends by returning to a sentinel that executes `HLT`, or by halting
-  itself. The run finishes when every thread has halted, with each thread
-  state captured by the scheduler.
+- A thread ends by returning to a sentinel that executes `HLT`, by halting
+  itself, or by calling [`ExitThread`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-exitthread).
+  This non-returning service records the low DWORD of RCX, halts just the
+  calling synthetic thread and leaves other threads runnable, including
+  when the main thread exits first. The run finishes when every thread has
+  halted, with each thread state captured by the scheduler. No host thread is
+  terminated; explicit thread exit is not a process-exit callback.
 - With `--win32-sync`, `kernel32!CreateEventW`, `CreateMutexW`,
   `CreateSemaphoreW`, `SetEvent`, `ResetEvent`, `ReleaseMutex`,
   `ReleaseSemaphore`, `WaitForSingleObject` and `WaitForMultipleObjects` model
@@ -421,10 +425,13 @@ any specific processor's undefined behavior.
   current-thread pseudo-handle (`GetCurrentThread`) usable by the query
   services. [`GetExitCodeThread`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getexitcodethread)
   writes a DWORD: 259 before termination and the low 32 bits of the final
-  RAX after a guest return or HLT. Invalid handles or output pointers fail
+  RAX after a guest return or HLT (or the explicit DWORD passed to
+  `ExitThread`). Invalid handles or output pointers fail
   without writing. The pseudo-handle is not a waitable object here.
-  Explicit `ExitThread`, handle duplication/closure, thread access rights
-  and per-thread last-error values remain unimplemented.
+  A returned code equal to 259 is still a valid termination result: use
+  a wait to distinguish it from a running thread. Handle duplication/closure,
+  thread access rights, per-thread detach callbacks and last-error values
+  remain unimplemented.
 - There is no parallelism, priority or preemption inside an instruction. A
   thread that spins without yielding only makes progress at quantum
   boundaries; if every unfinished thread is blocked and no deadlines remain,

@@ -23,7 +23,15 @@ THREAD_HANDLE_BASE = 0x10000
 CURRENT_THREAD = (1 << 64) - 2
 STILL_ACTIVE = 259
 THREAD_SYMBOLS = frozenset(("CreateThread", "GetCurrentThread", "GetCurrentThreadId",
-                            "GetThreadId", "GetExitCodeThread"))
+                            "GetThreadId", "GetExitCodeThread", "ExitThread"))
+
+
+class ThreadExit(Exception):
+    """Terminate only the calling synthetic thread, without a guest return."""
+
+    def __init__(self, code: int) -> None:
+        self.code = code & 0xFFFFFFFF
+        super().__init__(self.code)
 
 
 class ThreadState:
@@ -149,6 +157,15 @@ class Scheduler:
                 return True
         return not current.halted and not current.blocked
 
+    def exit_current(self, code: int) -> None:
+        """Record an explicit DWORD exit before the next scheduling boundary."""
+        current = self.threads[self.index]
+        current.exit_code = code & 0xFFFFFFFF
+        current.sleeping_until = None
+        current.waiting_until = None
+        self.cpu.blocked = False
+        self.cpu.halted = True
+
     def set_halt_notifier(self, index: int, callback) -> None:
         """Run ``callback`` once when the thread at ``index`` halts."""
         self._halt_notifiers[index] = callback
@@ -270,11 +287,15 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
             return 0
         return 1
 
+    def exit_thread(code, *_args):
+        raise ThreadExit(code)
+
     callbacks = {
         "CreateThread": make_create_thread(scheduler, peb_base, return_address, events),
         "GetCurrentThread": lambda *_args: CURRENT_THREAD,
         "GetCurrentThreadId": lambda *_args: scheduler.index + 1,
         "GetThreadId": get_thread_id,
         "GetExitCodeThread": get_exit_code,
+        "ExitThread": exit_thread,
     }
     return {("kernel32.dll", name): callback for name, callback in callbacks.items()}
