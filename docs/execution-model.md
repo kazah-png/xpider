@@ -613,12 +613,15 @@ any specific processor's undefined behavior.
   (4 bytes to 64 KiB, a multiple of four) to the normal bounded dispatch.
   The device copies the span before running the wave. The public gfx1030
   `GLOBAL_LOAD_DWORD`, `GLOBAL_LOAD_UBYTE`, `GLOBAL_LOAD_SBYTE`,
-  `GLOBAL_LOAD_USHORT` and `GLOBAL_LOAD_SSHORT` encodings use both source
-  VGPRs as a 64-bit byte offset into that snapshot, plus a signed 12-bit
+  `GLOBAL_LOAD_USHORT`, `GLOBAL_LOAD_SSHORT` and
+  `GLOBAL_LOAD_DWORDX2/X3/X4` encodings use both source VGPRs as a 64-bit byte offset into that snapshot, plus a signed 12-bit
   instruction offset. Reads are little-endian, with the narrow values
-  zero- or sign-extended to a dword. Only naturally aligned, entirely in-range
-  reads of the requested width from active lanes succeed; arithmetic does
-  not wrap into the window.
+  zero- or sign-extended to a dword. Multi-dword reads use consecutive VGPRs
+  in memory order, require four-byte alignment and validate the entire
+  record before publishing any destination, even when destinations overlap
+  the address pair. Narrow reads require their natural alignment.
+  Inactive lanes retain every destination. All active reads must fit in the
+  window; arithmetic does not wrap into it.
   The scalar-address variant, cache/coherency flags, global stores, atomics
   and accesses outside the supplied span are unsupported. The previous
   `RUN_WAVE32` cannot use global loads. `S_WAITCNT vmcnt(0)` is a no-op
@@ -626,7 +629,8 @@ any specific processor's undefined behavior.
   output untouched and branches cannot target an operand word. A synthetic
   PE reverses a row of input colors using lane-addressed loads and draws
   the resulting texture; another constructs RGBA texels using packed byte
-  and halfword reads. The ring path also checks incomplete commands.
+  and halfword reads; a third combines color channels from two-dword
+  records. The ring path also checks incomplete commands.
   These offsets are a synthetic ABI, not hardware virtual addresses or
   unrestricted VRAM access.
 - `SET_RENDER_TARGET(offset)` binds the display at zero or a disjoint 64x64

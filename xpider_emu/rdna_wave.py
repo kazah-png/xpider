@@ -39,9 +39,13 @@ GLOBAL_LOAD_SBYTE = 0xDC248000
 GLOBAL_LOAD_USHORT = 0xDC288000
 GLOBAL_LOAD_SSHORT = 0xDC2C8000
 GLOBAL_LOAD_DWORD = 0xDC308000
+GLOBAL_LOAD_DWORDX2 = 0xDC348000
+GLOBAL_LOAD_DWORDX3 = 0xDC3C8000
+GLOBAL_LOAD_DWORDX4 = 0xDC388000
 GLOBAL_LOAD_WIDTHS = {GLOBAL_LOAD_UBYTE: 1, GLOBAL_LOAD_SBYTE: 1,
                       GLOBAL_LOAD_USHORT: 2, GLOBAL_LOAD_SSHORT: 2,
-                      GLOBAL_LOAD_DWORD: 4}
+                      GLOBAL_LOAD_DWORD: 4, GLOBAL_LOAD_DWORDX2: 8,
+                      GLOBAL_LOAD_DWORDX3: 12, GLOBAL_LOAD_DWORDX4: 16}
 GLOBAL_LOAD_SIGNED = frozenset((GLOBAL_LOAD_SBYTE, GLOBAL_LOAD_SSHORT))
 GLOBAL_LOAD_MASK = 0xFFFFF000
 GLOBAL_SADDR_OFF = 0x7D
@@ -193,18 +197,20 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
         if word in (S_WAIT_LGKMCNT_ZERO, S_WAIT_VMCNT_ZERO):
             result[pc] = _Instruction("wait", 0, 0, 0, 0, 0, index)
             continue
-        if word & GLOBAL_LOAD_MASK in GLOBAL_LOAD_WIDTHS:
+        global_op = word & GLOBAL_LOAD_MASK
+        if global_op in GLOBAL_LOAD_WIDTHS:
             if index == len(words):
                 raise WaveProgramError("missing global load operand word")
             operands = words[index]
             index += 1
             addr, data, saddr, dst = ((operands >> shift) & 0xFF
                                       for shift in (0, 8, 16, 24))
+            count = max(1, GLOBAL_LOAD_WIDTHS[global_op] // 4)
             if (addr + 1 >= VGPR_COUNT or data or saddr != GLOBAL_SADDR_OFF
-                    or dst >= VGPR_COUNT):
+                    or dst + count > VGPR_COUNT):
                 raise WaveProgramError("unsupported global load operand")
             displacement = ((word & 0xFFF) ^ 0x800) - 0x800
-            result[pc] = _Instruction("global-load", word & GLOBAL_LOAD_MASK, dst, addr, 0,
+            result[pc] = _Instruction("global-load", global_op, dst, addr, 0,
                                       displacement, index)
             continue
         if word & DS_MASK == DS_ENCODING:
@@ -325,16 +331,21 @@ def execute_wave32(code: bytes, *, global_data: bytes | None = None) -> tuple[in
             # the small window. Publish the destination only after all active
             # reads succeed (the destination can alias either source).
             width = GLOBAL_LOAD_WIDTHS[op]
-            values = list(registers[dst])
+            count = max(1, width // 4)
+            element_width = min(width, 4)
+            values = [list(registers[dst + i]) for i in range(count)]
             for lane, (low, high) in enumerate(zip(registers[src0], registers[src0 + 1])):
                 if not exec_mask & (1 << lane):
                     continue
                 address = (low | (high << 32)) + literal
-                if address % width or not 0 <= address <= len(global_data) - width:
+                if address % element_width or not 0 <= address <= len(global_data) - width:
                     raise WaveProgramError("unaligned or out-of-range global address")
-                values[lane] = int.from_bytes(global_data[address:address + width],
-                                              "little", signed=op in GLOBAL_LOAD_SIGNED) & MASK32
-            registers[dst] = tuple(values)
+                for i, vector in enumerate(values):
+                    start = address + i * element_width
+                    vector[lane] = int.from_bytes(global_data[start:start + element_width],
+                                                  "little", signed=op in GLOBAL_LOAD_SIGNED) & MASK32
+            for i, vector in enumerate(values):
+                registers[dst + i] = tuple(vector)
             continue
         if kind == "lds":
             # Validate every active lane before any access. Addresses are

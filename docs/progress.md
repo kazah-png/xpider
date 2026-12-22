@@ -203,6 +203,18 @@ texels from packed input records. GPU remains at 18% and the weighted total
 at 31.65% (31.6% displayed): these are additional formats on the existing
 input path, not global writes, address translation or hardware scheduling.
 
+### Multi-dword global shader input review
+
+The same bounded input snapshot can supply two, three or four adjacent
+dwords to a group of consecutive VGPRs. [Wave tests](../tests/test_rdna_wave.py)
+check each component, dword alignment, destination ranges and aliasing,
+masked lanes and complete-record bounds.
+[Device and guest tests](../tests/test_gpu.py) reject truncated records
+without publishing output and combine channel pairs into a 32-pixel texture.
+GPU remains at 18% and the weighted total at 31.65% (31.6% displayed):
+wider reads extend the existing input path, without adding global writes,
+address translation or a hardware pipeline.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

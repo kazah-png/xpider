@@ -760,6 +760,27 @@ class GpuDeviceTests(unittest.TestCase):
                 self.assertEqual(memory.read(VRAM_BASE + output, 128), before)
                 self.assertEqual(memory.read(VRAM_BASE + data_offset, len(data)), data)
 
+    def test_multi_dword_global_wave_rejects_a_truncated_last_record(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        output, data_offset = TEXTURE_OFFSET + 128, TEXTURE_OFFSET + 512
+        before = b"\xa5" * 128
+        # The last lane can read the first dword, but the complete
+        # vector record exceeds the supplied window.
+        for opcode, count in ((0xDC348000, 2), (0xDC3C8000, 3), (0xDC388000, 4)):
+            with self.subTest(opcode=opcode):
+                data = bytes(4 * (31 + count - 1))
+                memory.write(VRAM_BASE + output, before)
+                memory.write(VRAM_BASE + data_offset, data)
+                wave = [0x34020082, opcode, 0x007D0001, 0xBF810000]
+                write_commands(memory, wave, TEXTURE_ADDRESS)
+                self.assertFalse(device.run_wave32_buffer(TEXTURE_OFFSET, len(wave),
+                                                          output, data_offset, len(data)))
+                self.assertEqual(memory.read(VRAM_BASE + output, 128), before)
+                self.assertEqual(memory.read(VRAM_BASE + data_offset, len(data)), data)
+                self.assertFalse(device.run_wave32(TEXTURE_OFFSET, len(wave), output))
+                self.assertEqual(memory.read(VRAM_BASE + output, 128), before)
+
     def test_pitched_texture_samples_rows_not_padding(self):
         memory = make_memory()
         device = GpuDevice(memory)
@@ -1598,6 +1619,30 @@ class GpuRunnerTests(unittest.TestCase):
         self.assertEqual(cpu.memory.read(VRAM_BASE + output, 128),
                          struct.pack("<32I", *colors))
         self.assertEqual(cpu.memory.read(VRAM_BASE + data_offset, 128), data)
+        self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)], colors)
+
+    def test_guest_combines_colors_from_two_dword_global_records(self):
+        output, data_offset = TEXTURE_OFFSET + 128, TEXTURE_OFFSET + 512
+        # Each lane loads two dwords into v0:v1, including the low
+        # address register as a destination. OR their channels together.
+        wave = [0x34020083, 0xDC348000, 0x007D0001, 0xBF8C3F70,
+                0x38000300, 0xBF810000]
+        commands = [CMD_RUN_WAVE32_BUFFER, TEXTURE_OFFSET, len(wave),
+                    output, data_offset, 256,
+                    CMD_SET_TEXTURE, output, 32, 1,
+                    CMD_DRAW_TEXTURED_QUAD, 0, 0, 32, 1, CMD_END]
+        cpu = create_pe_cpu(parse_pe(make_gpu_pe(commands)),
+                            return_from_entry=True, gpu=True)
+        write_commands(cpu.memory, wave, TEXTURE_ADDRESS)
+        colors = [0xFF000000 | (x << 16) | (31 - x) for x in range(32)]
+        data = b"".join(struct.pack("<II", c & 0xFFFF, c & 0xFFFF0000)
+                        for c in colors)
+        cpu.memory.write(VRAM_BASE + data_offset, data)
+        cpu.run(max_steps=100)
+        self.assertEqual(cpu.regs["rax"], 1)
+        self.assertEqual(cpu.memory.read(VRAM_BASE + output, 128),
+                         struct.pack("<32I", *colors))
+        self.assertEqual(cpu.memory.read(VRAM_BASE + data_offset, 256), data)
         self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)], colors)
 
     def test_guest_draws_a_float_scaled_gradient(self):

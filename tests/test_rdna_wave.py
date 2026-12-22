@@ -435,6 +435,46 @@ class WaveProgramTests(unittest.TestCase):
                     with self.assertRaises(WaveProgramError):
                         execute_wave32(dwords(*words, 0xBF810000), global_data=dwords(7))
 
+    def test_global_multi_dword_loads_write_each_consecutive_destination(self):
+        for op, count in ((0xDC348000, 2), (0xDC3C8000, 3), (0xDC388000, 4)):
+            # Use dword-aligned overlapping records, displaced by one dword
+            # (not necessarily aligned to the full record length).
+            data = dwords(*(0xA0000000 + x for x in range(32 + count)))
+            for component in range(count):
+                with self.subTest(op=op, component=component):
+                    # v1 = lane * 4; v2 = 0; destination aliases both.
+                    code = dwords(0x34020082, op | 4, 0x017D0001,
+                                  0xBF8C3F70, 0x7E000300 + 1 + component, 0xBF810000)
+                    self.assertEqual(execute_wave32(code, global_data=data),
+                                     tuple(0xA0000001 + x + component for x in range(32)))
+
+    def test_global_multi_dword_loads_preserve_every_inactive_destination(self):
+        for op, count in ((0xDC348000, 2), (0xDC3C8000, 3), (0xDC388000, 4)):
+            for component in range(count):
+                with self.subTest(op=op, component=component):
+                    # Set every destination to the same sentinel, then
+                    # only lane zero is allowed to read before restoring EXEC.
+                    setup = tuple(0x7E0002A0 | (reg << 17) for reg in range(4, 4 + count))
+                    code = dwords(*setup, 0xBEFE0381, op, 0x047D0001, 0xBF8C3F70,
+                                  0xBEFE03C1, 0x7E000304 + component, 0xBF810000)
+                    self.assertEqual(execute_wave32(code, global_data=dwords(*range(count))),
+                                     (component, *([32] * 31)))
+
+    def test_global_multi_dword_loads_check_full_range_and_destination_group(self):
+        for op, count in ((0xDC348000, 2), (0xDC3C8000, 3), (0xDC388000, 4)):
+            data = dwords(*range(count + 1))
+            dst = 32 - count
+            code = dwords(op | 4, (dst << 24) | 0x007D0001,
+                          0x7E000300 + 31, 0xBF810000)
+            self.assertEqual(execute_wave32(code, global_data=data), (count,) * 32)
+            for words in ((op | 8, 0x007D0001),  # full record no longer fits
+                          (op | 2, 0x007D0001),  # non-dword alignment
+                          (op, ((dst + 1) << 24) | 0x007D0001),  # exceeds v31
+                          (op | 0x1000, 0x007D0001),  # cache flag
+                          (0xBF820001, op, 0x007D0001)):
+                with self.subTest(words=words), self.assertRaises(WaveProgramError):
+                    execute_wave32(dwords(*words, 0xBF810000), global_data=data)
+
     def test_global_load_can_alias_the_address_register(self):
         code = dwords(0x34020082, 0xDC308000, 0x017D0001,
                       0x7E000301, 0xBF810000)
