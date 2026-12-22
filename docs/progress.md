@@ -150,6 +150,17 @@ indefinite idle deadlock. Kernel stays at 7% and the weighted total at
 31.4%: the services extend the already counted deterministic scheduler,
 rather than adding another kernel subsystem.
 
+### Dynamic TLS review
+
+The four opt-in TLS services now share allocation indexes across the
+synthetic process while selecting values by the calling thread. A
+[guest PE fixture](../tests/test_win32_tls.py) alternates two threads,
+checks independent values, and frees and reallocates an index while
+the worker is suspended. Kernel remains at 7% and the total at 31.4%:
+this completes an important detail of the existing TLS and cooperative
+thread model, but does not add a new kernel subsystem, static TLS for
+workers or general process/thread lifecycle support.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

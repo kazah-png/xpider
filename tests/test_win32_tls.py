@@ -5,6 +5,7 @@ from pathlib import Path
 
 from pe_loader import parse_pe
 from tests.test_pe_loader import make_pe
+from tests.test_tls import build_image
 from xpider_emu.pe_runner import PEExecutionError, create_pe_cpu
 from xpider_emu.win32_tls import (MAX_TLS_INDEXES, TLS_OUT_OF_INDEXES, TlsTable,
                                   tls_services)
@@ -48,6 +49,73 @@ def make_tls_import_pe():
     return data
 
 
+
+def make_thread_tls_pe():
+    """Two cooperative threads share an index but not its stored pointer."""
+    names = (*IMPORT_NAMES, "CreateThread", "SwitchToThread")
+    iat = {name: 0x20C0 + i * 8 for i, name in enumerate(names)}
+    base, worker, results = 0x140000000, 0x1100, 0x3100
+    code = bytearray()
+
+    def emit(hex_code):
+        code.extend(bytes.fromhex(hex_code))
+
+    def relative(prefix, target):
+        emit(prefix)
+        code.extend(struct.pack("<i", target - (0x1000 + len(code) + 4)))
+
+    def call(name):
+        relative("ff 15", iat[name])
+
+    def get(slot):
+        emit("89 d9")                   # mov ecx, ebx (shared index)
+        call("TlsGetValue")
+        relative("48 89 05", results + slot * 8)
+
+    emit("48 83 ec 28")
+    call("TlsAlloc")
+    emit("89 c3 89 d9 ba 0b 00 00 00")
+    call("TlsSetValue")                  # caller stores 11
+    emit("31 c9 31 d2 49 b8")
+    code.extend(struct.pack("<Q", base + worker))
+    emit("41 89 d9")                     # pass index in r9d
+    call("CreateThread")
+    call("SwitchToThread")
+    get(2)                              # caller still has 11
+    emit("89 d9")
+    call("TlsFree")
+    call("TlsAlloc")                     # same index, all values reset
+    relative("48 89 05", results + 3 * 8)
+    call("SwitchToThread")
+    get(5)
+    emit("89 d9")
+    call("TlsFree")
+    emit("f4")
+
+    assert len(code) < worker - 0x1000
+    code.extend(bytes(worker - 0x1000 - len(code)))
+    emit("48 83 ec 28 89 cb")             # worker receives index in ecx
+    get(0)                              # a new worker starts with zero
+    emit("89 d9 ba 16 00 00 00")
+    call("TlsSetValue")                  # worker stores 22
+    get(1)
+    call("SwitchToThread")
+    get(4)                              # parent has freed/reallocated index
+    emit("48 83 c4 28 c3")
+
+    data = build_image(code=bytes(code), callbacks=(), directory=(0, 0))
+    struct.pack_into("<II", data, 0x98 + 112 + 8, 0x2040, 40)
+    struct.pack_into("<IIIII", data, 0x440, 0x2080, 0, 0, 0x2100, 0x20C0)
+    data[0x500:0x50D] = b"kernel32.dll\0"
+    for index, name in enumerate(names):
+        rva = 0x2120 + 0x20 * index
+        struct.pack_into("<Q", data, 0x480 + index * 8, rva)
+        struct.pack_into("<Q", data, 0x4C0 + index * 8, rva)
+        offset = 0x400 + rva - 0x2000
+        data[offset:offset + 2 + len(name) + 1] = b"\0\0" + name.encode("ascii") + b"\0"
+    return data
+
+
 class TlsTableTests(unittest.TestCase):
     def test_alloc_reuses_freed_indexes_and_reports_exhaustion(self):
         table = TlsTable()
@@ -73,6 +141,31 @@ class TlsTableTests(unittest.TestCase):
         table.free(index)
         self.assertEqual(table.get(index), 0)
 
+    def test_thread_values_and_reused_index(self):
+        table = TlsTable()
+        first, other = table.alloc(), table.alloc()
+        self.assertEqual(table.set(first, 17), 1)
+        self.assertEqual(table.get(first, thread=1), 0)
+        self.assertEqual(table.set(first, 99, thread=1), 1)
+        self.assertEqual(table.set(other, 25, thread=1), 1)
+        self.assertEqual(table.get(first), 17)
+        self.assertEqual(table.get(first, thread=1), 99)
+        self.assertEqual(table.free(first), 1)
+        self.assertEqual(table.set(first, 6, thread=1), 0)
+        self.assertEqual(table.alloc(), first)
+        self.assertEqual(table.get(first), 0)
+        self.assertEqual(table.get(first, thread=1), 0)
+        self.assertEqual(table.get(other, thread=1), 25)
+
+    def test_dword_indexes_and_pointer_values(self):
+        table = TlsTable()
+        index = table.alloc()
+        upper = 0x12345678 << 32
+        self.assertEqual(table.set(index | upper, 0x123456789abcdef0), 1)
+        self.assertEqual(table.get(index | upper), 0x123456789abcdef0)
+        self.assertEqual(table.free(index | upper), 1)
+        self.assertEqual(table.get(index), 0)
+
     def test_service_mapping_covers_the_four_calls(self):
         table = TlsTable()
         services = tls_services(table)
@@ -92,6 +185,28 @@ class TlsServiceRunnerTests(unittest.TestCase):
         cpu.run(max_steps=50)
         self.assertEqual(cpu.regs["rax"], 42)
         self.assertEqual(table.used, ())
+
+    def test_scheduled_threads_have_independent_tls_values(self):
+        cpu = create_pe_cpu(parse_pe(make_thread_tls_pe()), win32_tls=True,
+                            win32_threads=True, win32_clock=True)
+        self.assertLess(cpu.run(max_steps=1000), 1000)
+        self.assertEqual(struct.unpack("<6Q", cpu.memory.read(0x140003100, 48)),
+                         (0, 22, 11, 0, 0, 0))
+        self.assertEqual(cpu.tls.used, ())
+        self.assertTrue(all(thread.halted for thread in cpu.scheduler.threads))
+
+    def test_thread_tls_cli(self):
+        from tests.test_cli import run_cli
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "thread-tls.exe"
+            path.write_bytes(make_thread_tls_pe())
+            flags = ("--win32-tls", "--win32-threads", "--win32-clock")
+            checked = run_cli("check-pe", str(path), *flags)
+            enabled = run_cli("run-pe", str(path), *flags)
+            disabled = run_cli("run-pe", str(path), *flags[1:])
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertEqual(enabled.returncode, 0, enabled.stderr)
+        self.assertNotEqual(disabled.returncode, 0, disabled.stderr)
 
     def test_services_must_be_registered_explicitly(self):
         with self.assertRaisesRegex(PEExecutionError, "import"):

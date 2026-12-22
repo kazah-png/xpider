@@ -228,14 +228,15 @@ def run_pe(path: Path, max_steps: int, load_base: int | None = None,
     input_events = (parse_script(input_script.read_text(encoding="utf-8"))
                     if input_script is not None else None)
     files = load_directory(vfs_dir) if vfs_dir is not None else None
-    services = resolve_services(experimental_kernelx, win32_tls, win32_threads,
+    services = resolve_services(experimental_kernelx, False, win32_threads,
                                 win32_sync, gpu, files is not None, win32_memory,
                                 win32_clock, audio, input_device)
     image = read_pe(path)
     cpu = create_pe_cpu(image, services, load_base=load_base,
                         return_from_entry=return_from_entry,
                         ignore_exception_directory=ignore_exception_directory,
-                        command_line=command_line, win32_threads=win32_threads,
+                        command_line=command_line, win32_tls=win32_tls,
+                        win32_threads=win32_threads,
                         win32_sync=win32_sync, gpu=gpu, files=files,
                         win32_memory=win32_memory, win32_clock=win32_clock,
                         audio=audio, input_device=input_device,

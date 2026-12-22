@@ -21,6 +21,7 @@ from .threads import (THREAD_EXIT_ADDRESS, Scheduler, make_create_thread,
                       thread_services)
 from .tls import TLSDirectory, parse_tls
 from .unwind import unwind_directory, unwind_functions
+from .win32_tls import TLS_SYMBOLS, TlsTable, tls_services
 
 
 STACK_BASE = 0x7FFF00000000
@@ -206,6 +207,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                   return_from_entry: bool = False,
                   ignore_exception_directory: bool = False,
                   command_line: str | None = None,
+                  win32_tls: bool = False,
                   win32_threads: bool = False,
                   win32_sync: bool = False,
                   gpu: bool = False,
@@ -237,6 +239,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     through generated loader stubs. ``command_line`` fills a synthetic
     RTL_USER_PROCESS_PARAMETERS block reachable from PEB.ProcessParameters; it
     defaults to the module name and is never read from the host.
+    With ``win32_tls`` enabled, dynamic TLS indexes belong to the runtime
+    and stored values are selected by the currently scheduled thread.
     """
     if not image.entry_point_rva:
         raise PEExecutionError("PE has no entry point")
@@ -289,6 +293,9 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     imports = image.imports()
     registry = {(module.casefold(), symbol): callback
                 for (module, symbol), callback in (services or {}).items()}
+    if win32_tls:
+        for key, callback in tls_services().items():
+            registry.setdefault(key, callback)
     if win32_threads:
         for key, callback in thread_services().items():
             registry.setdefault(key, callback)
@@ -312,6 +319,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     occupied = set()
     create_thread_address = None
     sync_addresses = {}
+    tls_addresses = {}
     gpu_addresses = {}
     audio_addresses = {}
     input_addresses = {}
@@ -337,6 +345,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
             if module.name.casefold() == "kernel32.dll":
                 if symbol.name == "CreateThread":
                     create_thread_address = address
+                elif symbol.name in TLS_SYMBOLS:
+                    tls_addresses.setdefault(symbol.name, []).append(address)
                 elif symbol.name in SYNC_SYMBOLS:
                     sync_addresses[symbol.name] = address
             if (module.name.casefold() == "gpu.dll"
@@ -493,6 +503,15 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                 address = sync_addresses.get(key[1])
                 if address is not None:
                     cpu.replace_service(address, callback)
+    if win32_tls:
+        cpu.tls = TlsTable()
+
+        def current_thread():
+            return cpu.scheduler.index if cpu.scheduler is not None else 0
+
+        for key, callback in tls_services(cpu.tls, current_thread=current_thread).items():
+            for address in tls_addresses.get(key[1], ()):
+                cpu.replace_service(address, callback)
     if gpu:
         device = GpuDevice(memory)
         cpu.gpu = device

@@ -23,7 +23,7 @@ experiment, the GPU and the virtual file system stay separate.
 | Flag | Enables | Limits |
 | --- | --- | --- |
 | `--experimental-kernelx` | `kernelx.dll!GetConsoleType` | one reference-derived experiment |
-| `--win32-tls` | `TlsAlloc`, `TlsFree`, `TlsSetValue`, `TlsGetValue` | 64 runtime-side slots, one thread |
+| `--win32-tls` | `TlsAlloc`, `TlsFree`, `TlsSetValue`, `TlsGetValue` | 64 shared indexes, values private to each synthetic thread |
 | `--win32-threads` | `CreateThread` with per-thread stacks and TEBs | 8 threads, 2000-instruction quantum, no parallelism |
 | `--win32-sync` | events, mutexes, semaphores, `WaitForSingleObject`, `WaitForMultipleObjects` | 24 objects, 16 handles per wait, no timeouts |
 | `--win32-memory` | `VirtualAlloc`, `VirtualFree` | 16 MiB heap, 64 KiB granularity, always read/write |
@@ -124,7 +124,7 @@ A trusted callback can raise `GuestExit(code)` from the same module to halt a te
 - `xpider_emu/host_services.py`: explicit calls to synthetic test services.
 - `xpider_emu/preflight.py`: non-executing reports of known loader restrictions and unresolved imports.
 - `xpider_emu/unwind.py`: bounded parsing and validation of `.pdata` RUNTIME_FUNCTION and UNWIND_INFO records. It describes metadata only; exceptions are never delivered.
-- `xpider_emu/win32_tls.py`: opt-in synthetic `TlsAlloc`/`TlsFree`/`TlsSetValue`/`TlsGetValue` services backed by a runtime-side table.
+- `xpider_emu/win32_tls.py`: opt-in synthetic `TlsAlloc`/`TlsFree`/`TlsSetValue`/`TlsGetValue` services with runtime-side allocation and independent per-thread values.
 - `xpider_emu/tls.py`: bounded parsing and validation of the TLS directory. The runner installs the template as a synthetic per-thread block and runs the callbacks through generated loader stubs, before the entry point and again on process detach.
 - `xpider_emu/startup_data.py`: explicitly supplied synthetic command-line and environment buffers, not a Windows or Xbox process structure.
 - `xpider_emu/experimental_kernelx.py`: one opt-in, reference-derived Xbox ERA service experiment.

@@ -337,7 +337,8 @@ any specific processor's undefined behavior.
   with the synthetic frame intact. Registers are restored after the detach run
   so `run()` reports the program's own final state; a step limit or a fault
   skips the detach callbacks. Thread attach/detach reason codes are never
-  delivered because there is a single synthetic thread.
+  delivered; static TLS templates and callbacks for additional cooperative
+  threads are not implemented.
 - Malformed TLS metadata is an error and blocks execution.
 
 - The entry point is entered the way a loader calls it: `RSP` is 8 modulo 16
@@ -487,10 +488,17 @@ any specific processor's undefined behavior.
   `TlsFree`, `TlsSetValue` and `TlsGetValue` implementations.
 - The TLS services keep their values in a runtime-side table with 64 indexes,
   so `TlsAlloc` returns `0` upwards and `TLS_OUT_OF_INDEXES` when exhausted.
-  They are separate from the module TLS block published through
-  `ThreadLocalStoragePointer`: the services model dynamically allocated slots,
-  the block models `__declspec(thread)` data. There is a single synthetic
-  thread, so the values are per process as well as per thread here.
+  Allocation is process-wide; each cooperative thread reads and writes its
+  own full-width pointer value. New threads read zero for unset indexes.
+  Freeing an index discards values for all threads; recycling it starts
+  with zero again. Index arguments use the low DWORD. The
+  [Win32 TLS reference](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-tlsalloc)
+  describes this allocation and slot model. Python callers can opt in with
+  `create_pe_cpu(..., win32_tls=True)`; standalone `tls_services(table)`
+  uses thread zero unless given a thread-index callback. These are separate
+  from the module TLS block published through `ThreadLocalStoragePointer`,
+  which models `__declspec(thread)` data. There is no per-worker static TLS,
+  last-error reporting, FLS or TLS destructor support.
 
 ## Synthetic GPU device
 
