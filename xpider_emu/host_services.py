@@ -64,6 +64,23 @@ class GuestMemoryService:
         return self.callback(memory, a, b, c, d)
 
 
+@dataclass(frozen=True)
+class StackArgumentService:
+    """Opt a trusted integer callback into a fixed number of stack arguments."""
+
+    callback: Callable[..., int]
+    count: int
+
+    def __post_init__(self) -> None:
+        if not callable(self.callback):
+            raise TypeError("stack argument service must be callable")
+        if type(self.count) is not int or not 1 <= self.count <= 4:
+            raise ValueError("stack argument count must be between one and four")
+
+    def __call__(self, *args: int) -> int:
+        return self.callback(*args)
+
+
 class HostServiceError(CPUError):
     """A synthetic host call has an invalid ABI state or result."""
 
@@ -92,8 +109,10 @@ class HostServiceCPU(CPU):
     stack. Wrap a callback in GuestMemoryService to opt into guest-memory
     access. A trusted callback can raise GuestExit to halt the guest and record
     its exit code without returning to the guest caller. ThreadExit instead
-    terminates only the scheduled thread without returning. Floating-point and
-    stack arguments remain unsupported.
+    terminates only the scheduled thread without returning.
+    StackArgumentService can opt into one to four additional integer
+    arguments after the home area. Floating-point
+    arguments remain unsupported.
 
     An optional one-shot exit hook runs after the guest halts normally, which
     lets the PE runner invoke process-detach callbacks outside the instruction
@@ -103,7 +122,7 @@ class HostServiceCPU(CPU):
 
     def __init__(self, memory, rip: int = 0) -> None:
         super().__init__(memory, rip)
-        self._services: dict[int, HostCallback | GuestMemoryService] = {}
+        self._services: dict[int, HostCallback | GuestMemoryService | StackArgumentService] = {}
         self.exit_code: int | None = None
         # Optional one-shot callable executed after the guest halts normally.
         # It returns the number of extra steps it ran; the runner uses it for
@@ -186,7 +205,7 @@ class HostServiceCPU(CPU):
         return steps
 
     def replace_service(self, address: int,
-                        callback: HostCallback | GuestMemoryService) -> None:
+                        callback: HostCallback | GuestMemoryService | StackArgumentService) -> None:
         """Point an already registered service address at a new callback."""
         if address not in self._services:
             raise ValueError("host service address is not registered")
@@ -194,7 +213,7 @@ class HostServiceCPU(CPU):
             raise TypeError("host service must be callable")
         self._services[address] = callback
 
-    def register_service(self, address: int, callback: HostCallback | GuestMemoryService) -> None:
+    def register_service(self, address: int, callback: HostCallback | GuestMemoryService | StackArgumentService) -> None:
         if not isinstance(address, int) or isinstance(address, bool) or not 0 <= address <= MASK64:
             raise ValueError("invalid host service address")
         if not callable(callback):
@@ -217,6 +236,10 @@ class HostServiceCPU(CPU):
         self.memory.read(rsp, 8)
         self.memory.check_write(rsp + 8, 32)
         args = tuple(self.regs[name] for name in ("rcx", "rdx", "r8", "r9"))
+        if isinstance(callback, StackArgumentService):
+            raw = self.memory.read(rsp + 40, callback.count * 8)
+            args += tuple(int.from_bytes(raw[i:i + 8], "little")
+                          for i in range(0, len(raw), 8))
         try:
             if isinstance(callback, GuestMemoryService):
                 result = callback(GuestMemory(self.memory), *args)

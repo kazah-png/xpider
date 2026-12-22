@@ -5,7 +5,7 @@
 # Xpider: experimental x86-64 foundation
 
 [![Tests](https://github.com/kazah-png/xpider/actions/workflows/tests.yml/badge.svg)](https://github.com/kazah-png/xpider/actions/workflows/tests.yml)
-[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-32.9%25%20estimated-orange)](docs/progress.md)
+[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-33.0%25%20estimated-orange)](docs/progress.md)
 
 This project is an early research foundation for a future emulator. **It is not yet a functional Xbox One or Xbox Series X emulator and cannot run games for either console.** It runs synthetic programs and a minimal compiler-built test and can inspect certain 64-bit PE32+ files. Successfully inspecting a file does not mean it can be executed.
 
@@ -109,7 +109,7 @@ For tests of `GetLastError` and `SetLastError`, pass an explicit `LastError` con
 
 To test `GetCurrentProcessId` and `GetCurrentThreadId`, pass a `GuestIdentity(process_id, thread_id)` context as `kernelx_services(identity=context)`. Both IDs are explicitly supplied by the caller, not copied from the host. This does not implement process or thread lifecycles, scheduling, or automatic ID uniqueness.
 
-For controlled Python tests, `create_pe_cpu(image, services)` accepts a dictionary whose keys are `(dll_name, name_or_ordinal)` and whose values are trusted Python functions. They receive the four integer arguments in RCX, RDX, R8 and R9, and return a 64-bit integer in RAX. Stack arguments and floating-point arguments are not supported. The guest program must reserve the call space and align the stack according to the Windows x64 calling convention.
+For controlled Python tests, `create_pe_cpu(image, services)` accepts a dictionary whose keys are `(dll_name, name_or_ordinal)` and whose values are trusted Python functions. They receive the four integer arguments in RCX, RDX, R8 and R9, and return a 64-bit integer in RAX. Floating-point arguments are not supported. A trusted integer callback wrapped in `StackArgumentService(callback, count)` may opt into one to four additional eight-byte stack argument slots beyond the home area. The guest program must reserve the appropriate call space, initialize any stack arguments, and align the stack according to the Windows x64 calling convention.
 
 To let a trusted service read or write guest memory, wrap its callback in `GuestMemoryService` from `xpider_emu.host_services`. The callback receives a guest-memory view before the four integer arguments. Accesses respect guest memory permissions and are limited to 1 MiB each. Callbacks run as trusted Python code, so this interface is not a security sandbox; their writes are not rolled back if they fail.
 

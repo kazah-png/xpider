@@ -27,13 +27,16 @@ MAIN_THREAD_ID = 1
 CLIENT_PROCESS_OFFSET = 0x40
 CLIENT_THREAD_OFFSET = 0x48
 STILL_ACTIVE = 259
+CREATE_SUSPENDED = 4
+RESUME_FAILED = 0xFFFFFFFF
 LAST_ERROR_OFFSET = 0x68  # DWORD in the synthetic TEB
 ERROR_INVALID_HANDLE = 6
 ERROR_INVALID_PARAMETER = 87
 THREAD_SYMBOLS = frozenset(("CreateThread", "GetCurrentThread", "GetCurrentThreadId",
                             "GetThreadId", "GetExitCodeThread", "ExitThread", "CloseHandle",
                             "GetLastError", "SetLastError", "GetCurrentProcess",
-                            "GetCurrentProcessId", "GetProcessId", "GetProcessIdOfThread"))
+                            "GetCurrentProcessId", "GetProcessId", "GetProcessIdOfThread",
+                            "ResumeThread"))
 
 
 class ThreadExit(Exception):
@@ -57,8 +60,13 @@ class ThreadState:
         self.halted = False
         self.exit_code: int | None = None
         self.blocked = False
+        self.start_suspended = False
         self.sleeping_until: int | None = None
         self.waiting_until: int | None = None
+
+    @property
+    def runnable(self) -> bool:
+        return not (self.halted or self.blocked or self.start_suspended)
 
     def capture(self, cpu) -> None:
         self.regs = dict(cpu.regs)
@@ -103,8 +111,8 @@ class Scheduler:
         self.threads.append(thread)
 
     def create_thread(self, start: int, parameter: int = 0,
-                      return_address: int = 0) -> int:
-        """Start ``start(parameter)`` on its own stack; return a handle or 0."""
+                      return_address: int = 0, *, start_suspended: bool = False) -> int:
+        """Prepare ``start(parameter)`` on its own stack; return its ID or 0."""
         if not start or len(self.threads) >= MAX_THREADS:
             return 0
         stack = self._next_stack
@@ -122,6 +130,7 @@ class Scheduler:
         thread.gs_base = teb
         thread.halted = False
         thread.blocked = False
+        thread.start_suspended = start_suspended
         if return_address:
             self.memory.write(thread.regs["rsp"],
                               return_address.to_bytes(8, "little"))
@@ -160,15 +169,15 @@ class Scheduler:
             if notifier is not None:
                 notifier()
         if len(self.threads) == 1:
-            return not current.halted and not current.blocked
+            return current.runnable
         for offset in range(1, len(self.threads)):
             index = (self.index + offset) % len(self.threads)
             candidate = self.threads[index]
-            if not candidate.halted and not candidate.blocked:
+            if candidate.runnable:
                 self.index = index
                 candidate.restore(self.cpu)
                 return True
-        return not current.halted and not current.blocked
+        return current.runnable
 
     def exit_current(self, code: int) -> None:
         """Record an explicit DWORD exit before the next scheduling boundary."""
@@ -199,7 +208,7 @@ class Scheduler:
 
     def other_runnable(self) -> bool:
         """Whether any other thread could run right now."""
-        return any(not thread.halted and not thread.blocked
+        return any(thread.runnable
                    for index, thread in enumerate(self.threads)
                    if index != self.index)
 
@@ -244,9 +253,9 @@ class Scheduler:
         return min(deadlines) if deadlines else None
 
     def all_blocked(self) -> bool:
-        """Whether every unfinished thread is blocked."""
+        """Whether unfinished threads remain but none can run."""
         return (any(not thread.halted for thread in self.threads)
-                and all(thread.halted or thread.blocked for thread in self.threads))
+                and not any(thread.runnable for thread in self.threads))
 
     def wake(self, index: int) -> None:
         """Mark a blocked thread runnable again."""
@@ -260,14 +269,29 @@ def make_create_thread(scheduler: Scheduler, peb_base: int, return_address: int,
                        events=None):
     """Return a CreateThread-shaped callback for the service registry.
 
-    Only the start address and parameter are used; attributes, stack size,
-    creation flags and the optional output thread ID are ignored. Thread
-    handles are distinct from the ordinary event and file handle ranges.
+    Attributes and stack size are ignored. Creation accepts immediate or
+    initially suspended execution and an optional DWORD output ID. Thread
+    handles remain distinct from event and file handle ranges.
     """
-    def create_thread(_attributes=0, _stack_size=0, start=0, parameter=0, *_rest):
+    def invalid_parameter():
+        scheduler.memory.write(scheduler.cpu.gs_base + LAST_ERROR_OFFSET,
+                               ERROR_INVALID_PARAMETER.to_bytes(4, "little"))
+        return 0
+
+    def create_thread(_attributes=0, _stack_size=0, start=0, parameter=0,
+                      flags=0, thread_id_ptr=0, *_rest):
+        flags &= 0xFFFFFFFF
+        if flags not in (0, CREATE_SUSPENDED):
+            return invalid_parameter()
+        if thread_id_ptr:
+            try:
+                scheduler.memory.check_write(thread_id_ptr, 4)
+            except MemoryFault:
+                return invalid_parameter()
         if events is not None and not events.can_add():
             return 0
-        thread_id = scheduler.create_thread(start, parameter, return_address)
+        thread_id = scheduler.create_thread(start, parameter, return_address,
+                                            start_suspended=bool(flags & CREATE_SUSPENDED))
         if not thread_id:
             return 0
         scheduler.describe_thread_environment(thread_id, peb_base)
@@ -278,6 +302,8 @@ def make_create_thread(scheduler: Scheduler, peb_base: int, return_address: int,
             scheduler.set_halt_notifier(
                 thread_id - 1,
                 lambda event_handle=handle: events.signal_thread(event_handle))
+        if thread_id_ptr:
+            scheduler.memory.write(thread_id_ptr, thread_id.to_bytes(4, "little"))
         return handle
     return create_thread
 
@@ -321,6 +347,16 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
             return 0
         return SYNTHETIC_PROCESS_ID
 
+    def resume_thread(handle, *_args):
+        index = thread_index(handle)
+        if index is None or scheduler.threads[index].halted:
+            set_last_error(ERROR_INVALID_HANDLE)
+            return RESUME_FAILED
+        thread = scheduler.threads[index]
+        previous = int(thread.start_suspended)
+        thread.start_suspended = False
+        return previous
+
     def get_exit_code(handle, pointer, *_args):
         index = thread_index(handle)
         if index is None:
@@ -350,6 +386,7 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
         "GetCurrentProcessId": lambda *_args: SYNTHETIC_PROCESS_ID,
         "GetProcessId": get_process_id,
         "GetProcessIdOfThread": get_process_id_of_thread,
+        "ResumeThread": resume_thread,
         "GetExitCodeThread": get_exit_code,
         "ExitThread": exit_thread,
         "GetLastError": get_last_error,

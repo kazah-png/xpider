@@ -2,7 +2,8 @@ import unittest
 
 from xpider_emu.cpu import CPUFaulted, StepLimitExceeded
 from xpider_emu.host_services import (GuestExit, GuestMemoryService, HostServiceCPU,
-                                     HostServiceError, MAX_GUEST_MEMORY_ACCESS)
+                                     HostServiceError, MAX_GUEST_MEMORY_ACCESS,
+                                     StackArgumentService)
 from xpider_emu.memory import Memory, MemoryFault
 
 
@@ -32,6 +33,37 @@ class HostServiceTests(unittest.TestCase):
         self.assertEqual(cpu.regs["rax"], 42)
         self.assertEqual(cpu.regs["rsp"], 0x2100)
         self.assertEqual(cpu.regs["rbx"], 123)
+
+    def test_opt_in_stack_arguments_follow_the_home_area(self):
+        cpu = make_cpu(bytes.fromhex("48 83 ec 30 ff d0 48 83 c4 30 f4"))
+        cpu.regs.update(rax=0x3000, rcx=1, rdx=2, r8=3, r9=4)
+        cpu.memory.write(0x20F0, (0x1234567887654321).to_bytes(8, "little")
+                         + (0xFEDCBA9876543210).to_bytes(8, "little"))
+        seen = []
+        cpu.register_service(0x3000, StackArgumentService(
+            lambda *args: seen.append(args) or args[-1], 2))
+        cpu.run()
+        self.assertEqual(seen, [(1, 2, 3, 4, 0x1234567887654321, 0xFEDCBA9876543210)])
+        self.assertEqual(cpu.regs["rax"], 0xFEDCBA9876543210)
+        self.assertEqual(cpu.regs["rsp"], 0x2100)
+
+    def test_unmapped_stack_argument_prevents_callback_and_return(self):
+        cpu = make_cpu(b"\xf4")
+        cpu.rip = 0x3000
+        cpu.regs["rsp"] = 0x20D8
+        cpu.memory.write(0x20D8, (0x1000).to_bytes(8, "little"))
+        seen = []
+        cpu.register_service(0x3000, StackArgumentService(
+            lambda *args: seen.append(args) or 0, 2))
+        before = cpu.regs.copy()
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(seen, [])
+        self.assertEqual(cpu.regs, before)
+        self.assertEqual(cpu.rip, 0x3000)
+        for count in (0, 5, True, 1.5):
+            with self.assertRaises(ValueError):
+                StackArgumentService(lambda *args: 0, count)
 
     def test_invalid_stack_prevents_callback(self):
         called = []

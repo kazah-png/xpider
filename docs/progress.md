@@ -24,14 +24,14 @@ missing code that a title would execute immediately.
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks and dword add/compare; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 21% | 5.2 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit texture mip selection, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 16% | 0.5 | deterministic mixer with queued mono/stereo PCM, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
-| Kernel and OS services | 15% | 10% | 1.5 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, files and a deterministic clock |
+| Kernel and OS services | 15% | 11% | 1.6 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, initially suspended creation/resume, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, files and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
 | Input and peripherals | 3% | 12% | 0.4 | scripted controllers with buttons, triggers and sticks; no host hooks or force feedback |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 32.9% (no commercial title runs yet)
+Total estimated progress: 33.0% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -393,6 +393,21 @@ separate KernelX experiment); it adds 0.15 weighted points, taking the
 exact total to 32.85% (32.9% displayed).
 Real process creation, termination, handles, access checks and host
 process information remain absent.
+
+### Initially suspended thread creation review
+
+Kernel moves from 10% to 11% for a separate, tested scheduling state
+and the ability to release a worker from it without confusing suspension
+with a wait or termination. The opt-in integer stack-argument path also
+allows the real fifth and sixth CreateThread arguments to carry flags
+and a checked DWORD output pointer. [Host service tests](../tests/test_host_services.py)
+verify exact 64-bit slots and no invocation on unreadable stack arguments;
+[thread tests](../tests/test_threads.py) verify rejection before allocation,
+an initially suspended worker's finite wait timing out, resume returning
+1 then 0, and a guest join observing the worker's exit code. This adds
+0.15 weighted points, taking the exact total to 33.00%.
+The loader estimate is unchanged; floating-point arguments, general
+suspend counts, native scheduling and process creation remain absent.
 
 ## Related work: decomp.dev
 

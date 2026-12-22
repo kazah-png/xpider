@@ -176,7 +176,7 @@ def make_clock_pe(tick_symbol="GetTickCount64", milliseconds=None):
 
 
 def make_yield_pe(symbol):
-    code = bytearray.fromhex("48 83 ec 28 31 c9 31 d2 49 b8")
+    code = bytearray.fromhex("48 83 ec 38 31 c9 31 d2 49 b8")
     base, worker, flag = 0x140000000, 0x1100, 0x3100
     code.extend(struct.pack("<Q", base + worker))
     code.extend(bytes.fromhex("45 31 c9"))
@@ -185,6 +185,7 @@ def make_yield_pe(symbol):
         code.extend(bytes.fromhex("ff 15"))
         code.extend(struct.pack("<i", iat - (0x1000 + len(code) + 4)))
 
+    code.extend(bytes.fromhex("48 c7 44 24 20 00 00 00 00 48 c7 44 24 28 00 00 00 00"))
     call(0x20A0)
     code.extend(bytes.fromhex("31 c9"))
     call(0x20A8)  # Sleep(0) or SwitchToThread

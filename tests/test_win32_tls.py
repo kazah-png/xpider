@@ -72,13 +72,14 @@ def make_thread_tls_pe():
         call("TlsGetValue")
         relative("48 89 05", results + slot * 8)
 
-    emit("48 83 ec 28")
+    emit("48 83 ec 38")
     call("TlsAlloc")
     emit("89 c3 89 d9 ba 0b 00 00 00")
     call("TlsSetValue")                  # caller stores 11
     emit("31 c9 31 d2 49 b8")
     code.extend(struct.pack("<Q", base + worker))
     emit("41 89 d9")                     # pass index in r9d
+    emit("48 c7 44 24 20 00 00 00 00 48 c7 44 24 28 00 00 00 00")
     call("CreateThread")
     call("SwitchToThread")
     get(2)                              # caller still has 11

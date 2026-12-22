@@ -8,7 +8,7 @@ from .gpu import (GPU_SYMBOLS, VRAM_BASE, VRAM_SIZE, GpuDevice,
                   gpu_service_placeholders, gpu_services)
 from .heap import (MEMORY_SYMBOLS, GuestHeap, memory_service_placeholders,
                    memory_services)
-from .host_services import HostServiceCPU
+from .host_services import HostServiceCPU, StackArgumentService
 from .input import INPUT_SYMBOLS, InputDevice, input_services
 from .jit import BlockJit
 from .memory import Memory
@@ -502,6 +502,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                 memory.map(THREAD_EXIT_ADDRESS, 1, "x", bytes([0xF4]))
             for key, callback in thread_services(scheduler, PEB_BASE, THREAD_EXIT_ADDRESS,
                                                  event_table).items():
+                if key[1] == "CreateThread":
+                    callback = StackArgumentService(callback, 2)
                 for address in thread_addresses.get(key[1], ()):
                     cpu.replace_service(address, callback)
         if win32_sync:

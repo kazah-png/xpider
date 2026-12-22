@@ -7,13 +7,16 @@ from pe_loader import parse_pe
 from tests.test_cli import run_cli
 from tests.test_tls import build_image
 from xpider_emu.pe_runner import create_pe_cpu
+from xpider_emu.cpu import CPUError
 from xpider_emu.sync import (Blocked, EventTable, MAX_OBJECTS, WAIT_FAILED,
                              WAIT_OBJECT_0, WAIT_TIMEOUT)
 from xpider_emu.threads import (CLIENT_PROCESS_OFFSET, CLIENT_THREAD_OFFSET,
-                                CURRENT_PROCESS, CURRENT_THREAD, ERROR_INVALID_HANDLE,
+                                CREATE_SUSPENDED, CURRENT_PROCESS, CURRENT_THREAD,
+                                ERROR_INVALID_HANDLE,
                                 ERROR_INVALID_PARAMETER, LAST_ERROR_OFFSET,
                                 MAX_THREADS, QUANTUM_STEPS,
-                                STILL_ACTIVE, SYNTHETIC_PROCESS_ID, THREAD_STACK_BASE, THREAD_STACK_SIZE,
+                                RESUME_FAILED, STILL_ACTIVE, SYNTHETIC_PROCESS_ID,
+                                THREAD_STACK_BASE, THREAD_STACK_SIZE,
                                 thread_services)
 
 
@@ -25,15 +28,17 @@ ILT_RVA = 0x2080
 NAME_RVA = 0x20D0
 DLL_RVA = 0x20C0
 
-# entry: CreateThread(0, 0, thread_fn, 0); spin until the flag is set; halt.
+# entry: CreateThread(0, 0, thread_fn, 0, 0, NULL); spin until flag; halt.
 ENTRY = (
-    "48 83 ec 28"                    # sub rsp, 0x28
+    "48 83 ec 38"                    # sub rsp, 0x38
     "31 c9"                          # xor ecx, ecx
     "31 d2"                          # xor edx, edx
     "49 b8 00 11 00 40 01 00 00 00"  # mov r8, 0x140001100
     "45 31 c9"                       # xor r9d, r9d
-    "ff 15 85 10 00 00"              # call [0x20a0]
-    "8b 05 df 20 00 00"              # mov eax, [0x3100]
+    "48 c7 44 24 20 00 00 00 00"  # dwCreationFlags = 0
+    "48 c7 44 24 28 00 00 00 00"  # lpThreadId = NULL
+    "ff 15 73 10 00 00"              # call [0x20a0]
+    "8b 05 cd 20 00 00"              # mov eax, [0x3100]
     "85 c0"                          # test eax, eax
     "74 f6"                          # jz back
     "f4")                            # hlt
@@ -91,12 +96,13 @@ def make_thread_query_pe(*, explicit_exit=False, main_exit=False, worker_code=0x
         relative("48 8d 15", results + slot * 4)
         call("GetExitCodeThread")
 
-    emit("48 83 ec 28")
+    emit("48 83 ec 38")
     call("GetCurrentThreadId")
     save(0)
     emit("31 c9 31 d2 49 b8")
     code.extend(struct.pack("<Q", IMAGE_BASE + THREAD_FN_RVA))
     emit("45 31 c9")
+    emit("48 c7 44 24 20 00 00 00 00 48 c7 44 24 28 00 00 00 00")
     call("CreateThread")
     emit("48 89 c3")                       # preserve worker handle
     emit("48 89 d9")
@@ -156,6 +162,78 @@ def make_thread_query_pe(*, explicit_exit=False, main_exit=False, worker_code=0x
     return data
 
 
+def make_suspended_thread_pe():
+    """Pass all six Win64 arguments, wait on a suspended worker, then resume it."""
+    names = ("CreateThread", "ResumeThread", "WaitForSingleObject", "GetExitCodeThread")
+    iat = {name: 0x20D0 + i * 8 for i, name in enumerate(names)}
+    code = bytearray()
+
+    def emit(hex_code):
+        code.extend(bytes.fromhex(hex_code))
+
+    def relative(prefix, target):
+        emit(prefix)
+        code.extend(struct.pack("<i", target - (0x1000 + len(code) + 4)))
+
+    def call(name):
+        relative("ff 15", iat[name])
+
+    def save(slot):
+        relative("89 05", FLAG_RVA + slot * 4)
+
+    def query_code(slot):
+        emit("48 89 d9")
+        relative("48 8d 15", FLAG_RVA + slot * 4)
+        call("GetExitCodeThread")
+
+    emit("48 83 ec 38 31 c9 31 d2 49 b8")
+    code.extend(struct.pack("<Q", IMAGE_BASE + THREAD_FN_RVA))
+    emit("45 31 c9")
+    emit("48 c7 44 24 20 04 00 00 00")  # fifth argument
+    relative("48 8d 05", FLAG_RVA + 4)
+    emit("48 89 44 24 28")             # sixth argument: DWORD* thread id
+    call("CreateThread")
+    emit("48 89 c3 48 89 d9 ba 01 00 00 00")
+    call("WaitForSingleObject")
+    save(2)
+    relative("8b 05", FLAG_RVA)
+    save(3)
+    query_code(4)
+    emit("48 89 d9")
+    call("ResumeThread")
+    save(5)
+    emit("48 89 d9")
+    call("ResumeThread")
+    save(6)
+    emit("48 89 d9 ba ff ff ff ff")
+    call("WaitForSingleObject")
+    save(7)
+    query_code(8)
+    emit("48 89 d9")
+    call("ResumeThread")
+    save(9)
+    emit("65 8b 04 25 68 00 00 00")
+    save(10)
+    emit("f4")
+    assert len(code) < THREAD_FN_RVA - 0x1000
+    code.extend(bytes(THREAD_FN_RVA - 0x1000 - len(code)))
+    emit("b8 01 00 00 00")
+    save(0)
+    emit("b8 4d 00 00 00 c3")
+
+    data = build_image(code=bytes(code), callbacks=(), directory=(0, 0))
+    struct.pack_into("<II", data, 0x98 + 112 + 8, 0x2040, 40)
+    struct.pack_into("<IIIII", data, 0x440, 0x2080, 0, 0, 0x2120, 0x20D0)
+    data[0x520:0x52D] = b"kernel32.dll\0"
+    for index, name in enumerate(names):
+        rva = 0x2140 + 0x20 * index
+        struct.pack_into("<Q", data, 0x480 + index * 8, rva)
+        struct.pack_into("<Q", data, 0x4D0 + index * 8, rva)
+        offset = 0x400 + rva - 0x2000
+        data[offset:offset + 2 + len(name) + 1] = b"\0\0" + name.encode("ascii") + b"\0"
+    return data
+
+
 def make_process_identity_pe():
     """Compare process/thread queries with both threads' GS-relative ClientId fields."""
     names = ("GetCurrentProcessId", "GetCurrentProcess", "GetProcessId",
@@ -191,11 +269,12 @@ def make_process_identity_pe():
         call("GetProcessId")
         save(first + 4)
 
-    emit("48 83 ec 28")
+    emit("48 83 ec 38")
     query_self(0)
     emit("31 c9 31 d2 49 b8")
     code.extend(struct.pack("<Q", IMAGE_BASE + THREAD_FN_RVA))
     emit("45 31 c9")
+    emit("48 c7 44 24 20 00 00 00 00 48 c7 44 24 28 00 00 00 00")
     call("CreateThread")
     emit("48 89 c3 48 89 d9")
     call("GetProcessIdOfThread")
@@ -254,7 +333,7 @@ def make_last_error_pe():
     def save(slot):
         relative("89 05", FLAG_RVA + slot * 4)
 
-    emit("48 83 ec 28")
+    emit("48 83 ec 38")
     call("GetLastError")
     save(0)
     emit("48 b9 78 56 34 12 ef be ad de")  # DWORD truncation
@@ -264,6 +343,7 @@ def make_last_error_pe():
     emit("31 c9 31 d2 49 b8")
     code.extend(struct.pack("<Q", IMAGE_BASE + THREAD_FN_RVA))
     emit("45 31 c9")
+    emit("48 c7 44 24 20 00 00 00 00 48 c7 44 24 28 00 00 00 00")
     call("CreateThread")
     emit("48 89 c1 ba ff ff ff ff")
     call("WaitForSingleObject")
@@ -319,7 +399,7 @@ def make_close_handle_pe():
     def save(slot):
         relative("89 05", FLAG_RVA + slot * 4)
 
-    emit("48 83 ec 28 31 c9 31 d2 45 31 c0 45 31 c9")
+    emit("48 83 ec 38 31 c9 31 d2 45 31 c0 45 31 c9")
     call("CreateEventW")
     emit("49 89 c4")                      # r12 = event
     relative("48 8d 0d", 0x3180)
@@ -328,6 +408,7 @@ def make_close_handle_pe():
     emit("31 c9 31 d2 49 b8")
     code.extend(struct.pack("<Q", IMAGE_BASE + THREAD_FN_RVA))
     emit("45 31 c9")
+    emit("48 c7 44 24 20 00 00 00 00 48 c7 44 24 28 00 00 00 00")
     call("CreateThread")
     emit("48 89 c3")                      # rbx = worker
 
@@ -483,6 +564,57 @@ class ThreadServiceTests(unittest.TestCase):
         self.assertEqual(call("GetLastError"), ERROR_INVALID_HANDLE)
         self.assertEqual(call("GetProcessIdOfThread", CURRENT_THREAD), pid)
 
+    def test_suspended_creation_checks_flags_and_output_before_allocating(self):
+        cpu = make_cpu()
+        scheduler = cpu.scheduler
+        events = EventTable(scheduler)
+        services = thread_services(scheduler, events=events)
+        def call(name, *args):
+            return services[("kernel32.dll", name)](*args)
+        ptr = IMAGE_BASE + FLAG_RVA
+        cpu.memory.write(ptr, b"sentinel")
+        before = cpu.memory.mapped_ranges()
+        for flags, out in ((8, ptr), (CREATE_SUSPENDED, IMAGE_BASE),
+                           (CREATE_SUSPENDED, 1)):
+            self.assertEqual(call("CreateThread", 0, 0, IMAGE_BASE + THREAD_FN_RVA,
+                                  0, flags, out), 0)
+            self.assertEqual(call("GetLastError"), ERROR_INVALID_PARAMETER)
+            self.assertEqual(scheduler.thread_handles, {})
+            self.assertEqual(len(scheduler.threads), 1)
+            self.assertEqual(cpu.memory.mapped_ranges(), before)
+            self.assertEqual(cpu.memory.read(ptr, 8), b"sentinel")
+        handle = call("CreateThread", 0, 0, IMAGE_BASE + THREAD_FN_RVA,
+                      0, CREATE_SUSPENDED, ptr)
+        self.assertEqual(cpu.memory.read(ptr, 8), struct.pack("<I", 2) + b"inel")
+        self.assertEqual(call("GetThreadId", handle), 2)
+        self.assertEqual(events.wait(handle, 0), WAIT_TIMEOUT)
+        self.assertFalse(scheduler.other_runnable())
+        self.assertTrue(scheduler.switch())
+        self.assertEqual(scheduler.index, 0)
+        scheduler.wake(1)  # an unrelated wake cannot resume initial suspension
+        self.assertFalse(scheduler.other_runnable())
+        self.assertEqual(call("ResumeThread", CURRENT_PROCESS), RESUME_FAILED)
+        self.assertEqual(call("ResumeThread", handle), 1)
+        self.assertTrue(scheduler.other_runnable())
+        self.assertEqual(call("ResumeThread", handle), 0)
+        self.assertTrue(scheduler.switch())
+        self.assertEqual(scheduler.index, 1)
+        self.assertEqual(call("ResumeThread", CURRENT_THREAD), 0)
+
+    def test_only_initially_suspended_worker_is_not_mistaken_for_completion(self):
+        cpu = make_cpu()
+        scheduler = cpu.scheduler
+        services = thread_services(scheduler)
+        handle = services[("kernel32.dll", "CreateThread")](
+            0, 0, IMAGE_BASE + THREAD_FN_RVA, 0, CREATE_SUSPENDED, 0)
+        self.assertNotEqual(handle, 0)
+        cpu.halted = True
+        with self.assertRaisesRegex(CPUError, "every guest thread is blocked"):
+            cpu.run(max_steps=100)
+        self.assertTrue(scheduler.all_blocked())
+        self.assertFalse(scheduler.threads[1].halted)
+        self.assertTrue(scheduler.threads[1].start_suspended)
+
     def test_last_error_is_dword_local_to_teb_and_query_failures_set_it(self):
         cpu = make_cpu()
         scheduler = cpu.scheduler
@@ -595,6 +727,16 @@ class ThreadRunnerTests(unittest.TestCase):
             path.write_bytes(image)
             result = run_cli("check-pe", str(path), "--win32-threads", "--win32-sync")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_guest_suspended_worker_waits_times_out_then_runs_after_resume(self):
+        cpu = create_pe_cpu(parse_pe(make_suspended_thread_pe()),
+                            return_from_entry=True, win32_threads=True, win32_sync=True)
+        self.assertLess(cpu.run(max_steps=1000), 1000)
+        self.assertEqual(struct.unpack("<11I", cpu.memory.read(IMAGE_BASE + FLAG_RVA, 44)),
+                         (1, 2, WAIT_TIMEOUT, 0, STILL_ACTIVE, 1, 0,
+                          WAIT_OBJECT_0, 77, RESUME_FAILED, ERROR_INVALID_HANDLE))
+        self.assertGreaterEqual(cpu.tsc, 1000)
+        self.assertTrue(cpu.scheduler.threads[1].halted)
 
     def test_guest_process_queries_match_both_thread_client_ids(self):
         image = make_process_identity_pe()

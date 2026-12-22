@@ -51,13 +51,14 @@ def assemble_entry(worker_va: int, timeout=0xFFFFFFFF, record_wait=False):
         patches.append((disp_at, start + len(bytes.fromhex(prefix)) + 4
                         + len(bytes.fromhex(tail)), FLAG_RVA))
 
-    emit("48 83 ec 28")
+    emit("48 83 ec 38")
     emit("31 c9 31 d2 45 31 c0 45 31 c9")
     call("CreateEventW")
     emit("48 89 c3")
     emit("31 c9 31 d2")
     emit(f"49 b8 {worker_va.to_bytes(8, 'little').hex()}")
     emit("49 89 d9")
+    emit("48 c7 44 24 20 00 00 00 00 48 c7 44 24 28 00 00 00 00")
     call("CreateThread")
     emit("48 89 d9")
     emit("ba " + timeout.to_bytes(4, "little").hex())
@@ -375,10 +376,11 @@ def assemble_thread_wait():
         patches.append((at, start + len(bytes.fromhex(prefix)) + 4
                         + len(bytes.fromhex(tail)), FLAG_RVA))
 
-    emit("48 83 ec 28")
+    emit("48 83 ec 38")
     emit("31 c9 31 d2")
     address("49 b8", IMAGE_BASE + WORKER_RVA)
     emit("45 31 c9")
+    emit("48 c7 44 24 20 00 00 00 00 48 c7 44 24 28 00 00 00 00")
     call("CreateThread")
     emit("48 89 c1")                 # mov rcx, rax (thread handle)
     emit("ba ff ff ff ff")           # mov edx, -1
