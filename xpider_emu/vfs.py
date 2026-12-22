@@ -6,6 +6,7 @@ are small integers, reads are bounded by the buffer the guest supplies, and the
 API mirrors the shape of the Windows calls so test fixtures look familiar.
 """
 
+import struct
 from collections.abc import Mapping
 
 from .memory import MemoryFault
@@ -17,6 +18,8 @@ MAX_TOTAL_BYTES = 64 * 1024 * 1024
 MAX_PATH_CODE_UNITS = 32767
 INVALID_HANDLE = 0xFFFFFFFFFFFFFFFF
 MAX_FILE_POSITION = (1 << 63) - 1
+FILE_ATTRIBUTE_READONLY = 1
+INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
 
 
 def normalize_name(name: str) -> str:
@@ -87,6 +90,11 @@ class VirtualFiles:
     def size(self, handle: int) -> int | None:
         entry = self._handles.get(handle)
         return len(entry[0]) if entry is not None else None
+
+    def named_size(self, name: str) -> int | None:
+        """Query a file by name without allocating a handle."""
+        data = self._contents.get(normalize_name(name))
+        return len(data) if data is not None else None
 
     def close(self, handle: int) -> int:
         return 1 if self._handles.pop(handle, None) is not None else 0
@@ -166,6 +174,32 @@ def file_services(table: VirtualFiles, memory):
             return 0
         return 1
 
+    def named_size(name_pointer):
+        if not name_pointer:
+            return None
+        name = _read_utf16(memory, name_pointer)
+        return table.named_size(name) if name is not None else None
+
+    def get_file_attributes(name_pointer=0, *_rest):
+        return (INVALID_FILE_ATTRIBUTES if named_size(name_pointer) is None
+                else FILE_ATTRIBUTE_READONLY)
+
+    def get_file_attributes_ex(name_pointer=0, level=0, output=0, *_rest):
+        if level & 0xFFFFFFFF or not output:
+            return 0
+        size = named_size(name_pointer)
+        if size is None:
+            return 0
+        # WIN32_FILE_ATTRIBUTE_DATA: attributes, three absent FILETIMEs,
+        # then the high and low DWORDs of the length.
+        record = struct.pack("<I24xII", FILE_ATTRIBUTE_READONLY,
+                             size >> 32, size & 0xFFFFFFFF)
+        try:
+            memory.write(output, record)
+        except MemoryFault:
+            return 0
+        return 1
+
     def close_handle(handle=0, *_rest):
         return table.close(handle)
 
@@ -176,12 +210,15 @@ def file_services(table: VirtualFiles, memory):
         ("kernel32.dll", "SetFilePointerEx"): set_file_pointer_ex,
         ("kernel32.dll", "GetFileSize"): get_file_size,
         ("kernel32.dll", "GetFileSizeEx"): get_file_size_ex,
+        ("kernel32.dll", "GetFileAttributesW"): get_file_attributes,
+        ("kernel32.dll", "GetFileAttributesExW"): get_file_attributes_ex,
         ("kernel32.dll", "CloseHandle"): close_handle,
     }
 
 
 FILE_SYMBOLS = ("CreateFileW", "ReadFile", "SetFilePointer", "SetFilePointerEx",
-                "GetFileSize", "GetFileSizeEx", "CloseHandle")
+                "GetFileSize", "GetFileSizeEx", "GetFileAttributesW",
+                "GetFileAttributesExW", "CloseHandle")
 
 
 def file_service_placeholders():

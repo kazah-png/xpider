@@ -83,6 +83,46 @@ class VirtualFilesTests(unittest.TestCase):
         self.assertEqual(memory.read(0x1000, 8), b"sentinel")
         self.assertEqual(table.read(handle, 1), b"a")
 
+    def test_named_file_attributes_do_not_open_or_move_a_handle(self):
+        table = VirtualFiles({"data.txt": b"abc", "empty": b""})
+        handle = table.open("data.txt")
+        self.assertEqual(table.read(handle, 1), b"a")
+        memory = Memory()
+        memory.map(0x1000, 0x100, "rw", bytes([0xCC]) * 0x100)
+        memory.write(0x1000, "C:/DIR/DATA.TXT".encode("utf-16-le") + bytes(2))
+        memory.write(0x1040, "empty".encode("utf-16-le") + bytes(2))
+        services = file_services(table, memory)
+        attr = services[("kernel32.dll", "GetFileAttributesW")]
+        extended = services[("kernel32.dll", "GetFileAttributesExW")]
+        self.assertEqual(attr(0x1000), 1)
+        self.assertEqual(extended(0x1000, 0, 0x1080), 1)
+        self.assertEqual(memory.read(0x1080, 36), struct.pack("<I24xII", 1, 0, 3))
+        self.assertEqual(memory.read(0x10A4, 1), b"\xcc")
+        self.assertEqual(attr(0x1040), 1)
+        self.assertEqual(extended(0x1040, 0, 0x1080), 1)
+        self.assertEqual(memory.read(0x1080, 36), struct.pack("<I24xII", 1, 0, 0))
+        self.assertEqual(table.read(handle, 2), b"bc")
+        self.assertEqual(table.open("empty"), handle + 1)
+
+    def test_invalid_attribute_queries_leave_output_untouched(self):
+        memory = Memory()
+        memory.map(0x1000, 0x100, "rw", bytes([0xCC]) * 0x100)
+        memory.write(0x1000, b"a\0\0\0")
+        memory.write(0x1010, b"z\0\0\0")
+        memory.write(0x1020, b"\x00\xd8\0\0")  # unpaired surrogate
+        memory.map(0x2000, 36, "r")
+        services = file_services(VirtualFiles({"a": b"x"}), memory)
+        attr = services[("kernel32.dll", "GetFileAttributesW")]
+        extended = services[("kernel32.dll", "GetFileAttributesExW")]
+        for invalid in (0, 0x1010, 0x1020, 0x3000, 0x10FE):
+            self.assertEqual(attr(invalid), 0xFFFFFFFF)
+            self.assertEqual(extended(invalid, 0, 0x1080), 0)
+        self.assertEqual(extended(0x1000, 1, 0x1080), 0)
+        self.assertEqual(extended(0x1000, 0, 0), 0)
+        self.assertEqual(extended(0x1000, 0, 0x2000), 0)
+        self.assertEqual(extended(0x1000, 0, 0x10E0), 0)
+        self.assertEqual(memory.read(0x1080, 0x80), b"\xcc" * 0x80)
+
     def test_missing_files_and_limits(self):
         table = VirtualFiles({"a": b"x"})
         self.assertEqual(table.open("b"), INVALID_HANDLE)
@@ -173,7 +213,46 @@ def make_vfs_pe(extended=False):
     return data
 
 
+def make_attributes_pe():
+    # A guest can inspect an asset before deciding whether to open it.
+    code = bytearray.fromhex("48 83 ec 28 48 b9")
+    code += struct.pack("<Q", IMAGE_BASE + PATH_RVA)
+    code += bytes.fromhex("31 d2 49 b8")
+    code += struct.pack("<Q", IMAGE_BASE + BUFFER_RVA)
+    code += bytes.fromhex("ff 15")
+    code += struct.pack("<i", 0x20B0 - (0x1000 + len(code) + 4))
+    code += bytes.fromhex("f4")
+    data = build_image(code=bytes(code), callbacks=(), directory=(0, 0))
+    struct.pack_into("<II", data, 0x98 + 112 + 8, 0x2040, 40)
+    struct.pack_into("<IIIII", data, 0x440, ILT_RVA, 0, 0, DLL_RVA, 0x20B0)
+    struct.pack_into("<Q", data, 0x480, 0x2100)
+    struct.pack_into("<Q", data, 0x4B0, 0x2100)
+    symbol = b"GetFileAttributesExW\0"
+    data[0x502:0x502 + len(symbol)] = symbol
+    data[0x4E0:0x4ED] = b"kernel32.dll\0"
+    path = "data.txt".encode("utf-16-le") + bytes(2)
+    data[0x600:0x600 + len(path)] = path
+    return data
+
+
 class VfsRunnerTests(unittest.TestCase):
+    def test_guest_queries_attributes_without_opening_a_file(self):
+        data = make_attributes_pe()
+        cpu = create_pe_cpu(parse_pe(data), return_from_entry=True,
+                            files={"data.txt": b"hello"})
+        cpu.run(max_steps=500)
+        self.assertEqual(cpu.regs["rax"], 1)
+        self.assertEqual(cpu.memory.read(IMAGE_BASE + BUFFER_RVA, 36),
+                         struct.pack("<I24xII", 1, 0, 5))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "data.txt").write_bytes(b"hello")
+            path = root / "attributes.exe"
+            path.write_bytes(data)
+            result = run_cli("check-pe", str(path), "--vfs-dir", str(root))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
     def test_guest_reads_a_file_from_the_virtual_file_system(self):
         cpu = create_pe_cpu(parse_pe(make_vfs_pe()), return_from_entry=True,
                             files={"data.txt": b"hello"})

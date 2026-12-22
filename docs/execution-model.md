@@ -445,6 +445,14 @@ any specific processor's undefined behavior.
   cursor. This read-only model allows seeking past EOF up to the largest
   signed 64-bit position. Reads there return no bytes and the file size stays
   the same. A failed seek leaves the cursor unchanged.
+- `GetFileAttributesW` queries a mapped name before opening it, including
+  empty files, and returns `FILE_ATTRIBUTE_READONLY` or
+  `INVALID_FILE_ATTRIBUTES`. `GetFileAttributesExW` supports
+  `GetFileExInfoStandard` only and writes a 36-byte
+  [WIN32_FILE_ATTRIBUTE_DATA](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/ns-fileapi-win32_file_attribute_data)
+  record with the length and zero timestamps (no host metadata). Missing
+  names, invalid pointers and unsupported information levels fail without
+  changing the output, allocating handles or moving any cursor.
 - Limits: 32 files, 16 MiB each and 64 MiB in total. There are no directories,
   no writes, no deletion and no sharing or locking semantics.
 

@@ -74,6 +74,17 @@ the samples, timeline, exposed import and 48 kHz WAV output. This adds
 0.06 weighted points; interpolation, anti-aliasing, codecs, device APIs
 and real hardware output remain absent.
 
+### File metadata review
+
+The read-only file services now support queries by name without opening a
+handle: basic attributes and a standard length record.
+[Direct and synthetic PE tests](../tests/test_vfs.py) establish the record
+layout, empty-file handling and failure behavior. Kernel and storage remain
+at 6% and 3% respectively: this is a refinement of the existing virtual file
+model, not a new filesystem or content format. Directories, host metadata,
+writes and sharing are still absent. The weighted estimate stays at 30.75%
+(30.8% rounded).
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:
