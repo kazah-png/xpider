@@ -23,9 +23,9 @@ from xpider_emu.gpu import (CMD_CLEAR, CMD_CLEAR_DEPTH, CMD_CLEAR_STENCIL,
                             CMD_SET_RENDER_TARGET, CMD_SET_SCISSOR,
                             CMD_SET_STENCIL_STATE, CMD_SET_TEXTURE,
                             CMD_SET_TEXTURE_PITCH, CMD_SET_TEXTURE_MIPS, CMD_SET_TEXTURE_LEVEL,
-                            CMD_SET_WRAP,
+                            CMD_SET_WRAP, CMD_SET_WRAP_AXES,
                             BLEND_ALPHA, CULL_BACK, CULL_FRONT, DEPTH_MAX,
-                            FILTER_BILINEAR, WRAP_REPEAT, MAX_DEPTH_STENCIL_ATTACHMENTS,
+                            FILTER_BILINEAR, WRAP_REPEAT, WRAP_MIRROR, MAX_DEPTH_STENCIL_ATTACHMENTS,
                             DEPTH_STENCIL_READBACK_BYTES,
                             CMD_FILL_RECT, CMD_NOP, CMD_SET_VIEWPORT,
                             FRAMEBUFFER_HEIGHT, FRAMEBUFFER_WIDTH, VRAM_BASE, VRAM_SIZE,
@@ -1579,6 +1579,92 @@ class GpuDeviceTests(unittest.TestCase):
         # visible rather than incidental.
         self.assertEqual(expected, 1)
 
+    def test_independent_wrap_modes_match_texel_oracle(self):
+        from fractions import Fraction
+        memory = make_memory()
+        device = GpuDevice(memory)
+        # Oracle uses an explicit sequence for mirror, including duplicated
+        # edge texels, and rational interpolation without intermediate rounding.
+        def addressed(index, size, mode):
+            if mode == 0:
+                return min(max(index, 0), size - 1)
+            sequence = list(range(size))
+            if mode == 2:
+                sequence += sequence[::-1]
+            return sequence[index % len(sequence)]
+
+        for width, height in ((3, 2), (1, 3), (3, 1), (1, 1)):
+            pixels = [(23 * x + 7 * y, 13 * x + 51 * y, 19 + x + 3 * y, 255)
+                      for y in range(height) for x in range(width)]
+            memory.write(TEXTURE_ADDRESS, bytes(c for pixel in pixels for c in pixel))
+            self.assertTrue(device.set_texture(TEXTURE_OFFSET, width, height))
+            for u_mode in range(3):
+                for v_mode in range(3):
+                    self.assertTrue(device.set_wrap_axes(u_mode, v_mode))
+                    for filter_mode in (0, FILTER_BILINEAR):
+                        self.assertTrue(device.set_filter(filter_mode))
+                        us = (-2147483648, -width * 512 - 128, -width * 256,
+                              -257, -128, -1, 0, 127, width * 256 - 128,
+                              width * 256, width * 512 + 17, 2147483647)
+                        vs = (-2147483648, -height * 512 - 128, -height * 256,
+                              -257, -128, -1, 0, 127, height * 256 - 128,
+                              height * 256, height * 512 + 17, 2147483647)
+                        for u in us:
+                            for v in vs:
+                                def pixel(x, y):
+                                    return pixels[addressed(y, height, v_mode) * width
+                                                  + addressed(x, width, u_mode)]
+                                x, xu = divmod(u, 256)
+                                y, yu = divmod(v, 256)
+                                if filter_mode == 0:
+                                    expected = pixel((u + 128) // 256, (v + 128) // 256)
+                                else:
+                                    fx, fy = Fraction(xu, 256), Fraction(yu, 256)
+                                    expected = tuple(int((a * (1 - fx) + b * fx) * (1 - fy)
+                                                         + (c * (1 - fx) + d * fx) * fy)
+                                                     for a, b, c, d in zip(pixel(x, y), pixel(x + 1, y),
+                                                                           pixel(x, y + 1), pixel(x + 1, y + 1)))
+                                actual = device._sample_texture(*device.texture,
+                                                                x, x + 1, xu, y, y + 1, yu)
+                                self.assertEqual(actual, int.from_bytes(bytes(expected), "little"),
+                                                 (width, height, u_mode, v_mode, filter_mode, u, v))
+
+    def test_axis_wrap_applies_to_fractional_mip_quads_and_triangles(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        lower = bytes(c for y in range(3) for x in range(3)
+                      for c in (40 * x, 60 * y, 0, 255))
+        memory.write(TEXTURE_ADDRESS, lower + bytes((20, 100, 0, 255)))
+        self.assertTrue(device.set_texture_mips(TEXTURE_OFFSET, 3, 3, 2))
+        self.assertTrue(device.set_texture_lod(128))
+        self.assertTrue(device.set_wrap_axes(WRAP_MIRROR, WRAP_REPEAT))
+        self.assertTrue(device.set_filter(FILTER_BILINEAR))
+        # Positive reflected U and negative repeat V map each level
+        # independently; the 1x1 mip is constant.
+        put_vertices(memory, VERTEX_OFFSET, [(0, 0, 5, 768, 0xFFFFFF80, 256),
+                                            (4, 0, 5, 768, 0xFFFFFF80, 512),
+                                            (0, 4, 5, 768, 0xFFFFFF80, 768)])
+        put_indices(memory, INDEX_OFFSET, [0, 1, 2])
+        self.assertTrue(device.draw_textured_triangles(VERTEX_OFFSET, INDEX_OFFSET, 3))
+        self.assertEqual(device.pixel(0, 0), 0xFF005032)
+        self.assertEqual(device.depth[0], 5)
+        # At the first quad pixel, lower U mirrors to texel zero and V
+        # blends the last row at 1/4 weight with the first; mip mix is
+        # (10,65,0,255). The upper level has a single texel on both axes.
+        self.assertTrue(device.draw_textured_quad(8, 0, 6, 6))
+        self.assertEqual(device.pixel(8, 0), 0xFF00410A)
+        # Bad mode changes neither axis; rebinding and level selection retain
+        # sampler state, while the legacy command resets both axes together.
+        for pair in ((0, 3), (3, 0), (-1, 1), (True, 1), (0, 1.0)):
+            self.assertFalse(device.set_wrap_axes(*pair))
+            self.assertEqual((device.wrap_u, device.wrap_v), (2, WRAP_REPEAT))
+        self.assertTrue(device.set_texture_level(1))
+        self.assertTrue(device.set_texture(TEXTURE_OFFSET, 3, 3))
+        self.assertEqual((device.wrap_u, device.wrap_v), (2, WRAP_REPEAT))
+        self.assertTrue(device.set_wrap(0))
+        self.assertEqual((device.wrap_u, device.wrap_v), (0, 0))
+        self.assertFalse(device.set_wrap(2))
+
     def test_texture_wrap_modes(self):
         memory = make_memory()
         device = GpuDevice(memory)
@@ -1927,6 +2013,26 @@ class GpuRingTests(unittest.TestCase):
         self.write(memory, ring, 4, [2])
         self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 1)
         self.assertEqual(device.texture, (TEXTURE_OFFSET + 80, 1, 1, 4))
+
+    def test_axis_wrap_ring_waits_for_both_valid_modes(self):
+        memory, device, rings, services = self.build()
+        handle = services[("gpu.dll", "CreateRing")](self.RING, 16)
+        ring = rings[0]
+        ring.read_pointer = ring.write_pointer = 15
+        self.write(memory, ring, 15, [CMD_SET_WRAP_AXES, WRAP_MIRROR])
+        ring.write_pointer = 1
+        self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 0)
+        self.assertEqual(ring.read_pointer, 15)
+        self.assertEqual((device.wrap_u, device.wrap_v), (0, 0))
+        self.write(memory, ring, 1, [9])
+        ring.write_pointer = 2
+        self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 0)
+        self.assertEqual(ring.read_pointer, 15)
+        self.assertEqual((device.wrap_u, device.wrap_v), (0, 0))
+        self.write(memory, ring, 1, [1])
+        self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 1)
+        self.assertEqual(ring.read_pointer, 2)
+        self.assertEqual((device.wrap_u, device.wrap_v), (2, 1))
 
     def test_fractional_lod_ring_waits_for_complete_valid_pair(self):
         memory, device, rings, services = self.build()
@@ -2500,6 +2606,26 @@ class GpuRunnerTests(unittest.TestCase):
         self.assertEqual(cpu.gpu.present()[:12], expected)
         self.assertEqual(cpu.memory.read(TEXTURE_ADDRESS, 72), base + expected)
         self.assertEqual(cpu.gpu.fence, 29)
+
+    def test_guest_draws_two_mixed_axis_wrap_quads(self):
+        commands = [CMD_SET_TEXTURE, TEXTURE_OFFSET, 2, 2,
+                    CMD_SET_FILTER, FILTER_BILINEAR,
+                    CMD_SET_WRAP_AXES, WRAP_REPEAT, WRAP_MIRROR, CMD_DRAW_TEXTURED_QUAD, 0, 0, 4, 4,
+                    CMD_SET_WRAP_AXES, WRAP_MIRROR, WRAP_REPEAT, CMD_DRAW_TEXTURED_QUAD, 4, 0, 4, 4,
+                    CMD_SET_WRAP, 0, CMD_DRAW_TEXTURED_QUAD, 8, 0, 4, 4,
+                    CMD_FENCE, 35, CMD_END]
+        cpu = create_pe_cpu(parse_pe(make_gpu_pe(commands)), return_from_entry=True, gpu=True)
+        cpu.memory.write(TEXTURE_ADDRESS,
+                         bytes(c for y in range(2) for x in range(2)
+                               for c in (40 * x, 80 * y, 0, 255)))
+        cpu.run(max_steps=100)
+        self.assertEqual(cpu.regs["rax"], 1)
+        self.assertEqual(cpu.gpu.fence, 35)
+        self.assertEqual(cpu.gpu.pixel(0, 0), 0xFF00000A)
+        self.assertEqual(cpu.gpu.pixel(4, 0), 0xFF001400)
+        self.assertEqual(cpu.gpu.pixel(8, 0), 0xFF000000)
+        self.assertEqual(cpu.gpu.pixel(3, 3), 0xFF00501E)
+        self.assertEqual(cpu.gpu.pixel(7, 3), 0xFF003C28)
 
     def test_guest_draws_fractional_and_integral_mip_levels(self):
         commands = [CMD_SET_TEXTURE_MIPS, TEXTURE_OFFSET, 4, 4, 3,

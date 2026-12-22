@@ -664,7 +664,8 @@ Python JIT and block engine support these ten forms.
   `30` SET_TEXTURE_LEVEL(level), `31` COPY_COLOR_RECT(source offset,
   sx, sy, dx, dy, width, height), `32` READ_DEPTH_STENCIL(output offset),
   `33` GENERATE_TEXTURE_MIPS(offset, width, height, levels),
-  `34` SET_TEXTURE_LOD(lod in 1/256 level units)
+  `34` SET_TEXTURE_LOD(lod in 1/256 level units),
+  `35` SET_WRAP_AXES(u mode, v mode)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -901,7 +902,18 @@ Python JIT and block engine support these ten forms.
 - `SET_WRAP(0)` clamps sampling to the texel at the edge and `SET_WRAP(1)`
   repeats the texture, addressing every fetched texel modulo its size, so
   bilinear samples blend across the seam. Clamping is the default and applies
-  to both quads and triangles.
+  to both quads and triangles. The legacy command sets both axes at once.
+  `SET_WRAP_AXES(u_mode, v_mode)` independently selects clamp (0), repeat
+  (1) or [mirrored repeat (2)](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ne-d3d11-d3d11_texture_address_mode)
+  on each axis. These are synthetic command values, not Direct3D enums.
+  For an axis of length n, the mirrored integer indices follow
+  0, 1, ..., n-1, n-1, ..., 1, 0 and repeat with period 2n, including
+  negative indices. Each fetched tap is separately addressed within its
+  mip level, so bilinear filtering duplicates the edge at a reflection
+  seam rather than blending across to the opposite edge. The state applies
+  to nearest, bilinear and explicit fractional LOD in quads and triangles.
+  Invalid modes leave both axes unchanged; binding or selecting a texture
+  level retains them. Border colours and other addressing modes are absent.
 - Blending is copy by default or alpha-over after `SET_BLEND(1)`: straight
   (non-premultiplied) channels are mixed with integer rounding and the
   destination alpha is forced opaque. There is no other blend mode, no

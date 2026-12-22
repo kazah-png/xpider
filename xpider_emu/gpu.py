@@ -58,6 +58,7 @@ CMD_COPY_COLOR_RECT = 31
 CMD_READ_DEPTH_STENCIL = 32
 CMD_GENERATE_TEXTURE_MIPS = 33
 CMD_SET_TEXTURE_LOD = 34
+CMD_SET_WRAP_AXES = 35
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -88,6 +89,7 @@ FILTER_NEAREST = 0
 FILTER_BILINEAR = 1
 WRAP_CLAMP = 0
 WRAP_REPEAT = 1
+WRAP_MIRROR = 2
 MAX_COMMAND_WORDS = 4096
 MAX_VERTICES = 4096
 MAX_INDICES = 4096
@@ -116,7 +118,7 @@ class GpuDevice:
         self.blend = BLEND_COPY
         self._color_bits = _PIXEL_MASK
         self.filter = FILTER_NEAREST
-        self.wrap = WRAP_CLAMP
+        self.wrap_u = self.wrap_v = WRAP_CLAMP
         # One default queue plus up to MAX_QUEUES - 1 created ones, each with
         # its own fence; submissions run in order within a queue.
         self.queues = [{"fence": 0, "buffers": 0}]
@@ -619,16 +621,28 @@ class GpuDevice:
         return True
 
     def set_wrap(self, mode: int) -> bool:
-        """Select clamped or repeating texture addressing."""
+        """Legacy command: clamp or repeat on both axes."""
         if mode not in (WRAP_CLAMP, WRAP_REPEAT):
             return False
-        self.wrap = mode
+        return self.set_wrap_axes(mode, mode)
+
+    def set_wrap_axes(self, u_mode: int, v_mode: int) -> bool:
+        """Select independent clamped, repeating or mirrored texture axes."""
+        modes = (WRAP_CLAMP, WRAP_REPEAT, WRAP_MIRROR)
+        if (type(u_mode) is not int or type(v_mode) is not int
+                or u_mode not in modes or v_mode not in modes):
+            return False
+        self.wrap_u, self.wrap_v = u_mode, v_mode
         return True
 
-    def _wrap(self, value: int, size: int) -> int:
-        """Resolve one texel index according to the wrap mode."""
-        if self.wrap == WRAP_REPEAT:
+    @staticmethod
+    def _wrap(value: int, size: int, mode: int) -> int:
+        """Resolve one texel index, including negative mirrored periods."""
+        if mode == WRAP_REPEAT:
             return value % size
+        if mode == WRAP_MIRROR:
+            period = value % (2 * size)
+            return period if period < size else 2 * size - 1 - period
         return 0 if value < 0 else (size - 1 if value >= size else value)
 
     def _texel(self, offset: int, pitch: int, u: int, v: int) -> int:
@@ -655,11 +669,11 @@ class GpuDevice:
                         u0: int, u1: int, fu: int,
                         v0: int, v1: int, fv: int) -> int:
         if self.filter == FILTER_NEAREST:
-            u = self._wrap((u0 * 256 + fu + 128) >> 8, width)
-            v = self._wrap((v0 * 256 + fv + 128) >> 8, height)
+            u = self._wrap((u0 * 256 + fu + 128) >> 8, width, self.wrap_u)
+            v = self._wrap((v0 * 256 + fv + 128) >> 8, height, self.wrap_v)
             return self._texel(offset, pitch, u, v)
-        u0, u1 = self._wrap(u0, width), self._wrap(u1, width)
-        v0, v1 = self._wrap(v0, height), self._wrap(v1, height)
+        u0, u1 = self._wrap(u0, width, self.wrap_u), self._wrap(u1, width, self.wrap_u)
+        v0, v1 = self._wrap(v0, height, self.wrap_v), self._wrap(v1, height, self.wrap_v)
         top_left = self._texel(offset, pitch, u0, v0)
         top_right = self._texel(offset, pitch, u1, v0)
         bottom_left = self._texel(offset, pitch, u0, v1)
@@ -1012,6 +1026,7 @@ class GpuDevice:
         CMD_READ_DEPTH_STENCIL: (2, "read_depth_stencil", True),
         CMD_GENERATE_TEXTURE_MIPS: (5, "generate_texture_mips", True),
         CMD_SET_TEXTURE_LOD: (2, "set_texture_lod", True),
+        CMD_SET_WRAP_AXES: (3, "set_wrap_axes", True),
         CMD_FENCE: (2, None, False),
     }
 

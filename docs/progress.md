@@ -22,7 +22,7 @@ missing code that a title would execute immediately.
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality masks and immediate word/dword/qword/byte shifts; wider SIMD and register allocation remain |
-| GPU (RDNA2 command processing and shaders) | 25% | 22% | 5.5 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit texture mip generation and fractional/trilinear sampling, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
+| GPU (RDNA2 command processing and shaders) | 25% | 22% | 5.5 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit texture mip generation and fractional/trilinear sampling with independent mirrored texture axes, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 16% | 0.5 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
 | Kernel and OS services | 15% | 12% | 1.8 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, read-only file lookup and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
@@ -597,6 +597,22 @@ Kernel/OS services stay at 12% and storage at 3%, so the weighted total
 remains 33.4%. This improves the ABI and refines the existing flat
 read-only file model, not a new storage system. Sharing rules, security
 attributes, writes, asynchronous I/O and VFS last-error remain absent.
+
+### Independent sampler axes review
+
+A new synthetic command independently selects clamp, repeat or mirrored
+repeat for U and V. Each nearest or bilinear tap uses the corresponding
+axis, including negative indices, single-texel axes and independently
+rescaled mip levels. The [GPU tests](../tests/test_gpu.py) check 10,368
+samples against an explicit sequence and exact rational interpolation
+oracle over all nine mode pairs and both filters. Fractional-LOD quads
+and triangles test the combined sample; a split ring validates atomic
+state changes, and a synthetic PE draws exact pixels using both mixed
+axis combinations and the legacy shared command.
+
+GPU stays at 22%, leaving the total at 33.4%: the addressing options
+extend the existing synthetic sampler, but do not add a new hardware
+shader stage, native descriptors, automatic derivatives or anisotropy.
 
 ## Related work: decomp.dev
 

@@ -32,6 +32,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The synthetic sampler can independently clamp, repeat or mirror each U/V
+  axis through `SET_WRAP_AXES`. Mirrored texel periods include duplicate
+  edges at reflection seams and support negative coordinates with nearest,
+  bilinear and fractional mip sampling. The old shared wrap command remains.
+
 - The direct native core and block emitters execute legacy immediate
   SSE2 word/dword/qword lane shifts and whole-XMM byte shifts. They
   preserve flags and upper YMM halves, reject reserved memory forms and

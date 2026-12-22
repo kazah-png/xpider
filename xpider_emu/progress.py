@@ -33,7 +33,7 @@ TRACKS = (
     Track("Recompiler / performance engine", 12, 98,
           "a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality masks and immediate word/dword/qword/byte shifts; wider SIMD and register allocation remain"),
     Track("GPU (RDNA2 command processing and shaders)", 25, 22,
-          "synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit texture mip generation and fractional/trilinear sampling, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver"),
+          "synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit texture mip generation and fractional/trilinear sampling with independent mirrored texture axes, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver"),
     Track("Audio", 3, 16,
           "deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2"),
     Track("Kernel and OS services", 15, 12,
