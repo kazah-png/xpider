@@ -23,7 +23,7 @@ missing code that a title would execute immediately.
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads; no AVX or x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes and equality masks; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 21% | 5.2 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit texture mip selection, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
-| Audio | 3% | 16% | 0.5 | deterministic mixer with queued mono/stereo PCM, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
+| Audio | 3% | 16% | 0.5 | deterministic mixer with queued mono/stereo PCM, independent per-channel gains, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
 | Kernel and OS services | 15% | 11% | 1.6 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, initially suspended creation/resume, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, files and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
@@ -422,6 +422,19 @@ prefixes. CPU execution remains 37% and recompiler 98%, so the weighted
 total stays 33.0%: these operations already existed in the byte interpreter,
 and this extends compiled coverage without establishing wider SIMD,
 register allocation or new hardware compatibility.
+
+### Independent stereo channel gain review
+
+A synthetic voice now has separate left and right output gains in
+addition to its master volume. The product is applied to an interpolated
+sample with one symmetric rounding step, before summing and saturating
+the voices. [Audio tests](../tests/test_audio.py) check signed rounding
+against a double-rounding counterexample, time-local changes, mono/stereo
+queue boundaries, pauses and voice reuse. A self-authored PE sets both
+channel gains and the master and produces an exact interpolated stereo
+WAV. Audio stays at 16% and the weighted total at 33.0%: this improves
+the existing PCM mixer, not codecs, spatial audio, real audio APIs,
+anti-aliasing or hardware behavior.
 
 ## Related work: decomp.dev
 

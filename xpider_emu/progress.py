@@ -35,7 +35,7 @@ TRACKS = (
     Track("GPU (RDNA2 command processing and shaders)", 25, 21,
           "synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit texture mip selection, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver"),
     Track("Audio", 3, 16,
-          "deterministic mixer with queued mono/stereo PCM, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2"),
+          "deterministic mixer with queued mono/stereo PCM, independent per-channel gains, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2"),
     Track("Kernel and OS services", 15, 11,
           "KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, initially suspended creation/resume, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, files and a deterministic clock"),
     Track("Loader, PE runtime metadata and process model", 6, 63,

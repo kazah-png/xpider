@@ -911,7 +911,8 @@ any specific processor's undefined behavior.
   holds a current PCM buffer and up to four pending buffers. Each contains at
   most 48,000 frames of 16-bit mono or interleaved stereo. Voices default to a
   48 kHz source rate; the stereo mixer and capture always run at 48 kHz. The
-  voice has a volume in 1/65536 units and a source-frame read position.
+  voice has a master volume, independent left/right output gains in
+  1/65536 units and a source-frame read position.
 - Playback time comes from the guest instruction counter (one instruction is
   one microsecond) and never from the host, so `FramesRendered` and
   `VoicePosition` only move when the guest executes.
@@ -921,6 +922,17 @@ any specific processor's undefined behavior.
   change it, and `SetVoiceVolume(handle, volume)` clamps to the unity range.
   An invalid handle, an empty or oversized buffer or unreadable guest memory
   rejects the call. Submitting a replacement discards pending buffers.
+- `SetVoiceChannelVolumes(handle, left, right)` sets two independent
+  gain values while leaving the voice master volume unchanged. Both use
+  the low DWORD clamped to 0..65536, with unity defaults on creation.
+  The mixer multiplies the interpolated channel sample by the master and
+  its channel gain, divides once by 65536² and rounds to nearest with
+  ties away from zero. Thus composing gains cannot introduce a second
+  rounding step. Changes first render up to the current guest time;
+  paused voices, buffer replacements and queued transitions retain their
+  gains. Muting a channel does not stop the source cursor. The capture
+  remains stereo and different voices can set different gains. An invalid
+  handle returns 0; a successful change returns 1.
 - `QueueBuffer(handle, address, frames)` copies a one-shot buffer, returning 1
   on success or 0 for an invalid buffer, full queue or looping voice. It
   starts right away on an idle voice. Otherwise buffers play in order without

@@ -101,6 +101,63 @@ class AudioDeviceTests(unittest.TestCase):
         self.assertEqual(frames_of(device)[-1], (0, 0))
         self.assertFalse(device.set_volume(99, VOLUME_UNITY))
 
+    def test_independent_channel_gains_compose_with_master_without_double_rounding(self):
+        device, clock = self.make()
+        handle = device.create_voice()
+        # A quarter gain on +/-1 must round to zero, not to +/-1 from
+        # performing two successive half-gain roundings.
+        self.assertTrue(device.set_volume(handle, VOLUME_UNITY // 2))
+        self.assertTrue(device.set_channel_volumes(handle, VOLUME_UNITY // 2, VOLUME_UNITY))
+        self.assertTrue(device.submit(handle, struct.pack("<hhhhhh", 1, -1, -1, 1, -3, 3), 3))
+        clock.set_frames(3)
+        device.sync()
+        self.assertEqual(frames_of(device), [(0, -1), (0, 1), (-1, 2)])
+        self.assertTrue(device.set_channel_volumes(handle, 0x100000000, 0x20000))
+        self.assertTrue(device.submit(handle, constant_pcm(1, 100, -100), 1))
+        clock.set_frames(4)
+        device.sync()
+        self.assertEqual(frames_of(device)[-1], (0, -50))
+
+    def test_channel_gain_changes_apply_only_to_later_frames_and_survive_queue_pause(self):
+        device, clock = self.make()
+        handle = device.create_voice()
+        self.assertTrue(device.submit(handle, constant_pcm(3, 1000, -1001), 3))
+        self.assertTrue(device.queue(handle, struct.pack("<hh", 300, -500), 2, channels=1))
+        clock.set_frames(1)
+        self.assertTrue(device.set_channel_volumes(handle, VOLUME_UNITY // 2, 0))
+        clock.set_frames(2)
+        self.assertTrue(device.set_paused(handle, True))
+        clock.set_frames(4)
+        self.assertTrue(device.set_channel_volumes(handle, 0, VOLUME_UNITY // 2))
+        self.assertEqual(device.position(handle), 2)
+        self.assertTrue(device.set_paused(handle, False))
+        # Invalid updates leave the configuration and the playback clock unchanged.
+        clock.set_frames(7)
+        self.assertFalse(device.set_channel_volumes(99, 0, 0))
+        self.assertFalse(device.set_channel_volumes(handle, 0.5, 0))
+        self.assertEqual(len(frames_of(device)), 4)
+        device.sync()
+        self.assertEqual(frames_of(device), [
+            (1000, -1001), (500, 0), (0, 0), (0, 0),
+            (0, -501), (0, 150), (0, -250)])
+        self.assertTrue(device.release_voice(handle))
+        self.assertEqual(device.create_voice(), handle)
+        self.assertTrue(device.submit(handle, constant_pcm(1, 100, -100), 1))
+        clock.set_frames(8)
+        device.sync()
+        self.assertEqual(frames_of(device)[-1], (100, -100))
+
+    def test_two_voices_can_mix_different_channel_gains_without_cross_talk(self):
+        device, clock = self.make()
+        first, second = device.create_voice(), device.create_voice()
+        self.assertTrue(device.submit(first, constant_pcm(1, 32767, -32768), 1))
+        self.assertTrue(device.submit(second, constant_pcm(1, 32767, -32768), 1))
+        self.assertTrue(device.set_channel_volumes(first, VOLUME_UNITY, 0))
+        self.assertTrue(device.set_channel_volumes(second, VOLUME_UNITY // 2, VOLUME_UNITY))
+        clock.set_frames(1)
+        device.sync()
+        self.assertEqual(frames_of(device), [(32767, -32768)])
+
     def test_mixer_saturates_instead_of_wrapping(self):
         device, clock = self.make()
         first = device.create_voice()
@@ -578,6 +635,24 @@ class AudioGuestTests(unittest.TestCase):
                     (500, -300), (600, -400), (700, -500), (700, -500), (0, 0)]
         self.assertEqual(list(struct.iter_unpack("<hh", pcm))[:9], expected)
 
+    def test_guest_channel_gains_and_master_volume_are_independent_in_wav(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "channel-gains.exe"
+            path.write_bytes(make_linear_audio_pe(mono=True, channel_gains=True))
+            wav = Path(directory) / "capture.wav"
+            checked = run_cli("check-pe", str(path), "--audio")
+            result = run_cli("run-pe", str(path), "--audio", "--audio-wav", str(wav))
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rate, channels, pcm = decode_wav(wav.read_bytes())
+        self.assertEqual((rate, channels), (SAMPLE_RATE, CHANNELS))
+        expected = [(25, 50), (50, 100), (75, 150), (100, 0),
+                    (125, -150), (150, -200), (175, -250), (175, -250)]
+        captured = list(struct.iter_unpack("<hh", pcm))
+        first = next(i for i, frame in enumerate(captured) if frame != (0, 0))
+        self.assertEqual(captured[first:first + 9], expected + [(0, 0)])
+        self.assertTrue(all(frame == (0, 0) for frame in captured[first + 8:]))
+
     def test_audio_wav_requires_the_device(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "audio.exe"
@@ -707,12 +782,14 @@ def make_audio_pe(pause=False, queue=False, sample_rate=None):
     return data
 
 
-def make_linear_audio_pe(mono=False):
+def make_linear_audio_pe(mono=False, channel_gains=False):
     """A synthetic PE sets the rate/mode before submitting a four-frame ramp."""
     names = ("CreateVoice", "SetVoiceSampleRate", "SetVoiceResamplingMode",
              "SubmitBuffer")
     if mono:
         names = names[:-1] + ("SubmitMonoBuffer", "QueueBuffer")
+    if channel_gains:
+        names += ("SetVoiceChannelVolumes", "SetVoiceVolume")
     iat = {name: 0x20C0 + index * 8 for index, name in enumerate(names)}
     code = bytearray.fromhex("48 83 ec 28")
 
@@ -731,6 +808,11 @@ def make_linear_audio_pe(mono=False):
     call("SetVoiceSampleRate")
     emit("89 f1 ba 01 00 00 00")
     call("SetVoiceResamplingMode")
+    if channel_gains:
+        emit("89 f1 ba 00 80 00 00 41 b8 00 00 01 00")
+        call("SetVoiceChannelVolumes")
+        emit("89 f1 ba 00 80 00 00")
+        call("SetVoiceVolume")
     emit("89 f1")
     relative("48 8d 15", 0x3100)
     if mono:

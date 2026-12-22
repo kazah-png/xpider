@@ -33,9 +33,9 @@ RESAMPLE_LINEAR = 1
 
 
 class AudioVoice:
-    """One synthetic voice: PCM data, a volume and a read position."""
+    """One synthetic voice: PCM data, master/channel gains and a read position."""
 
-    __slots__ = ("handle", "pcm", "frames", "loop", "volume", "position",
+    __slots__ = ("handle", "pcm", "frames", "loop", "volume", "channel_volumes", "position",
                  "active", "paused", "pending", "source_rate", "phase",
                  "resampling_mode")
 
@@ -45,6 +45,7 @@ class AudioVoice:
         self.frames = 0
         self.loop = False
         self.volume = VOLUME_UNITY
+        self.channel_volumes = (VOLUME_UNITY, VOLUME_UNITY)
         self.position = 0
         self.active = False
         self.paused = False
@@ -108,12 +109,13 @@ def _voice_frame(voice: AudioVoice) -> tuple[int, int]:
             _interpolate(right, following[1], voice.phase))
 
 
-def _scale(sample: int, volume: int) -> int:
-    """Multiply one sample by a 0..65536 volume with symmetric rounding."""
-    scaled = sample * volume
+def _scale(sample: int, volume: int, channel_volume: int = VOLUME_UNITY) -> int:
+    """Compose the two fixed-point gains and round the sample only once."""
+    scaled = sample * volume * channel_volume
+    unity = VOLUME_UNITY * VOLUME_UNITY
     if scaled >= 0:
-        return (scaled + VOLUME_UNITY // 2) // VOLUME_UNITY
-    return -((-scaled + VOLUME_UNITY // 2) // VOLUME_UNITY)
+        return (scaled + unity // 2) // unity
+    return -((-scaled + unity // 2) // unity)
 
 
 def _saturate(value: int) -> int:
@@ -155,6 +157,16 @@ class AudioDevice:
         if voice is None:
             return False
         voice.volume = max(0, min(VOLUME_UNITY, int(volume) & 0xFFFFFFFF))
+        return True
+
+    def set_channel_volumes(self, handle: int, left: int, right: int) -> bool:
+        """Set independent output gains without changing the voice master volume."""
+        voice = self.voices.get(handle)
+        if voice is None or type(left) is not int or type(right) is not int:
+            return False
+        self.sync()
+        voice.channel_volumes = (min(VOLUME_UNITY, left & 0xFFFFFFFF),
+                                 min(VOLUME_UNITY, right & 0xFFFFFFFF))
         return True
 
     def set_sample_rate(self, handle: int, rate: int) -> bool:
@@ -253,8 +265,8 @@ class AudioDevice:
             if not voice.active or voice.paused or not voice.frames:
                 continue
             sample_left, sample_right = _voice_frame(voice)
-            left += _scale(sample_left, voice.volume)
-            right += _scale(sample_right, voice.volume)
+            left += _scale(sample_left, voice.volume, voice.channel_volumes[0])
+            right += _scale(sample_right, voice.volume, voice.channel_volumes[1])
             self._advance(voice, 1)
         self.capture += (_saturate(left).to_bytes(2, "little", signed=True)
                          + _saturate(right).to_bytes(2, "little", signed=True))
@@ -301,7 +313,7 @@ class AudioDevice:
 
 AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "QueueBuffer", "SubmitMonoBuffer", "QueueMonoBuffer",
-                 "SetVoiceVolume", "SetVoicePaused", "SetVoiceSampleRate",
+                 "SetVoiceVolume", "SetVoiceChannelVolumes", "SetVoicePaused", "SetVoiceSampleRate",
                  "SetVoiceResamplingMode", "VoicePosition",
                  "FramesRendered")
 
@@ -342,6 +354,9 @@ def audio_services(device: AudioDevice, memory):
     def set_voice_volume(handle=0, volume=0, *_rest):
         return 1 if device.set_volume(handle, volume) else 0
 
+    def set_voice_channel_volumes(handle=0, left=0, right=0, *_rest):
+        return int(device.set_channel_volumes(handle, left, right))
+
     def set_voice_paused(handle=0, paused=0, *_rest):
         return 1 if device.set_paused(handle, bool(paused & 0xFFFFFFFF)) else 0
 
@@ -365,6 +380,7 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "SubmitMonoBuffer"): submit_mono_buffer,
         ("audio.dll", "QueueMonoBuffer"): queue_mono_buffer,
         ("audio.dll", "SetVoiceVolume"): set_voice_volume,
+        ("audio.dll", "SetVoiceChannelVolumes"): set_voice_channel_volumes,
         ("audio.dll", "SetVoicePaused"): set_voice_paused,
         ("audio.dll", "SetVoiceSampleRate"): set_voice_sample_rate,
         ("audio.dll", "SetVoiceResamplingMode"): set_voice_resampling_mode,
