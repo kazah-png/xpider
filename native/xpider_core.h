@@ -173,6 +173,14 @@ XPIDER_API int xpider_add_memory_immediate(xpider_cpu *cpu, uint64_t address,
  * preserving carry and using the same checked access as immediate ADD. */
 XPIDER_API int xpider_incdec_memory(xpider_cpu *cpu, uint64_t address,
                                     unsigned width, uint64_t decrement);
+/* Legacy packed XMM moves. Register form names a source XMM index in
+ * operand; the two memory forms use a guest address instead. */
+#define XPIDER_XMM_REG 0u
+#define XPIDER_XMM_LOAD 1u
+#define XPIDER_XMM_STORE 2u
+#define XPIDER_XMM_ALIGNED 4u
+XPIDER_API int xpider_xmm_move(xpider_cpu *cpu, uint64_t operand,
+                               unsigned reg, uint64_t mode);
 /* The three pieces of state an emitted block operates on. A block that ends in
  * a branch writes the next instruction's address here. */
 XPIDER_API uint64_t *xpider_register_file(xpider_cpu *cpu);

@@ -524,6 +524,27 @@ instructions instead of 738. Both optimisations still take the same step
 counts and match all 16 bins and the score from the Linux oracle. The
 remaining fallbacks are outside the histogram update loop.
 
+## The first vector blocks
+
+Packed moves (MOVUPS, MOVAPS, MOVUPD and MOVAPD) now transfer both halves
+of an XMM register inside a block. Register copies and checked 16-byte
+loads/stores share one core helper, preserving the guest flags and the
+upper YMM halves. Aligned memory forms use the interpreter's alignment rule;
+a failed access leaves the register or memory intact. Executable writes
+remain interpreted.
+
+The block runner activates XMM synchronisation when the first vector block
+enters the dispatch table. That keeps the scalar-only path unchanged and
+allows compiled moves to see vector changes made by the interpreter at a
+fallback. The upper YMM halves do not need to be mirrored for these legacy
+operations. The native store path now counts 16-byte writes so the mirror
+does not miss them.
+
+GCC 14.2's synthetic histogram saves and restores ten XMM registers. Those
+twenty interpreted instructions are now compiled: both `-O2` and `-Os`
+go from 25 to 5 fallbacks. The steps and outputs match the previous runs;
+no speed claim is made for this first vector subset.
+
 ## What to build next
 
 Coverage is no longer the problem: the fixture executes 99.8% of its
@@ -536,8 +557,9 @@ of the generated code itself.
    in a register makes two memory round trips per instruction. This is the
    largest remaining cost and the one a real code generator spends its effort
    on.
-2. **Vector operations**, which do not exist in the block engine at all, and
-   which also mean teaching the runner to sync the vector file again.
+2. **Vector arithmetic and wider operations.** Packed moves and lazy XMM
+   synchronisation provide a first slice; arithmetic and YMM operations are
+   still left to the interpreter.
 3. The remaining read-modify-write memory forms and branch boundaries, when
    something measured needs them.
 

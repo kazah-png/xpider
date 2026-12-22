@@ -72,12 +72,17 @@ CALL_REL = 41
 RET_NEAR = 42
 ADD_MEM_IMM = 43
 INCDEC_MEM = 44
+XMM_MOVE_REG = 45
+XMM_LOAD = 46
+XMM_STORE = 47
+XMM_OPERATIONS = (XMM_MOVE_REG, XMM_LOAD, XMM_STORE)
 
 # The source width of a widening load, as it travels in the address word.
 WIDTH_BITS = {8: 0, 16: 1, 32: 2, 64: 3}
 ADDRESS_WIDTH_SHIFT = 10
 ADDRESS_SIGN = 0x1000
 ADDRESS_BYTE = 0x2000
+ADDRESS_ALIGNED = 0x4000
 ADDRESS_KIND_SHIFT = 16
 
 CONDITIONS = {"o": 0, "no": 1, "b": 2, "ae": 3, "e": 4, "ne": 5, "be": 6,
@@ -238,6 +243,12 @@ def memory_operation(code, register_index, base=None, index=None, scale=1,
         destination = _index(register_index)
     return (code | (0 if width == 64 else WIDTH_32), destination,
             0 if base is None else _index(base), displacement & MASK64, address)
+
+
+def xmm_memory(register, store=False, aligned=False, **address):
+    """Move all 128 bits of an XMM register to or from guest memory."""
+    plain = memory_operation(XMM_STORE if store else XMM_LOAD, register, **address)
+    return (*plain[:4], plain[4] | (ADDRESS_ALIGNED if aligned else 0))
 
 
 def add_memory_immediate(immediate, width=64, **address):

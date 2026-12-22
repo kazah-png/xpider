@@ -31,7 +31,7 @@ TRACKS = (
     Track("x86-64 execution (scalar, SSE/AVX subsets)", 12, 37,
           "broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads; no AVX or x87"),
     Track("Recompiler / performance engine", 12, 98,
-          "a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; no register allocation, and vectors not started"),
+          "a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves and lazy state sync; no vector arithmetic or register allocation"),
     Track("GPU (RDNA2 command processing and shaders)", 25, 15,
           "synthetic rasteriser, depth/stencil, texture sampling and queues; bounded public RDNA 2 scalar and masked wave32 integer subsets, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver"),
     Track("Audio", 3, 14,

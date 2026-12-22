@@ -117,9 +117,8 @@ class NativeRunner:
             finally:
                 self._writing = False
 
-    # A block engine cannot reach the vector file yet, so it pushes the
-    # interpreter's vectors in and never claims to know better on the way out.
-    SYNC_VECTORS = True
+    SYNC_XMM = True
+    SYNC_YMM = True
 
     @staticmethod
     def _upper_vectors(cpu):
@@ -137,8 +136,9 @@ class NativeRunner:
         cpu = self.cpu
         self.core.load_state(cpu.regs, cpu.rip, cpu.tsc, cpu.flags)
         self.core.set_df(cpu.df)
-        if self.SYNC_VECTORS:
+        if self.SYNC_XMM:
             self.core.load_xmm(self._vectors(cpu))
+        if self.SYNC_YMM:
             self.core.load_ymm(self._upper_vectors(cpu))
         if not cpu.halted:
             self.core.clear_halted()
@@ -146,9 +146,10 @@ class NativeRunner:
     def _adopt(self) -> None:
         cpu = self.cpu
         regs, rip, tsc, flags = self.core.save_state()
-        if self.SYNC_VECTORS:
+        if self.SYNC_XMM:
             for index, (low, high) in enumerate(self.core.save_xmm()):
                 cpu.xmm[f"xmm{index}"] = low | (high << 64)
+        if self.SYNC_YMM:
             for index, (low, high) in enumerate(self.core.save_ymm()):
                 cpu.ymm_high[index] = low | (high << 64)
         cpu.regs.update(regs)
@@ -231,6 +232,11 @@ class BlockRunner(NativeRunner):
     for, when a block faults, or when the instruction is outside the subset.
     """
 
+    # Stay on scalar state until a vector block actually enters the table.
+    # No compiled operation touches the upper YMM halves yet.
+    SYNC_XMM = False
+    SYNC_YMM = False
+
     def __init__(self, cpu, path=None) -> None:
         super().__init__(cpu, path)
         if not codegen.available(self.library):
@@ -238,7 +244,6 @@ class BlockRunner(NativeRunner):
         self.dispatch = codegen.Dispatch(self.library)
         self.compiled = 0
         self.decoded = {}
-        self.SYNC_VECTORS = False
 
     def close(self) -> None:
         super().close()
@@ -309,6 +314,10 @@ class BlockRunner(NativeRunner):
                                           start=start)
             block.set_span(start, decoded.length)
             if self.dispatch.insert(start, block):
+                if not self.SYNC_XMM and any(
+                        (op[0] & 0xFF) in codegen.XMM_OPERATIONS for op in decoded.operations):
+                    self.SYNC_XMM = True
+                    self.core.load_xmm(self._vectors(cpu))
                 self.decoded[start] = decoded
                 self.compiled += 1
             else:

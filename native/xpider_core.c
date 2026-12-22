@@ -1349,12 +1349,44 @@ static int store16(xpider_cpu *cpu, uint64_t address, int aligned,
         raise_fault(cpu, XPIDER_FAULT_WRITE, address);
         return 0;
     }
+    if ((segment->permissions & XPIDER_PERM_EXEC) != 0) cpu->code_written = 1;
+    cpu->data_writes += 1;
     host = segment->host + (address - segment->start);
     for (index = 0; index < 8; index++)
         host[index] = (uint8_t)(low >> (8 * index));
     for (index = 8; index < 16; index++)
         host[index] = (uint8_t)(high >> (8 * (index - 8)));
     return 1;
+}
+
+int xpider_xmm_move(xpider_cpu *cpu, uint64_t operand,
+                    unsigned reg, uint64_t mode) {
+    uint64_t low, high;
+    int aligned = (mode & XPIDER_XMM_ALIGNED) != 0;
+    if (cpu == NULL || reg >= 16) return 0;
+    switch (mode & ~((uint64_t)XPIDER_XMM_ALIGNED)) {
+        case XPIDER_XMM_REG:
+            if (operand >= 16) return 0;
+            cpu->xmm[reg][0] = cpu->xmm[operand][0];
+            cpu->xmm[reg][1] = cpu->xmm[operand][1];
+            return 1;
+        case XPIDER_XMM_LOAD:
+            if (!load16(cpu, operand, aligned, &low, &high)) return 0;
+            cpu->xmm[reg][0] = low;
+            cpu->xmm[reg][1] = high;
+            return 1;
+        case XPIDER_XMM_STORE: {
+            struct segment *segment = find_segment(cpu, operand, 16, XPIDER_PERM_WRITE);
+            /* As with immediate arithmetic, executable writes stay on the
+             * interpreter instead of continuing through predecoded code. */
+            if (segment != NULL && (segment->permissions & XPIDER_PERM_EXEC) != 0) {
+                raise_fault(cpu, XPIDER_FAULT_UNSUPPORTED, operand);
+                return 0;
+            }
+            return store16(cpu, operand, aligned, cpu->xmm[reg][0], cpu->xmm[reg][1]);
+        }
+        default: return 0;
+    }
 }
 
 static int read_vector(xpider_cpu *cpu, const struct operand *op,

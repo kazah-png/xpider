@@ -263,6 +263,16 @@ def _decode_one(reader):
             if field & 7:
                 raise DecoderError("NOP requires opcode extension /0")
             return codegen.operation(codegen.NOP)
+        if second in (0x10, 0x11, 0x28, 0x29) and not code_segment:
+            # MOVUPS/MOVAPS and their 66-prefixed packed-double forms.
+            # Both move bits; only the memory alignment rule differs.
+            operand, field = _modrm(reader, rex)
+            store = second in (0x11, 0x29)
+            if operand.is_register:
+                dst, src = (operand.register, field) if store else (field, operand.register)
+                return codegen.operation(codegen.XMM_MOVE_REG, dst=dst, src=src)
+            return codegen.xmm_memory(field, store=store, aligned=second in (0x28, 0x29),
+                                      **_address_fields(operand, reader))
         if operand_size or code_segment:
             raise DecoderError("prefix outside alignment padding")
         if 0xC8 <= second <= 0xCF:

@@ -122,6 +122,9 @@
 #define OP_RET_NEAR 42u
 #define OP_ADD_MEM_IMM 43u
 #define OP_INCDEC_MEM 44u
+#define OP_XMM_MOVE_REG 45u
+#define OP_XMM_LOAD 46u
+#define OP_XMM_STORE 47u
 #define OP_NOP 24u
 #define OP_TEST_REG 25u
 #define OP_STORE_IMM 26u
@@ -136,6 +139,7 @@
 #define ADDR_WIDTH_SHIFT 10
 #define ADDR_WIDTH_MASK 0x03u
 #define ADDR_SIGN 0x1000u
+#define ADDR_ALIGNED 0x4000u /* a 16-byte aligned vector access */
 #define ADDR_BYTE 0x2000u   /* a one-byte access, which the width bits cannot say */
 #define ADDR_KIND_SHIFT 16  /* which arithmetic operation the memory form runs */
 
@@ -899,6 +903,26 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         emit_count_one(e);
         return 1;
     }
+    if (id == OP_XMM_MOVE_REG || id == OP_XMM_LOAD || id == OP_XMM_STORE) {
+        uint64_t mode = id == OP_XMM_MOVE_REG ? XPIDER_XMM_REG
+                      : id == OP_XMM_LOAD ? XPIDER_XMM_LOAD : XPIDER_XMM_STORE;
+        if (dst >= 16) return 0;
+        if (id == OP_XMM_MOVE_REG) {
+            if (src >= 16) return 0;
+            emit_mov_immediate(e, 1, HOST_ADDRESS, src);
+        } else {
+            if (!emit_address(e, op)) return 0;
+            if (op[4] & ADDR_ALIGNED) mode |= XPIDER_XMM_ALIGNED;
+        }
+        if (!flags_in_r15) emit_save_flags_for_call(e);
+        emit_immediate_memory_arguments(e, dst, mode);
+        emit_call(e, (const void *)&xpider_xmm_move);
+        emit_access_check(e);
+        if (!add_patch(e, e->size)) return 0;
+        emit_u32(e, 0);
+        emit_count_one(e);
+        return 1;
+    }
     if (id == OP_ADD_MEM_IMM || id == OP_INCDEC_MEM) {
         int incdec = id == OP_INCDEC_MEM;
         if (incdec && op[1] > 1) return 0;
@@ -1357,7 +1381,8 @@ long xpider_block_compile(xpider_block *block, const uint64_t *ops,
          * Memory ALU operations save their own flags for the fault path and
          * leave their newly computed flags live on success. */
         int memory = id == OP_LOAD || id == OP_STORE || id == OP_STORE_IMM ||
-                     id == OP_LOAD_EXTEND || id == OP_CALL_REL || id == OP_RET_NEAR;
+                     id == OP_LOAD_EXTEND || id == OP_CALL_REL || id == OP_RET_NEAR ||
+                     id == OP_XMM_MOVE_REG || id == OP_XMM_LOAD || id == OP_XMM_STORE;
         if (memory && !flags_in_r15) {
             emit_save_flags_for_call(&e);
             flags_in_r15 = 1;
