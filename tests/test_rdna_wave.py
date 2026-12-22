@@ -2,7 +2,8 @@ import struct
 import unittest
 
 from xpider_emu.rdna_scalar import MAX_PROGRAM_WORDS
-from xpider_emu.rdna_wave import WAVE_LANES, WaveProgramError, execute_wave32
+from xpider_emu.rdna_wave import (WAVE_LANES, WaveProgramError, execute_wave32,
+                                  execute_wave32_mutable)
 
 
 def dwords(*words):
@@ -520,6 +521,51 @@ class WaveProgramTests(unittest.TestCase):
             with self.subTest(words=words), self.assertRaises(WaveProgramError):
                 code = dwords(*words) if len(words) == 1 else dwords(*words, 0xBF810000)
                 execute_wave32(code, global_data=dwords(99))
+
+    def test_global_dword_store_reads_back_and_updates_the_private_snapshot(self):
+        # v1 = lane * 4; write lane into its record, read it back into
+        # v3, add one, and store the result again.
+        code = dwords(0x34020082, 0xDC708000, 0x007D0001,
+                      0xBF8C3F70, 0xDC308000, 0x037D0001,
+                      0x4A060681, 0xDC708000, 0x007D0301, 0xBF810000)
+        original = b"\xa5" * 128
+        self.assertEqual(execute_wave32_mutable(code, global_data=original),
+                         dwords(*range(1, 33)))
+        self.assertEqual(original, b"\xa5" * 128)
+
+    def test_global_store_honors_exec_and_preserves_untouched_bytes(self):
+        code = dwords(0x34020082, 0xBEFE0381, 0xDC708004, 0x007D0001,
+                      0xBF810000)
+        self.assertEqual(execute_wave32_mutable(code, global_data=dwords(7, 8, 9)),
+                         dwords(7, 0, 9))
+        # No active lanes can touch even an invalid offset.
+        code = dwords(0xBEFE0380, 0xDC708FFF, 0x007D0001, 0xBF810000)
+        self.assertEqual(execute_wave32_mutable(code, global_data=dwords(7)), dwords(7))
+
+    def test_global_store_rejects_collisions_bounds_and_unsupported_operands(self):
+        for words in ((0xDC708000, 0x007D0001),  # duplicate active addresses
+                      (0x34020082, 0xDC708004, 0x007D0001),  # last lane out of range
+                      (0xBEFE0381, 0xDC708001, 0x007D0001),  # misaligned
+                      (0xBEFE0381, 0xDC708FFC, 0x007D0001),  # negative
+                      (0xBEFE0381, 0x7E040281, 0xDC708000, 0x007D0001),  # high word
+                      (0xDC709000, 0x007D0001),  # cache flag
+                      (0xDC708000, 0x007D2001),  # v32 data
+                      (0xDC708000, 0x017D0001),  # nonzero VDST
+                      (0xDC708000, 0x00000001),  # scalar base
+                      (0xDC708000, 0x007D001F),  # out-of-range address pair
+                      (0xBF820001, 0xDC708000, 0x007D0001)):  # operand boundary
+            with self.subTest(words=words), self.assertRaises(WaveProgramError):
+                execute_wave32_mutable(dwords(*words, 0xBF810000), global_data=bytes(128))
+        with self.assertRaises(WaveProgramError):
+            execute_wave32_mutable(dwords(0xDC708000), global_data=bytes(128))
+
+    def test_global_store_requires_explicit_mutable_dispatch_even_if_unreachable(self):
+        code = dwords(0xBF820002, 0xDC708000, 0x007D0001, 0xBF810000)
+        with self.assertRaises(WaveProgramError):
+            execute_wave32(code)
+        with self.assertRaises(WaveProgramError):
+            execute_wave32(code, global_data=bytes(128))
+        self.assertEqual(execute_wave32_mutable(code, global_data=bytes(128)), bytes(128))
 
     def test_program_rejects_unsupported_operands_and_truncation(self):
         for code in (b"", b"\x00", dwords(0x7E0002FF), dwords(0x7E000280),

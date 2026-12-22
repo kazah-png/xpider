@@ -3,7 +3,8 @@
 Every lane starts active. The synthetic ABI supplies the lane ID in v0 and
 returns v0 on termination. EXEC controls vector writes independently of VCC;
 a private, bounded LDS models byte-addressed local communication, not
-hardware scheduling. An optional read-only data window supplies global loads.
+hardware scheduling. Explicit data windows supply bounded global memory;
+only the separate mutable dispatch supports stores.
 """
 
 import math
@@ -47,6 +48,7 @@ GLOBAL_LOAD_WIDTHS = {GLOBAL_LOAD_UBYTE: 1, GLOBAL_LOAD_SBYTE: 1,
                       GLOBAL_LOAD_DWORD: 4, GLOBAL_LOAD_DWORDX2: 8,
                       GLOBAL_LOAD_DWORDX3: 12, GLOBAL_LOAD_DWORDX4: 16}
 GLOBAL_LOAD_SIGNED = frozenset((GLOBAL_LOAD_SBYTE, GLOBAL_LOAD_SSHORT))
+GLOBAL_STORE_DWORD = 0xDC708000
 GLOBAL_LOAD_MASK = 0xFFFFF000
 GLOBAL_SADDR_OFF = 0x7D
 S_WAIT_LGKMCNT_ZERO = 0xBF8CC07F
@@ -198,20 +200,22 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             result[pc] = _Instruction("wait", 0, 0, 0, 0, 0, index)
             continue
         global_op = word & GLOBAL_LOAD_MASK
-        if global_op in GLOBAL_LOAD_WIDTHS:
+        if global_op in GLOBAL_LOAD_WIDTHS or global_op == GLOBAL_STORE_DWORD:
             if index == len(words):
-                raise WaveProgramError("missing global load operand word")
+                raise WaveProgramError("missing global memory operand word")
             operands = words[index]
             index += 1
             addr, data, saddr, dst = ((operands >> shift) & 0xFF
                                       for shift in (0, 8, 16, 24))
-            count = max(1, GLOBAL_LOAD_WIDTHS[global_op] // 4)
-            if (addr + 1 >= VGPR_COUNT or data or saddr != GLOBAL_SADDR_OFF
-                    or dst + count > VGPR_COUNT):
-                raise WaveProgramError("unsupported global load operand")
+            store = global_op == GLOBAL_STORE_DWORD
+            count = max(1, GLOBAL_LOAD_WIDTHS.get(global_op, 4) // 4)
+            if (addr + 1 >= VGPR_COUNT or saddr != GLOBAL_SADDR_OFF
+                    or (store and (data >= VGPR_COUNT or dst))
+                    or (not store and (data or dst + count > VGPR_COUNT))):
+                raise WaveProgramError("unsupported global memory operand")
             displacement = ((word & 0xFFF) ^ 0x800) - 0x800
-            result[pc] = _Instruction("global-load", global_op, dst, addr, 0,
-                                      displacement, index)
+            result[pc] = _Instruction("global-store" if store else "global-load",
+                                      global_op, dst, addr, data, displacement, index)
             continue
         if word & DS_MASK == DS_ENCODING:
             op = (word >> 18) & 0xFF
@@ -293,16 +297,35 @@ def _immediate(selector: int, literal: int) -> int:
 
 def execute_wave32(code: bytes, *, global_data: bytes | None = None) -> tuple[int, ...]:
     """Return all v0 lanes after termination; global addresses are window offsets."""
+    if global_data is not None:
+        _validate_window(global_data)
+    return _execute_wave32(code, global_data)
+
+
+def _validate_window(data: bytes) -> None:
+    if (not isinstance(data, bytes) or not 4 <= len(data) <= MAX_GLOBAL_BYTES
+            or len(data) % 4):
+        raise WaveProgramError("invalid global data window")
+
+
+def execute_wave32_mutable(code: bytes, *, global_data: bytes) -> bytes:
+    """Return a modified private snapshot only when the entire wave finishes."""
+    _validate_window(global_data)
+    snapshot = bytearray(global_data)
+    _execute_wave32(code, snapshot)
+    return bytes(snapshot)
+
+
+def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple[int, ...]:
     if len(code) % 4 or not 1 <= len(code) // 4 <= MAX_PROGRAM_WORDS:
         raise WaveProgramError("invalid wave program length")
-    if global_data is not None and (not isinstance(global_data, bytes)
-                                   or not 4 <= len(global_data) <= MAX_GLOBAL_BYTES
-                                   or len(global_data) % 4):
-        raise WaveProgramError("invalid global data window")
     instructions = _decode(struct.unpack(f"<{len(code) // 4}I", code))
     if global_data is None and any(ins.kind == "global-load"
                                    for ins in instructions.values()):
         raise WaveProgramError("global load needs an explicit data window")
+    if not isinstance(global_data, bytearray) and any(
+            ins.kind == "global-store" for ins in instructions.values()):
+        raise WaveProgramError("global store needs an explicit mutable data window")
     registers = [tuple(range(WAVE_LANES))] + [(0,) * WAVE_LANES] * (VGPR_COUNT - 1)
     scalar_registers = [0] * SGPR_COUNT
     lds = bytearray(LDS_BYTES)
@@ -325,6 +348,23 @@ def execute_wave32(code: bytes, *, global_data: bytes | None = None) -> tuple[in
             return registers[0]
         if kind == "wait":
             # Local and global loads retire synchronously; no pending counters.
+            continue
+        if kind == "global-store":
+            # All active addresses must be aligned, in range and distinct.
+            # The entire wave works on a private copy, so a later instruction
+            # fault cannot publish writes even from an earlier store.
+            writes = []
+            for lane, (low, high) in enumerate(zip(registers[src0], registers[src0 + 1])):
+                if not exec_mask & (1 << lane):
+                    continue
+                address = (low | (high << 32)) + literal
+                if address % 4 or not 0 <= address <= len(global_data) - 4:
+                    raise WaveProgramError("unaligned or out-of-range global address")
+                writes.append((address, registers[src1][lane]))
+            if len({address for address, _ in writes}) != len(writes):
+                raise WaveProgramError("conflicting global lane writes")
+            for address, value in writes:
+                struct.pack_into("<I", global_data, address, value)
             continue
         if kind == "global-load":
             # Use both address registers; overflow/underflow must not alias

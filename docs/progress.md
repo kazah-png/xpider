@@ -22,7 +22,7 @@ missing code that a title would execute immediately.
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads; no AVX or x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, XOR and dword add/compare; wider SIMD and register allocation remain |
-| GPU (RDNA2 command processing and shaders) | 25% | 18% | 4.5 | synthetic rasteriser, depth/stencil, texture sampling and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit read-only global loads, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
+| GPU (RDNA2 command processing and shaders) | 25% | 19% | 4.8 | synthetic rasteriser, depth/stencil, texture sampling and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global reads and dword writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 16% | 0.5 | deterministic mixer with queued PCM, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
 | Kernel and OS services | 15% | 7% | 1.1 | KernelX experiment, threads, sync with finite waits, heap, files and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
@@ -31,7 +31,7 @@ missing code that a title would execute immediately.
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 31.6% (no commercial title runs yet)
+Total estimated progress: 31.9% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -214,6 +214,20 @@ without publishing output and combine channel pairs into a 32-pixel texture.
 GPU remains at 18% and the weighted total at 31.65% (31.6% displayed):
 wider reads extend the existing input path, without adding global writes,
 address translation or a hardware pipeline.
+
+### Mutable global shader window review
+
+GPU moves from 18% to 19% for the first global write path. A separate
+synthetic command executes public gfx1030 dword stores and existing loads
+inside an explicitly bounded mutable VRAM snapshot, with a single publish
+on successful termination. [Wave tests](../tests/test_rdna_wave.py) check
+read-after-write, masked lanes, displacements, collisions and refusal of
+stores in read-only programs. [Device and guest tests](../tests/test_gpu.py)
+verify that late faults and exhausted steps leave the bound window unchanged,
+check ring completion and draw a full 32-pixel texture from stored data.
+This adds 0.25 weighted points, taking the exact total to 31.9%.
+Other write widths, atomics, hardware address translation, cache behavior,
+workgroup scheduling and the graphics driver remain absent.
 
 ## Related work: decomp.dev
 

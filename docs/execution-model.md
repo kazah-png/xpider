@@ -523,7 +523,9 @@ any specific processor's undefined behavior.
   `24` RUN_SCALAR(code offset, word count, output offset),
   `25` RUN_WAVE32(code offset, word count, output offset),
   `26` RUN_WAVE32_BUFFER(code offset, word count, output offset,
-  data offset, data size in bytes) and `0xFFFFFFFF` END.
+  data offset, data size in bytes),
+  `27` RUN_WAVE32_MUTABLE(code offset, word count, data offset,
+  data size in bytes) and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
   It reads at most 64 little-endian words in VRAM and starts with `s0` to
@@ -622,8 +624,9 @@ any specific processor's undefined behavior.
   the address pair. Narrow reads require their natural alignment.
   Inactive lanes retain every destination. All active reads must fit in the
   window; arithmetic does not wrap into it.
-  The scalar-address variant, cache/coherency flags, global stores, atomics
-  and accesses outside the supplied span are unsupported. The previous
+  For this read-only dispatch, global stores are rejected even if unreachable.
+  The scalar-address variant, cache/coherency flags, atomics and accesses
+  outside the supplied span are unsupported. The previous
   `RUN_WAVE32` cannot use global loads. `S_WAITCNT vmcnt(0)` is a no-op
   because loads complete synchronously. As with LDS, a failure leaves the
   output untouched and branches cannot target an operand word. A synthetic
@@ -633,6 +636,21 @@ any specific processor's undefined behavior.
   records. The ring path also checks incomplete commands.
   These offsets are a synthetic ABI, not hardware virtual addresses or
   unrestricted VRAM access.
+- `RUN_WAVE32_MUTABLE` binds a disjoint, aligned read/write VRAM window of
+  4 bytes to 64 KiB, a multiple of four; unlike the previous command there
+  is no v0 output span. It executes against a private copy of that window
+  and publishes exactly that span once, only on successful termination.
+  `GLOBAL_STORE_DWORD v[addr:addr+1], vdata, off` writes an active lane's
+  little-endian dword at its 64-bit window-relative offset plus a signed
+  12-bit displacement. All active stores must be aligned, in range and
+  distinct within each instruction; conflicting stores are rejected.
+  Inactive lanes do not touch data; EXEC and VCC are unchanged. Later loads
+  from that same window see earlier stores, and `S_WAITCNT vmcnt(0)` remains
+  synchronous. If any instruction fails, times out or cannot be decoded,
+  the original VRAM remains unchanged. A synthetic PE writes 32 texels
+  directly through the global stores and draws from the completed window;
+  ring tests cover partial commands. There is still no hardware address
+  translation, coherency, atomics, multiple waves or hardware scheduling.
 - `SET_RENDER_TARGET(offset)` binds the display at zero or a disjoint 64x64
   RGBA colour target at a four-byte-aligned offset inside readable, writable
   video memory.

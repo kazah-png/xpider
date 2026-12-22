@@ -12,7 +12,8 @@ import struct
 
 from .memory import MemoryFault
 from .rdna_scalar import MAX_PROGRAM_WORDS, ScalarProgramError, execute_scalar
-from .rdna_wave import MAX_GLOBAL_BYTES, WAVE_LANES, WaveProgramError, execute_wave32
+from .rdna_wave import (MAX_GLOBAL_BYTES, WAVE_LANES, WaveProgramError,
+                        execute_wave32, execute_wave32_mutable)
 
 
 VRAM_BASE = 0x7FFA00000000
@@ -49,6 +50,7 @@ CMD_SET_TEXTURE_PITCH = 23
 CMD_RUN_SCALAR = 24
 CMD_RUN_WAVE32 = 25
 CMD_RUN_WAVE32_BUFFER = 26
+CMD_RUN_WAVE32_MUTABLE = 27
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -716,6 +718,28 @@ class GpuDevice:
         return self._run_program(code_offset, word_count, output_offset, WAVE_LANES,
                                  lambda code: execute_wave32(code, global_data=data))
 
+    def run_wave32_mutable(self, code_offset: int, word_count: int,
+                           data_offset: int, data_size: int) -> bool:
+        """Publish only a completed mutable VRAM window, not the final v0."""
+        code_size = word_count * 4
+        if (not 1 <= word_count <= MAX_PROGRAM_WORDS
+                or code_offset % 4 or not 0 <= code_offset <= VRAM_SIZE - code_size
+                or not 4 <= data_size <= MAX_GLOBAL_BYTES
+                or data_offset % 4 or data_size % 4
+                or not 0 <= data_offset <= VRAM_SIZE - data_size
+                or (data_offset < code_offset + code_size
+                    and code_offset < data_offset + data_size)):
+            return False
+        try:
+            code = self.memory.read(VRAM_BASE + code_offset, code_size)
+            data = self.memory.read(VRAM_BASE + data_offset, data_size)
+            self.memory.check_write(VRAM_BASE + data_offset, data_size)
+            result = execute_wave32_mutable(code, global_data=data)
+            self.memory.write(VRAM_BASE + data_offset, result)
+        except (MemoryFault, WaveProgramError):
+            return False
+        return True
+
     def pixel(self, x: int, y: int) -> int:
         offset = self._pixel_address(x, y)
         return int.from_bytes(self.memory.read(offset, PIXEL_BYTES), "little")
@@ -754,6 +778,7 @@ class GpuDevice:
         CMD_RUN_SCALAR: (4, "run_scalar", True),
         CMD_RUN_WAVE32: (4, "run_wave32", True),
         CMD_RUN_WAVE32_BUFFER: (6, "run_wave32_buffer", True),
+        CMD_RUN_WAVE32_MUTABLE: (5, "run_wave32_mutable", True),
         CMD_FENCE: (2, None, False),
     }
 
