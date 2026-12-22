@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Virtual `CreateFileW` consumes all seven Win64 arguments rather than
+  ignoring the requested disposition and access. Only synchronous reads
+  of already mapped files and metadata-only opens are accepted; rejected
+  options allocate no handle. Metadata-only handles cannot read or seek.
+
 - Native `VPALIGNR` no longer wraps byte counts modulo 32. Both VEX
   widths zero the destination for counts of 32 or more, while retaining
   full memory-source checks. All 256 counts agree across the four engines

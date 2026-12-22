@@ -562,6 +562,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         table = file_table = VirtualFiles(files)
         cpu.files = table
         for key, callback in file_services(table, memory).items():
+            if key[1] == "CreateFileW":
+                callback = StackArgumentService(callback, 3)
             address = file_addresses.get(key[1])
             if address is not None:
                 cpu.replace_service(address, callback)

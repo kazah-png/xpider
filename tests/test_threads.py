@@ -462,6 +462,7 @@ def make_close_handle_pe():
     names = ("CreateEventW", "CreateFileW", "CreateThread", "CloseHandle",
              "GetThreadId", "WaitForSingleObject", "GetFileSize")
     iat = {name: 0x20D0 + i * 8 for i, name in enumerate(names)}
+    worker_rva = 0x1180  # leave room for the seven-argument open
     code = bytearray()
 
     def emit(hex_code):
@@ -481,10 +482,13 @@ def make_close_handle_pe():
     call("CreateEventW")
     emit("49 89 c4")                      # r12 = event
     relative("48 8d 0d", 0x3180)
+    emit("ba 00 00 00 80 45 31 c0 45 31 c9")
+    emit("48 c7 44 24 20 03 00 00 00 48 c7 44 24 28 80 00 00 00")
+    emit("48 c7 44 24 30 00 00 00 00")
     call("CreateFileW")
     emit("49 89 c5")                      # r13 = file
     emit("31 c9 31 d2 49 b8")
-    code.extend(struct.pack("<Q", IMAGE_BASE + THREAD_FN_RVA))
+    code.extend(struct.pack("<Q", IMAGE_BASE + worker_rva))
     emit("45 31 c9")
     emit("48 c7 44 24 20 00 00 00 00 48 c7 44 24 28 00 00 00 00")
     call("CreateThread")
@@ -504,8 +508,8 @@ def make_close_handle_pe():
         call(name)
         save(slot)
     emit("f4")
-    assert len(code) < THREAD_FN_RVA - 0x1000
-    code.extend(bytes(THREAD_FN_RVA - 0x1000 - len(code)))
+    assert len(code) < worker_rva - 0x1000
+    code.extend(bytes(worker_rva - 0x1000 - len(code)))
     emit("b8 2a 00 00 00")
     save(9)                              # worker still ran despite closed handle
     emit("c3")

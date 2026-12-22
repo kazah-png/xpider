@@ -580,6 +580,24 @@ at 33.4%: the correct operation already existed in the interpreter.
 This repairs native semantics, not an additional instruction family or
 broader guest compatibility.
 
+### Seven-argument file-open review
+
+The read-only file endpoint now consumes CreateFileW's actual seven
+integer arguments, including the three stack slots. Only OPEN_EXISTING,
+read or metadata-only access and supported synchronous options allocate
+a handle; rejected modes do not touch the table. Metadata-only handles
+may query the synthetic size but cannot read or seek. The
+[file tests](../tests/test_vfs.py) cover rejected options, invalid pointers,
+DWORD truncation, independent handles and unchanged memory. A synthetic
+PE supplies all three stack arguments, checks rejection of each
+unsupported option and exercises the accepted form; the mixed thread,
+event and file fixture also uses the full calling convention.
+
+Kernel/OS services stay at 12% and storage at 3%, so the weighted total
+remains 33.4%. This improves the ABI and refines the existing flat
+read-only file model, not a new storage system. Sharing rules, security
+attributes, writes, asynchronous I/O and VFS last-error remain absent.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

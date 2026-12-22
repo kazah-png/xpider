@@ -564,10 +564,19 @@ Python JIT and block engine support these ten forms.
   chosen directory into guest-visible read-only files; `create_pe_cpu` accepts
   the same contents as a mapping. The runtime never reads a path on its own and
   never writes anything back.
-- `kernel32!CreateFileW` resolves a guest path to its base name,
-  `ReadFile` copies at most the buffer the guest supplies, `SetFilePointer`
-  supports begin/current/end, and `GetFileSize`/`CloseHandle` behave like their
-  Windows counterparts. Missing files return `INVALID_HANDLE`.
+- [`kernel32!CreateFileW`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)
+  resolves a guest path to its base name and reads all seven Win64
+  arguments (including three stack slots). This subset accepts
+  `OPEN_EXISTING` only, access `GENERIC_READ` or zero, share-mask bits
+  0–2 (accepted but not enforced), null security/template pointers and
+  flags/attributes 0, `FILE_ATTRIBUTE_NORMAL` or `FILE_ATTRIBUTE_READONLY`.
+  DWORD arguments use their low 32 bits. Missing files, write access,
+  creation/truncation modes, overlapped I/O flags and other unsupported
+  options return `INVALID_HANDLE` without allocating a handle.
+  Zero-access handles can query this synthetic size and close but cannot
+  read or seek; there is no security descriptor or host permission model.
+  `ReadFile` reads from mapped contents, `SetFilePointer` supports
+  begin/current/end, and size/close operate on the virtual handle table.
 - `GetFileSizeEx` writes an eight-byte length without moving the file cursor.
   `SetFilePointerEx` takes a 64-bit distance and optionally writes the new
   cursor. This read-only model allows seeking past EOF up to the largest

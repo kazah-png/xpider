@@ -57,6 +57,60 @@ class VirtualFilesTests(unittest.TestCase):
         self.assertEqual(table.close(handle), 0)
         self.assertEqual(table.read(handle, 1), None)
 
+    def test_create_file_validates_disposition_access_and_optional_arguments(self):
+        memory = Memory()
+        memory.map(0x1000, 0x100, "rw")
+        memory.write(0x1000, "data.txt".encode("utf-16-le") + bytes(2))
+        table = VirtualFiles({"data.txt": b"data", "empty": b""})
+        create = file_services(table, memory)[("kernel32.dll", "CreateFileW")]
+        # access, share, security, disposition, flags, template
+        bad = ((0x80000000, 1, 0, 0, 0x80, 0),
+               (0x80000000, 1, 0, 1, 0x80, 0),
+               (0x80000000, 1, 0, 2, 0x80, 0),
+               (0x80000000, 1, 0, 4, 0x80, 0),
+               (0x80000000, 1, 0, 5, 0x80, 0),
+               (0x40000000, 1, 0, 3, 0x80, 0),
+               (0xC0000000, 1, 0, 3, 0x80, 0),
+               (0x80000000, 8, 0, 3, 0x80, 0),
+               (0x80000000, 1, 1, 3, 0x80, 0),
+               (0x80000000, 1, 0, 3, 0x40000000, 0),
+               (0x80000000, 1, 0, 3, 0x04000000, 0),
+               (0x80000000, 1, 0, 3, 0x80, 1))
+        for args in bad:
+            with self.subTest(args=args):
+                self.assertEqual(create(0x1000, *args), INVALID_HANDLE)
+        for pointer in (0, 0x3000, 0x10FF):
+            self.assertEqual(create(pointer, 0x80000000, 1, 0, 3, 0x80, 0),
+                             INVALID_HANDLE)
+        # DWORD arguments ignore the upper half of the ABI slot.
+        high = 0xDEADBEEF00000000
+        handle = create(0x1000, high | 0x80000000, high | 7, 0,
+                        high | 3, high | 0x80, 0)
+        self.assertEqual(handle, FILE_HANDLE_BASE)
+        self.assertEqual(table.read(handle, 4), b"data")
+        self.assertEqual(table.close(handle), 1)
+        self.assertEqual(table.named_size("empty"), 0)
+
+    def test_metadata_only_open_cannot_read_or_seek(self):
+        memory = Memory()
+        memory.map(0x1000, 0x100, "rw", bytes([0xCC]) * 0x100)
+        memory.write(0x1000, b"a\0\0\0")
+        table = VirtualFiles({"a": b"abc"})
+        services = file_services(table, memory)
+        create = services[("kernel32.dll", "CreateFileW")]
+        metadata = create(0x1000, 0, 7, 0, 3, 0, 0)
+        read = create(0x1000, 0x80000000, 7, 0, 3, 1, 0)
+        self.assertNotEqual(metadata, INVALID_HANDLE)
+        self.assertNotEqual(read, INVALID_HANDLE)
+        self.assertEqual(services[("kernel32.dll", "ReadFile")](metadata, 0x1040, 3, 0x1048), 0)
+        self.assertEqual(services[("kernel32.dll", "SetFilePointerEx")](metadata, 1, 0x1040), 0)
+        self.assertEqual(table.seek(metadata, 0), None)
+        self.assertEqual(memory.read(0x1040, 16), b"\xcc" * 16)
+        self.assertEqual(table.size(metadata), 3)
+        self.assertEqual(table.read(read, 3), b"abc")
+        self.assertEqual(table.close(metadata), 1)
+        self.assertEqual(table.close(read), 1)
+
     def test_extended_seek_past_eof_keeps_the_file_read_only(self):
         table = VirtualFiles({"a": b"abcdef"})
         handle = table.open("a")
@@ -252,7 +306,8 @@ class VirtualFilesTests(unittest.TestCase):
             load_directory(Path(directory) / "missing")
 
 
-def assemble_entry(extended=False):
+def assemble_entry(extended=False, *, open_only=False, access=0x80000000,
+                   disposition=3, flags=0x80, template=0):
     code = bytearray()
     patches = []
 
@@ -269,10 +324,19 @@ def assemble_entry(extended=False):
     def address(prefix: str, value: int) -> None:
         emit(prefix + " " + value.to_bytes(8, "little").hex())
 
-    emit("48 83 ec 28")
+    emit("48 83 ec 38")                          # home area + three stack arguments
     address("48 b9", IMAGE_BASE + PATH_RVA)      # mov rcx, path
-    emit("31 d2 45 31 c0 45 31 c9")              # arguments
+    emit("ba " + access.to_bytes(4, "little").hex())
+    emit("45 31 c0 45 31 c9")
+    for slot, value in ((0x20, disposition), (0x28, flags), (0x30, template)):
+        address("48 b8", value)
+        emit("48 89 44 24 " + f"{slot:02x}")
     call("CreateFileW")
+    if open_only:
+        emit("f4")
+        for at, next_offset, target in patches:
+            code[at:at + 4] = (target - (0x1000 + next_offset)).to_bytes(4, "little", signed=True)
+        return bytes(code)
     emit("48 89 c3")                             # mov rbx, rax
     if extended:
         emit("48 89 d9")                        # mov rcx, rbx
@@ -298,8 +362,8 @@ def assemble_entry(extended=False):
     return bytes(code)
 
 
-def make_vfs_pe(extended=False):
-    data = build_image(code=assemble_entry(extended), callbacks=(), directory=(0, 0))
+def make_vfs_pe(extended=False, **open_options):
+    data = build_image(code=assemble_entry(extended, **open_options), callbacks=(), directory=(0, 0))
     struct.pack_into("<II", data, 0x98 + 112 + 8, 0x2040, 40)
     struct.pack_into("<IIIII", data, 0x440, ILT_RVA, 0, 0, DLL_RVA,
                      IAT_RVAS["CreateFileW"])
@@ -426,6 +490,25 @@ class VfsRunnerTests(unittest.TestCase):
             result = run_cli("check-pe", str(path), "--vfs-dir", str(root))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+
+    def test_guest_create_file_consumes_all_three_stack_arguments(self):
+        cases = (({"disposition": 2}, INVALID_HANDLE),
+                 ({"access": 0x40000000}, INVALID_HANDLE),
+                 ({"flags": 0x40000000}, INVALID_HANDLE),
+                 ({"template": 1}, INVALID_HANDLE),
+                 ({"disposition": 0xDEADBEEF00000003, "flags": 0xDEADBEEF00000080},
+                  FILE_HANDLE_BASE))
+        for options, expected in cases:
+            with self.subTest(options=options):
+                data = make_vfs_pe(open_only=True, **options)
+                cpu = create_pe_cpu(parse_pe(data), return_from_entry=True,
+                                    files={"data.txt": b"hello"})
+                cpu.run(max_steps=500)
+                self.assertEqual(cpu.regs["rax"], expected)
+                # Rejections did not allocate a handle or alter the asset.
+                if expected == INVALID_HANDLE:
+                    self.assertEqual(cpu.files.open("data.txt"), FILE_HANDLE_BASE)
+                self.assertEqual(cpu.files.named_size("data.txt"), 5)
 
     def test_guest_reads_a_file_from_the_virtual_file_system(self):
         cpu = create_pe_cpu(parse_pe(make_vfs_pe()), return_from_entry=True,

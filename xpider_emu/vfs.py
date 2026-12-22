@@ -9,6 +9,7 @@ API mirrors the shape of the Windows calls so test fixtures look familiar.
 import struct
 from collections import deque
 from collections.abc import Mapping
+from dataclasses import dataclass
 from fnmatch import fnmatchcase
 
 from .memory import MemoryFault
@@ -22,6 +23,10 @@ INVALID_HANDLE = 0xFFFFFFFFFFFFFFFF
 MAX_FILE_POSITION = (1 << 63) - 1
 FILE_HANDLE_BASE = 0x20000
 FILE_ATTRIBUTE_READONLY = 1
+FILE_ATTRIBUTE_NORMAL = 0x80
+GENERIC_READ = 0x80000000
+OPEN_EXISTING = 3
+FILE_SHARE_MASK = 7
 INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
 MAX_SEARCHES = 32
 FIND_NAME_UNITS = 260
@@ -34,6 +39,13 @@ def normalize_name(name: str) -> str:
     if name.startswith("\\\\?\\"):
         name = name[4:]
     return name.rsplit("\\", 1)[-1].casefold()
+
+
+@dataclass
+class _FileHandle:
+    data: bytes
+    readable: bool
+    position: int = 0
 
 
 class VirtualFiles:
@@ -56,7 +68,7 @@ class VirtualFiles:
             if len(self._contents) >= MAX_FILES:
                 raise ValueError("too many files")
             self._contents[normalize_name(name)] = data
-        self._handles: dict[int, list] = {}
+        self._handles: dict[int, _FileHandle] = {}
         self._searches: dict[int, deque[bytes]] = {}
         self._next_handle = FILE_HANDLE_BASE
 
@@ -69,13 +81,13 @@ class VirtualFiles:
         self._next_handle += 1
         return handle
 
-    def open(self, name: str) -> int:
+    def open(self, name: str, *, readable: bool = True) -> int:
         data = self._contents.get(normalize_name(name))
         if data is None:
             return INVALID_HANDLE
         handle = self._allocate_handle()
         if handle != INVALID_HANDLE:
-            self._handles[handle] = [data, 0]
+            self._handles[handle] = _FileHandle(data, readable)
         return handle
 
     def find_first(self, pattern: str) -> tuple[int, bytes | None]:
@@ -125,32 +137,30 @@ class VirtualFiles:
 
     def read(self, handle: int, size: int) -> bytes | None:
         entry = self._handles.get(handle)
-        if entry is None or size < 0:
+        if entry is None or not entry.readable or size < 0:
             return None
-        data, position = entry
-        chunk = data[position:position + size]
-        entry[1] = position + len(chunk)
+        chunk = entry.data[entry.position:entry.position + size]
+        entry.position += len(chunk)
         return chunk
 
     def seek(self, handle: int, offset: int, method: int = 0,
              *, allow_past_end: bool = False) -> int | None:
         entry = self._handles.get(handle)
-        if entry is None:
+        if entry is None or not entry.readable:
             return None
-        data, position = entry
-        base = {0: 0, 1: position, 2: len(data)}.get(method)
+        base = {0: 0, 1: entry.position, 2: len(entry.data)}.get(method)
         if base is None:
             return None
         new_position = base + offset
-        limit = MAX_FILE_POSITION if allow_past_end else len(data)
+        limit = MAX_FILE_POSITION if allow_past_end else len(entry.data)
         if not 0 <= new_position <= limit:
             return None
-        entry[1] = new_position
+        entry.position = new_position
         return new_position
 
     def size(self, handle: int) -> int | None:
         entry = self._handles.get(handle)
-        return len(entry[0]) if entry is not None else None
+        return len(entry.data) if entry is not None else None
 
     def named_size(self, name: str) -> int | None:
         """Query a file by name without allocating a handle."""
@@ -182,9 +192,21 @@ def _read_utf16(memory, address: int, limit: int = MAX_PATH_CODE_UNITS) -> str |
 
 def file_services(table: VirtualFiles, memory):
     """Return the ``(dll, symbol)`` mapping for the virtual file API."""
-    def create_file(name_pointer=0, _access=0, _share=0, _attributes=0, *_rest):
+    def create_file(name_pointer, access, share, security, disposition, flags, template):
+        # Only the synchronous, existing-file, read-only subset is modelled.
+        # DWORD arguments live in the low half of their ABI slots.
+        access &= 0xFFFFFFFF
+        share &= 0xFFFFFFFF
+        disposition &= 0xFFFFFFFF
+        flags &= 0xFFFFFFFF
+        if (not name_pointer or access not in (0, GENERIC_READ)
+                or share & ~FILE_SHARE_MASK or security or template
+                or disposition != OPEN_EXISTING
+                or flags not in (0, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY)):
+            return INVALID_HANDLE
         name = _read_utf16(memory, name_pointer)
-        return INVALID_HANDLE if name is None else table.open(name)
+        return (INVALID_HANDLE if name is None
+                else table.open(name, readable=access == GENERIC_READ))
 
     def read_file(handle=0, buffer=0, size=0, read_pointer=0, *_rest):
         data = table.read(handle, size)
