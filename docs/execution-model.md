@@ -812,8 +812,8 @@ any specific processor's undefined behavior.
 
 - `--audio` enables an `audio.dll` endpoint with up to eight voices. Each voice
   holds a current PCM buffer and up to four pending buffers. Each contains at
-  most 48,000 frames of interleaved 16-bit stereo. Voices default to a
-  48 kHz source rate; the mixer and capture always run at 48 kHz. The
+  most 48,000 frames of 16-bit mono or interleaved stereo. Voices default to a
+  48 kHz source rate; the stereo mixer and capture always run at 48 kHz. The
   voice has a volume in 1/65536 units and a source-frame read position.
 - Playback time comes from the guest instruction counter (one instruction is
   one microsecond) and never from the host, so `FramesRendered` and
@@ -830,6 +830,13 @@ any specific processor's undefined behavior.
   a silent frame between them. `VoicePosition` resets to zero when playback
   advances to the next buffer and stays at the final buffer's length after
   the queue is exhausted.
+- `SubmitMonoBuffer(handle, address, frames, loop)` and
+  `QueueMonoBuffer(handle, address, frames)` have the same behavior and
+  limits as the stereo calls, but read exactly two little-endian bytes per
+  source frame instead of four. Each mono sample is copied to both channels
+  when submitted, at unity before the voice volume. A queue can mix mono and
+  stereo buffers; interpolation across either kind of boundary uses the same
+  source cursor. The capture remains stereo. Existing stereo calls are unchanged.
 - `SetVoicePaused(handle, paused)` returns 1 for an existing voice and 0 for
   an unknown handle. A nonzero 32-bit value pauses that voice; zero resumes it
   at its current position. It contributes silence while paused without

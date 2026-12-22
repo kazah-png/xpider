@@ -22,6 +22,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Synthetic audio accepts mono s16 via `SubmitMonoBuffer` and
+  `QueueMonoBuffer`. Mono samples are copied to both channels at submission,
+  so mixed mono/stereo queues use the existing interpolation and volume
+  path without changing source-frame counts or stereo WAV capture.
+
 - The block emitter handles direct relative `CALL`. It writes the full
   return address to the guest stack before committing the new stack pointer
   and instruction address. Indirect calls and returns remain fallbacks.

@@ -23,7 +23,7 @@ missing code that a title would execute immediately.
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads; no AVX or x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, XOR and dword add/compare; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 19% | 4.8 | synthetic rasteriser, depth/stencil, texture sampling and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
-| Audio | 3% | 16% | 0.5 | deterministic mixer with queued PCM, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
+| Audio | 3% | 16% | 0.5 | deterministic mixer with queued mono/stereo PCM, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
 | Kernel and OS services | 15% | 9% | 1.4 | KernelX experiment, cooperative threads with identity and explicit exit/status queries, sync with finite waits, typed handle closure, heap, files and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
@@ -287,6 +287,17 @@ services in a synthetic PE, and [sync tests](../tests/test_sync.py) verify
 capacity reclamation and stale-handle rejection. This adds 0.15 weighted
 points, taking the exact total to 32.2%. Record/stack reclamation, duplicate
 handles, process services and native parallelism remain absent.
+
+### Mixed PCM channel format review
+
+Mono signed 16-bit guest buffers can now be submitted and queued alongside
+stereo buffers; the device copies each mono sample to both channels before
+mixing. [Audio tests](../tests/test_audio.py) check signed extrema, guest
+memory bounds and snapshots, mixed-format interpolation in both directions
+and an exact stereo WAV from a self-authored PE.
+Audio stays at 16% and the weighted total at 32.2%: mono input removes a
+format restriction on the existing PCM path but adds no codec, anti-aliasing
+filter, effects, real audio API or hardware behavior.
 
 ## Related work: decomp.dev
 

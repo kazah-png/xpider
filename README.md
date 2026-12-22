@@ -30,7 +30,7 @@ experiment, the GPU and the virtual file system stay separate.
 | `--win32-clock` | `GetTickCount`, `GetTickCount64`, `QueryPerformanceCounter`/`Frequency`, `Sleep` | derived from the instruction counter |
 | `--gpu` | video memory and the device API | synthetic 2D device, not RDNA2 |
 | `--framebuffer PNG` | the rendered frame as an RGBA PNG file | needs `--gpu`; 64x64, no window |
-| `--audio` | voices, a saturating mixer and a capture buffer | 8 voices, 16-bit stereo PCM at 8–96 kHz source / 48 kHz capture, hold or linear sampling, no hardware |
+| `--audio` | voices, a saturating mixer and a capture buffer | 8 voices, 16-bit mono/stereo PCM at 8–96 kHz source / 48 kHz stereo capture, hold or linear sampling, no hardware |
 | `--audio-wav WAV` | the captured mix as a PCM WAV file | needs `--audio`; latest two seconds only |
 | `--input` | four controllers with buttons, triggers and sticks | state comes from a script, not the host |
 | `--input-script FILE` | a `tick controller key=value` timeline | needs the device flag; ticks are guest microseconds |

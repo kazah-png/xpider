@@ -373,6 +373,73 @@ class AudioDeviceTests(unittest.TestCase):
         device.sync()
         self.assertEqual(frames_of(device)[2:], [(300, 300), (300, 300), (0, 0)])
 
+    def test_mono_sample_snapshot_mixes_with_stereo_and_loops(self):
+        device, clock = self.make()
+        mono = device.create_voice()
+        stereo = device.create_voice()
+        pcm = bytearray(struct.pack("<2h", 32767, -32768))
+        self.assertTrue(device.submit(mono, pcm, 2, loop=True, channels=1))
+        pcm[:] = bytes(len(pcm))
+        self.assertTrue(device.submit(stereo, constant_pcm(1, 200, -200),
+                                      1, loop=True))
+        clock.set_frames(4)
+        device.sync()
+        self.assertEqual(frames_of(device),
+                         [(32767, 32567), (-32568, -32768)] * 2)
+        self.assertEqual(device.position(mono), 0)
+
+    def test_linear_interpolation_crosses_mixed_format_queue_both_ways(self):
+        device, clock = self.make()
+        handle = device.create_voice()
+        device.set_sample_rate(handle, 24000)
+        device.set_resampling_mode(handle, RESAMPLE_LINEAR)
+        self.assertTrue(device.submit(handle, struct.pack("<h", 100), 1,
+                                      channels=1))
+        self.assertTrue(device.queue(handle, constant_pcm(1, 300, -100), 1))
+        self.assertTrue(device.queue(handle, struct.pack("<h", -100), 1,
+                                     channels=1))
+        clock.set_frames(7)
+        device.sync()
+        self.assertEqual(frames_of(device), [(100, 100), (200, 0), (300, -100),
+                                             (100, -100), (-100, -100),
+                                             (-100, -100), (0, 0)])
+        self.assertEqual(device.position(handle), 1)
+
+    def test_mono_rejections_leave_playing_buffer_and_queue_unchanged(self):
+        device, clock = self.make()
+        handle = device.create_voice()
+        self.assertTrue(device.submit(handle, constant_pcm(1, 50, -50), 1))
+        for channels in (0, 3, 1.0, True):
+            self.assertFalse(device.submit(handle, b"\0\0", 1, channels=channels))
+        self.assertFalse(device.submit(handle, b"\0", 1, channels=1))
+        self.assertFalse(device.queue(handle, b"\0\0", 2, channels=1))
+        self.assertFalse(device.queue(handle, b"", MAX_BUFFER_FRAMES + 1,
+                                      channels=1))
+        self.assertTrue(device.queue(handle, struct.pack("<h", 7), 1, channels=1))
+        clock.set_frames(3)
+        device.sync()
+        self.assertEqual(frames_of(device), [(50, -50), (7, 7), (0, 0)])
+
+    def test_mono_guest_memory_reads_only_two_bytes_per_frame(self):
+        memory = Memory()
+        memory.map(BUFFER, 0x1000, "rw")
+        end = BUFFER + 0xffe
+        memory.write(end, struct.pack("<h", -321))
+        device, clock = self.make()
+        services = audio_services(device, memory)
+        handle = services[("audio.dll", "CreateVoice")]()
+        submit = services[("audio.dll", "SubmitMonoBuffer")]
+        queue = services[("audio.dll", "QueueMonoBuffer")]
+        self.assertEqual(submit(handle, end, 2), 0)
+        self.assertEqual(services[("audio.dll", "SubmitBuffer")](handle, end, 1), 0)
+        self.assertEqual(submit(handle, end, 1), 1)
+        self.assertEqual(queue(handle, end, 2), 0)
+        self.assertEqual(queue(handle, end, 1), 1)
+        memory.write(end, b"\0\0")
+        clock.set_frames(3)
+        device.sync()
+        self.assertEqual(frames_of(device), [(-321, -321), (-321, -321), (0, 0)])
+
     def test_submit_rejects_bad_buffers(self):
         device, _clock = self.make()
         handle = device.create_voice()
@@ -495,6 +562,21 @@ class AudioGuestTests(unittest.TestCase):
                     (1000, 1500, 2000, 2500, 3000, 3500, 4000, 4000)]
         self.assertEqual(list(struct.iter_unpack("<hh", pcm))[:9],
                          expected + [(0, 0)])
+
+    def test_guest_mono_and_stereo_queue_captures_interpolated_wav(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "mono-stereo.exe"
+            path.write_bytes(make_linear_audio_pe(mono=True))
+            wav = Path(directory) / "capture.wav"
+            checked = run_cli("check-pe", str(path), "--audio")
+            result = run_cli("run-pe", str(path), "--audio", "--audio-wav", str(wav))
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rate, channels, pcm = decode_wav(wav.read_bytes())
+        self.assertEqual((rate, channels), (SAMPLE_RATE, CHANNELS))
+        expected = [(100, 100), (200, 200), (300, 300), (400, 0),
+                    (500, -300), (600, -400), (700, -500), (700, -500), (0, 0)]
+        self.assertEqual(list(struct.iter_unpack("<hh", pcm))[:9], expected)
 
     def test_audio_wav_requires_the_device(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -625,10 +707,12 @@ def make_audio_pe(pause=False, queue=False, sample_rate=None):
     return data
 
 
-def make_linear_audio_pe():
+def make_linear_audio_pe(mono=False):
     """A synthetic PE sets the rate/mode before submitting a four-frame ramp."""
     names = ("CreateVoice", "SetVoiceSampleRate", "SetVoiceResamplingMode",
              "SubmitBuffer")
+    if mono:
+        names = names[:-1] + ("SubmitMonoBuffer", "QueueBuffer")
     iat = {name: 0x20C0 + index * 8 for index, name in enumerate(names)}
     code = bytearray.fromhex("48 83 ec 28")
 
@@ -649,8 +733,16 @@ def make_linear_audio_pe():
     call("SetVoiceResamplingMode")
     emit("89 f1")
     relative("48 8d 15", 0x3100)
-    emit("41 b8 04 00 00 00 45 31 c9")
-    call("SubmitBuffer")
+    if mono:
+        emit("41 b8 02 00 00 00 45 31 c9")
+        call("SubmitMonoBuffer")
+        emit("89 f1")
+        relative("48 8d 15", 0x3104)
+        emit("41 b8 02 00 00 00")
+        call("QueueBuffer")
+    else:
+        emit("41 b8 04 00 00 00 45 31 c9")
+        call("SubmitBuffer")
     emit("b9 00 4e 00 00 ff c9 75 fc f4")  # enough guest time to capture all
     data = build_image(code=bytes(code), callbacks=(), directory=(0, 0))
     struct.pack_into("<II", data, 0x98 + 112 + 8, 0x2040, 40)
@@ -662,8 +754,11 @@ def make_linear_audio_pe():
         struct.pack_into("<Q", data, 0x4C0 + index * 8, rva)
         offset = 0x400 + rva - 0x2000
         data[offset:offset + 2 + len(name) + 1] = b"\0\0" + name.encode("ascii") + b"\0"
-    for index, value in enumerate((1000, 2000, 3000, 4000)):
-        struct.pack_into("<hh", data, 0xB00 + index * 4, value, -value - 1)
+    if mono:
+        struct.pack_into("<6h", data, 0xB00, 100, 300, 500, -300, 700, -500)
+    else:
+        for index, value in enumerate((1000, 2000, 3000, 4000)):
+            struct.pack_into("<hh", data, 0xB00 + index * 4, value, -value - 1)
     return data
 
 
