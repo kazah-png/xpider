@@ -374,10 +374,12 @@ any specific processor's undefined behavior.
 - One interpreter serves every thread. A thread runs for a fixed quantum of
   2000 instructions and then the scheduler captures its registers, flags, XMM
   state and RIP and restores the next runnable thread, so shared-memory
-  interleaving is deterministic and reproducible.
+  interleaving is deterministic and reproducible. Timed wakes also create a
+  scheduling boundary. The scheduled path interprets instructions directly
+  rather than running native blocks across thread boundaries.
 - A thread ends by returning to a sentinel that executes `HLT`, or by halting
-  itself. The run finishes when every thread has halted; the exit hook and the
-  final register state still describe the main thread.
+  itself. The run finishes when every thread has halted, with each thread
+  state captured by the scheduler.
 - With `--win32-sync`, `kernel32!CreateEventW`, `CreateMutexW`,
   `CreateSemaphoreW`, `SetEvent`, `ResetEvent`, `ReleaseMutex`,
   `ReleaseSemaphore`, `WaitForSingleObject` and `WaitForMultipleObjects` model
@@ -395,9 +397,14 @@ any specific processor's undefined behavior.
   a wait clears its registrations on all objects, not just the one that woke
   the thread. Auto-reset
   events clear when a waiter consumes them, manual-reset events stay set.
-  Timeouts are not modelled: zero polls and any positive value waits until the
-  object is signalled, and `WAIT_TIMEOUT` is only returned for a zero-timeout
-  poll; an unknown handle in either wait API returns `WAIT_FAILED`.
+  Zero polls and `INFINITE` has no deadline. Finite DWORD milliseconds
+  establish a single virtual-clock deadline on blocking, retained across
+  partial wakes; a resumed call at or after its deadline returns
+  `WAIT_TIMEOUT` without acquiring an object. If no runnable thread remains,
+  the scheduler advances virtual time to the earliest pending deadline
+  without spending instruction steps. Waits re-check object state when
+  resumed, not in real-time signal order. An unknown handle in either wait
+  API returns `WAIT_FAILED`.
 - The handle returned by `CreateThread` is a manual-reset event that the
   scheduler signals when that thread halts, so `WaitForSingleObject` on a
   thread handle waits for the thread to finish and then keeps returning
@@ -405,22 +412,23 @@ any specific processor's undefined behavior.
   allocated until the run ends.
 - There is no parallelism, priority or preemption inside an instruction. A
   thread that spins without yielding only makes progress at quantum
-  boundaries, and a run where every thread is blocked stops with a deadlock
-  error.
+  boundaries; if every unfinished thread is blocked and no deadlines remain,
+  the run stops with a deadlock error rather than spinning the blocked call.
 
 ## Synthetic clock
 
-- With `--win32-clock`, time comes from the instruction counter: one executed
-  instruction is one microsecond. `GetTickCount64` returns whole milliseconds
+- With `--win32-clock`, time advances one microsecond per executed
+  instruction plus any idle jumps to pending scheduler deadlines.
+  `GetTickCount64` returns whole milliseconds
   (`tsc // 1000`); [`GetTickCount`](https://learn.microsoft.com/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount)
   returns the low 32 bits of that value and wraps after `2^32` guest milliseconds.
   `QueryPerformanceCounter` writes `tsc` and `QueryPerformanceFrequency`
   reports 1 MHz, so every timestamp is reproducible.
 - `Sleep(n)` blocks the calling thread until the clock has advanced `n`
-  milliseconds. Because the clock only moves while instructions execute, a
-  thread sleeps only when another thread can run: with no other runnable
-  thread `Sleep` returns immediately instead of deadlocking.
-- Nothing reads the host clock, and slept time depends on how much work the
+  milliseconds. The Sleep service starts a sleep only if another thread is
+  runnable; otherwise it returns immediately. Finite object waits instead
+  advance idle virtual time to their deadlines.
+- Nothing reads the host clock, and virtual time depends on how much work the
   other threads do, not on wall time. It is a scheduling model, not a
   real-time clock.
 

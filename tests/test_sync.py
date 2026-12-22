@@ -1,6 +1,7 @@
 import struct
 import tempfile
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 
 from pe_loader import parse_pe
@@ -8,6 +9,8 @@ from tests.test_cli import run_cli
 from tests.test_tls import build_image
 from xpider_emu.pe_runner import create_pe_cpu
 from xpider_emu.memory import Memory
+from xpider_emu.cpu import CPUError, StepLimitExceeded
+from xpider_emu.threads import TICKS_PER_MILLISECOND
 from xpider_emu.sync import (MAX_HANDLES_PER_WAIT, MAX_OBJECTS, WAIT_FAILED,
                              WAIT_OBJECT_0, WAIT_TIMEOUT, Blocked, EventTable,
                              Mutex, Semaphore, event_services)
@@ -15,6 +18,7 @@ from xpider_emu.sync import (MAX_HANDLES_PER_WAIT, MAX_OBJECTS, WAIT_FAILED,
 
 IMAGE_BASE = 0x140000000
 FLAG_RVA = 0x3100
+WAIT_RESULT_RVA = 0x3110
 WORKER_RVA = 0x1100
 IAT_RVAS = {"CreateEventW": 0x20B0, "CreateThread": 0x20B8,
             "SetEvent": 0x20C0, "WaitForSingleObject": 0x20C8}
@@ -23,7 +27,7 @@ DLL_RVA = 0x20E0
 NAME_RVAS = {"CreateEventW": 0x2100, "CreateThread": 0x2120,
              "SetEvent": 0x2140, "WaitForSingleObject": 0x2160}
 
-def assemble_entry(worker_va: int):
+def assemble_entry(worker_va: int, timeout=0xFFFFFFFF, record_wait=False):
     """Assemble the fixture entry, computing RIP-relative fixups."""
     code = bytearray()
     patches = []
@@ -56,14 +60,18 @@ def assemble_entry(worker_va: int):
     emit("49 89 d9")
     call("CreateThread")
     emit("48 89 d9")
-    emit("ba ff ff ff ff")
+    emit("ba " + timeout.to_bytes(4, "little").hex())
     call("WaitForSingleObject")
+    if record_wait:
+        start = len(code)
+        emit("89 05 00 00 00 00")
+        patches.append((start + 2, start + 6, WAIT_RESULT_RVA))
     load_flag("8b 05")
     emit("f4")
     return code, patches
 
 
-def assemble_worker():
+def assemble_worker(delay=0, signal=True):
     code = bytearray()
     patches = []
 
@@ -78,7 +86,10 @@ def assemble_worker():
         patches.append((disp_at, start + 6, IAT_RVAS[name]))
 
     emit("48 83 ec 28")
-    call("SetEvent")
+    if delay:
+        emit("b8 " + delay.to_bytes(4, "little").hex() + " ff c8 75 fc")
+    if signal:
+        call("SetEvent")
     start = len(code)
     emit("c7 05")
     disp_at = len(code)
@@ -96,13 +107,13 @@ def apply_patches(code, patches, base_rva):
         code[disp_at:disp_at + 4] = displacement.to_bytes(4, "little", signed=True)
 
 
-def make_sync_pe():
+def make_sync_pe(timeout=0xFFFFFFFF, delay=0, record_wait=False, signal=True):
     """Build a fixture that waits on an event set by a worker thread."""
     text = bytearray(bytes([0x90]) * 0x200)
-    entry, entry_patches = assemble_entry(IMAGE_BASE + WORKER_RVA)
+    entry, entry_patches = assemble_entry(IMAGE_BASE + WORKER_RVA, timeout, record_wait)
     apply_patches(entry, entry_patches, 0x1000)
     text[0:len(entry)] = entry
-    worker, worker_patches = assemble_worker()
+    worker, worker_patches = assemble_worker(delay, signal)
     apply_patches(worker, worker_patches, WORKER_RVA)
     offset = WORKER_RVA - 0x1000
     text[offset:offset + len(worker)] = worker
@@ -127,6 +138,8 @@ class EventTableTests(unittest.TestCase):
     class FakeScheduler:
         def __init__(self):
             self.index = 0
+            self.cpu = SimpleNamespace(tsc=0)
+            self.threads = [SimpleNamespace(waiting_until=None) for _ in range(2)]
             self.woken = []
             self.blocked = False
             self.switches = 0
@@ -243,6 +256,29 @@ class EventTableTests(unittest.TestCase):
         self.assertEqual(table.wait_multiple([event, semaphore], True), WAIT_OBJECT_0)
         self.assertEqual(table.get(semaphore).count, 0)
         self.assertFalse(table.get(event).signaled)
+
+    def test_finite_wait_keeps_deadline_across_partial_wakes(self):
+        scheduler = self.FakeScheduler()
+        table = EventTable(scheduler)
+        first, second = table.create(), table.create()
+        scheduler.cpu.tsc = 12
+        with self.assertRaises(Blocked):
+            table.wait_multiple([first, second], True, 2)
+        deadline = 12 + 2 * TICKS_PER_MILLISECOND
+        self.assertEqual(scheduler.threads[0].waiting_until, deadline)
+        scheduler.cpu.tsc = deadline - 1
+        table.set(first)
+        with self.assertRaises(Blocked):
+            table.wait_multiple([first, second], True, 2)
+        self.assertEqual(scheduler.threads[0].waiting_until, deadline)
+        scheduler.cpu.tsc = deadline
+        table.set(second)
+        self.assertEqual(table.wait_multiple([first, second], True, 2), WAIT_TIMEOUT)
+        self.assertTrue(table.get(first).signaled)
+        self.assertTrue(table.get(second).signaled)
+        self.assertIsNone(scheduler.threads[0].waiting_until)
+        self.assertEqual(table.get(first).waiters, set())
+        self.assertEqual(table.wait_multiple([first, second], True, 2), WAIT_OBJECT_0)
 
     def test_wait_all_does_not_consume_partial_success(self):
         scheduler = self.FakeScheduler()
@@ -361,7 +397,7 @@ def make_thread_wait_pe():
     return data
 
 
-def make_multiple_wait_pe():
+def make_multiple_wait_pe(wait_all=False, timeout=0):
     code = bytearray.fromhex("48 83 ec 28")
     iat = {"CreateEventW": 0x20A0, "WaitForMultipleObjects": 0x20A8}
     names = {"CreateEventW": 0x2100, "WaitForMultipleObjects": 0x2120}
@@ -378,7 +414,10 @@ def make_multiple_wait_pe():
     code.extend(bytes.fromhex("31 c9 31 d2 41 b8 01 00 00 00 45 31 c9"))
     call("CreateEventW")
     code.extend(bytes.fromhex("48 89 43 08"))  # mov [rbx+8], rax
-    code.extend(bytes.fromhex("b9 02 00 00 00 48 89 da 45 31 c0 45 31 c9"))
+    code.extend(bytes.fromhex("b9 02 00 00 00 48 89 da 41 b8"))
+    code.extend(struct.pack("<I", int(wait_all)))
+    code.extend(bytes.fromhex("41 b9"))
+    code.extend(struct.pack("<I", timeout))
     call("WaitForMultipleObjects")
     code.extend(bytes.fromhex("f4"))
     data = build_image(code=bytes(code), callbacks=(), directory=(0, 0))
@@ -406,6 +445,55 @@ class SyncRunnerTests(unittest.TestCase):
             result = run_cli("check-pe", str(path), "--win32-sync")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+
+    def test_idle_wait_advances_virtual_time_without_spending_instruction_budget(self):
+        for timeout in (1, 20000):
+            with self.subTest(timeout=timeout):
+                data = make_multiple_wait_pe(wait_all=True, timeout=timeout)
+                cpu = create_pe_cpu(parse_pe(data), return_from_entry=True, win32_sync=True)
+                steps = cpu.run(max_steps=100)
+                self.assertEqual(cpu.regs["rax"], WAIT_TIMEOUT)
+                self.assertLess(steps, 100)
+                self.assertGreaterEqual(cpu.tsc, timeout * TICKS_PER_MILLISECOND)
+                self.assertLess(cpu.tsc, timeout * TICKS_PER_MILLISECOND + 100)
+                self.assertIsNone(cpu.scheduler.threads[0].waiting_until)
+                self.assertFalse(cpu.scheduler.threads[0].blocked)
+
+    def test_halted_worker_does_not_prevent_idle_timeout(self):
+        cpu = create_pe_cpu(parse_pe(make_sync_pe(2, 0, True, False)),
+                            return_from_entry=True, win32_threads=True, win32_sync=True)
+        steps = cpu.run(max_steps=100)
+        self.assertLess(steps, 100)
+        self.assertEqual(cpu.memory.read(IMAGE_BASE + WAIT_RESULT_RVA, 4),
+                         struct.pack("<I", WAIT_TIMEOUT))
+        self.assertTrue(all(thread.halted for thread in cpu.scheduler.threads))
+
+    def test_timed_wait_still_enforces_the_instruction_budget(self):
+        data = make_multiple_wait_pe(wait_all=True, timeout=100)
+        cpu = create_pe_cpu(parse_pe(data), return_from_entry=True, win32_sync=True)
+        steps = cpu.run(max_steps=100)
+        limited = create_pe_cpu(parse_pe(data), return_from_entry=True, win32_sync=True)
+        with self.assertRaises(StepLimitExceeded):
+            limited.run(max_steps=steps - 1)
+        self.assertFalse(limited.halted)
+
+    def test_infinite_idle_wait_is_a_deadlock_not_a_busy_loop(self):
+        data = make_multiple_wait_pe(wait_all=True, timeout=0xFFFFFFFF)
+        cpu = create_pe_cpu(parse_pe(data), return_from_entry=True, win32_sync=True)
+        with self.assertRaisesRegex(CPUError, "every guest thread is blocked"):
+            cpu.run(max_steps=100)
+        self.assertLess(cpu.tsc, 100)
+
+    def test_finite_wait_returns_success_before_and_timeout_after_deadline(self):
+        for delay, expected in ((0, WAIT_OBJECT_0), (1000, WAIT_TIMEOUT)):
+            with self.subTest(delay=delay):
+                cpu = create_pe_cpu(parse_pe(make_sync_pe(1, delay, True)),
+                                    return_from_entry=True, win32_threads=True,
+                                    win32_sync=True)
+                cpu.run(max_steps=5000)
+                actual = int.from_bytes(cpu.memory.read(IMAGE_BASE + WAIT_RESULT_RVA, 4), "little")
+                self.assertEqual(actual, expected)
+                self.assertTrue(all(thread.halted for thread in cpu.scheduler.threads))
 
     def test_waiter_is_woken_by_the_worker_thread(self):
         cpu = create_pe_cpu(parse_pe(make_sync_pe()), return_from_entry=True,

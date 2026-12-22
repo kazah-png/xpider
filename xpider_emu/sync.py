@@ -3,16 +3,19 @@
 Events, mutexes and semaphores share one handle table. Waiting does not spin:
 a service that cannot proceed flags the calling thread blocked, hands the
 interpreter to another thread and re-runs the same call when woken, so object
-state is always checked live. Timeouts are not modelled: zero polls and any
-positive value waits until the object is satisfiable.
+state is always checked live. A finite wait retains its original virtual
+clock deadline across every retry. Zero polls, INFINITE has no deadline.
 """
 
 from dataclasses import dataclass, field
+
+from .threads import TICKS_PER_MILLISECOND
 
 
 WAIT_OBJECT_0 = 0
 WAIT_TIMEOUT = 0x102
 WAIT_FAILED = 0xFFFFFFFF
+INFINITE = 0xFFFFFFFF
 MAX_OBJECTS = 24
 MAX_HANDLES_PER_WAIT = 16
 
@@ -162,7 +165,18 @@ class EventTable:
         for obj in self._objects.values():
             obj.waiters.discard(self.scheduler.index)
 
-    def _block(self, objects) -> None:
+    def _finish(self, result: int) -> int:
+        self.scheduler.threads[self.scheduler.index].waiting_until = None
+        return result
+
+    def _expired(self) -> bool:
+        deadline = self.scheduler.threads[self.scheduler.index].waiting_until
+        return deadline is not None and self.scheduler.cpu.tsc >= deadline
+
+    def _block(self, objects, timeout: int) -> None:
+        thread = self.scheduler.threads[self.scheduler.index]
+        if timeout != INFINITE and thread.waiting_until is None:
+            thread.waiting_until = self.scheduler.cpu.tsc + timeout * TICKS_PER_MILLISECOND
         self._clear_waiters()
         for obj in objects:
             obj.waiters.add(self.scheduler.index)
@@ -175,14 +189,16 @@ class EventTable:
         self._clear_waiters()
         obj = self._objects.get(handle)
         if obj is None:
-            return WAIT_FAILED
+            return self._finish(WAIT_FAILED)
+        if self._expired():
+            return self._finish(WAIT_TIMEOUT)
         index = self.scheduler.index
         if obj.can_acquire(index):
             obj.acquire(index)
-            return WAIT_OBJECT_0
+            return self._finish(WAIT_OBJECT_0)
         if timeout == 0:
-            return WAIT_TIMEOUT
-        self._block((obj,))
+            return self._finish(WAIT_TIMEOUT)
+        self._block((obj,), timeout)
         return WAIT_TIMEOUT
 
     def wait_multiple(self, handles, wait_all: bool = False, timeout: int = 0) -> int:
@@ -190,24 +206,26 @@ class EventTable:
         self._clear_waiters()
         handles = tuple(handles)
         if not 0 < len(handles) <= MAX_HANDLES_PER_WAIT or len(set(handles)) != len(handles):
-            return WAIT_FAILED
+            return self._finish(WAIT_FAILED)
         objects = [self._objects.get(handle) for handle in handles]
         if any(obj is None for obj in objects):
-            return WAIT_FAILED
+            return self._finish(WAIT_FAILED)
+        if self._expired():
+            return self._finish(WAIT_TIMEOUT)
         index = self.scheduler.index
         if wait_all:
             if all(obj.can_acquire(index) for obj in objects):
                 for obj in objects:
                     obj.acquire(index)
-                return WAIT_OBJECT_0
+                return self._finish(WAIT_OBJECT_0)
         else:
             for position, obj in enumerate(objects):
                 if obj.can_acquire(index):
                     obj.acquire(index)
-                    return WAIT_OBJECT_0 + position
+                    return self._finish(WAIT_OBJECT_0 + position)
         if timeout == 0:
-            return WAIT_TIMEOUT
-        self._block(objects)
+            return self._finish(WAIT_TIMEOUT)
+        self._block(objects, timeout)
         return WAIT_TIMEOUT
 
 

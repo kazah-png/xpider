@@ -2,8 +2,8 @@
 
 The runtime has one interpreter and no preemption inside an instruction. A
 thread runs for a fixed quantum of instructions and then the scheduler swaps
-its register state for the next runnable thread. There is no priority, no
-synchronisation primitive and no real parallelism: two threads never execute
+its register state for the next runnable thread. There is no priority or
+real parallelism: two threads never execute
 at the same instant, but shared memory interleaves deterministically.
 """
 
@@ -34,6 +34,7 @@ class ThreadState:
         self.halted = False
         self.blocked = False
         self.sleeping_until: int | None = None
+        self.waiting_until: int | None = None
 
     def capture(self, cpu) -> None:
         self.regs = dict(cpu.regs)
@@ -128,7 +129,7 @@ class Scheduler:
             if notifier is not None:
                 notifier()
         if len(self.threads) == 1:
-            return not current.halted
+            return not current.halted and not current.blocked
         for offset in range(1, len(self.threads)):
             index = (self.index + offset) % len(self.threads)
             candidate = self.threads[index]
@@ -168,23 +169,37 @@ class Scheduler:
         self.switch()
         return True
 
-    def wake_sleepers(self, now: int) -> None:
-        """Make sleeping threads runnable once their deadline has passed."""
-        for thread in self.threads:
-            if (thread.sleeping_until is not None and not thread.halted
-                    and now >= thread.sleeping_until):
-                thread.blocked = False
+    def wake_sleepers(self, now: int) -> bool:
+        """Wake blocked threads whose sleep or object-wait deadline elapsed."""
+        woke = False
+        for index, thread in enumerate(self.threads):
+            if thread.halted or not thread.blocked:
+                continue
+            if any(deadline is not None and now >= deadline
+                   for deadline in (thread.sleeping_until, thread.waiting_until)):
+                self.wake(index)
+                woke = True
+        return woke
+
+    def next_deadline(self) -> int | None:
+        """Earliest deadline of a live blocked thread, if one exists."""
+        deadlines = [deadline for thread in self.threads
+                     if thread.blocked and not thread.halted
+                     for deadline in (thread.sleeping_until, thread.waiting_until)
+                     if deadline is not None]
+        return min(deadlines) if deadlines else None
 
     def all_blocked(self) -> bool:
-        """Whether every thread is blocked rather than running or finished."""
-        return (bool(self.threads)
-                and all(thread.blocked for thread in self.threads)
-                and not any(thread.halted for thread in self.threads))
+        """Whether every unfinished thread is blocked."""
+        return (any(not thread.halted for thread in self.threads)
+                and all(thread.halted or thread.blocked for thread in self.threads))
 
     def wake(self, index: int) -> None:
         """Mark a blocked thread runnable again."""
         if 0 <= index < len(self.threads):
             self.threads[index].blocked = False
+            if index == self.index:
+                self.cpu.blocked = False
 
 
 def make_create_thread(scheduler: Scheduler, peb_base: int, return_address: int,

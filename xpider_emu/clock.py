@@ -1,9 +1,9 @@
 """Deterministic synthetic time for controlled guests.
 
-The clock is derived from the instruction counter: one executed instruction is
-one microsecond, which keeps every timestamp reproducible and independent of
-the host. Slept time advances only while other threads execute, so a single
-threaded program never sleeps forever.
+The clock advances one microsecond per instruction plus idle jumps to pending
+scheduler deadlines, keeping timestamps reproducible and independent of the
+host. Sleep starts only if another thread is runnable; finite object waits can
+wake even a lone thread.
 
 The real machine retires on the order of one instruction per cycle at 3.8 GHz
 (see ``docs/hardware.md``), so this runs the guest's clock thousands of times

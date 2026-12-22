@@ -119,39 +119,64 @@ class HostServiceCPU(CPU):
         # the thread as not runnable until it is woken.
         self.blocked = False
 
-    def run(self, max_steps: int = 100_000) -> int:
-        steps = 0
+    def _run_scheduled(self, max_steps: int) -> int:
+        """Interpret one instruction at a time at cooperative boundaries."""
+        scheduler = self.scheduler
+        steps = quantum = 0
         while True:
-            remaining = max_steps - steps
-            if remaining <= 0:
-                raise StepLimitExceeded(
-                    f"execution exceeded {max_steps} instructions")
-            scheduler = self.scheduler
-            quantum = min(remaining, QUANTUM_STEPS) if scheduler else remaining
-            try:
-                steps += super().run(max_steps=quantum)
-            except StepLimitExceeded:
-                steps += quantum
-                if scheduler is not None:
+            if self.halted or self.blocked or quantum >= QUANTUM_STEPS:
+                quantum = 0
+                if not scheduler.switch():
+                    if not scheduler.all_blocked():
+                        return steps
+                    deadline = scheduler.next_deadline()
+                    if deadline is None:
+                        raise CPUError("every guest thread is blocked")
+                    # An idle guest does not retire any instructions. Advance
+                    # only its virtual clock to the next timed wakeup.
+                    self.tsc = max(self.tsc, deadline)
                     scheduler.wake_sleepers(self.tsc)
-                if scheduler is not None and scheduler.switch():
-                    continue
-                if scheduler is not None and scheduler.all_blocked():
-                    raise CPUError("every guest thread is blocked")
-                raise StepLimitExceeded(
-                    f"execution exceeded {max_steps} instructions")
+                    if not scheduler.switch():
+                        raise CPUError("every guest thread is blocked")
+            if steps >= max_steps:
+                raise StepLimitExceeded(f"execution exceeded {max_steps} instructions")
+            index = scheduler.index
+            try:
+                self.step()
             except (CPUError, MemoryFault) as exc:
                 hook = self.fault_hook
                 if hook is None or not hook(exc):
                     raise
                 continue
-            if scheduler is not None:
-                scheduler.wake_sleepers(self.tsc)
-            if scheduler is not None and scheduler.switch():
-                continue
-            if scheduler is not None and scheduler.all_blocked():
-                raise CPUError("every guest thread is blocked")
-            break
+            steps += 1
+            quantum = quantum + 1 if scheduler.index == index else 0
+            if scheduler.wake_sleepers(self.tsc):
+                # Timed wakes are a cooperative boundary as well.
+                quantum = QUANTUM_STEPS
+
+    def run(self, max_steps: int = 100_000) -> int:
+        if max_steps <= 0:
+            raise StepLimitExceeded(f"execution exceeded {max_steps} instructions")
+        if self.scheduler is not None:
+            steps = self._run_scheduled(max_steps)
+        else:
+            steps = 0
+            while True:
+                remaining = max_steps - steps
+                if remaining <= 0:
+                    raise StepLimitExceeded(
+                        f"execution exceeded {max_steps} instructions")
+                try:
+                    steps += super().run(max_steps=remaining)
+                except StepLimitExceeded:
+                    raise StepLimitExceeded(
+                        f"execution exceeded {max_steps} instructions")
+                except (CPUError, MemoryFault) as exc:
+                    hook = self.fault_hook
+                    if hook is None or not hook(exc):
+                        raise
+                    continue
+                break
         hook = self.exit_hook
         if hook is not None:
             self.exit_hook = None
