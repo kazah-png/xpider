@@ -612,17 +612,21 @@ any specific processor's undefined behavior.
 - `RUN_WAVE32_BUFFER` adds a disjoint, aligned read-only VRAM data span
   (4 bytes to 64 KiB, a multiple of four) to the normal bounded dispatch.
   The device copies the span before running the wave. The public gfx1030
-  `GLOBAL_LOAD_DWORD vdst, v[addr:addr+1], off` encoding uses both source
+  `GLOBAL_LOAD_DWORD`, `GLOBAL_LOAD_UBYTE`, `GLOBAL_LOAD_SBYTE`,
+  `GLOBAL_LOAD_USHORT` and `GLOBAL_LOAD_SSHORT` encodings use both source
   VGPRs as a 64-bit byte offset into that snapshot, plus a signed 12-bit
-  instruction offset. Only naturally aligned, entirely in-range dword reads
-  from active lanes succeed; arithmetic does not wrap into the window.
+  instruction offset. Reads are little-endian, with the narrow values
+  zero- or sign-extended to a dword. Only naturally aligned, entirely in-range
+  reads of the requested width from active lanes succeed; arithmetic does
+  not wrap into the window.
   The scalar-address variant, cache/coherency flags, global stores, atomics
   and accesses outside the supplied span are unsupported. The previous
   `RUN_WAVE32` cannot use global loads. `S_WAITCNT vmcnt(0)` is a no-op
   because loads complete synchronously. As with LDS, a failure leaves the
   output untouched and branches cannot target an operand word. A synthetic
   PE reverses a row of input colors using lane-addressed loads and draws
-  the resulting texture; the ring path also checks incomplete commands.
+  the resulting texture; another constructs RGBA texels using packed byte
+  and halfword reads. The ring path also checks incomplete commands.
   These offsets are a synthetic ABI, not hardware virtual addresses or
   unrestricted VRAM access.
 - `SET_RENDER_TARGET(offset)` binds the display at zero or a disjoint 64x64

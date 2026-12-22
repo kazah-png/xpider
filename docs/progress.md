@@ -192,6 +192,17 @@ weighted points, taking the exact total to 31.65% (31.6% displayed).
 Global writes, hardware address translation, cache behavior, workgroup
 scheduling and the graphics driver remain absent.
 
+### Narrow global shader input review
+
+The read-only window now supports unsigned and signed byte and halfword
+loads alongside dwords. [Wave tests](../tests/test_rdna_wave.py) check
+extension, width-specific alignment and boundary cases, masked lanes and
+encoding restrictions. [Device and guest tests](../tests/test_gpu.py)
+verify that a failed lane leaves the output unchanged, and render all 32
+texels from packed input records. GPU remains at 18% and the weighted total
+at 31.65% (31.6% displayed): these are additional formats on the existing
+input path, not global writes, address translation or hardware scheduling.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

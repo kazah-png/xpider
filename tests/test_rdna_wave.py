@@ -388,6 +388,53 @@ class WaveProgramTests(unittest.TestCase):
         self.assertEqual(execute_wave32(code, global_data=data),
                          tuple(0xA0000000 + lane for lane in range(32)))
 
+    def test_global_narrow_loads_extend_each_lane_at_the_requested_width(self):
+        # Four public gfx1030 encodings, packed byte/halfword input.
+        for opcode, width, signed in ((0xDC208000, 1, False), (0xDC248000, 1, True),
+                                      (0xDC288000, 2, False), (0xDC2C8000, 2, True)):
+            with self.subTest(opcode=opcode):
+                limit = 1 << (width * 8 - 1)
+                raw = [0, limit - 1, limit, 2 * limit - 1] * 8
+                data = b"".join(v.to_bytes(width, "little") for v in raw)
+                # v1 = lane * width; v2 = 0.
+                addr = 0x7E020300 if width == 1 else 0x34020081
+                code = dwords(addr, opcode, 0x007D0001, 0xBF8C3F70, 0xBF810000)
+                expected = tuple((v - 2 * limit if signed and v >= limit else v)
+                                 & 0xFFFFFFFF for v in raw)
+                self.assertEqual(execute_wave32(code, global_data=data), expected)
+
+    def test_global_narrow_loads_use_width_specific_alignment_and_bounds(self):
+        data = bytes.fromhex("017f80ff")
+        for op, offset, expected in ((0xDC208000, 3, 255), (0xDC248000, 2, 0xFFFFFF80),
+                                     (0xDC288000, 2, 0xFF80),
+                                     (0xDC2C8000, 2, 0xFFFFFF80)):
+            with self.subTest(op=op, offset=offset):
+                code = dwords(op | offset, 0x007D0001, 0xBF810000)
+                self.assertEqual(execute_wave32(code, global_data=data), (expected,) * 32)
+                # Both the upper and lower bounds remain checked.
+                for displacement in (4, 0xFFF):
+                    with self.assertRaises(WaveProgramError):
+                        execute_wave32(dwords(op | displacement, 0x007D0001, 0xBF810000),
+                                       global_data=data)
+        for op in (0xDC288000, 0xDC2C8000):
+            with self.assertRaises(WaveProgramError):
+                execute_wave32(dwords(op | 1, 0x007D0001, 0xBF810000), global_data=data)
+
+    def test_global_narrow_loads_preserve_inactive_lanes_and_require_a_window(self):
+        # v1 = lane; only the first lane is active and only it can read.
+        for op in (0xDC208000, 0xDC248000, 0xDC288000, 0xDC2C8000):
+            code = dwords(0x7E020300, 0xBEFE0381, op, 0x007D0001,
+                          0xBEFE03C1, 0xBF810000)
+            with self.subTest(op=op):
+                self.assertEqual(execute_wave32(code, global_data=dwords(7)),
+                                 (7, *range(1, 32)))
+                with self.assertRaises(WaveProgramError):
+                    execute_wave32(code)
+                # The exact read encodings exclude cache flags and extra operands.
+                for words in ((op | 0x1000, 0x007D0001), (op, 0x007D0101)):
+                    with self.assertRaises(WaveProgramError):
+                        execute_wave32(dwords(*words, 0xBF810000), global_data=dwords(7))
+
     def test_global_load_can_alias_the_address_register(self):
         code = dwords(0x34020082, 0xDC308000, 0x017D0001,
                       0x7E000301, 0xBF810000)

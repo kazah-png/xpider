@@ -34,7 +34,15 @@ LDS_WRITES = {DS_WRITE_B32: 4, DS_WRITE_B8: 1, DS_WRITE_B16: 2}
 LDS_READS = {DS_READ_B32: 4, DS_READ_I8: 1, DS_READ_U8: 1,
              DS_READ_I16: 2, DS_READ_U16: 2}
 LDS_SIGNED = frozenset((DS_READ_I8, DS_READ_I16))
+GLOBAL_LOAD_UBYTE = 0xDC208000
+GLOBAL_LOAD_SBYTE = 0xDC248000
+GLOBAL_LOAD_USHORT = 0xDC288000
+GLOBAL_LOAD_SSHORT = 0xDC2C8000
 GLOBAL_LOAD_DWORD = 0xDC308000
+GLOBAL_LOAD_WIDTHS = {GLOBAL_LOAD_UBYTE: 1, GLOBAL_LOAD_SBYTE: 1,
+                      GLOBAL_LOAD_USHORT: 2, GLOBAL_LOAD_SSHORT: 2,
+                      GLOBAL_LOAD_DWORD: 4}
+GLOBAL_LOAD_SIGNED = frozenset((GLOBAL_LOAD_SBYTE, GLOBAL_LOAD_SSHORT))
 GLOBAL_LOAD_MASK = 0xFFFFF000
 GLOBAL_SADDR_OFF = 0x7D
 S_WAIT_LGKMCNT_ZERO = 0xBF8CC07F
@@ -185,7 +193,7 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
         if word in (S_WAIT_LGKMCNT_ZERO, S_WAIT_VMCNT_ZERO):
             result[pc] = _Instruction("wait", 0, 0, 0, 0, 0, index)
             continue
-        if word & GLOBAL_LOAD_MASK == GLOBAL_LOAD_DWORD:
+        if word & GLOBAL_LOAD_MASK in GLOBAL_LOAD_WIDTHS:
             if index == len(words):
                 raise WaveProgramError("missing global load operand word")
             operands = words[index]
@@ -196,7 +204,7 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                     or dst >= VGPR_COUNT):
                 raise WaveProgramError("unsupported global load operand")
             displacement = ((word & 0xFFF) ^ 0x800) - 0x800
-            result[pc] = _Instruction("global-load", 0, dst, addr, 0,
+            result[pc] = _Instruction("global-load", word & GLOBAL_LOAD_MASK, dst, addr, 0,
                                       displacement, index)
             continue
         if word & DS_MASK == DS_ENCODING:
@@ -316,14 +324,16 @@ def execute_wave32(code: bytes, *, global_data: bytes | None = None) -> tuple[in
             # Use both address registers; overflow/underflow must not alias
             # the small window. Publish the destination only after all active
             # reads succeed (the destination can alias either source).
+            width = GLOBAL_LOAD_WIDTHS[op]
             values = list(registers[dst])
             for lane, (low, high) in enumerate(zip(registers[src0], registers[src0 + 1])):
                 if not exec_mask & (1 << lane):
                     continue
                 address = (low | (high << 32)) + literal
-                if address % 4 or not 0 <= address <= len(global_data) - 4:
+                if address % width or not 0 <= address <= len(global_data) - width:
                     raise WaveProgramError("unaligned or out-of-range global address")
-                values[lane] = struct.unpack_from("<I", global_data, address)[0]
+                values[lane] = int.from_bytes(global_data[address:address + width],
+                                              "little", signed=op in GLOBAL_LOAD_SIGNED) & MASK32
             registers[dst] = tuple(values)
             continue
         if kind == "lds":

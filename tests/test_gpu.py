@@ -741,6 +741,25 @@ class GpuDeviceTests(unittest.TestCase):
         self.assertEqual(memory.read(VRAM_BASE + output, 128), data)
         self.assertEqual(memory.read(VRAM_BASE + data_offset, 128), data)
 
+    def test_narrow_global_wave_failure_does_not_publish_partial_results(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        output, data_offset = TEXTURE_OFFSET + 128, TEXTURE_OFFSET + 512
+        data = bytes(range(32))
+        before = b"\xa5" * 128
+        memory.write(VRAM_BASE + output, before)
+        memory.write(VRAM_BASE + data_offset, data)
+        # Early lanes succeed, but the last active lane exceeds the span.
+        for opcode, addr in ((0xDC208001, 0x7E020300),
+                             (0xDC2C8002, 0x34020081)):
+            with self.subTest(opcode=opcode):
+                wave = [addr, opcode, 0x007D0001, 0xBF810000]
+                write_commands(memory, wave, TEXTURE_ADDRESS)
+                self.assertFalse(device.run_wave32_buffer(TEXTURE_OFFSET, len(wave),
+                                                          output, data_offset, len(data)))
+                self.assertEqual(memory.read(VRAM_BASE + output, 128), before)
+                self.assertEqual(memory.read(VRAM_BASE + data_offset, len(data)), data)
+
     def test_pitched_texture_samples_rows_not_padding(self):
         memory = make_memory()
         device = GpuDevice(memory)
@@ -1554,6 +1573,32 @@ class GpuRunnerTests(unittest.TestCase):
         self.assertEqual(cpu.memory.read(VRAM_BASE + output, 128), struct.pack("<32I", *expected))
         self.assertEqual(cpu.memory.read(VRAM_BASE + data_offset, 128), data)
         self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)], expected)
+
+    def test_guest_draws_texels_from_packed_global_byte_and_halfword_inputs(self):
+        output, data_offset = TEXTURE_OFFSET + 128, TEXTURE_OFFSET + 512
+        # A packed record contains RG in its first two bytes and B next.
+        # Read RG into v0 and B into v3, then insert B and a fixed alpha.
+        wave = [0x34020082, 0xDC288000, 0x007D0001,
+                0xDC208002, 0x037D0001, 0xBF8C3F70,
+                0x34060690, 0x38000700, 0x380000FF, 0xFF000000,
+                0xBF810000]
+        commands = [CMD_RUN_WAVE32_BUFFER, TEXTURE_OFFSET, len(wave),
+                    output, data_offset, 128,
+                    CMD_SET_TEXTURE, output, 32, 1,
+                    CMD_DRAW_TEXTURED_QUAD, 0, 0, 32, 1, CMD_END]
+        cpu = create_pe_cpu(parse_pe(make_gpu_pe(commands)),
+                            return_from_entry=True, gpu=True)
+        write_commands(cpu.memory, wave, TEXTURE_ADDRESS)
+        colors = [0xFF000000 | ((x + 128) << 16) | ((31 - x) << 8) | (x * 7)
+                  for x in range(32)]
+        data = struct.pack("<32I", *(color & 0x00FFFFFF for color in colors))
+        cpu.memory.write(VRAM_BASE + data_offset, data)
+        cpu.run(max_steps=100)
+        self.assertEqual(cpu.regs["rax"], 1)
+        self.assertEqual(cpu.memory.read(VRAM_BASE + output, 128),
+                         struct.pack("<32I", *colors))
+        self.assertEqual(cpu.memory.read(VRAM_BASE + data_offset, 128), data)
+        self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)], colors)
 
     def test_guest_draws_a_float_scaled_gradient(self):
         output = TEXTURE_OFFSET + 32
