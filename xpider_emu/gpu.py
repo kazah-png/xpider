@@ -56,6 +56,7 @@ CMD_SET_TEXTURE_MIPS = 29
 CMD_SET_TEXTURE_LEVEL = 30
 CMD_COPY_COLOR_RECT = 31
 CMD_READ_DEPTH_STENCIL = 32
+CMD_GENERATE_TEXTURE_MIPS = 33
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -485,13 +486,14 @@ class GpuDevice:
         self.texture_levels = ((offset, width, height, pitch),)
         return self.set_texture_level(0)
 
-    def set_texture_mips(self, offset: int, width: int, height: int, levels: int) -> bool:
-        """Bind consecutive tightly packed RGBA8888 mip levels, starting at zero."""
+    @staticmethod
+    def _texture_mip_chain(offset: int, width: int, height: int, levels: int):
+        """Return the packed layout or None, without touching video memory."""
         if not (all(type(value) is int for value in (offset, width, height, levels))
                 and 0 <= offset < VRAM_SIZE and offset % PIXEL_BYTES == 0
                 and 0 < width <= MAX_TEXTURE_SIZE and 0 < height <= MAX_TEXTURE_SIZE
                 and 1 <= levels <= max(width, height).bit_length()):
-            return False
+            return None
         chain = []
         end = offset
         for _ in range(levels):
@@ -499,14 +501,87 @@ class GpuDevice:
             chain.append((end, width, height, pitch))
             end += pitch * height
             width, height = max(1, width // 2), max(1, height // 2)
-        if end > VRAM_SIZE:
+        return tuple(chain) if end <= VRAM_SIZE else None
+
+    def set_texture_mips(self, offset: int, width: int, height: int, levels: int) -> bool:
+        """Bind consecutive tightly packed RGBA8888 mip levels, starting at zero."""
+        chain = self._texture_mip_chain(offset, width, height, levels)
+        if chain is None:
             return False
+        last, _, rows, pitch = chain[-1]
         try:
-            self.memory.read(VRAM_BASE + offset, end - offset)
+            self.memory.read(VRAM_BASE + offset, last + rows * pitch - offset)
         except MemoryFault:
             return False
-        self.texture_levels = tuple(chain)
+        self.texture_levels = chain
         return self.set_texture_level(0)
+
+    @staticmethod
+    def _mip_weights(source_size: int, destination_size: int):
+        # Express destination intervals in units of 1/destination_size
+        # source texels. This includes every source texel, even on odd edges.
+        spans = []
+        for pos in range(destination_size):
+            start, end = pos * source_size, (pos + 1) * source_size
+            first = start // destination_size
+            last = (end + destination_size - 1) // destination_size
+            spans.append(tuple((index,
+                                min(end, (index + 1) * destination_size)
+                                - max(start, index * destination_size))
+                               for index in range(first, last)))
+        return spans
+
+    @classmethod
+    def _downsample_mip(cls, source: bytes, width: int, height: int,
+                        new_width: int, new_height: int) -> bytes:
+        """Exact area-filtered RGBA, independently rounded per channel."""
+        output = bytearray(new_width * new_height * PIXEL_BYTES)
+        xs = cls._mip_weights(width, new_width)
+        ys = cls._mip_weights(height, new_height)
+        divisor = width * height
+        for y, rows in enumerate(ys):
+            for x, columns in enumerate(xs):
+                totals = [0] * PIXEL_BYTES
+                for sy, wy in rows:
+                    for sx, wx in columns:
+                        start = (sy * width + sx) * PIXEL_BYTES
+                        weight = wy * wx
+                        for channel in range(PIXEL_BYTES):
+                            totals[channel] += source[start + channel] * weight
+                dest = (y * new_width + x) * PIXEL_BYTES
+                output[dest:dest + PIXEL_BYTES] = bytes(
+                    (total + divisor // 2) // divisor for total in totals)
+        return bytes(output)
+
+    def generate_texture_mips(self, offset: int, width: int, height: int,
+                              levels: int) -> bool:
+        """Generate the packed lower levels without changing any bind state."""
+        chain = self._texture_mip_chain(offset, width, height, levels)
+        if chain is None or len(chain) < 2:
+            return False
+        first_lower = chain[1][0]
+        last, _, rows, pitch = chain[-1]
+        end = last + rows * pitch
+        if (offset < FRAMEBUFFER_BYTES
+                or (offset < self.target_offset + FRAMEBUFFER_BYTES
+                    and self.target_offset < end)):
+            return False
+        # Require the entire eventual binding to be readable. Stage every
+        # lower level before one checked write; level zero is never rewritten.
+        try:
+            snapshot = self.memory.read(VRAM_BASE + offset, end - offset)
+            self.memory.check_write(VRAM_BASE + first_lower, end - first_lower)
+        except MemoryFault:
+            return False
+        previous = snapshot[:first_lower - offset]
+        output = bytearray()
+        for _, new_width, new_height, _ in chain[1:]:
+            previous = self._downsample_mip(
+                previous, width, height, new_width, new_height)
+            output.extend(previous)
+            width, height = new_width, new_height
+        self.memory.write(VRAM_BASE + first_lower, bytes(output))
+        return True
 
     def set_texture_level(self, level: int) -> bool:
         """Select an existing mip; sampling coordinates use that level's texels."""
@@ -890,6 +965,7 @@ class GpuDevice:
         CMD_SET_TEXTURE_LEVEL: (2, "set_texture_level", True),
         CMD_COPY_COLOR_RECT: (8, "copy_color_rect", True),
         CMD_READ_DEPTH_STENCIL: (2, "read_depth_stencil", True),
+        CMD_GENERATE_TEXTURE_MIPS: (5, "generate_texture_mips", True),
         CMD_FENCE: (2, None, False),
     }
 

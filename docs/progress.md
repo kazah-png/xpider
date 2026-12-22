@@ -22,7 +22,7 @@ missing code that a title would execute immediately.
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads; no AVX or x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes and equality masks; wider SIMD and register allocation remain |
-| GPU (RDNA2 command processing and shaders) | 25% | 21% | 5.2 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit texture mip selection, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
+| GPU (RDNA2 command processing and shaders) | 25% | 21% | 5.2 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit texture mip generation and selection, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 16% | 0.5 | deterministic mixer with queued mono/stereo PCM, independent per-channel gains, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
 | Kernel and OS services | 15% | 11% | 1.6 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, initially suspended creation/resume, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, files and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
@@ -435,6 +435,21 @@ channel gains and the master and produces an exact interpolated stereo
 WAV. Audio stays at 16% and the weighted total at 33.0%: this improves
 the existing PCM mixer, not codecs, spatial audio, real audio APIs,
 anti-aliasing or hardware behavior.
+
+### Packed mip generation review
+
+The synthetic command processor generates lower RGBA levels directly from
+level zero, successively area-filtering the previous level. Odd dimensions
+use exact fractional texel coverage; all four channels are averaged and
+rounded independently. [GPU tests](../tests/test_gpu.py) verify odd and
+single-axis chains, halfway rounding, a full 256x256 chain ending exactly
+at the VRAM boundary, target overlap and read-only rejection without
+partial writes, preservation of the base and selected level, and a
+wrapped ring command. A self-authored PE generates a 5x3 chain and draws
+the exact 2x1 and 1x1 texels without guest-uploaded lower levels.
+GPU stays at 21% and the weighted total at 33.0%: this adds a synthetic
+texture preparation operation, not real GPU dispatch, automatic level
+selection, trilinear filtering, hardware formats or a driver.
 
 ## Related work: decomp.dev
 

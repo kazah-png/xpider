@@ -605,7 +605,8 @@ any specific processor's undefined behavior.
   data size in bytes), `28` SET_DEPTH_STENCIL_ATTACHMENT(slot),
   `29` SET_TEXTURE_MIPS(offset, width, height, levels),
   `30` SET_TEXTURE_LEVEL(level), `31` COPY_COLOR_RECT(source offset,
-  sx, sy, dx, dy, width, height), `32` READ_DEPTH_STENCIL(output offset)
+  sx, sy, dx, dy, width, height), `32` READ_DEPTH_STENCIL(output offset),
+  `33` GENERATE_TEXTURE_MIPS(offset, width, height, levels)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -806,8 +807,20 @@ any specific processor's undefined behavior.
   leave the previous binding intact. Quads map pixel centres into the
   selected level; triangles express their UVs in 1/256 of its texels.
   The existing filter, wrap and target-overlap checks apply to that level
-  alone. This is explicit integer LOD selection, not mip generation,
-  automatic derivatives, trilinear filtering or RDNA texture descriptors.
+  alone. This is explicit integer LOD selection, not automatic derivatives,
+  trilinear filtering or RDNA texture descriptors.
+- `GENERATE_TEXTURE_MIPS(offset, width, height, levels)` uses that same
+  packed layout with at least two levels. Each lower level is produced
+  from the previous one with an exact area-weighted box filter, including
+  fractional coverage where a destination boundary cuts a source texel,
+  without dropping edge texels at odd sizes.
+  All four RGBA bytes are averaged independently with nearest rounding
+  (half up); no gamma or premultiplied-alpha conversion is implied.
+  There is no padding, and the complete readable chain must fit outside
+  both the display and the currently bound colour target. The lower span
+  must be writable: the command stages all of it before a single write
+  and never rewrites level zero. It does not bind or select levels, nor
+  consult the active filter, blend, wrap or colour mask.
 - `SET_WRAP(0)` clamps sampling to the texel at the edge and `SET_WRAP(1)`
   repeats the texture, addressing every fetched texel modulo its size, so
   bilinear samples blend across the seam. Clamping is the default and applies

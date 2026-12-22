@@ -10,6 +10,7 @@ from tests.test_cli import run_cli
 from tests.test_pe_loader import make_pe
 from xpider_emu.gpu import (CMD_CLEAR, CMD_CLEAR_DEPTH, CMD_CLEAR_STENCIL,
                             CMD_DRAW_INDEXED, CMD_COPY_COLOR_RECT, CMD_READ_DEPTH_STENCIL,
+                            CMD_GENERATE_TEXTURE_MIPS,
                             CMD_DRAW_TEXTURED_QUAD, CMD_DRAW_TEXTURED_TRIANGLES,
                             CMD_DRAW_TRIANGLE,
                             CMD_DRAW_TRIANGLE_Z, CMD_DRAW_SHADED_TRIANGLE, CMD_END,
@@ -926,6 +927,95 @@ class GpuDeviceTests(unittest.TestCase):
         self.assertTrue(device.draw_textured_quad(2, 2, 1, 1))
         self.assertEqual(device.pixel(2, 2), 0xFF00FF00)
 
+    def test_mip_generation_area_filters_odd_edges_and_publishes_only_lower_levels(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        base = bytes(channel for y in range(3) for x in range(5)
+                     for channel in (x * 10, y * 60, x * 10 + y * 10,
+                                     1 + x * 20 + y * 4))
+        lower = bytes((8, 60, 18, 21, 32, 60, 42, 69, 20, 60, 30, 45))
+        memory.write(TEXTURE_ADDRESS, base + b"!" * 16)
+        self.assertTrue(device.set_texture_mips(TEXTURE_OFFSET, 5, 3, 3))
+        self.assertTrue(device.set_texture_level(2))
+        selected = device.texture
+        writes = []
+        memory.add_write_hook(lambda address, size: writes.append((address, size)))
+        self.assertTrue(device.generate_texture_mips(TEXTURE_OFFSET, 5, 3, 3))
+        self.assertEqual(memory.read(TEXTURE_ADDRESS, 76), base + lower + b"!" * 4)
+        self.assertEqual(writes, [(TEXTURE_ADDRESS + 60, 12)])
+        self.assertEqual(device.texture, selected)
+        self.assertEqual(device.texture_level, 2)
+
+    def test_mip_generation_rounds_halves_and_handles_a_single_texel_axis(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        # 2x2 -> 1x1: half a channel rounds up, not down.
+        base = bytes((0, 0, 1, 255, 0, 1, 2, 255,
+                      0, 1, 3, 255, 2, 0, 4, 255))
+        memory.write(TEXTURE_ADDRESS, base + b"!" * 8)
+        self.assertTrue(device.generate_texture_mips(TEXTURE_OFFSET, 2, 2, 2))
+        self.assertEqual(memory.read(TEXTURE_ADDRESS + 16, 8),
+                         bytes((1, 1, 3, 255)) + b"!" * 4)
+        # 1x5 -> 1x2; the centre texel straddles the two area intervals.
+        memory.write(TEXTURE_ADDRESS, b"".join(bytes((v, v, v, 255))
+                     for v in (0, 10, 20, 30, 40)) + b"!" * 12)
+        self.assertTrue(device.generate_texture_mips(TEXTURE_OFFSET, 1, 5, 2))
+        self.assertEqual(memory.read(TEXTURE_ADDRESS + 20, 12),
+                         bytes((8, 8, 8, 255, 32, 32, 32, 255)) + b"!" * 4)
+
+    def test_mip_generation_rejects_bad_layout_and_target_overlap_without_writes(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        memory.write(TEXTURE_ADDRESS, b"!" * 84)
+        snapshot = memory.read(VRAM_BASE, 0x8000)
+        self.assertTrue(device.set_texture_mips(TEXTURE_OFFSET, 4, 4, 3))
+        self.assertTrue(device.set_texture_level(1))
+        selected = device.texture
+        for args in ((TEXTURE_OFFSET, 4, 4, 1), (TEXTURE_OFFSET, 4, 4, 4),
+                     (TEXTURE_OFFSET, 0, 4, 2), (TEXTURE_OFFSET, 257, 4, 2),
+                     (TEXTURE_OFFSET + 1, 4, 4, 3), (VRAM_SIZE - 80, 4, 4, 3),
+                     (0x8000 - 80, 4, 4, 3), (TEXTURE_OFFSET, 4, 4, 2.0),
+                     (0x3FF0, 2, 2, 2)):
+            with self.subTest(args=args):
+                self.assertFalse(device.generate_texture_mips(*args))
+        # Bind a different target; display is still protected, and this
+        # texture chain overlaps the newly active target.
+        self.assertTrue(device.set_render_target(0x4000))
+        self.assertFalse(device.generate_texture_mips(0x100, 4, 4, 3))
+        self.assertFalse(device.generate_texture_mips(TEXTURE_OFFSET, 4, 4, 3))
+        self.assertEqual(memory.read(VRAM_BASE, 0x8000), snapshot)
+        self.assertEqual(device.texture, selected)
+        self.assertEqual(device.texture_level, 1)
+        # A readable but non-writable chain remains exactly unchanged.
+        readonly = Memory()
+        readonly.map(TEXTURE_ADDRESS, 84, "r", b"!" * 84)
+        self.assertFalse(GpuDevice(readonly).generate_texture_mips(
+            TEXTURE_OFFSET, 4, 4, 3))
+        self.assertEqual(readonly.read(TEXTURE_ADDRESS, 84), b"!" * 84)
+
+        # The base fits before the target, but the generated tail does not.
+        full = Memory()
+        full.map(VRAM_BASE, VRAM_SIZE, "rw")
+        other = GpuDevice(full)
+        self.assertTrue(other.set_render_target(0x8000))
+        full.write(VRAM_BASE + 0x7FF0, b"!" * 20)
+        self.assertFalse(other.generate_texture_mips(0x7FF0, 2, 2, 2))
+        self.assertEqual(full.read(VRAM_BASE + 0x7FF0, 20), b"!" * 20)
+
+    def test_mip_generation_full_maximum_chain_ends_at_vram_boundary(self):
+        memory = Memory()
+        memory.map(VRAM_BASE, VRAM_SIZE, "rw")
+        device = GpuDevice(memory)
+        size = sum(max(1, 256 >> level) ** 2 * 4 for level in range(9))
+        offset = VRAM_SIZE - size
+        color = bytes((0, 137, 255, 73))
+        memory.write(VRAM_BASE + offset, color * (256 * 256))
+        self.assertTrue(device.generate_texture_mips(offset, 256, 256, 9))
+        self.assertEqual(memory.read(VRAM_BASE + offset, size), color * (size // 4))
+        self.assertTrue(device.set_texture_mips(offset, 256, 256, 9))
+        self.assertTrue(device.set_texture_level(8))
+        self.assertEqual(device.texture, (VRAM_SIZE - 4, 1, 1, 4))
+
     def test_invalid_mip_bindings_preserve_selected_level_and_legacy_binding_resets(self):
         device = GpuDevice(make_memory())
         self.assertFalse(device.set_texture_level(0))
@@ -1720,6 +1810,26 @@ class GpuRingTests(unittest.TestCase):
         self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 1)
         self.assertEqual(device.texture, (TEXTURE_OFFSET + 80, 1, 1, 4))
 
+    def test_mip_generation_ring_waits_for_complete_valid_command(self):
+        memory, device, rings, services = self.build()
+        memory.write(TEXTURE_ADDRESS, bytes((4, 8, 16, 255)) * 4 + b"!" * 4)
+        handle = services[("gpu.dll", "CreateRing")](self.RING, 16)
+        ring = rings[0]
+        ring.read_pointer = ring.write_pointer = 14
+        self.write(memory, ring, 14, [CMD_GENERATE_TEXTURE_MIPS, TEXTURE_OFFSET])
+        ring.write_pointer = 0
+        self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 0)
+        self.assertEqual(ring.read_pointer, 14)
+        self.write(memory, ring, 0, [2, 2, 3])
+        ring.write_pointer = 3
+        self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 0)
+        self.assertEqual(ring.read_pointer, 14)
+        self.assertEqual(memory.read(TEXTURE_ADDRESS + 16, 4), b"!" * 4)
+        self.write(memory, ring, 2, [2])
+        self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 1)
+        self.assertEqual(ring.read_pointer, 3)
+        self.assertEqual(memory.read(TEXTURE_ADDRESS + 16, 4), bytes((4, 8, 16, 255)))
+
     def test_colour_copy_ring_waits_for_complete_valid_rectangle(self):
         memory, device, rings, services = self.build()
         handle = services[("gpu.dll", "CreateRing")](self.RING, 16)
@@ -2234,6 +2344,24 @@ class GpuRunnerTests(unittest.TestCase):
         self.assertEqual((actual_width, actual_height), (width, height))
         self.assertEqual(pixels[:8], b"\xff\x00\x00\xff" * 2)
         self.assertEqual(pixels[width * 4:width * 4 + 8], b"\x00\x00\xff\xff" * 2)
+
+    def test_guest_generates_and_draws_lower_mip_levels(self):
+        commands = [CMD_GENERATE_TEXTURE_MIPS, TEXTURE_OFFSET, 5, 3, 3,
+                    CMD_SET_TEXTURE_MIPS, TEXTURE_OFFSET, 5, 3, 3,
+                    CMD_SET_TEXTURE_LEVEL, 1, CMD_DRAW_TEXTURED_QUAD, 0, 0, 2, 1,
+                    CMD_SET_TEXTURE_LEVEL, 2, CMD_DRAW_TEXTURED_QUAD, 2, 0, 1, 1,
+                    CMD_FENCE, 29, CMD_END]
+        cpu = create_pe_cpu(parse_pe(make_gpu_pe(commands)),
+                            return_from_entry=True, gpu=True)
+        base = bytes(channel for y in range(3) for x in range(5)
+                     for channel in (x * 10, y * 60, x * 10 + y * 10, 255))
+        cpu.memory.write(TEXTURE_ADDRESS, base + b"!" * 12)
+        cpu.run(max_steps=100)
+        self.assertEqual(cpu.regs["rax"], 1)
+        expected = bytes((8, 60, 18, 255, 32, 60, 42, 255, 20, 60, 30, 255))
+        self.assertEqual(cpu.gpu.present()[:12], expected)
+        self.assertEqual(cpu.memory.read(TEXTURE_ADDRESS, 72), base + expected)
+        self.assertEqual(cpu.gpu.fence, 29)
 
     def test_guest_draws_three_explicit_mip_levels(self):
         commands = [CMD_SET_TEXTURE_MIPS, TEXTURE_OFFSET, 4, 4, 3,
