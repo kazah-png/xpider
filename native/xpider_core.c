@@ -3078,7 +3078,9 @@ static int run_vex_lane_transfer2(xpider_cpu *cpu, struct vex_prefix *vex,
         if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
             return 0;
         read_vec(cpu, (int)vex->vvvv, vex->bits, left);
-        shift = ((unsigned)(immediate & 0xFF) * 8) % 256;
+        /* Keep the full unsigned count: 32 bytes or more shifts
+         * both halves beyond the concatenation, producing zeros. */
+        shift = (unsigned)(immediate & 0xFF) * 8;
         for (index = 0; index < vex->bits / 64; index += 2) {
             for (i = 0; i < 4; i++) {
                 if (i < 2) combined[i] = source[index + i];

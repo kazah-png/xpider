@@ -562,6 +562,24 @@ the total stays at 33.4%: the shift semantics already existed in the
 interpreter; this is compiled coverage, not new wider SIMD or register
 allocation.
 
+### VPALIGNR byte-count review
+
+The native decoder used a modulo-256 bit shift for VPALIGNR, wrapping
+the eight-bit byte immediate instead of shifting the concatenation out
+of each 128-bit lane. Both VEX widths now keep the whole count, including
+the zero-result range 32–255. The [alignment tests](../tests/test_vpalignr.py)
+reproduced 896 wrong native results across register and memory forms.
+After the correction, all 1,024 form/count combinations agree with
+an independent byte-slice oracle in the four execution engines and on
+actual AVX2 hardware. A memory source still requires the entire operand
+even if the result is zero. Aliasing, upper-half clearing and flags are
+checked as well.
+
+CPU remains at 37% and recompiler at 98%, keeping the weighted estimate
+at 33.4%: the correct operation already existed in the interpreter.
+This repairs native semantics, not an additional instruction family or
+broader guest compatibility.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

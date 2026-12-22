@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Native `VPALIGNR` no longer wraps byte counts modulo 32. Both VEX
+  widths zero the destination for counts of 32 or more, while retaining
+  full memory-source checks. All 256 counts agree across the four engines
+  and actual AVX2 hardware for register and memory forms.
+
 - The block runner stops at the exact guest instruction budget. It no longer
   runs the rest of a cached block when the budget ends inside it.
 

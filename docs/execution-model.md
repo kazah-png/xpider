@@ -127,7 +127,10 @@ Python JIT and block engine support these ten forms.
   for 128- and 256-bit operands.
 - Lane-local operations cover VPSHUFD, VSHUFPS/PD, VPUNPCK/VPACK, per-lane
   shifts, VPSHUFB, VPALIGNR, VBLENDPS/PD/W, broadcasts and 128-bit lane
-  insert/extract.
+  insert/extract. [VPALIGNR](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
+  concatenates two 16-byte source blocks independently in each 128-bit
+  lane, then shifts by the full unsigned immediate byte count. Counts
+  of 32 or more produce zero; a memory source is still read in full.
 - VEX 0F 38/3A additions include VPMOVSX/ZX, VPABS, VPMIN/MAX, VPMULDQ,
   VPMULLD, VPCMPEQQ/GTQ, VPACKUSDW, VROUNDPS/PD/SS/SD, VPEXTR/VPINSR,
   VPERMIL and VPERM2F128, plus the is4 variable blends.
