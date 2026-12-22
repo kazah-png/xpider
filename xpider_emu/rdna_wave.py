@@ -115,14 +115,23 @@ BINARY_U32 = {
     V_SUBREV_NC_U32: lambda a, b: b - a,
 }
 VOP2_OPS = frozenset((V_CNDMASK_B32, *BINARY_U32, *FLOAT_BINARY))
-COMPARE_U32 = {
-    193: operator.lt,
-    194: operator.eq,
-    195: operator.le,
-    196: operator.gt,
-    197: operator.ne,
-    198: operator.ge,
-}
+# The low bits of the VOPC opcode are an outcome mask. FP32 uses the
+# fourth bit for unordered (NaN); integers only need less/equal/greater.
+COMPARE_F32 = range(16)
+COMPARE_I32 = range(128, 136)
+COMPARE_U32 = range(192, 200)
+COMPARE_OPS = frozenset((*COMPARE_F32, *COMPARE_I32, *COMPARE_U32))
+
+
+def _compare(op: int, a: int, b: int) -> bool:
+    if op in COMPARE_F32:
+        a, b = _float32(a), _float32(b)
+        if math.isnan(a) or math.isnan(b):
+            return bool(op & 8)
+    elif op in COMPARE_I32:
+        a, b = _signed32(a), _signed32(b)
+    outcome = 1 if a < b else 2 if a == b else 4
+    return bool(op & outcome)
 
 
 class WaveProgramError(ValueError):
@@ -170,7 +179,7 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             dst, src0, src1 = (word >> 17) & 0xFF, word & 0x1FF, (word >> 9) & 0xFF
             vop2 = word >> 25
             if (word & VOPC_MASK == VOPC_ENCODING and src1 < VGPR_COUNT
-                    and (dst in COMPARE_U32 or dst - CMPX_OPCODE_OFFSET in COMPARE_U32)):
+                    and (dst in COMPARE_OPS or dst - CMPX_OPCODE_OFFSET in COMPARE_OPS)):
                 kind, op = "compare", dst
             elif (word & VOP1_MASK == VOP1_ENCODING and src1 == V_READFIRSTLANE_B32
                   and dst < SGPR_COUNT
@@ -266,10 +275,10 @@ def execute_wave32(code: bytes) -> tuple[int, ...]:
         else:
             left = (_immediate(src0, literal),) * WAVE_LANES
         if kind == "compare":
-            updates_exec = op - CMPX_OPCODE_OFFSET in COMPARE_U32
-            predicate = COMPARE_U32[op - CMPX_OPCODE_OFFSET if updates_exec else op]
+            updates_exec = op - CMPX_OPCODE_OFFSET in COMPARE_OPS
+            predicate = op - CMPX_OPCODE_OFFSET if updates_exec else op
             mask = sum(1 << lane for lane, (a, b) in enumerate(zip(left, registers[src1]))
-                       if exec_mask & (1 << lane) and predicate(a, b))
+                       if exec_mask & (1 << lane) and _compare(predicate, a, b))
             if updates_exec:
                 exec_mask = mask
             else:

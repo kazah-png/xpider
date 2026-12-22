@@ -97,6 +97,17 @@ absent numeric path, worth 0.25 weighted points, not a general shader
 pipeline. Programmable FP controls, memory instructions, hardware command
 processing and graphics drivers remain absent. Other scores are unchanged.
 
+### Wave predicate review
+
+Signed integer and ordered/unordered FP32 comparisons now feed VCC and
+EXEC, with a guest-generated two-color texture chosen by a floating-point
+threshold. [Tests](../tests/test_rdna_wave.py) exercise every FP32
+predicate, NaN and signed zero, signed integer extremes and inactive
+lanes; [the GPU fixture](../tests/test_gpu.py) checks the selected pixels.
+The GPU score stays at 16%: this extends the existing numeric path rather
+than adding a new pipeline or memory model. The weighted estimate remains
+31.0%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

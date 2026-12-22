@@ -514,8 +514,8 @@ any specific processor's undefined behavior.
   A synthetic PE dispatches a program that generates a texel. This is not
   a hardware command stream or shader container.
 - `RUN_WAVE32` uses the same aligned, bounded code window. It supports
-  `V_MOV_B32`, `V_ADD_NC_U32`, `V_CNDMASK_B32`, unsigned `V_CMP_*_U32`
-  and `V_CMPX_*_U32` predicates, scalar mask save/restore, and terminal
+  `V_MOV_B32`, `V_ADD_NC_U32`, `V_CNDMASK_B32`, `V_CMP_*` and `V_CMPX_*`
+  predicates for U32, I32 and F32, scalar mask save/restore, and terminal
   `S_ENDPGM`. All 32 lanes start
   active and VCC starts clear. Comparisons only count active lanes.
   `V_CMP` replaces VCC, whose bits select an operand in `V_CNDMASK_B32`;
@@ -546,6 +546,13 @@ any specific processor's undefined behavior.
   tests include a PE generating a float-scaled RGBA gradient. Hardware
   rounding-mode controls, FP exception flags and NaN payloads are not
   implemented.
+  The VOPC opcode selects the comparison outcomes: less, equal, greater
+  (and unordered for FP32). Signed I32 compares the interpreted signed
+  values, not the raw dwords. FP32 equality includes either signed zero,
+  and NaN selects only the unordered outcome, so e.g. ordered inequality
+  and not-equal differ on NaN. Both always-false and always-true predicates
+  still honor EXEC. FP16/FP64 and class tests remain unsupported. A
+  synthetic PE selects two colors using a fractional-coordinate threshold.
   No instruction reads SCC in this subset.
   In this synthetic ABI `v0` starts with each lane's index and `v1` through
   `v31` start at zero. Successful completion writes all 32 final `v0`

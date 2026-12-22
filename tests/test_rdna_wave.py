@@ -162,6 +162,59 @@ class WaveProgramTests(unittest.TestCase):
         code = dwords(0x7D840080, 0x4E000081, 0x02000080, 0xBF810000)
         self.assertEqual(execute_wave32(code), (0xFFFFFFFF, *([0] * 31)))
 
+    def test_float_predicates_cover_all_four_outcomes(self):
+        # Expected predicate lists for less, equal, greater and unordered.
+        cases = (
+            (0xBF800000, 0x3F800000, {1, 3, 5, 7, 9, 11, 13, 15}),
+            (0x80000000, 0, {2, 3, 6, 7, 10, 11, 14, 15}),
+            (0x7F800000, 0xFF800000, {4, 5, 6, 7, 12, 13, 14, 15}),
+            (0x7FC00001, 0x3F800000, set(range(8, 16))),
+            (0x3F800000, 0x7FC00001, set(range(8, 16))),
+            (0x7F800001, 0x7FC00000, set(range(8, 16))),
+        )
+        for a, b, true_ops in cases:
+            for op in range(16):
+                with self.subTest(op=op, a=a, b=b):
+                    compare = 0x7C0002FF | (op << 17)
+                    code = dwords(0x7E0202FF, b, compare, a,
+                                  0x7E020281, 0x02000280, 0xBF810000)
+                    self.assertEqual(execute_wave32(code), (int(op in true_ops),) * 32)
+
+    def test_signed_integer_predicates_use_sign_not_raw_bits(self):
+        cases = (
+            (0x80000000, 0x7FFFFFFF, {1, 3, 5, 7}),
+            (0xFFFFFFFF, 0xFFFFFFFF, {2, 3, 6, 7}),
+            (0x7FFFFFFF, 0xFFFFFFFF, {4, 5, 6, 7}),
+        )
+        for a, b, true_ops in cases:
+            for op in range(8):
+                with self.subTest(op=op, a=a, b=b):
+                    compare = 0x7D0002FF | (op << 17)
+                    code = dwords(0x7E0202FF, b, compare, a,
+                                  0x7E020281, 0x02000280, 0xBF810000)
+                    self.assertEqual(execute_wave32(code), (int(op in true_ops),) * 32)
+
+    def test_float_cmpx_intersects_exec_and_leaves_vcc_unchanged(self):
+        # VCC = all lanes. Convert IDs in v1, restrict EXEC to 0..15 using
+        # comparison against 16.0 and intersect with 7.5 < v1.
+        code = dwords(0x7D8E0080, 0x7E020D00,
+                      0x7C2802FF, 0x41800000,
+                      0x7C2202FF, 0x40F00000,
+                      0x7E000287, 0xBEFE03C1, 0x02000080, 0xBF810000)
+        self.assertEqual(execute_wave32(code), (*range(8), *([7] * 8), *range(16, 32)))
+        # Signed CMPX with -1 < lane narrows only lanes currently active;
+        # TRUE cannot reactivate lanes and FALSE clears all lanes.
+        code = dwords(0xBEFE0381, 0x7D2200C1, 0x7DAE0080,
+                      0x7E000289, 0x7D200080, 0x7E000287, 0xBF810000)
+        self.assertEqual(execute_wave32(code), (9, *range(1, 32)))
+
+    def test_float_comparisons_replace_vcc_only_for_active_lanes(self):
+        # All true when initially active; a second ordered compare on the
+        # low two lanes must clear old VCC bits from the inactive lanes.
+        code = dwords(0x7C1E0080, 0xBEFE0383, 0x7C0E0080,
+                      0xBEFE03C1, 0x02000080, 0xBF810000)
+        self.assertEqual(execute_wave32(code), (0, 1, *([0] * 30)))
+
     def test_float_gradient_converts_and_scales_each_lane(self):
         # v_cvt_f32_u32 v0, v0; v_mul_f32 v0, 0.5, v0;
         # v_add_f32 v0, 1.0, v0; v_cvt_u32_f32 v0, v0.
