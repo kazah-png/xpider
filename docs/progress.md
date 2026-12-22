@@ -21,7 +21,7 @@ missing code that a title would execute immediately.
 | Subsystem | Weight | Done | Points | Notes |
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
-| Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes and equality masks; wider SIMD and register allocation remain |
+| Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality masks and immediate word/dword/qword/byte shifts; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 22% | 5.5 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit texture mip generation and fractional/trilinear sampling, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 16% | 0.5 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
 | Kernel and OS services | 15% | 12% | 1.8 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, read-only file lookup and bounded flat enumeration, and a deterministic clock |
@@ -542,6 +542,25 @@ selection now support cross-level filtering in both raster paths, a
 complete new sampler operation. The weighted total is 33.4%. This remains
 explicit synthetic LOD, not automatic derivatives, anisotropic sampling,
 hardware descriptors or a complete shader pipeline.
+
+### Packed immediate shift review
+
+All ten legacy SSE2 immediate shift forms now execute in the direct
+native core and both block recompilers. The byte shifts cross 64-bit
+halves; oversized counts saturate instead of being masked, and the
+legacy operation preserves the upper YMM half and scalar flags.
+Reserved memory encodings are rejected in all engines rather than
+being treated as writes. [Shift tests](../tests/test_sse_immediate.py)
+exercise all 2,560 immediate/instruction pairs in each execution
+engine, compare their complete output with an independent arithmetic
+oracle and check that native blocks interpret only the terminating HLT.
+An optional Linux GNU assembly case verifies the same 2,560 results on
+the actual host SSE2 CPU. The GCC histogram still matches the Linux
+result with five interpreted instructions for both optimization levels.
+CPU stays at 37% and recompiler at 98%, so
+the total stays at 33.4%: the shift semantics already existed in the
+interpreter; this is compiled coverage, not new wider SIMD or register
+allocation.
 
 ## Related work: decomp.dev
 

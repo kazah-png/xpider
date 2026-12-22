@@ -719,7 +719,7 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
                                 address + length)
         return length, handler, False
     if second in (0x10, 0x11, 0x28, 0x29, 0x57, 0x6F, 0x7F, 0x6E, 0x7E,
-                  0xD7, 0xEF, 0xFE, 0x76, 0x70, 0x58, 0x59, 0x5C, 0x5E,
+                  0xD7, 0xEF, 0xFE, 0x76, 0x70, 0x71, 0x72, 0x73, 0x58, 0x59, 0x5C, 0x5E,
                   0x2E, 0x2F, 0x5A, 0x5B, 0x2A, 0x2C, 0x2D) or second in _LANEWISE:
         return _decode_sse(window, address, length, rex, width, mandatory, second)
     if 0x40 <= second <= 0x4F or 0x90 <= second <= 0x9F or second == 0xAF:
@@ -1609,6 +1609,33 @@ _LANEWISE = {
 
 def _decode_sse(window, address, length, rex, width, mandatory, second):
     """Vector moves, PXOR/PADDD/PCMPEQD/PSHUFD and MOVD/MOVQ/PMOVMSKB."""
+    if second in (0x71, 0x72, 0x73):
+        if mandatory != 0x66:
+            return None
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        if operand[0] != "reg" or length >= len(window):
+            return None
+        extension = reg & 7
+        count = window[length]
+        bits = {0x71: 16, 0x72: 32, 0x73: 64}[second]
+        if second == 0x73 and extension in (3, 7):
+            bits, count = 128, count * 8
+            kind = "right" if extension == 3 else "left"
+        else:
+            kind = {2: "right", 4: "arith", 6: "left"}.get(extension)
+            if kind is None or (second == 0x73 and extension == 4):
+                return None
+
+        def shift(cpu):
+            cpu.rip = address + length + 1
+            name = f"xmm{operand[1]}"
+            cpu.xmm[name] = cpu._xmm_lane_shift(cpu.xmm[name], bits, count, kind)
+            return False
+
+        return length + 1, shift, False
     if second in (0x6E, 0x7E, 0xD7):
         if mandatory != 0x66:
             return None

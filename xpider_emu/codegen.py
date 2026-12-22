@@ -77,7 +77,13 @@ XMM_LOAD = 46
 XMM_STORE = 47
 XMM_ALU_REG = 48
 XMM_ALU_MEM = 49
-XMM_OPERATIONS = (XMM_MOVE_REG, XMM_LOAD, XMM_STORE, XMM_ALU_REG, XMM_ALU_MEM)
+XMM_SHIFT = 50
+XMM_OPERATIONS = (XMM_MOVE_REG, XMM_LOAD, XMM_STORE, XMM_ALU_REG, XMM_ALU_MEM, XMM_SHIFT)
+XMM_SHIFT_KINDS = {
+    (0x71, 2): 0, (0x71, 4): 1, (0x71, 6): 2,
+    (0x72, 2): 3, (0x72, 4): 4, (0x72, 6): 5,
+    (0x73, 2): 6, (0x73, 6): 7, (0x73, 3): 8, (0x73, 7): 9,
+}
 (XMM_XOR, XMM_ADD32, XMM_EQ32, XMM_AND, XMM_ANDN, XMM_OR,
  XMM_SUB32, XMM_ADD64, XMM_SUB64, XMM_ADD8, XMM_ADD16,
  XMM_SUB8, XMM_SUB16, XMM_EQ8, XMM_EQ16) = range(15)
@@ -265,6 +271,16 @@ def xmm_alu(kind, dst, src=None, **address):
     else:
         plain = operation(XMM_ALU_REG, dst, src)
     return (*plain[:4], plain[4] | (kind << ADDRESS_KIND_SHIFT))
+
+
+def xmm_shift(kind, dst, count):
+    """Emit one SSE2 immediate shift (the count saturates, never masks)."""
+    if type(kind) is not int or kind not in XMM_SHIFT_KINDS.values():
+        raise ValueError("unknown packed XMM shift")
+    if type(count) is not int or not 0 <= count <= 255:
+        raise ValueError("packed XMM shift requires an imm8")
+    plain = operation(XMM_SHIFT, dst, immediate=count)
+    return (*plain[:4], kind)
 
 
 def add_memory_immediate(immediate, width=64, **address):

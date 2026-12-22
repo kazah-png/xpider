@@ -37,8 +37,8 @@ still needs register allocation, SIMD and everything the subset leaves out.
 
 The core keeps the sixteen XMM registers as pairs of 64-bit halves, with
 `xpider_set_xmm`/`xpider_get_xmm` and bulk `xpider_load_xmm`/`xpider_save_xmm`
-for whole-register transfers. The implemented instructions are data movement
-only — `MOVUPS`/`MOVUPD`, `MOVAPS`/`MOVAPD`, `MOVDQA`/`MOVDQU`, `MOVSS`/`MOVSD`
+for whole-register transfers. The first implemented instructions were data movement
+— `MOVUPS`/`MOVUPD`, `MOVAPS`/`MOVAPD`, `MOVDQA`/`MOVDQU`, `MOVSS`/`MOVSD`
 and `XORPS`/`XORPD` — because that is where a compiled function spends its
 spills and its register zeroing. The scalar merges, the alignment faults and
 the "memory source zeroes the upper lanes" rule are the interpreter's.
@@ -47,7 +47,15 @@ Lanewise integer vector operations are in as well: `PXOR`, `PAND`,
 `PANDN`, `POR`, wrapping `PADDB/W/D/Q` and `PSUBB/W/D/Q`,
 `PCMPEQB/W/D`, `PSHUFD`, `MOVD`/`MOVQ` in both directions and `PMOVMSKB`.
 They are bit-exact and flag-free, and they are what a vectorised integer loop is made
-of.
+of. Immediate `PSRLW/D/Q`, `PSRAW/D`, `PSLLW/D/Q` and
+`PSRLDQ/PSLLDQ` also run directly and inside emitted blocks.
+The register-only forms use all eight count bits: logical shifts zero
+lanes at or beyond their width, signed right shifts extend the sign, and
+byte shifts cross the 64-bit half boundary but zero the full XMM at 16
+bytes or more. Legacy writes preserve the upper YMM half and all scalar
+flags. A ten-instruction-family fixture tests every immediate on the
+interpreter, both recompilers and native core; the Linux GNU assembler
+also executes every case on an actual SSE2 CPU.
 
 Floating-point arithmetic (`ADD`/`MUL`/`SUB`/`DIV`), the `COMI*` compares and
 the conversions (`CVTPS2PD`, `CVTSD2SS`, `CVTSS2SD`, `CVTDQ2PS`, `CVTSI2SD`,

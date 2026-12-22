@@ -3568,6 +3568,9 @@ class CPU:
                         # Lane shifts (PSRL/PSRA/PSLL for word, dword and qword)
                         # and the whole-register PSRLDQ/PSLLDQ byte shifts.
                         extension, _, rm = self._modrm(rex)
+                        if rm[0] != "reg":
+                            raise UnsupportedInstruction(
+                                f"packed immediate shift requires a register at {start:#x}")
                         if second == 0x73 and extension in (3, 7):
                             count = (self._fetch(1) & 0xff) * 8
                             value = self._read_xmm_operand(rm, aligned=False)

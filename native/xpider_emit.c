@@ -127,6 +127,7 @@
 #define OP_XMM_STORE 47u
 #define OP_XMM_ALU_REG 48u
 #define OP_XMM_ALU_MEM 49u
+#define OP_XMM_SHIFT 50u
 #define OP_NOP 24u
 #define OP_TEST_REG 25u
 #define OP_STORE_IMM 26u
@@ -905,6 +906,19 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         emit_count_one(e);
         return 1;
     }
+    if (id == OP_XMM_SHIFT) {
+        if (op[1] >= 16 || op[3] > 255 || op[4] > XPIDER_SHIFT_LAST
+                || op[0] != OP_XMM_SHIFT || op[2] != 0) return 0;
+        emit_mov_immediate(e, 1, HOST_ADDRESS, op[3]);
+        if (!flags_in_r15) emit_save_flags_for_call(e);
+        emit_immediate_memory_arguments(e, dst, op[4]);
+        emit_call(e, (const void *)&xpider_xmm_shift);
+        emit_access_check(e);
+        if (!add_patch(e, e->size)) return 0;
+        emit_u32(e, 0);
+        emit_count_one(e);
+        return 1;
+    }
     if (id == OP_XMM_ALU_REG || id == OP_XMM_ALU_MEM) {
         unsigned kind = ((unsigned)op[4] >> ADDR_KIND_SHIFT) & 15u;
         uint64_t mode = kind;
@@ -1405,7 +1419,7 @@ long xpider_block_compile(xpider_block *block, const uint64_t *ops,
         int memory = id == OP_LOAD || id == OP_STORE || id == OP_STORE_IMM ||
                      id == OP_LOAD_EXTEND || id == OP_CALL_REL || id == OP_RET_NEAR ||
                      id == OP_XMM_MOVE_REG || id == OP_XMM_LOAD || id == OP_XMM_STORE ||
-                     id == OP_XMM_ALU_REG || id == OP_XMM_ALU_MEM;
+                     id == OP_XMM_ALU_REG || id == OP_XMM_ALU_MEM || id == OP_XMM_SHIFT;
         if (memory && !flags_in_r15) {
             emit_save_flags_for_call(&e);
             flags_in_r15 = 1;

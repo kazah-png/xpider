@@ -22,6 +22,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The direct native core and block emitters execute legacy immediate
+  SSE2 word/dword/qword lane shifts and whole-XMM byte shifts. They
+  preserve flags and upper YMM halves, reject reserved memory forms and
+  saturate counts at the lane or register width. The 2,560 control cases
+  match actual SSE2 execution on the Linux GNU oracle.
+
 - The synthetic texture sampler accepts explicit fractional LOD through
   `SET_TEXTURE_LOD`. Quads and perspective-correct triangles sample both
   selected levels before blending their RGBA values; bilinear filtering

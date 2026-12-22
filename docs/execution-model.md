@@ -100,12 +100,20 @@ any specific processor's undefined behavior.
 - Guest memory has per-region and total quotas; mapping is all-or-nothing.
 - Only the explicitly aligned moves (MOVAPS/MOVAPD/MOVDQA and their VEX
   forms) and the non-temporal stores require aligned memory operands. Every
-  other SSE/AVX instruction accepts unaligned operands, as the ISA specifies,
+  other supported SSE/AVX memory form accepts unaligned operands,
   so compiler output that mixes vector loads with unaligned arithmetic runs
   unchanged.
 - Instructions that are a locked read-modify-write in hardware—XCHG with
   memory, CMPXCHG, CMPXCHG8B/16B, XADD, BTS/BTR/BTC—check write permission even
   on a path that would not store a new value.
+
+Legacy immediate packed shifts are register-only: the ModRM extension
+selects the operation and r/m selects the destination XMM register. All
+256 count values are used without masking to the lane width. Logical
+word/dword/qword shifts zero a lane for an oversized count, arithmetic
+word/dword right shifts replicate the sign, and PSLLDQ/PSRLDQ move bytes
+across the whole XMM (zero at 16 bytes or more). The direct native core,
+Python JIT and block engine support these ten forms.
 
 ## AVX / VEX arithmetic
 

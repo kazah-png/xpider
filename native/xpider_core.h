@@ -202,6 +202,20 @@ XPIDER_API int xpider_xmm_move(xpider_cpu *cpu, uint64_t operand,
 #define XPIDER_VEC_MEMORY 16u
 XPIDER_API int xpider_xmm_alu(xpider_cpu *cpu, uint64_t operand,
                               unsigned reg, uint64_t mode);
+/* Immediate SSE2 register shift; explicit kind and unmasked imm8 count. */
+#define XPIDER_SHIFT_R16 0u
+#define XPIDER_SHIFT_A16 1u
+#define XPIDER_SHIFT_L16 2u
+#define XPIDER_SHIFT_R32 3u
+#define XPIDER_SHIFT_A32 4u
+#define XPIDER_SHIFT_L32 5u
+#define XPIDER_SHIFT_R64 6u
+#define XPIDER_SHIFT_L64 7u
+#define XPIDER_SHIFT_RDQ 8u
+#define XPIDER_SHIFT_LDQ 9u
+#define XPIDER_SHIFT_LAST XPIDER_SHIFT_LDQ
+XPIDER_API int xpider_xmm_shift(xpider_cpu *cpu, uint64_t count,
+                                unsigned reg, uint64_t kind);
 /* The three pieces of state an emitted block operates on. A block that ends in
  * a branch writes the next instruction's address here. */
 XPIDER_API uint64_t *xpider_register_file(xpider_cpu *cpu);

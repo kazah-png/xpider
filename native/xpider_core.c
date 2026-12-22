@@ -1246,7 +1246,8 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
     if (second == 0x10 || second == 0x11 || second == 0x28 || second == 0x29
             || packed_xmm_kind(second) >= 0 || second == 0x6F || second == 0x7F
             || second == 0x6E || second == 0x7E || second == 0xD7
-            || second == 0x70 || second == 0x58 || second == 0x59
+            || second == 0x70 || second == 0x71 || second == 0x72
+            || second == 0x73 || second == 0x58 || second == 0x59
             || second == 0x5C || second == 0x5E || second == 0x2E
             || second == 0x2F)
         return run_sse(cpu, rex, mandatory, second);
@@ -1749,6 +1750,65 @@ static int run_conversion(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
  *   - MOVSS/MOVSD from memory replace the whole register (the others zero);
  *   - MOVSS/MOVSD to memory write only the low lane;
  *   - MOVAPS/MOVAPD/MOVDQA fault on a misaligned address, MOVUPS/MOVDQU do not. */
+static uint64_t shift_lanes(uint64_t value, unsigned lane_bits, unsigned count,
+                            int kind);
+
+int xpider_xmm_shift(xpider_cpu *cpu, uint64_t count,
+                     unsigned reg, uint64_t kind) {
+    static const unsigned widths[] = {16, 16, 16, 32, 32, 32, 64, 64};
+    static const int directions[] = {0, 1, 2, 0, 1, 2, 0, 2};
+    uint64_t low, high;
+    unsigned bits;
+    if (cpu == NULL || reg >= 16 || count > 255 || kind > XPIDER_SHIFT_LAST)
+        return 0;
+    low = cpu->xmm[reg][0];
+    high = cpu->xmm[reg][1];
+    if (kind < XPIDER_SHIFT_RDQ) {
+        low = shift_lanes(low, widths[kind], (unsigned)count, directions[kind]);
+        high = shift_lanes(high, widths[kind], (unsigned)count, directions[kind]);
+    } else {
+        /* Whole XMM byte shifts cross the 64-bit half boundary. */
+        bits = (unsigned)count * 8;
+        if (bits >= 128) {
+            low = high = 0;
+        } else if (bits && kind == XPIDER_SHIFT_RDQ) {
+            if (bits >= 64) {
+                low = high >> (bits - 64);
+                high = 0;
+            } else {
+                low = (low >> bits) | (high << (64 - bits));
+                high >>= bits;
+            }
+        } else if (bits) {
+            if (bits >= 64) {
+                high = low << (bits - 64);
+                low = 0;
+            } else {
+                high = (high << bits) | (low >> (64 - bits));
+                low <<= bits;
+            }
+        }
+    }
+    cpu->xmm[reg][0] = low;
+    cpu->xmm[reg][1] = high;
+    return 1;
+}
+
+static int packed_shift_kind(unsigned opcode, unsigned extension) {
+    if (opcode == 0x71 || opcode == 0x72) {
+        int base = opcode == 0x71 ? XPIDER_SHIFT_R16 : XPIDER_SHIFT_R32;
+        if (extension == 2) return base;
+        if (extension == 4) return base + 1;
+        if (extension == 6) return base + 2;
+    } else if (opcode == 0x73) {
+        if (extension == 2) return XPIDER_SHIFT_R64;
+        if (extension == 6) return XPIDER_SHIFT_L64;
+        if (extension == 3) return XPIDER_SHIFT_RDQ;
+        if (extension == 7) return XPIDER_SHIFT_LDQ;
+    }
+    return -1;
+}
+
 static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
                    unsigned second) {
     struct operand op;
@@ -1771,7 +1831,8 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
     } else if (second >= 0x54 && second <= 0x57) {
         /* Packed PS/PD logical operations accept no prefix or 66. */
         if (mandatory != 0 && mandatory != 0x66) return -1;
-    } else if (packed_xmm_kind(second) >= 0 || second == 0x70) {
+    } else if (packed_xmm_kind(second) >= 0 || second == 0x70
+            || (second >= 0x71 && second <= 0x73)) {
         /* Only the SSE2 XMM forms, not unprefixed MMX encodings. */
         if (mandatory != 0x66) return -1;
     } else if (second == 0x6E || second == 0x7E || second == 0xD7) {
@@ -1787,6 +1848,13 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
     }
     if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
     next_rip = cpu->rip;
+    if (second >= 0x71 && second <= 0x73) {
+        int kind = packed_shift_kind(second, (unsigned)reg & 7u);
+        uint8_t count;
+        if (op.kind != OP_REG || kind < 0) return -1;
+        if (!fetch8(cpu, &count)) return 0;
+        return xpider_xmm_shift(cpu, count, (unsigned)op.reg, (uint64_t)kind);
+    }
     if (second == 0x6E) {
         /* MOVD/MOVQ xmm, r/m: the vector register is the destination. */
         if (!read_operand(cpu, &op, width, next_rip, &source)) return 0;
