@@ -129,6 +129,12 @@ any specific processor's undefined behavior.
   registers.
 - An AVX2 subset adds VPBROADCASTB/W/D/Q, VPERMD/VPERMPS, VPSLLVD/VPSRLVD/
   VPSRAVD, VPBLENDD, VPERM2I128 and VINSERTI128/VEXTRACTI128.
+  [VPERM2F128/VPERM2I128](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
+  select each 128-bit destination half separately from the four source
+  halves; each half has its own zero-control bit (3 or 7), which takes
+  precedence over its two-bit selector. Bits 2 and 6 are ignored. These
+  encodings require VEX.L=1 and VEX.W=0. A memory source still reads all
+  32 bytes before a destination write, even when both halves are zeroed.
 - FMA3 scalar and packed MADD/MSUB/NMADD/NMSUB plus the packed ADDSUB/SUBADD
   lane variants use exact rational arithmetic so the result is rounded only
   once.

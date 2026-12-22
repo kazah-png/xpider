@@ -2984,18 +2984,18 @@ static int run_vex_lane_transfer2(xpider_cpu *cpu, struct vex_prefix *vex,
     }
     if (opcode == 0x06 || opcode == 0x46) {
         /* VPERM2F128/VPERM2I128 compose a 256-bit value from lane pairs. */
-        if (vex->bits != 256) return -1;
+        if (vex->bits != 256 || (vex->rex & 8)) return -1;
         if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
         if (!fetch_n(cpu, 1, &immediate)) return 0;
         next_rip = cpu->rip;
         if (!read_vec_operand(cpu, &op, 256, 0, next_rip, source)) return 0;
         read_vec(cpu, (int)vex->vvvv, 256, left);
         for (index = 0; index < 2; index++) {
-            unsigned control = (unsigned)((immediate >> (index * 4)) & 3);
-            const uint64_t *group = control < 2 ? left : source;
+            unsigned control = (unsigned)((immediate >> (index * 4)) & 0xF);
+            const uint64_t *group = (control & 2) ? source : left;
             unsigned lane = control & 1;
-            result[index * 2] = group[lane * 2];
-            result[index * 2 + 1] = group[lane * 2 + 1];
+            result[index * 2] = (control & 8) ? 0 : group[lane * 2];
+            result[index * 2 + 1] = (control & 8) ? 0 : group[lane * 2 + 1];
         }
         write_vec(cpu, reg, 256, result);
         return 1;

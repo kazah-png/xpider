@@ -29,7 +29,7 @@ class Track:
 
 TRACKS = (
     Track("x86-64 execution (scalar, SSE/AVX subsets)", 12, 37,
-          "broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads; no AVX or x87"),
+          "broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87"),
     Track("Recompiler / performance engine", 12, 98,
           "a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes and equality masks; wider SIMD and register allocation remain"),
     Track("GPU (RDNA2 command processing and shaders)", 25, 21,

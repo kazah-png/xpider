@@ -1013,6 +1013,52 @@ class JitMemoryTests(unittest.TestCase):
         self.assertEqual(fast.jit_runner.fallback_sites, set())
         self.assertEqual(plain.xmm["xmm2"], 0)
 
+    def test_vperm2_zero_controls_preserve_high_register_aliases(self):
+        chunks = [bytes([v]) * 16 for v in (0x11, 0x22, 0x33, 0x44)]
+        data = b"".join(chunks) + b"!" * 32
+        # Both high-register destinations alias a source; lane selection
+        # must take place before either destination half is overwritten.
+        for opcode in (0x06, 0x46):
+            for imm in (0x21, 0x09, 0x91, 0x88):
+                for modrm, store in ((0xCA, "c57c114840"),
+                                      (0xD2, "c57c115040")):
+                    with self.subTest(opcode=opcode, imm=imm, destination=modrm):
+                        code = (b"\x48\xb8" + self.DATA.to_bytes(8, "little")
+                                + bytes.fromhex("c57c1008 c57c105020")
+                                + bytes((0xC4, 0x43, 0x35, opcode, modrm, imm))
+                                + bytes.fromhex(store + " f4"))
+                        _, fast = self.run_both(code, data, steps=20, size=96)
+                        expected = ((bytes(16) if imm & 8 else chunks[imm & 3])
+                                    + (bytes(16) if imm & 128 else chunks[(imm >> 4) & 3]))
+                        self.assertEqual(fast.memory.read(self.DATA + 64, 32), expected)
+                        self.assertEqual(fast.jit_runner.fallback_sites, set())
+
+    def test_vperm2_fallback_keeps_upper_half_across_native_sse_block(self):
+        from xpider_emu import codegen
+        from xpider_emu.native_runner import BlockRunner
+        if not codegen.available():
+            self.skipTest("the block emitter is unavailable")
+        # Zero lower half, copy ymm1's lower half to upper, then XOR only
+        # the lower half using legacy SSE2. The emitted block must preserve
+        # the interpreter-produced YMM upper half across its handover.
+        code = bytes.fromhex("c4e37546c209 660fefc1 c5fc1100 f4")
+        plain, fast = self.machines(code)
+        for cpu in (plain, fast):
+            cpu.regs["rax"] = self.DATA
+            cpu.xmm["xmm1"] = 0x112233445566778899AABBCCDDEEFF00
+            cpu.ymm_high[1] = 0x33333333
+            cpu.xmm["xmm2"], cpu.ymm_high[2] = 0x44444444, 0x55555555
+        fast.jit_runner = None
+        fast.native_runner = BlockRunner(fast)
+        self.addCleanup(fast.native_runner.close)
+        self.assertEqual(fast.run(20), plain.run(20))
+        expected = plain.xmm["xmm1"].to_bytes(16, "little") * 2
+        self.assertEqual(plain.memory.read(self.DATA, 32), expected)
+        self.assertEqual(fast.memory.read(self.DATA, 32), expected)
+        self.assertEqual(fast.ymm_high[0], plain.ymm_high[0])
+        self.assertIn(CODE, fast.native_runner.fallback_sites)
+        self.assertGreater(fast.native_runner.executed, 0)
+
     def test_scalar_vex_forms_match_the_interpreter(self):
         # vmovss/vaddss through the delegate path, then a 128-bit vmovups.
         data = bytes(range(0x20))

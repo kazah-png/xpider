@@ -4971,6 +4971,42 @@ class CPUTests(unittest.TestCase):
         self.assertFalse(cpu.flags["zf"])
         self.assertTrue(cpu.flags["cf"])
 
+    def test_vperm2_lane_selection_and_zero_controls_exhaustive(self):
+        chunks = [int.from_bytes(bytes([value]) * 16, "little")
+                  for value in (0x11, 0x22, 0x33, 0x44)]
+        for opcode in (0x06, 0x46):
+            for imm in range(256):
+                with self.subTest(opcode=opcode, imm=imm):
+                    cpu = cpu_for(bytes((0xC4, 0xE3, 0x75, opcode, 0xC2, imm, 0xF4)))
+                    cpu.xmm["xmm1"], cpu.ymm_high[1] = chunks[:2]
+                    cpu.xmm["xmm2"], cpu.ymm_high[2] = chunks[2:]
+                    cpu.flags["cf"] = True
+                    flags = dict(cpu.flags)
+                    cpu.run()
+                    self.assertEqual(cpu.xmm["xmm0"], 0 if imm & 8 else chunks[imm & 3])
+                    self.assertEqual(cpu.ymm_high[0], 0 if imm & 128 else chunks[(imm >> 4) & 3])
+                    self.assertEqual((cpu.xmm["xmm1"], cpu.ymm_high[1]), tuple(chunks[:2]))
+                    self.assertEqual((cpu.xmm["xmm2"], cpu.ymm_high[2]), tuple(chunks[2:]))
+                    self.assertEqual(dict(cpu.flags), flags)
+
+    def test_vperm2_memory_fault_and_reserved_width_preserve_destination(self):
+        for opcode in (0x06, 0x46):
+            for prefix in (0x71, 0xF5):
+                with self.subTest(opcode=opcode, prefix=prefix):
+                    # VEX.L=0 or VEX.W=1 are outside these encodings.
+                    cpu = cpu_for(bytes((0xC4, 0xE3, prefix, opcode, 0xC2, 0x88, 0xF4)))
+                    cpu.xmm["xmm0"], cpu.ymm_high[0] = 123, 456
+                    with self.assertRaises(UnsupportedInstruction):
+                        cpu.run()
+                    self.assertEqual((cpu.xmm["xmm0"], cpu.ymm_high[0]), (123, 456))
+            # Even the all-zero control cannot hide a missing m256 operand.
+            cpu = cpu_for(bytes((0xC4, 0xE3, 0x75, opcode, 0, 0x88, 0xF4)))
+            cpu.regs["rax"] = 0x20F0      # only 16 of 32 source bytes mapped
+            cpu.xmm["xmm0"], cpu.ymm_high[0] = 123, 456
+            with self.assertRaises(MemoryFault):
+                cpu.run()
+            self.assertEqual((cpu.xmm["xmm0"], cpu.ymm_high[0]), (123, 456))
+
     def test_vex_round_extract_insert_and_permutes(self):
         def dwords(*values):
             return sum((value & 0xFFFFFFFF) << (32 * index)

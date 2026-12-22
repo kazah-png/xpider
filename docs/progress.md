@@ -20,7 +20,7 @@ missing code that a title would execute immediately.
 
 | Subsystem | Weight | Done | Points | Notes |
 | --- | ---: | ---: | ---: | --- |
-| x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads; no AVX or x87 |
+| x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes and equality masks; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 21% | 5.2 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit texture mip generation and selection, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 16% | 0.5 | deterministic mixer with queued mono/stereo PCM, independent per-channel gains, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
@@ -466,6 +466,27 @@ checks the preserved return value and exit code after another resume.
 Kernel stays at 11% and the weighted total at 33.0%: this extends the
 existing cooperative thread model, not native preemption, priorities,
 host handles or process isolation.
+
+### AVX cross-lane permutation review
+
+The interpreter and native core now honor the independent low/high zero
+controls of VPERM2F128 and VPERM2I128, and reject reserved vector width
+and W encodings. The entire m256 operand is read before a destination
+update. [CPU tests](../tests/test_cpu.py) exhaust all 256 immediates per
+instruction, [native tests](../tests/test_native.py) check register and
+unaligned memory sources plus faults, and [block tests](../tests/test_jit.py)
+verify high-register aliasing and YMM state across emitted SSE blocks.
+The [Linux GCC oracle](../tests/test_gcc_workload.py) executes both
+instructions on an AVX2-capable host for all 512 control bytes and
+compares their exact results with guest interpretation.
+
+The CPU note in the table previously said AVX was absent; the existing
+VEX decoder, native core and documented AVX/AVX2 subset show otherwise.
+Correct that stale description without treating existing implementation
+as new progress. CPU stays at 37%, recompiler at 98%, and the weighted
+total at 33.0%: these are corrections inside an existing instruction
+family, not full AVX, feature advertisement, x87 or complete vector
+compilation.
 
 ## Related work: decomp.dev
 

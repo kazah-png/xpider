@@ -571,6 +571,42 @@ class NativeDifferentialTests(unittest.TestCase):
         cpu = self.run_all(code, steps=50, data=data)
         self.assertEqual(cpu.ymm_high[2], 0)
 
+    def test_vperm2_lane_controls_match_native_register_and_memory(self):
+        chunks = [bytes([v]) * 16 for v in (0x11, 0x22, 0x33, 0x44)]
+        payload = b"".join(chunks) + b"!" * 32
+        # The two unaligned inputs are distinct, and the result is stored in
+        # memory so native vector state is compared rather than just GPRs.
+        for opcode in (0x06, 0x46):
+            for imm in (0x20, 0x31, 0x12, 0x03, 0x64, 0x09, 0x92, 0x88, 0xFF):
+                for form in ("reg", "mem"):
+                    with self.subTest(opcode=opcode, imm=imm, form=form):
+                        operation = (bytes((0xC4, 0xE3, 0x75, opcode, 0xC2, imm))
+                                     if form == "reg" else
+                                     bytes((0xC4, 0xE3, 0x75, opcode, 0x40, 0x20, imm)))
+                        code = (bytes.fromhex("c5fc1008 c5fc105020") + operation
+                                + bytes.fromhex("c5fc114040 f4"))
+                        cpu = self.run_all(code, data=b"!" + payload, regs={"rax": DATA + 1})
+                        expected = ((bytes(16) if imm & 8 else chunks[imm & 3])
+                                    + (bytes(16) if imm & 128 else chunks[(imm >> 4) & 3]))
+                        self.assertEqual(cpu.memory.read(DATA + 65, 32), expected)
+
+    def test_vperm2_native_rejects_bad_encoding_and_faults_before_write(self):
+        for opcode in (0x06, 0x46):
+            for vex, modrm, expected_fault in ((0x71, 0xC2, FAULT_UNSUPPORTED),
+                                                (0xF5, 0xC2, FAULT_UNSUPPORTED),
+                                                (0x75, 0, FAULT_READ)):
+                with self.subTest(opcode=opcode, vex=vex):
+                    code = bytes((0xC4, 0xE3, vex, opcode, modrm, 0x88, 0xF4))
+                    core, _ = build_core(self.build(code).memory)
+                    core.set_rip(CODE)
+                    core.load_regs({"rax": DATA + 0xFF0})
+                    core.set_xmm(0, 0x1234, 0x5678)
+                    core.set_ymm(0, 0x9ABC, 0xDEF0)
+                    core.run(10)
+                    self.assertEqual(core.fault(), expected_fault)
+                    self.assertEqual(core.get_xmm(0), (0x1234, 0x5678))
+                    self.assertEqual(core.get_ymm(0), (0x9ABC, 0xDEF0))
+
     def test_scalar_vex_forms_match_the_interpreter(self):
         data = bytes(range(0x20)) + bytes(0x20)
         code = (bytes.fromhex("c5fa100424")            # vmovss xmm0,[rsp]

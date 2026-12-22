@@ -2920,28 +2920,21 @@ class CPU:
                     reg, self._blend_immediate(left, source, 32, immediate,
                                                total_bits=bits), bits)
                 return
-            if opcode == 0x46:
-                # VPERM2I128 composes a 256-bit value from lane pairs.
-                if bits != 256:
+            if opcode in (0x06, 0x46):
+                # VPERM2F128/VPERM2I128 select from both sources, or zero
+                # each destination half independently of its selector.
+                if bits != 256 or rex & 8:
                     raise UnsupportedInstruction(
-                        f"VPERM2I128 requires 256 bits at {start:#x}")
+                        f"VPERM2 requires VEX.L=1 and W=0 at {start:#x}")
                 _, reg, rm = self._modrm(rex)
                 immediate = self._fetch(1)
                 source = self._read_vex_operand(rm, 256, aligned=False)
                 left = self._read_vector(vvvv, 256)
                 lane_mask = (1 << 128) - 1
-
-                def select(control):
-                    if control == 0:
-                        return left & lane_mask
-                    if control == 1:
-                        return (left >> 128) & lane_mask
-                    if control == 2:
-                        return source & lane_mask
-                    return (source >> 128) & lane_mask
-
-                low = select(immediate & 3)
-                high = select((immediate >> 4) & 3)
+                lanes = (left & lane_mask, left >> 128,
+                         source & lane_mask, source >> 128)
+                low = 0 if immediate & 8 else lanes[immediate & 3]
+                high = 0 if immediate & 128 else lanes[(immediate >> 4) & 3]
                 self._write_vector(reg, low | (high << 128), 256)
                 return
             if opcode in (0x38, 0x39):
@@ -3074,30 +3067,6 @@ class CPU:
                 result = self._lane128_binary(
                     lambda dest, src: permute(src), source, source, bits)
                 self._write_vector(reg, result, bits)
-                return
-            if opcode == 0x06:
-                # VPERM2F128 composes a 256-bit value from two lane pairs.
-                if bits != 256:
-                    raise UnsupportedInstruction(
-                        f"VPERM2F128 requires 256 bits at {start:#x}")
-                _, reg, rm = self._modrm(rex)
-                immediate = self._fetch(1)
-                source = self._read_vex_operand(rm, 256, aligned=False)
-                left = self._read_vector(vvvv, 256)
-                lane_mask = (1 << 128) - 1
-
-                def select(control):
-                    if control == 0:
-                        return left & lane_mask
-                    if control == 1:
-                        return (left >> 128) & lane_mask
-                    if control == 2:
-                        return source & lane_mask
-                    return (source >> 128) & lane_mask
-
-                low = select(immediate & 3)
-                high = select((immediate >> 4) & 3)
-                self._write_vector(reg, low | (high << 128), 256)
                 return
             if opcode == 0x0F:
                 # VPALIGNR concatenates and shifts each 128-bit lane.
