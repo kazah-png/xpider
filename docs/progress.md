@@ -24,14 +24,14 @@ missing code that a title would execute immediately.
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks and dword add/compare; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 21% | 5.2 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit texture mip selection, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 16% | 0.5 | deterministic mixer with queued mono/stereo PCM, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
-| Kernel and OS services | 15% | 9% | 1.4 | KernelX experiment, cooperative threads with identity and explicit exit/status queries, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, files and a deterministic clock |
+| Kernel and OS services | 15% | 10% | 1.5 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, files and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
 | Input and peripherals | 3% | 12% | 0.4 | scripted controllers with buttons, triggers and sticks; no host hooks or force feedback |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 32.7% (no commercial title runs yet)
+Total estimated progress: 32.9% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -378,6 +378,21 @@ clears the live planes, then reads the export in a wave and displays the
 two expected colours. This adds 0.25 weighted points, taking the exact
 total to 32.7%. Directly addressable depth surfaces, real texture
 descriptors, automatic barriers, multisampling and a driver remain absent.
+
+### Synthetic process identity review
+
+Kernel moves from 9% to 10%: the current-process pseudo-handle and PID
+queries now have explicit synthetic semantics, including process identity
+queried through an issued thread handle. The main and worker TEB ClientId
+fields match the service results. [Thread tests](../tests/test_threads.py)
+verify both query namespaces, rejected or closed handles, last-error
+preservation and a self-authored PE that compares both threads' GS-relative
+fields with the returned identities before and after a join. This is the
+first process identity query path in the Win32 thread service set (not the
+separate KernelX experiment); it adds 0.15 weighted points, taking the
+exact total to 32.85% (32.9% displayed).
+Real process creation, termination, handles, access checks and host
+process information remain absent.
 
 ## Related work: decomp.dev
 

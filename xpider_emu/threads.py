@@ -20,14 +20,20 @@ THREAD_TEB_SIZE = 0x2000
 THREAD_EXIT_ADDRESS = 0x7FFB20000000
 MAX_THREADS = 8
 THREAD_HANDLE_BASE = 0x10000
+CURRENT_PROCESS = (1 << 64) - 1
 CURRENT_THREAD = (1 << 64) - 2
+SYNTHETIC_PROCESS_ID = 0x1234
+MAIN_THREAD_ID = 1
+CLIENT_PROCESS_OFFSET = 0x40
+CLIENT_THREAD_OFFSET = 0x48
 STILL_ACTIVE = 259
 LAST_ERROR_OFFSET = 0x68  # DWORD in the synthetic TEB
 ERROR_INVALID_HANDLE = 6
 ERROR_INVALID_PARAMETER = 87
 THREAD_SYMBOLS = frozenset(("CreateThread", "GetCurrentThread", "GetCurrentThreadId",
                             "GetThreadId", "GetExitCodeThread", "ExitThread", "CloseHandle",
-                            "GetLastError", "SetLastError"))
+                            "GetLastError", "SetLastError", "GetCurrentProcess",
+                            "GetCurrentProcessId", "GetProcessId", "GetProcessIdOfThread"))
 
 
 class ThreadExit(Exception):
@@ -137,6 +143,8 @@ class Scheduler:
         put(0x08, thread.regs["rsp"] + 8)              # StackBase
         put(0x10, thread.regs["rsp"] + 8 - THREAD_STACK_SIZE)  # StackLimit
         put(0x30, teb)                                 # Self
+        put(CLIENT_PROCESS_OFFSET, SYNTHETIC_PROCESS_ID)
+        put(CLIENT_THREAD_OFFSET, index + MAIN_THREAD_ID)
         put(0x58, 0)                                   # ThreadLocalStoragePointer
         put(0x60, peb_base)                            # ProcessEnvironmentBlock
         put(LAST_ERROR_OFFSET, 0, 4)                   # LastErrorValue
@@ -299,7 +307,19 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
         if index is None:
             set_last_error(ERROR_INVALID_HANDLE)
             return 0
-        return index + 1
+        return index + MAIN_THREAD_ID
+
+    def get_process_id(handle, *_args):
+        if handle != CURRENT_PROCESS:
+            set_last_error(ERROR_INVALID_HANDLE)
+            return 0
+        return SYNTHETIC_PROCESS_ID
+
+    def get_process_id_of_thread(handle, *_args):
+        if thread_index(handle) is None:
+            set_last_error(ERROR_INVALID_HANDLE)
+            return 0
+        return SYNTHETIC_PROCESS_ID
 
     def get_exit_code(handle, pointer, *_args):
         index = thread_index(handle)
@@ -324,8 +344,12 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
     callbacks = {
         "CreateThread": make_create_thread(scheduler, peb_base, return_address, events),
         "GetCurrentThread": lambda *_args: CURRENT_THREAD,
-        "GetCurrentThreadId": lambda *_args: scheduler.index + 1,
+        "GetCurrentThreadId": lambda *_args: scheduler.index + MAIN_THREAD_ID,
         "GetThreadId": get_thread_id,
+        "GetCurrentProcess": lambda *_args: CURRENT_PROCESS,
+        "GetCurrentProcessId": lambda *_args: SYNTHETIC_PROCESS_ID,
+        "GetProcessId": get_process_id,
+        "GetProcessIdOfThread": get_process_id_of_thread,
         "GetExitCodeThread": get_exit_code,
         "ExitThread": exit_thread,
         "GetLastError": get_last_error,

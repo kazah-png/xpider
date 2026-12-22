@@ -284,7 +284,12 @@ any specific processor's undefined behavior.
 - `create_pe_cpu` maps a one-page TEB and a one-page PEB and points the GS
   base at the TEB, so `gs:[offset]` accesses resolve instead of faulting.
 - The TEB carries the fields test code reads: `ExceptionList` (-1),
-  `StackBase`, `StackLimit`, `Self`, `ClientId` and the PEB pointer. The PEB
+  `StackBase`, `StackLimit`, `Self`, `ClientId` and the PEB pointer. Every
+  thread shares the synthetic process ID 0x1234 (`ClientId.UniqueProcess`
+  at GS+0x40); the main thread has ID 1 and workers have sequential IDs
+  (`ClientId.UniqueThread` at GS+0x48). These agree with the opt-in Win32
+  identity queries rather than using a separate main-thread placeholder.
+  The PEB
   carries `BeingDebugged` (0), `ImageBaseAddress`, `Ldr` (the module list
   described below) and `ProcessParameters`.
 - `PEB.Ldr` points at a `PEB_LDR_DATA` whose three module lists each contain a
@@ -441,13 +446,27 @@ any specific processor's undefined behavior.
   A returned code equal to 259 is still a valid termination result: use
   a wait to distinguish it from a running thread. Handle duplication,
   thread access rights and per-thread detach callbacks remain unimplemented.
+- With `--win32-threads`,
+  [`GetCurrentProcess`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getcurrentprocess)
+  returns the 64-bit current-process pseudo-handle (-1) and
+  [`GetCurrentProcessId`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getcurrentprocessid)
+  returns the fixed synthetic PID. [`GetProcessId`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocessid)
+  recognizes only that pseudo-handle;
+  [`GetProcessIdOfThread`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocessidofthread)
+  recognizes the current-thread pseudo-handle or an issued, unclosed worker
+  handle. Both kinds of query return the same synthetic PID. Process and
+  thread handles cannot be substituted for each other; the process
+  pseudo-handle cannot be closed or waited on in this model.
+  No host identity is consulted, and no other processes, process creation,
+  real process handles, access rights or host process services are exposed.
 - [`GetLastError`](https://learn.microsoft.com/windows/win32/api/errhandlingapi/nf-errhandlingapi-getlasterror)
   and [`SetLastError`](https://learn.microsoft.com/windows/win32/api/errhandlingapi/nf-errhandlingapi-setlasterror)
   under `--win32-threads` access a little-endian DWORD in the calling
   thread's synthetic TEB at offset 0x68. This slot starts at zero in each
   thread and follows its GS base across scheduling; a worker does not
   inherit its creator's value. `SetLastError` takes the low 32 bits.
-  Invalid handles in `GetThreadId` and `GetExitCodeThread` set
+  Invalid handles in `GetThreadId`, `GetExitCodeThread`, `GetProcessId`
+  and `GetProcessIdOfThread` set
   `ERROR_INVALID_HANDLE` (6); a null or unwritable exit-code pointer sets
   the synthetic `ERROR_INVALID_PARAMETER` (87). Successful queries leave
   the error slot alone. Other services have not been integrated into this

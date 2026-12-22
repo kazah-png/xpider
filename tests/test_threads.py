@@ -9,10 +9,11 @@ from tests.test_tls import build_image
 from xpider_emu.pe_runner import create_pe_cpu
 from xpider_emu.sync import (Blocked, EventTable, MAX_OBJECTS, WAIT_FAILED,
                              WAIT_OBJECT_0, WAIT_TIMEOUT)
-from xpider_emu.threads import (CURRENT_THREAD, ERROR_INVALID_HANDLE,
+from xpider_emu.threads import (CLIENT_PROCESS_OFFSET, CLIENT_THREAD_OFFSET,
+                                CURRENT_PROCESS, CURRENT_THREAD, ERROR_INVALID_HANDLE,
                                 ERROR_INVALID_PARAMETER, LAST_ERROR_OFFSET,
                                 MAX_THREADS, QUANTUM_STEPS,
-                                STILL_ACTIVE, THREAD_STACK_BASE, THREAD_STACK_SIZE,
+                                STILL_ACTIVE, SYNTHETIC_PROCESS_ID, THREAD_STACK_BASE, THREAD_STACK_SIZE,
                                 thread_services)
 
 
@@ -141,6 +142,84 @@ def make_thread_query_pe(*, explicit_exit=False, main_exit=False, worker_code=0x
         emit("48 b8")
         code.extend(struct.pack("<Q", worker_code))
         emit("48 83 c4 28 c3")
+
+    data = build_image(code=bytes(code), callbacks=(), directory=(0, 0))
+    struct.pack_into("<II", data, 0x98 + 112 + 8, 0x2040, 40)
+    struct.pack_into("<IIIII", data, 0x440, 0x2080, 0, 0, 0x2120, 0x20D0)
+    data[0x520:0x52D] = b"kernel32.dll\0"
+    for index, name in enumerate(names):
+        rva = 0x2140 + 0x20 * index
+        struct.pack_into("<Q", data, 0x480 + index * 8, rva)
+        struct.pack_into("<Q", data, 0x4D0 + index * 8, rva)
+        offset = 0x400 + rva - 0x2000
+        data[offset:offset + 2 + len(name) + 1] = b"\0\0" + name.encode("ascii") + b"\0"
+    return data
+
+
+def make_process_identity_pe():
+    """Compare process/thread queries with both threads' GS-relative ClientId fields."""
+    names = ("GetCurrentProcessId", "GetCurrentProcess", "GetProcessId",
+             "GetProcessIdOfThread", "GetCurrentThreadId", "GetCurrentThread",
+             "CreateThread", "WaitForSingleObject")
+    iat = {name: 0x20D0 + i * 8 for i, name in enumerate(names)}
+    code = bytearray()
+
+    def emit(hex_code):
+        code.extend(bytes.fromhex(hex_code))
+
+    def relative(prefix, target):
+        emit(prefix)
+        code.extend(struct.pack("<i", target - (0x1000 + len(code) + 4)))
+
+    def call(name):
+        relative("ff 15", iat[name])
+
+    def save(slot):
+        relative("89 05", FLAG_RVA + slot * 4)
+
+    def query_self(first):
+        call("GetCurrentProcessId")
+        save(first)
+        emit("65 8b 04 25 40 00 00 00")
+        save(first + 1)
+        call("GetCurrentThreadId")
+        save(first + 2)
+        emit("65 8b 04 25 48 00 00 00")
+        save(first + 3)
+        call("GetCurrentProcess")
+        emit("48 89 c1")
+        call("GetProcessId")
+        save(first + 4)
+
+    emit("48 83 ec 28")
+    query_self(0)
+    emit("31 c9 31 d2 49 b8")
+    code.extend(struct.pack("<Q", IMAGE_BASE + THREAD_FN_RVA))
+    emit("45 31 c9")
+    call("CreateThread")
+    emit("48 89 c3 48 89 d9")
+    call("GetProcessIdOfThread")
+    save(5)
+    emit("48 89 d9 ba ff ff ff ff")
+    call("WaitForSingleObject")
+    save(6)
+    emit("48 89 d9")
+    call("GetProcessId")  # a worker handle is never a process handle
+    save(7)
+    emit("65 8b 04 25 68 00 00 00")
+    save(8)
+    emit("f4")
+    assert len(code) < THREAD_FN_RVA - 0x1000
+    code.extend(bytes(THREAD_FN_RVA - 0x1000 - len(code)))
+    emit("48 83 ec 28")
+    query_self(9)
+    call("GetCurrentThread")
+    emit("48 89 c1")
+    call("GetProcessIdOfThread")
+    save(14)
+    emit("65 8b 04 25 68 00 00 00")
+    save(15)
+    emit("48 83 c4 28 c3")
 
     data = build_image(code=bytes(code), callbacks=(), directory=(0, 0))
     struct.pack_into("<II", data, 0x98 + 112 + 8, 0x2040, 40)
@@ -364,6 +443,46 @@ class ThreadServiceTests(unittest.TestCase):
                     self.assertEqual(events.wait(handle, 0), WAIT_OBJECT_0)
                     self.assertEqual(events.wait(handle, 0), WAIT_OBJECT_0)
 
+    def test_process_queries_use_synthetic_identity_and_typed_handles(self):
+        cpu = make_cpu()
+        scheduler = cpu.scheduler
+        events = EventTable(scheduler)
+        services = thread_services(scheduler, events=events)
+        def call(name, *args):
+            return services[("kernel32.dll", name)](*args)
+        pid = SYNTHETIC_PROCESS_ID
+        self.assertEqual(call("GetCurrentProcess"), CURRENT_PROCESS)
+        self.assertEqual(call("GetCurrentProcessId"), pid)
+        self.assertEqual(call("GetProcessId", CURRENT_PROCESS), pid)
+        self.assertEqual(call("GetProcessIdOfThread", CURRENT_THREAD), pid)
+        call("SetLastError", 99)
+        handle = call("CreateThread", 0, 0, IMAGE_BASE + THREAD_FN_RVA)
+        self.assertEqual(call("GetProcessIdOfThread", handle), pid)
+        self.assertEqual(call("GetLastError"), 99)
+        self.assertEqual(call("GetProcessId", handle), 0)
+        self.assertEqual(call("GetLastError"), ERROR_INVALID_HANDLE)
+        for bad in (CURRENT_PROCESS, 0, 1, 0x20000):
+            self.assertEqual(call("GetProcessIdOfThread", bad), 0)
+            self.assertEqual(call("GetLastError"), ERROR_INVALID_HANDLE)
+        for bad in (CURRENT_THREAD, 0, pid, 0x20000):
+            self.assertEqual(call("GetProcessId", bad), 0)
+        self.assertEqual(call("GetProcessId", CURRENT_PROCESS), pid)
+        self.assertEqual(call("GetLastError"), ERROR_INVALID_HANDLE)
+        self.assertEqual(call("CloseHandle", CURRENT_PROCESS), 0)
+        self.assertEqual(events.wait(CURRENT_PROCESS, 0), WAIT_FAILED)
+        self.assertEqual(cpu.memory.read(cpu.gs_base + CLIENT_PROCESS_OFFSET, 16),
+                         struct.pack("<QQ", pid, 1))
+        self.assertTrue(scheduler.switch())
+        self.assertEqual(cpu.memory.read(cpu.gs_base + CLIENT_PROCESS_OFFSET, 16),
+                         struct.pack("<QQ", pid, 2))
+        self.assertEqual(call("GetCurrentProcessId"), pid)
+        self.assertEqual(call("GetLastError"), 0)
+        self.assertEqual(call("GetProcessIdOfThread", CURRENT_THREAD), pid)
+        self.assertEqual(call("CloseHandle", handle), 1)
+        self.assertEqual(call("GetProcessIdOfThread", handle), 0)
+        self.assertEqual(call("GetLastError"), ERROR_INVALID_HANDLE)
+        self.assertEqual(call("GetProcessIdOfThread", CURRENT_THREAD), pid)
+
     def test_last_error_is_dword_local_to_teb_and_query_failures_set_it(self):
         cpu = make_cpu()
         scheduler = cpu.scheduler
@@ -476,6 +595,23 @@ class ThreadRunnerTests(unittest.TestCase):
             path.write_bytes(image)
             result = run_cli("check-pe", str(path), "--win32-threads", "--win32-sync")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_guest_process_queries_match_both_thread_client_ids(self):
+        image = make_process_identity_pe()
+        cpu = create_pe_cpu(parse_pe(image), return_from_entry=True,
+                            win32_threads=True, win32_sync=True)
+        cpu.run(max_steps=1000)
+        pid = SYNTHETIC_PROCESS_ID
+        self.assertEqual(struct.unpack("<16I", cpu.memory.read(IMAGE_BASE + FLAG_RVA, 64)),
+                         (pid, pid, 1, 1, pid, pid, WAIT_OBJECT_0, 0,
+                          ERROR_INVALID_HANDLE, pid, pid, 2, 2, pid, pid, 0))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "process-identity.exe"
+            path.write_bytes(image)
+            result = run_cli("check-pe", str(path), "--win32-threads", "--win32-sync")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            denied = run_cli("check-pe", str(path), "--win32-sync")
+            self.assertNotEqual(denied.returncode, 0)
 
     def test_guest_observes_thread_identity_and_exit_code_before_and_after_join(self):
         cpu = create_pe_cpu(parse_pe(make_thread_query_pe()), return_from_entry=True,
