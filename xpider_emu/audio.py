@@ -15,13 +15,15 @@ from collections import deque
 from .memory import MemoryFault
 
 SAMPLE_RATE = 48000
+MIN_SOURCE_RATE = 8000
+MAX_SOURCE_RATE = 96000
 CHANNELS = 2
 BYTES_PER_FRAME = CHANNELS * 2
 SAMPLE_MIN = -0x8000
 SAMPLE_MAX = 0x7FFF
 MAX_VOICES = 8
 MAX_PENDING_BUFFERS = 4
-MAX_BUFFER_FRAMES = SAMPLE_RATE          # one second per submitted buffer
+MAX_BUFFER_FRAMES = SAMPLE_RATE          # fixed cap, one second at 48 kHz
 MAX_CAPTURE_FRAMES = 2 * SAMPLE_RATE     # the capture keeps the latest 2 s
 VOLUME_UNITY = 0x10000
 MICROSECONDS_PER_SECOND = 1_000_000
@@ -31,7 +33,7 @@ class AudioVoice:
     """One synthetic voice: PCM data, a volume and a read position."""
 
     __slots__ = ("handle", "pcm", "frames", "loop", "volume", "position",
-                 "active", "paused", "pending")
+                 "active", "paused", "pending", "source_rate", "phase")
 
     def __init__(self, handle: int) -> None:
         self.handle = handle
@@ -43,10 +45,13 @@ class AudioVoice:
         self.active = False
         self.paused = False
         self.pending = deque()
+        self.source_rate = SAMPLE_RATE
+        self.phase = 0
 
     def start(self, pcm: bytes, frames: int, loop: bool = False) -> None:
         self.pcm, self.frames, self.loop = pcm, frames, loop
         self.position = 0
+        self.phase = 0
         self.active = True
 
     @property
@@ -104,6 +109,17 @@ class AudioDevice:
         voice.volume = max(0, min(VOLUME_UNITY, int(volume) & 0xFFFFFFFF))
         return True
 
+    def set_sample_rate(self, handle: int, rate: int) -> bool:
+        """Change the source rate, retaining the current fractional position."""
+        voice = self.voices.get(handle)
+        if voice is None or not isinstance(rate, int) or isinstance(rate, bool):
+            return False
+        if not MIN_SOURCE_RATE <= rate <= MAX_SOURCE_RATE:
+            return False
+        self.sync()
+        voice.source_rate = rate
+        return True
+
     def set_paused(self, handle: int, paused: bool) -> bool:
         """Pause or resume one voice at the current guest time."""
         voice = self.voices.get(handle)
@@ -143,10 +159,15 @@ class AudioDevice:
             voice.start(bytes(pcm), frames)
         return True
 
-    def _advance(self, voice: AudioVoice, frames: int) -> None:
+    def _advance(self, voice: AudioVoice, output_frames: int) -> None:
         if not voice.active or voice.paused:
             return
+        # A rational source cursor with denominator SAMPLE_RATE makes
+        # repeated one-frame advances and a bulk clock jump identical.
+        frames, phase = divmod(voice.phase + output_frames * voice.source_rate,
+                               SAMPLE_RATE)
         if voice.loop:
+            voice.phase = phase
             voice.position = (voice.position + frames) % voice.frames
             return
         # Both mixed frames and jumps across the capture window use this path.
@@ -157,10 +178,12 @@ class AudioDevice:
             if not voice.pending:
                 voice.position = voice.frames
                 voice.active = False
+                voice.phase = 0
                 return
             voice.start(*voice.pending.popleft())
             remaining = voice.frames
         voice.position += frames
+        voice.phase = phase
 
     def _mix_frame(self) -> None:
         left = 0
@@ -218,7 +241,8 @@ class AudioDevice:
 
 
 AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
-                 "QueueBuffer", "SetVoiceVolume", "SetVoicePaused", "VoicePosition",
+                 "QueueBuffer", "SetVoiceVolume", "SetVoicePaused", "SetVoiceSampleRate",
+                 "VoicePosition",
                  "FramesRendered")
 
 
@@ -252,6 +276,9 @@ def audio_services(device: AudioDevice, memory):
     def set_voice_paused(handle=0, paused=0, *_rest):
         return 1 if device.set_paused(handle, bool(paused & 0xFFFFFFFF)) else 0
 
+    def set_voice_sample_rate(handle=0, rate=0, *_rest):
+        return int(device.set_sample_rate(handle, rate))
+
     def voice_position(handle=0, *_rest):
         return device.position(handle) & 0xFFFFFFFF
 
@@ -265,6 +292,7 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "QueueBuffer"): queue_buffer,
         ("audio.dll", "SetVoiceVolume"): set_voice_volume,
         ("audio.dll", "SetVoicePaused"): set_voice_paused,
+        ("audio.dll", "SetVoiceSampleRate"): set_voice_sample_rate,
         ("audio.dll", "VoicePosition"): voice_position,
         ("audio.dll", "FramesRendered"): frames_rendered,
     }

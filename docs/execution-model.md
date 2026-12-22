@@ -659,8 +659,9 @@ any specific processor's undefined behavior.
 
 - `--audio` enables an `audio.dll` endpoint with up to eight voices. Each voice
   holds a current PCM buffer and up to four pending buffers. Each contains at
-  most one second of interleaved 16-bit stereo at 48 kHz. The voice has a
-  volume in 1/65536 units and a read position.
+  most 48,000 frames of interleaved 16-bit stereo. Voices default to a
+  48 kHz source rate; the mixer and capture always run at 48 kHz. The
+  voice has a volume in 1/65536 units and a source-frame read position.
 - Playback time comes from the guest instruction counter (one instruction is
   one microsecond) and never from the host, so `FramesRendered` and
   `VoicePosition` only move when the guest executes.
@@ -682,6 +683,15 @@ any specific processor's undefined behavior.
   consuming any samples, even across a clock jump. Other voices and capture
   keep running. A replacement buffer starts at frame zero without changing
   the pause state.
+- `SetVoiceSampleRate(handle, rate)` accepts integer source rates of 8,000
+  through 96,000 Hz for an existing voice, returning 1, or 0 on rejection.
+  The mixer uses a zero-order hold: at each output frame it reads the source
+  frame at the integer part of a rational cursor and advances by
+  `rate / 48000` source frames. The fractional part survives rate changes,
+  pauses, loop wraps and queued buffer transitions. A replacement buffer
+  resets the cursor; `VoicePosition` counts consumed source frames. The
+  rate applies to every queued buffer on its voice. There is no interpolation
+  or anti-aliasing filter, so this is not high-quality resampling.
 - The mixer sums active, unpaused voices with symmetric integer rounding and
   saturates to the 16-bit range instead of wrapping; frames with no playing
   voice are silent. A looping voice wraps to the start of its buffer and its
@@ -691,7 +701,7 @@ any specific processor's undefined behavior.
   not require mixing one frame per elapsed sample.
 - `--audio-wav out.wav` writes the capture as 16-bit PCM WAV with the project's
   own writer in `xpider_emu/wav.py`. There is no codec other than PCM, no
-  resampling, no effects, no device enumeration and no hardware.
+  higher-quality resampling, no effects, no device enumeration and no hardware.
 
 ## Synthetic controller device
 

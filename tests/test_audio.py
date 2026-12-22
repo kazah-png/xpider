@@ -207,6 +207,70 @@ class AudioDeviceTests(unittest.TestCase):
         device.sync()
         self.assertEqual(frames_of(device), [(10, 10), (20, 20), (0, 0)])
 
+    def test_source_rate_repeats_or_skips_samples_without_drift(self):
+        for rate, expected in ((24000, [1, 1, 2, 2, 3, 3, 4, 4]),
+                               (96000, [1, 3])):
+            with self.subTest(rate=rate):
+                device, clock = self.make()
+                handle = device.create_voice()
+                self.assertTrue(device.set_sample_rate(handle, rate))
+                pcm = b"".join(constant_pcm(1, value) for value in (1, 2, 3, 4))
+                self.assertTrue(device.submit(handle, pcm, 4))
+                clock.set_frames(len(expected) + 1)
+                device.sync()
+                self.assertEqual([frame[0] for frame in frames_of(device)], expected + [0])
+                self.assertEqual(device.position(handle), 4)
+
+    def test_fractional_phase_survives_queue_and_pause(self):
+        device, clock = self.make()
+        handle = device.create_voice()
+        self.assertTrue(device.set_sample_rate(handle, 32000))
+        self.assertTrue(device.submit(handle, constant_pcm(1, 1), 1))
+        self.assertTrue(device.queue(handle, constant_pcm(1, 2), 1))
+        self.assertTrue(device.queue(handle, constant_pcm(1, 3), 1))
+        clock.set_frames(2)  # two output frames = 1 + 1/3 source frames
+        self.assertTrue(device.set_paused(handle, True))
+        self.assertEqual(device.position(handle), 0)
+        clock.set_frames(5)
+        self.assertTrue(device.set_paused(handle, False))
+        clock.set_frames(9)
+        device.sync()
+        self.assertEqual([frame[0] for frame in frames_of(device)],
+                         [1, 1, 0, 0, 0, 2, 3, 3, 0])
+        self.assertEqual(device.position(handle), 1)
+
+    def test_changing_rate_preserves_fractional_position(self):
+        device, clock = self.make()
+        handle = device.create_voice()
+        device.set_sample_rate(handle, 24000)
+        pcm = b"".join(constant_pcm(1, value) for value in (1, 2, 3))
+        device.submit(handle, pcm, 3)
+        clock.set_frames(1)  # half a source frame consumed
+        device.set_sample_rate(handle, 48000)
+        clock.set_frames(4)
+        device.sync()
+        self.assertEqual([frame[0] for frame in frames_of(device)], [1, 1, 2, 3])
+        self.assertEqual(device.position(handle), 3)
+        for rate in (0, 7999, 96001, -1, True):
+            self.assertFalse(device.set_sample_rate(handle, rate))
+        self.assertFalse(device.set_sample_rate(99, 48000))
+
+    def test_bulk_clock_jump_preserves_the_fractional_loop_cursor(self):
+        device, clock = self.make()
+        handle = device.create_voice()
+        rate = 44100
+        device.set_sample_rate(handle, rate)
+        pcm = b"".join(constant_pcm(1, value) for value in (1, 2, 3))
+        device.submit(handle, pcm, 3, loop=True)
+        end = MAX_CAPTURE_FRAMES + 137
+        clock.set_frames(end)
+        device.sync()
+        start = end - MAX_CAPTURE_FRAMES
+        expected = [(index * rate // SAMPLE_RATE) % 3 + 1
+                    for index in range(start, start + 10)]
+        self.assertEqual([frame[0] for frame in frames_of(device)[:10]], expected)
+        self.assertEqual(device.position(handle), (end * rate // SAMPLE_RATE) % 3)
+
     def test_submit_rejects_bad_buffers(self):
         device, _clock = self.make()
         handle = device.create_voice()
@@ -299,6 +363,21 @@ class AudioGuestTests(unittest.TestCase):
         self.assertEqual(frames[:11], [(0x1000, -0x1000), (-0x1000, 0x1000)] * 4
                          + [(300, -400), (500, -600), (0, 0)])
 
+    def test_guest_sets_the_source_rate_via_import(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "rate-audio.exe"
+            path.write_bytes(make_audio_pe(sample_rate=24000))
+            wav = Path(directory) / "capture.wav"
+            preflight = run_cli("check-pe", str(path), "--audio")
+            result = run_cli("run-pe", str(path), "--audio", "--audio-wav", str(wav))
+            self.assertEqual(preflight.returncode, 0, preflight.stdout + preflight.stderr)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rate, _, pcm = decode_wav(wav.read_bytes())
+        self.assertEqual(rate, SAMPLE_RATE)
+        played = [frame for frame in struct.iter_unpack("<hh", pcm) if frame != (0, 0)]
+        self.assertEqual(played, ([(0x1000, -0x1000)] * 2
+                                  + [(-0x1000, 0x1000)] * 2) * 4)
+
     def test_audio_wav_requires_the_device(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "audio.exe"
@@ -354,7 +433,7 @@ class WavTests(unittest.TestCase):
                 self.assertRaises(ValueError, decode_wav, payload)
 
 
-def make_audio_pe(pause=False, queue=False):
+def make_audio_pe(pause=False, queue=False, sample_rate=None):
     """Build a fixture that submits PCM and then changes or extends playback."""
     data = make_pe()
     IMAGE_BASE = 0x140000000
@@ -365,7 +444,9 @@ def make_audio_pe(pause=False, queue=False):
     for start in (0x328, 0x348):                     # ILT and IAT
         struct.pack_into("<QQQQ", data, start, 0x1172, 0x1180, 0x1190, 0)
     data[0x368:0x372] = b"audio.dll\0"
-    if queue:
+    if sample_rate is not None:
+        control = b"SetVoiceSampleRate\0"
+    elif queue:
         control = b"QueueBuffer\0"
     else:
         control = b"SetVoicePaused\0" if pause else b"SetVoiceVolume\0"
@@ -401,7 +482,10 @@ def make_audio_pe(pause=False, queue=False):
     code.extend(b"\x45\x31\xc9")                      # xor r9d, r9d
     call(0x1150)                                      # SubmitBuffer(...)
     code.extend(b"\x89\xf1")                       # mov ecx, esi
-    if queue:
+    if sample_rate is not None:
+        code.extend(b"\xba" + struct.pack("<I", sample_rate))
+        call(0x1158)                                  # SetVoiceSampleRate(...)
+    elif queue:
         lea_rdx(0x11C8)                              # start of second buffer
         code.extend(bytes.fromhex("41 b8 02 00 00 00"))  # mov r8d, 2
         call(0x1158)                                  # QueueBuffer(...)
