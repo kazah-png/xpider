@@ -5,7 +5,7 @@
 # Xpider: experimental x86-64 foundation
 
 [![Tests](https://github.com/kazah-png/xpider/actions/workflows/tests.yml/badge.svg)](https://github.com/kazah-png/xpider/actions/workflows/tests.yml)
-[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-33.4%25%20estimated-orange)](docs/progress.md)
+[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-33.5%25%20estimated-orange)](docs/progress.md)
 
 This project is an early research foundation for a future emulator. **It is not yet a functional Xbox One or Xbox Series X emulator and cannot run games for either console.** It runs synthetic programs and a minimal compiler-built test and can inspect certain 64-bit PE32+ files. Successfully inspecting a file does not mean it can be executed.
 
@@ -32,7 +32,7 @@ experiment, the GPU and the virtual file system stay separate.
 | `--framebuffer PNG` | the rendered frame as an RGBA PNG file | needs `--gpu`; 64x64, no window |
 | `--audio` | voices, a saturating mixer and a capture buffer | 8 voices, 16-bit mono/stereo PCM at 8–96 kHz source / 48 kHz stereo capture, hold or linear sampling, no hardware |
 | `--audio-wav WAV` | the captured mix as a PCM WAV file | needs `--audio`; latest two seconds only |
-| `--input` | four controllers with buttons, triggers and sticks | state comes from a script, not the host |
+| `--input` | four controllers with buttons, triggers, sticks and virtual vibration | scripted input and captured motor transitions, never host hardware |
 | `--input-script FILE` | a `tick controller key=value` timeline | needs the device flag; ticks are guest microseconds |
 | `--vfs-dir DIR` | read-only guest files from an explicit directory | 32 files, 16 MiB each, 64 MiB total |
 | `--jit` | the block recompiler for integer code | falls back to the interpreter for everything else |

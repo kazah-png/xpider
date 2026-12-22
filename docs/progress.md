@@ -27,11 +27,11 @@ missing code that a title would execute immediately.
 | Kernel and OS services | 15% | 12% | 1.8 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, read-only file lookup and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
-| Input and peripherals | 3% | 12% | 0.4 | scripted controllers with buttons, triggers and sticks; no host hooks or force feedback |
+| Input and peripherals | 3% | 14% | 0.4 | scripted controllers with buttons, triggers and sticks, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 33.4% (no commercial title runs yet)
+Total estimated progress: 33.5% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -613,6 +613,25 @@ axis combinations and the legacy shared command.
 GPU stays at 22%, leaving the total at 33.4%: the addressing options
 extend the existing synthetic sampler, but do not add a new hardware
 shader stage, native descriptors, automatic derivatives or anisotropy.
+
+### Synthetic controller output review
+
+The input endpoint previously only exposed guest input. It now accepts
+two independent 16-bit virtual motor levels, provides checked readback
+and records actual state transitions in a bounded capture. Disconnecting
+stops both motors at the original scripted tick even when synchronization
+is delayed; reconnecting reveals the latest input but not old vibration.
+The [input tests](../tests/test_input.py) cover independent devices,
+invalid levels and output spans, chronological disconnects, unchanged
+levels, and eviction of 44 older transitions from a 300-change sequence.
+A synthetic PE sets both motors, reads the exact four-byte result and
+exercises the same opt-in through the CLI.
+
+Input/peripherals moves from 12% to 14% because a first independent
+guest-to-device output path is now implemented and observable, rather
+than another read of scripted state. The total is 33.46% (33.5% displayed).
+This is synthetic output; physical haptics, device drivers and actual
+XInput remain absent.
 
 ## Related work: decomp.dev
 

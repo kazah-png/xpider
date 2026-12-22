@@ -3,13 +3,15 @@
 This is **not** XInput, not a gamepad driver and not a host input hook. It
 models a small part of what a console gives a game: a fixed number of
 controllers, a button bitmask, analogue triggers and two thumbsticks, plus a
-timeline of changes that is applied as guest time advances.
+timeline of changes that is applied as guest time advances. Virtual motor
+outputs and a bounded transition capture likewise stay inside the guest model.
 
 Because the timeline is keyed on the same microsecond counter the rest of the
 runtime uses (one instruction per microsecond), a program that polls the device
 always observes the same states in the same order.
 """
 
+from collections import deque
 from dataclasses import dataclass
 
 from .memory import MemoryFault
@@ -17,6 +19,9 @@ from .memory import MemoryFault
 
 MAX_CONTROLLERS = 4
 STATE_BYTES = 16
+VIBRATION_BYTES = 4
+VIBRATION_MAX = 0xFFFF
+MAX_VIBRATION_EVENTS = 256
 BUTTON_BITS = {
     "dpad_up": 0x0001,
     "dpad_down": 0x0002,
@@ -149,21 +154,37 @@ class InputDevice:
         self.connected = [True, False, False, False]
         self.events = list(script or ())
         self.position = 0
+        self._vibration = [(0, 0) for _ in range(MAX_CONTROLLERS)]
+        self._vibration_events = deque(maxlen=MAX_VIBRATION_EVENTS)
+        self.vibration_dropped = 0
+
+    def _set_connection(self, index: int, connected: bool, tick: int) -> None:
+        self.connected[index] = connected
+        if not connected:
+            # Inputs remain latched, but a disconnected motor must stop.
+            self._set_motor_state(index, 0, 0, tick)
 
     def connect(self, index: int, connected: bool = True) -> bool:
         if not 0 <= index < MAX_CONTROLLERS:
             return False
-        self.connected[index] = bool(connected)
+        tick = int(self.now())
+        self._sync_to(tick)
+        self._set_connection(index, bool(connected), tick)
         return True
 
     def apply(self, index: int, changes) -> bool:
         """Merge one change set into a controller state."""
         if not 0 <= index < MAX_CONTROLLERS:
             return False
+        tick = int(self.now())
+        self._sync_to(tick)
+        return self._apply(index, changes, tick)
+
+    def _apply(self, index: int, changes, tick: int) -> bool:
         state = self.states[index]
         for key, value in changes.items():
             if key == "connected":
-                self.connect(index, bool(value))
+                self._set_connection(index, bool(value), tick)
             elif key == "buttons":
                 state.buttons = value & 0xFFFFFFFF
             elif key == "lt":
@@ -184,14 +205,50 @@ class InputDevice:
 
     def sync(self) -> int:
         """Apply every scripted change whose tick has already passed."""
-        now = int(self.now())
+        return self._sync_to(int(self.now()))
+
+    def _sync_to(self, now: int) -> int:
         applied = 0
         while self.position < len(self.events) and self.events[self.position][0] <= now:
-            _tick, index, changes = self.events[self.position]
-            self.apply(index, changes)
+            tick, index, changes = self.events[self.position]
+            if 0 <= index < MAX_CONTROLLERS:
+                self._apply(index, changes, tick)
             self.position += 1
             applied += 1
         return applied
+
+    def _set_motor_state(self, index: int, left: int, right: int, tick: int) -> None:
+        if self._vibration[index] == (left, right):
+            return
+        self._vibration[index] = (left, right)
+        if len(self._vibration_events) == MAX_VIBRATION_EVENTS:
+            self.vibration_dropped += 1
+        self._vibration_events.append((tick, index, left, right))
+
+    def set_vibration(self, index: int, left: int, right: int) -> bool:
+        """Set virtual motor levels; never invoke host hardware."""
+        if (type(index) is not int or not 0 <= index < MAX_CONTROLLERS
+                or type(left) is not int or not 0 <= left <= VIBRATION_MAX
+                or type(right) is not int or not 0 <= right <= VIBRATION_MAX):
+            return False
+        tick = int(self.now())
+        self._sync_to(tick)
+        if not self.connected[index]:
+            return False
+        self._set_motor_state(index, left, right, tick)
+        return True
+
+    def vibration(self, index: int) -> tuple[int, int] | None:
+        """Read the current virtual motor levels of a connected controller."""
+        if type(index) is not int or not 0 <= index < MAX_CONTROLLERS:
+            return None
+        self.sync()
+        return self._vibration[index] if self.connected[index] else None
+
+    def vibration_events(self) -> tuple[tuple[int, int, int, int], ...]:
+        """Snapshot the latest motor transitions as (tick, index, left, right)."""
+        self.sync()
+        return tuple(self._vibration_events)
 
     def count(self) -> int:
         self.sync()
@@ -210,7 +267,8 @@ class InputDevice:
 
 
 INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
-                 "GetControllerButtons")
+                 "GetControllerButtons", "SetControllerVibration",
+                 "GetControllerVibration")
 
 
 def input_services(device: InputDevice, memory):
@@ -233,7 +291,25 @@ def input_services(device: InputDevice, memory):
         state = device.state(index)
         return 0 if state is None else state.buttons & 0xFFFFFFFF
 
+    def set_controller_vibration(index=0, left=0, right=0, *_rest):
+        return int(device.set_vibration(index, left, right))
+
+    def get_controller_vibration(index=0, pointer=0, *_rest):
+        if not pointer or memory is None:
+            return 0
+        motors = device.vibration(index)
+        if motors is None:
+            return 0
+        packed = b"".join(value.to_bytes(2, "little") for value in motors)
+        try:
+            memory.write(pointer, packed)
+        except MemoryFault:
+            return 0
+        return 1
+
     return {
+        ("input.dll", "GetControllerVibration"): get_controller_vibration,
+        ("input.dll", "SetControllerVibration"): set_controller_vibration,
         ("input.dll", "GetControllerCount"): get_controller_count,
         ("input.dll", "GetControllerState"): get_controller_state,
         ("input.dll", "GetControllerButtons"): get_controller_buttons,

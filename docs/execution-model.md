@@ -1115,8 +1115,22 @@ Python JIT and block engine support these ten forms.
   u8 triggers, four s16 axes, two reserved bytes) and returns 1, and
   `GetControllerButtons(index)` returns the mask alone. An unknown or
   disconnected controller and unreadable guest memory return 0.
-- There is no host gamepad, keyboard or mouse hook, no force feedback, no
-  wireless protocol and no XInput compatibility layer.
+- `SetControllerVibration(index, left, right)` sets two virtual motor
+  levels, each a full integer from 0 to 65535. `GetControllerVibration(index,
+  pointer)` writes both levels as two consecutive little-endian u16
+  values, left then right, to a checked writable four-byte span. Both calls
+  return 1 on success, 0 on invalid or disconnected controllers, out-of-range
+  levels or invalid output pointers. All motors start at zero. Disconnecting
+  stops the motors at the scripted disconnect tick; reconnecting never
+  resumes them, even though the input state remains latched.
+- The Python device's `vibration_events()` returns an immutable snapshot of the
+  latest 256 effective transitions as (guest tick, index, left, right);
+  `vibration_dropped` counts older discarded entries. Duplicate levels do not
+  produce events. The capture records explicit stops and disconnects, even
+  if the guest only polls the device later. This is a deterministic record
+  of virtual output commands, not physical force feedback.
+- There is no host gamepad, keyboard or mouse hook, no hardware output,
+  wireless protocol or XInput compatibility layer.
 
 ## Synthetic identification and time
 

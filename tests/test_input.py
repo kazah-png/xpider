@@ -3,13 +3,16 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from pe_loader import parse_pe
 from tests.test_cli import run_cli
 from tests.test_pe_loader import make_pe
-from xpider_emu.input import (BUTTON_BITS, INPUT_SYMBOLS, STATE_BYTES,
+from tests.test_tls import build_image
+from xpider_emu.input import (BUTTON_BITS, INPUT_SYMBOLS, STATE_BYTES, VIBRATION_BYTES,
                               ControllerState, InputDevice,
                               input_service_placeholders, input_services,
                               parse_buttons, parse_script)
 from xpider_emu.memory import Memory
+from xpider_emu.pe_runner import create_pe_cpu
 
 
 BUFFER = 0x2000
@@ -123,6 +126,78 @@ class InputDeviceTests(unittest.TestCase):
         self.assertEqual(device.state(1).left_trigger, 17)
         self.assertEqual(device.state(0), ControllerState())
 
+    def test_vibration_state_and_timestamped_disconnects(self):
+        clock = Clock()
+        device = InputDevice(clock, parse_script(
+            "0 1 connected=1 buttons=a\n"
+            "10 0 connected=0\n"
+            "11 0 connected=1 buttons=b\n"
+            "20 1 connected=0\n"
+            "20 1 connected=1\n"))
+        self.assertEqual(device.vibration(0), (0, 0))
+        self.assertEqual(device.vibration(1), (0, 0))
+        clock.ticks = 4
+        self.assertTrue(device.set_vibration(0, 65535, 7))
+        self.assertTrue(device.set_vibration(1, 21, 65535))
+        self.assertTrue(device.set_vibration(0, 65535, 7))  # no new transition
+        self.assertEqual(device.vibration(1), (21, 65535))
+        self.assertFalse(device.set_vibration(2, 1, 2))
+        clock.ticks = 15
+        self.assertEqual(device.vibration(0), (0, 0))
+        self.assertEqual(device.state(0).buttons, BUTTON_BITS["b"])
+        self.assertEqual(device.vibration(1), (21, 65535))
+        # Late synchronization records actual scheduled disconnect ticks.
+        clock.ticks = 50
+        self.assertEqual(device.vibration(1), (0, 0))
+        self.assertEqual(device.vibration_events(),
+                         ((4, 0, 65535, 7), (4, 1, 21, 65535),
+                          (10, 0, 0, 0), (20, 1, 0, 0)))
+        self.assertTrue(device.set_vibration(0, 3, 4))
+        self.assertTrue(device.connect(0, False))
+        self.assertIsNone(device.vibration(0))
+        self.assertEqual(device.vibration_events()[-2:], ((50, 0, 3, 4), (50, 0, 0, 0)))
+
+    def test_vibration_capture_is_bounded_and_reports_dropped_transitions(self):
+        clock = Clock()
+        device = InputDevice(clock)
+        for k in range(300):
+            clock.ticks = k
+            self.assertTrue(device.set_vibration(0, k + 1, 65535 - k))
+        captured = device.vibration_events()
+        self.assertEqual(len(captured), 256)
+        self.assertEqual(device.vibration_dropped, 44)
+        self.assertEqual(captured[0], (44, 0, 45, 65491))
+        self.assertEqual(captured[-1], (299, 0, 300, 65236))
+        self.assertEqual(device.vibration(0), (300, 65236))
+        for args in ((0, -1, 0), (0, 0, 65536), (4, 1, 2), (-1, 1, 2),
+                     (True, 1, 2), (0, True, 2), (0, 1, 1.5)):
+            self.assertFalse(device.set_vibration(*args))
+        self.assertEqual(device.vibration_events(), captured)
+        self.assertEqual(device.vibration_dropped, 44)
+
+    def test_vibration_services_validate_memory_and_inputs(self):
+        clock = Clock()
+        memory = Memory()
+        memory.map(BUFFER, 8, "rw", b"!" * 8)
+        memory.map(0x3000, 4, "r")
+        device = InputDevice(clock)
+        services = input_services(device, memory)
+        set_output = services[("input.dll", "SetControllerVibration")]
+        get_output = services[("input.dll", "GetControllerVibration")]
+        self.assertEqual(set_output(0, 0x1234, 0xABCD), 1)
+        for pointer in (0, 0x3000, BUFFER + 5, 0x4000):
+            self.assertEqual(get_output(0, pointer), 0)
+        self.assertEqual(get_output(1, BUFFER), 0)
+        self.assertEqual(set_output(1, 1, 2), 0)
+        self.assertEqual(set_output(0, 0x10000, 0), 0)
+        self.assertEqual(memory.read(BUFFER, 8), b"!" * 8)
+        self.assertEqual(get_output(0, BUFFER), 1)
+        self.assertEqual(memory.read(BUFFER, VIBRATION_BYTES), b"\x34\x12\xcd\xab")
+        self.assertEqual(memory.read(BUFFER + VIBRATION_BYTES, 4), b"!!!!")
+        self.assertEqual(set_output(0, 0, 0), 1)
+        self.assertEqual(get_output(0, BUFFER), 1)
+        self.assertEqual(memory.read(BUFFER, 8), bytes(4) + b"!!!!")
+
     def test_packed_layout_matches_the_guest_documentation(self):
         state = ControllerState(buttons=0x1000, left_trigger=0x40,
                                 right_trigger=0xFF, left_x=-1, left_y=1,
@@ -166,6 +241,27 @@ class InputGuestTests(unittest.TestCase):
                              "--input-script", str(script))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"RAX: {BUTTON_BITS['a']}", result.stdout)
+
+    def test_guest_writes_and_reads_synthetic_vibration(self):
+        data = make_vibration_pe()
+        cpu = create_pe_cpu(parse_pe(data), return_from_entry=True, input_device=True)
+        cpu.run(max_steps=100)
+        self.assertEqual(cpu.regs["rax"], 0xABCD1234)
+        self.assertEqual(cpu.input.vibration(0), (0x1234, 0xABCD))
+        ((tick, index, left, right),) = cpu.input.vibration_events()
+        self.assertGreater(tick, 0)
+        self.assertLess(tick, cpu.tsc)
+        self.assertEqual((index, left, right), (0, 0x1234, 0xABCD))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "vibration.exe"
+            path.write_bytes(data)
+            checked = run_cli("check-pe", str(path), "--input")
+            enabled = run_cli("run-pe", str(path), "--input")
+            disabled = run_cli("run-pe", str(path))
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        self.assertEqual(enabled.returncode, 0, enabled.stdout + enabled.stderr)
+        self.assertIn(f"RAX: {0xABCD1234}", enabled.stdout)
+        self.assertNotEqual(disabled.returncode, 0)
 
     def test_guest_observes_scripted_connection_and_disconnection(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -221,6 +317,37 @@ def make_input_pe(controller=0):
     code.extend(b"\x48\x83\xc4\x28")                   # add rsp, 0x28
     code.extend(b"\xf4")                               # hlt
     data[0x200:0x200 + len(code)] = code
+    return data
+
+
+def make_vibration_pe():
+    """A synthetic PE sets two motor values, reads them back and returns the DWORD."""
+    names = ("SetControllerVibration", "GetControllerVibration")
+    iat = (0x20B0, 0x20B8)
+    base = 0x140000000
+    code = bytearray.fromhex("48 83 ec 28 31 c9 ba 34 12 00 00 41 b8 cd ab 00 00")
+
+    def call(slot):
+        code.extend(bytes.fromhex("ff 15"))
+        code.extend(struct.pack("<i", iat[slot] - (0x1000 + len(code) + 4)))
+
+    call(0)
+    code.extend(bytes.fromhex("31 c9 48 ba"))
+    code.extend(struct.pack("<Q", base + 0x3000))
+    call(1)
+    code.extend(bytes.fromhex("48 ba"))
+    code.extend(struct.pack("<Q", base + 0x3000))
+    code.extend(bytes.fromhex("8b 02 48 83 c4 28 f4"))
+    data = build_image(code=bytes(code), callbacks=(), directory=(0, 0))
+    struct.pack_into("<II", data, 0x98 + 112 + 8, 0x2040, 40)
+    struct.pack_into("<IIIII", data, 0x440, 0x2080, 0, 0, 0x20E0, iat[0])
+    data[0x4E0:0x4EA] = b"input.dll\0"
+    for index, name in enumerate(names):
+        rva = 0x2100 + index * 0x40
+        struct.pack_into("<Q", data, 0x480 + index * 8, rva)
+        struct.pack_into("<Q", data, 0x4B0 + index * 8, rva)
+        offset = 0x400 + rva - 0x2000
+        data[offset:offset + 2 + len(name) + 1] = bytes(2) + name.encode("ascii") + bytes(1)
     return data
 
 

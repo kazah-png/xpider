@@ -32,6 +32,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The synthetic controller endpoint supports independent virtual vibration
+  motor levels and a bounded guest-time transition capture. Disconnects
+  stop both motors at the scheduled tick, readback writes two checked u16
+  values and reconnection does not resume output. No host device is used.
+
 - The synthetic sampler can independently clamp, repeat or mirror each U/V
   axis through `SET_WRAP_AXES`. Mirrored texel periods include duplicate
   edges at reflection seams and support negative coordinates with nearest,

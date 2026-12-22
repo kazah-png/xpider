@@ -9,7 +9,7 @@ from .gpu import (GPU_SYMBOLS, VRAM_BASE, VRAM_SIZE, GpuDevice,
 from .heap import (MEMORY_SYMBOLS, GuestHeap, memory_service_placeholders,
                    memory_services)
 from .host_services import HostServiceCPU, StackArgumentService
-from .input import INPUT_SYMBOLS, InputDevice, input_services
+from .input import INPUT_SYMBOLS, InputDevice, input_services, input_service_placeholders
 from .jit import BlockJit
 from .memory import Memory
 from .seh import SEH_BASE, SEH_SIZE, dispatch_fault
@@ -306,6 +306,9 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
             registry.setdefault(key, callback)
     if gpu:
         for key, callback in gpu_service_placeholders().items():
+            registry.setdefault(key, callback)
+    if input_device:
+        for key, callback in input_service_placeholders().items():
             registry.setdefault(key, callback)
     if files is not None:
         for key, callback in file_service_placeholders().items():
