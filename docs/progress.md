@@ -22,7 +22,7 @@ missing code that a title would execute immediately.
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes and equality masks; wider SIMD and register allocation remain |
-| GPU (RDNA2 command processing and shaders) | 25% | 21% | 5.2 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit texture mip generation and selection, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
+| GPU (RDNA2 command processing and shaders) | 25% | 22% | 5.5 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit texture mip generation and fractional/trilinear sampling, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 16% | 0.5 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
 | Kernel and OS services | 15% | 12% | 1.8 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, read-only file lookup and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
@@ -31,7 +31,7 @@ missing code that a title would execute immediately.
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 33.1% (no commercial title runs yet)
+Total estimated progress: 33.4% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -523,6 +523,25 @@ still flat and read-only, with no volumes or container formats. The total
 is now 33.1%. This is not a full Win32 directory search:
 no real directory tree, DOS wildcard rules, host metadata or last-error
 reporting are implemented.
+
+### Explicit fractional LOD review
+
+The packed mip sampler now mixes adjacent levels at a guest-selected
+fractional LOD. Bilinear per-level sampling followed by the RGBA blend
+supports explicit trilinear sampling; nearest also works per level.
+Quads map the original pixel centres into both levels and triangles
+rescale lower-index texel-centred UVs to the coarser dimensions. The
+[device tests](../tests/test_gpu.py) cover all 257 weights between two
+levels, old integer state, invalid selections, odd-size sampling,
+clipping, repeated addressing, alpha blending, scaled triangle UVs,
+feedback rejection from either level and a split ring. A self-authored
+PE draws exact mixed and integer-level colour bands.
+
+GPU moves from 21% to 22% because the existing mip preparation and
+selection now support cross-level filtering in both raster paths, a
+complete new sampler operation. The weighted total is 33.4%. This remains
+explicit synthetic LOD, not automatic derivatives, anisotropic sampling,
+hardware descriptors or a complete shader pipeline.
 
 ## Related work: decomp.dev
 

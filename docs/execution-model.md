@@ -643,7 +643,8 @@ any specific processor's undefined behavior.
   `29` SET_TEXTURE_MIPS(offset, width, height, levels),
   `30` SET_TEXTURE_LEVEL(level), `31` COPY_COLOR_RECT(source offset,
   sx, sy, dx, dy, width, height), `32` READ_DEPTH_STENCIL(output offset),
-  `33` GENERATE_TEXTURE_MIPS(offset, width, height, levels)
+  `33` GENERATE_TEXTURE_MIPS(offset, width, height, levels),
+  `34` SET_TEXTURE_LOD(lod in 1/256 level units)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -844,8 +845,27 @@ any specific processor's undefined behavior.
   leave the previous binding intact. Quads map pixel centres into the
   selected level; triangles express their UVs in 1/256 of its texels.
   The existing filter, wrap and target-overlap checks apply to that level
-  alone. This is explicit integer LOD selection, not automatic derivatives,
-  trilinear filtering or RDNA texture descriptors.
+  alone. An integer selection clears the fractional LOD weight.
+- `SET_TEXTURE_LOD(lod)` selects an explicit fractional level with eight
+  fractional bits, from 0 through (levels - 1) * 256 inclusive. The
+  integer part is the first level; a nonzero fraction samples the next
+  coarser level as well. Nearest or bilinear filtering applies independently
+  per level (bilinear plus fractional LOD gives trilinear sampling). The
+  four filtered RGBA bytes are blended with weights 256-fraction and
+  fraction, divided by 256 and rounded nearest, half up. Alpha discard,
+  framebuffer blending and colour masks apply to that combined sample.
+  Quads independently map their original unclipped pixel centres into each
+  level. Triangles keep the existing UV convention in the first level's
+  texel-centre units; to map into the coarser level, each fixed-point
+  coordinate c becomes floor((c + 128) * coarser_size / first_size) - 128.
+  This preserves normalized placement even for odd dimensions and negative
+  coordinates. Wrap is resolved within each level. Either sampled span
+  overlapping the active colour target rejects a draw before rasterizing;
+  a zero fraction reads only the selected integer level. Invalid LODs
+  leave the current binding and fraction unchanged. Rebinding or
+  SET_TEXTURE_LEVEL clears the fraction; mip generation preserves it.
+  No automatic derivatives, anisotropy or RDNA hardware texture
+  descriptors are implemented.
 - `GENERATE_TEXTURE_MIPS(offset, width, height, levels)` uses that same
   packed layout with at least two levels. Each lower level is produced
   from the previous one with an exact area-weighted box filter, including

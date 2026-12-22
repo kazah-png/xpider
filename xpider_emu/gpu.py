@@ -57,6 +57,7 @@ CMD_SET_TEXTURE_LEVEL = 30
 CMD_COPY_COLOR_RECT = 31
 CMD_READ_DEPTH_STENCIL = 32
 CMD_GENERATE_TEXTURE_MIPS = 33
+CMD_SET_TEXTURE_LOD = 34
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -111,6 +112,7 @@ class GpuDevice:
         self.texture = None          # (offset from VRAM_BASE, width, height, pitch)
         self.texture_levels = ()
         self.texture_level = 0
+        self.texture_lod_fraction = 0
         self.blend = BLEND_COPY
         self._color_bits = _PIXEL_MASK
         self.filter = FILTER_NEAREST
@@ -588,7 +590,18 @@ class GpuDevice:
         if type(level) is not int or not 0 <= level < len(self.texture_levels):
             return False
         self.texture_level = level
+        self.texture_lod_fraction = 0
         self.texture = self.texture_levels[level]
+        return True
+
+    def set_texture_lod(self, lod: int) -> bool:
+        """Select a mip pair with an explicit 8-bit fractional weight."""
+        if (type(lod) is not int or not self.texture_levels
+                or not 0 <= lod <= (len(self.texture_levels) - 1) * 256):
+            return False
+        level, fraction = divmod(lod, 256)
+        self.set_texture_level(level)
+        self.texture_lod_fraction = fraction
         return True
 
     def set_blend(self, mode: int) -> bool:
@@ -662,13 +675,26 @@ class GpuDevice:
             result |= channel << shift
         return result
 
+    def _mix_mip_samples(self, lower: int, upper: int) -> int:
+        """Blend the two filtered RGBA samples, rounding halves up."""
+        fraction = self.texture_lod_fraction
+        result = 0
+        for shift in range(0, 8 * PIXEL_BYTES, 8):
+            a, b = (lower >> shift) & 0xFF, (upper >> shift) & 0xFF
+            result |= ((a * (256 - fraction) + b * fraction + 128) >> 8) << shift
+        return result
+
     def _can_sample_texture(self) -> bool:
         if self.texture is None:
             return False
-        offset, width, height, pitch = self.texture
-        end = offset + (height - 1) * pitch + width * PIXEL_BYTES
-        return (end <= self.target_offset
-                or self.target_offset + FRAMEBUFFER_BYTES <= offset)
+        levels = (self.texture,)
+        if self.texture_lod_fraction:
+            levels += (self.texture_levels[self.texture_level + 1],)
+        for offset, width, height, pitch in levels:
+            end = offset + (height - 1) * pitch + width * PIXEL_BYTES
+            if end > self.target_offset and self.target_offset + FRAMEBUFFER_BYTES > offset:
+                return False
+        return True
 
     def draw_textured_quad(self, x: int, y: int, width: int, height: int) -> bool:
         """Draw the bound texture with the current filter and blend mode.
@@ -681,16 +707,24 @@ class GpuDevice:
         if not self._can_sample_texture() or width <= 0 or height <= 0:
             return False
         offset, texture_width, texture_height, pitch = self.texture
+        upper = (self.texture_levels[self.texture_level + 1]
+                 if self.texture_lod_fraction else None)
         clipped = self._clip_rect(x, y, width, height)
         if clipped is None:
             return True
         left, top, clipped_width, clipped_height = clipped
         for dy in range(top, top + clipped_height):
             v0, v1, fv = self._sample_axis(dy - y, height, texture_height)
+            if upper is not None:
+                upper_v = self._sample_axis(dy - y, height, upper[2])
             for dx in range(left, left + clipped_width):
                 u0, u1, fu = self._sample_axis(dx - x, width, texture_width)
                 texel = self._sample_texture(offset, texture_width, texture_height, pitch,
                                              u0, u1, fu, v0, v1, fv)
+                if upper is not None:
+                    upper_u = self._sample_axis(dx - x, width, upper[1])
+                    texel = self._mix_mip_samples(
+                        texel, self._sample_texture(*upper, *upper_u, *upper_v))
                 alpha = (texel >> 24) & 0xFF
                 if alpha == 0:
                     continue
@@ -758,6 +792,8 @@ class GpuDevice:
         Depth is interpolated linearly and tested as in the solid triangle.
         """
         offset, width, height, pitch = self.texture
+        upper = (self.texture_levels[self.texture_level + 1]
+                 if self.texture_lod_fraction else None)
         (ax, ay, az, au, av, aw) = vertices[0]
         (bx, by, bz, bu, bv, bw) = vertices[1]
         (cx, cy, cz, cu, cv, cw) = vertices[2]
@@ -788,6 +824,15 @@ class GpuDevice:
             texel = self._sample_texture(offset, width, height, pitch,
                                          u0, u0 + 1, u & 0xFF,
                                          v0, v0 + 1, v & 0xFF)
+            if upper is not None:
+                # The guest speaks in the lower level's texel-centre units.
+                # Preserve normalized position, including negative repeat
+                # coordinates, when rescaling to an odd-sized upper level.
+                uu = ((u + 128) * upper[1]) // width - 128
+                vv = ((v + 128) * upper[2]) // height - 128
+                iu, iv = uu >> 8, vv >> 8
+                texel = self._mix_mip_samples(texel, self._sample_texture(
+                    *upper, iu, iu + 1, uu & 0xFF, iv, iv + 1, vv & 0xFF))
             alpha = (texel >> 24) & 0xFF
             if alpha == 0:
                 return
@@ -966,6 +1011,7 @@ class GpuDevice:
         CMD_COPY_COLOR_RECT: (8, "copy_color_rect", True),
         CMD_READ_DEPTH_STENCIL: (2, "read_depth_stencil", True),
         CMD_GENERATE_TEXTURE_MIPS: (5, "generate_texture_mips", True),
+        CMD_SET_TEXTURE_LOD: (2, "set_texture_lod", True),
         CMD_FENCE: (2, None, False),
     }
 

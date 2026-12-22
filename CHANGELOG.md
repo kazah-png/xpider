@@ -22,6 +22,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The synthetic texture sampler accepts explicit fractional LOD through
+  `SET_TEXTURE_LOD`. Quads and perspective-correct triangles sample both
+  selected levels before blending their RGBA values; bilinear filtering
+  at each level gives trilinear sampling. Both spans are checked against
+  the active target; integer level selection and rebinding reset the weight.
+
 - The virtual file endpoint enumerates caller-mapped assets with
   `FindFirstFileW`, `FindNextFileW` and `FindClose`. Bounded wildcard
   searches write complete Win64 file records in canonical name order,
