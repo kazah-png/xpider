@@ -75,7 +75,10 @@ INCDEC_MEM = 44
 XMM_MOVE_REG = 45
 XMM_LOAD = 46
 XMM_STORE = 47
-XMM_OPERATIONS = (XMM_MOVE_REG, XMM_LOAD, XMM_STORE)
+XMM_ALU_REG = 48
+XMM_ALU_MEM = 49
+XMM_OPERATIONS = (XMM_MOVE_REG, XMM_LOAD, XMM_STORE, XMM_ALU_REG, XMM_ALU_MEM)
+XMM_XOR, XMM_ADD32, XMM_EQ32 = range(3)
 
 # The source width of a widening load, as it travels in the address word.
 WIDTH_BITS = {8: 0, 16: 1, 32: 2, 64: 3}
@@ -249,6 +252,17 @@ def xmm_memory(register, store=False, aligned=False, **address):
     """Move all 128 bits of an XMM register to or from guest memory."""
     plain = memory_operation(XMM_STORE if store else XMM_LOAD, register, **address)
     return (*plain[:4], plain[4] | (ADDRESS_ALIGNED if aligned else 0))
+
+
+def xmm_alu(kind, dst, src=None, **address):
+    """Combine two XMM operands with a bitwise XOR or dword add/compare."""
+    if kind not in (XMM_XOR, XMM_ADD32, XMM_EQ32):
+        raise ValueError("unknown packed XMM operation")
+    if src is None:
+        plain = memory_operation(XMM_ALU_MEM, dst, **address)
+    else:
+        plain = operation(XMM_ALU_REG, dst, src)
+    return (*plain[:4], plain[4] | (kind << ADDRESS_KIND_SHIFT))
 
 
 def add_memory_immediate(immediate, width=64, **address):

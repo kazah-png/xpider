@@ -349,7 +349,7 @@ class JitEquivalenceTests(unittest.TestCase):
         move_at("440f1005", address + 1)     # MOVUPS XMM8,[unaligned]
         program.extend(bytes.fromhex("450f28c8"))  # MOVAPS XMM9,XMM8
         move_at("440f290d", address + 0x20)  # MOVAPS [aligned],XMM9
-        program.extend(bytes.fromhex("450f57c9"))  # XORPS XMM9,XMM9; fallback
+        program.extend(bytes.fromhex("66450ffac9"))  # PSUBD XMM9,XMM9; fallback
         move_at("66440f110d", address + 0x41)  # MOVUPD [unaligned],XMM9
         move_at("66440f2815", address + 0x20)  # MOVAPD XMM10,[aligned]
         program.extend(bytes.fromhex("66450f29d3f4"))  # MOVAPD XMM11,XMM10; HLT
@@ -412,6 +412,84 @@ class JitEquivalenceTests(unittest.TestCase):
                 self.assertEqual(state(plain), state(fast))
                 self.assertEqual(fast.native_runner.executed, 0)
                 self.assertEqual(fast.native_runner.fallback_sites, {CODE})
+
+    def test_packed_xmm_integer_and_logical_operations_in_native_blocks(self):
+        from xpider_emu import codegen
+        from xpider_emu.native_runner import BlockRunner
+
+        if not codegen.available():
+            self.skipTest("the block emitter is unavailable")
+        address = 0x3001  # Use the same unaligned read model as the interpreter.
+        left = (0xFFFFFFFF, 0x80000000, 7, 9)
+        right = (1, 0x80000000, 7, 1)
+
+        def packed(values):
+            return sum(value << (32 * lane) for lane, value in enumerate(values))
+
+        for mandatory, opcode, expected in (
+                ("", "57", (0xFFFFFFFE, 0, 0, 8)),
+                ("66", "57", (0xFFFFFFFE, 0, 0, 8)),
+                ("66", "ef", (0xFFFFFFFE, 0, 0, 8)),
+                ("66", "fe", (0, 0, 14, 10)),
+                ("66", "76", (0, 0xFFFFFFFF, 0xFFFFFFFF, 0))):
+            for memory in (False, True):
+                with self.subTest(opcode=mandatory + opcode, memory=memory):
+                    setup = bytes.fromhex("83f802")  # CMP EAX,2 sets CF/SF.
+                    if memory:
+                        prefix = bytes.fromhex(mandatory + "440f" + opcode + "05")
+                        end = CODE + len(setup) + len(prefix) + 4
+                        operation = prefix + (address - end).to_bytes(4, "little", signed=True)
+                    else:
+                        operation = bytes.fromhex(mandatory + "450f" + opcode + "c1")
+                    program = setup + operation + b"\xf4"
+                    plain, fast = build(program), build(program)
+                    for cpu in (plain, fast):
+                        cpu.regs["rax"] = 1
+                        cpu.xmm["xmm8"] = packed(left)
+                        cpu.xmm["xmm9"] = packed(right)
+                        cpu.ymm_high[8] = 0x12345678
+                        cpu.memory.map(address, 0x100, "r", packed(right).to_bytes(16, "little"))
+                    fast.native_runner = BlockRunner(fast)
+                    self.addCleanup(fast.native_runner.close)
+                    for cpu in (plain, fast):
+                        self.assertEqual(cpu.run(10), 3)
+                        self.assertEqual(cpu.xmm["xmm8"], packed(expected))
+                        self.assertEqual(cpu.xmm["xmm9"], packed(right))
+                        self.assertEqual(cpu.ymm_high[8], 0x12345678)
+                        self.assertTrue(cpu.flags["cf"])
+                        self.assertTrue(cpu.flags["sf"])
+                    self.assertEqual(plain.xmm, fast.xmm)
+                    self.assertEqual(state(plain), state(fast))
+                    self.assertEqual(fast.native_runner.executed, 2)
+
+    def test_packed_xmm_compare_with_itself_and_faulting_memory_operand(self):
+        from xpider_emu import codegen
+        from xpider_emu.native_runner import BlockRunner
+
+        if not codegen.available():
+            self.skipTest("the block emitter is unavailable")
+        for program, fault in (
+                (bytes.fromhex("660f76c0f4"), False),
+                (bytes.fromhex("660ffe05f81f0000f4"), True)):
+            plain, fast = build(program), build(program)
+            for cpu in (plain, fast):
+                cpu.xmm["xmm0"] = 0x123456789ABCDEF
+                cpu.memory.map(0x3000, 8, "r", bytes(8))
+                cpu.flags["cf"] = True
+            fast.native_runner = BlockRunner(fast)
+            self.addCleanup(fast.native_runner.close)
+            for cpu in (plain, fast):
+                if fault:
+                    with self.assertRaises(MemoryFault):
+                        cpu.run(10)
+                    self.assertEqual(cpu.xmm["xmm0"], 0x123456789ABCDEF)
+                else:
+                    self.assertEqual(cpu.run(10), 2)
+                    self.assertEqual(cpu.xmm["xmm0"], (1 << 128) - 1)
+                self.assertTrue(cpu.flags["cf"])
+            self.assertEqual(state(plain), state(fast))
+            self.assertEqual(plain.xmm, fast.xmm)
+            self.assertEqual(fast.native_runner.executed, 0 if fault else 1)
 
     def test_direct_call_retires_as_a_block_and_pushes_the_guest_return_address(self):
         from xpider_emu import codegen

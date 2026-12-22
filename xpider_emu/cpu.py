@@ -3456,6 +3456,7 @@ class CPU:
                     # operands; they do not affect the scalar status flags.
                     lane_ops = {0xdb: ("and", 128), 0xdf: ("andn", 128),
                                 0xeb: ("or", 128), 0xef: ("xor", 128),
+                                0x57: ("xor", 128),  # XORPD
                                 0xfc: ("add", 8), 0xfd: ("add", 16),
                                 0xfe: ("add", 32), 0xd4: ("add", 64),
                                 0xf8: ("sub", 8), 0xf9: ("sub", 16),

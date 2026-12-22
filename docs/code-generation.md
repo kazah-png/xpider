@@ -545,6 +545,23 @@ twenty interpreted instructions are now compiled: both `-O2` and `-Os`
 go from 25 to 5 fallbacks. The steps and outputs match the previous runs;
 no speed claim is made for this first vector subset.
 
+## The first packed ALU operations
+
+XORPS, XORPD, PXOR, PADDD and PCMPEQD now stay in emitted blocks.
+They share the core's vector arithmetic with the direct decoder; a memory
+source is read as a checked 16-byte operand before any lane changes.
+The add wraps separately in each 32-bit lane and equality produces an
+all-ones or zero mask in each lane. Neither touches flags or the upper
+YMM halves. XORPD is also recognised by the Python interpreter, so the
+reference and compiled paths now agree on that legacy packed form.
+
+The differential tests run each register and memory encoding, including
+high XMM registers, wraparound, masks, self-aliasing and a faulting read.
+The mixed-mode fixture uses an unsupported vector subtraction to verify
+that fallback still carries XMM state in both directions. The integer GCC
+histogram remains at five interpreted instructions; these tests exercise
+additional vector work, not a new speed measurement.
+
 ## What to build next
 
 Coverage is no longer the problem: the fixture executes 99.8% of its
@@ -557,9 +574,9 @@ of the generated code itself.
    in a register makes two memory round trips per instruction. This is the
    largest remaining cost and the one a real code generator spends its effort
    on.
-2. **Vector arithmetic and wider operations.** Packed moves and lazy XMM
-   synchronisation provide a first slice; arithmetic and YMM operations are
-   still left to the interpreter.
+2. **Vector arithmetic and wider operations.** Packed moves, XOR and
+   dword add/compare provide a first slice; the broader SIMD set and YMM
+   operations are still left to the interpreter.
 3. The remaining read-modify-write memory forms and branch boundaries, when
    something measured needs them.
 

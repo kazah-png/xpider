@@ -1389,6 +1389,42 @@ int xpider_xmm_move(xpider_cpu *cpu, uint64_t operand,
     }
 }
 
+static void xmm_apply_lanes(xpider_cpu *cpu, unsigned reg, unsigned kind,
+                            uint64_t low, uint64_t high) {
+    unsigned lane;
+    if (kind == XPIDER_VEC_XOR) {
+        cpu->xmm[reg][0] ^= low;
+        cpu->xmm[reg][1] ^= high;
+        return;
+    }
+    for (lane = 0; lane < 4; lane++) {
+        unsigned shift = 32 * (lane % 2);
+        uint64_t *half = &cpu->xmm[reg][lane < 2 ? 0 : 1];
+        uint32_t left = (uint32_t)(*half >> shift);
+        uint32_t right = (uint32_t)((lane < 2 ? low : high) >> shift);
+        uint32_t result = kind == XPIDER_VEC_ADD32 ? left + right
+                          : (left == right ? 0xFFFFFFFFu : 0);
+        *half = (*half & ~((uint64_t)0xFFFFFFFFu << shift))
+                | ((uint64_t)result << shift);
+    }
+}
+
+int xpider_xmm_alu(xpider_cpu *cpu, uint64_t operand,
+                   unsigned reg, uint64_t mode) {
+    unsigned kind = (unsigned)(mode & ~((uint64_t)XPIDER_VEC_MEMORY));
+    uint64_t low, high;
+    if (cpu == NULL || reg >= 16 || kind > XPIDER_VEC_EQ32) return 0;
+    if (mode & XPIDER_VEC_MEMORY) {
+        if (!load16(cpu, operand, 0, &low, &high)) return 0;
+    } else {
+        if (operand >= 16) return 0;
+        low = cpu->xmm[operand][0];
+        high = cpu->xmm[operand][1];
+    }
+    xmm_apply_lanes(cpu, reg, kind, low, high);
+    return 1;
+}
+
 static int read_vector(xpider_cpu *cpu, const struct operand *op,
                        uint64_t next_rip, int aligned, uint64_t *low,
                        uint64_t *high) {
@@ -1789,28 +1825,11 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
         }
         return 1;
     }
-    if (second == 0x57 || second == 0xEF) {
+    if (second == 0x57 || second == 0xEF || second == 0xFE || second == 0x76) {
+        unsigned kind = second == 0xFE ? XPIDER_VEC_ADD32
+                        : second == 0x76 ? XPIDER_VEC_EQ32 : XPIDER_VEC_XOR;
         if (!read_vector(cpu, &op, next_rip, 0, &low, &high)) return 0;
-        cpu->xmm[reg][0] ^= low;
-        cpu->xmm[reg][1] ^= high;
-        return 1;
-    }
-    if (second == 0xFE || second == 0x76) {
-        unsigned lane;
-        if (!read_vector(cpu, &op, next_rip, 0, &low, &high)) return 0;
-        for (lane = 0; lane < 4; lane++) {
-            uint32_t left_lane = (uint32_t)(cpu->xmm[reg][lane < 2 ? 0 : 1]
-                                            >> (32 * (lane % 2)));
-            uint32_t right_lane = (uint32_t)((lane < 2 ? low : high)
-                                             >> (32 * (lane % 2)));
-            uint32_t result = second == 0xFE
-                              ? left_lane + right_lane
-                              : (left_lane == right_lane ? 0xFFFFFFFFu : 0);
-            uint64_t *half = &cpu->xmm[reg][lane < 2 ? 0 : 1];
-            unsigned shift = 32 * (lane % 2);
-            *half = (*half & ~((uint64_t)0xFFFFFFFFu << shift))
-                    | ((uint64_t)result << shift);
-        }
+        xmm_apply_lanes(cpu, (unsigned)reg, kind, low, high);
         return 1;
     }
     if (second == 0x70) {

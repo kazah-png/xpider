@@ -181,6 +181,14 @@ XPIDER_API int xpider_incdec_memory(xpider_cpu *cpu, uint64_t address,
 #define XPIDER_XMM_ALIGNED 4u
 XPIDER_API int xpider_xmm_move(xpider_cpu *cpu, uint64_t operand,
                                unsigned reg, uint64_t mode);
+/* Packed XMM logical/integer operations, with a register or memory
+ * source. The mode combines one operation and the optional memory bit. */
+#define XPIDER_VEC_XOR 0u
+#define XPIDER_VEC_ADD32 1u
+#define XPIDER_VEC_EQ32 2u
+#define XPIDER_VEC_MEMORY 4u
+XPIDER_API int xpider_xmm_alu(xpider_cpu *cpu, uint64_t operand,
+                              unsigned reg, uint64_t mode);
 /* The three pieces of state an emitted block operates on. A block that ends in
  * a branch writes the next instruction's address here. */
 XPIDER_API uint64_t *xpider_register_file(xpider_cpu *cpu);

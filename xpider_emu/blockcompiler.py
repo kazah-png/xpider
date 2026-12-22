@@ -273,6 +273,17 @@ def _decode_one(reader):
                 return codegen.operation(codegen.XMM_MOVE_REG, dst=dst, src=src)
             return codegen.xmm_memory(field, store=store, aligned=second in (0x28, 0x29),
                                       **_address_fields(operand, reader))
+        packed = None
+        if second == 0x57:  # XORPS or XORPD
+            packed = codegen.XMM_XOR
+        elif operand_size:  # the 66-prefixed integer forms
+            packed = {0xEF: codegen.XMM_XOR, 0xFE: codegen.XMM_ADD32,
+                      0x76: codegen.XMM_EQ32}.get(second)
+        if packed is not None and not code_segment:
+            operand, field = _modrm(reader, rex)
+            if operand.is_register:
+                return codegen.xmm_alu(packed, field, src=operand.register)
+            return codegen.xmm_alu(packed, field, **_address_fields(operand, reader))
         if operand_size or code_segment:
             raise DecoderError("prefix outside alignment padding")
         if 0xC8 <= second <= 0xCF:
