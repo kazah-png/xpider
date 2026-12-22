@@ -590,18 +590,22 @@ any specific processor's undefined behavior.
   boundaries using a signed displacement in words from the next instruction.
   A 256-instruction budget also applies to wave32. A synthetic PE draws the
   results of a loop whose lanes exit at different iterations.
-- The first local data share (LDS) subset accepts public 64-bit encodings
-  for `DS_WRITE_B32` and `DS_READ_B32`. The two instruction words count
-  once against the instruction budget, and branch targets cannot land in the
-  operand word. Each wave starts with a private zeroed 4 KiB scratch area;
+- The local data share (LDS) subset accepts public 64-bit encodings for
+  `DS_WRITE_B8/B16/B32` and `DS_READ_U8/I8/U16/I16/B32`. The two instruction
+  words count once against the instruction budget, and branch targets
+  cannot land in the operand word. Each wave starts with a private zeroed 4 KiB scratch area;
   active lanes supply byte addresses in VGPRs plus the unsigned 16-bit
-  instruction offset. Every active address must be dword-aligned and
-  within the scratch area. Conflicting lane writes are rejected rather than
-  guessing hardware arbitration. Inactive lanes do not access memory and
-  keep their destinations; VCC is unchanged. The access is synchronous,
+  instruction offset. Byte, halfword and dword operations share the same
+  little-endian bytes: stores truncate their input to the requested width,
+  narrow loads sign- or zero-extend to a dword. Every active access must be
+  naturally aligned and entirely inside the scratch area. Adjacent aligned
+  narrow stores can occupy the same dword; conflicting lane writes are
+  rejected rather than guessing hardware arbitration. Inactive lanes do
+  not access memory and keep their destinations; VCC is unchanged. The access is synchronous,
   so the exact `S_WAITCNT lgkmcnt(0)` encoding retires as a no-op. An invalid
   operation publishes no partial wave output to VRAM. A synthetic PE writes
-  then reads reversed lane indices to render a reversed gradient. This is
+  then reads reversed lane indices to render a reversed gradient; another
+  mixes byte, halfword and dword stores to assemble RGBA texels. This is
   local communication only: no GDS, global memory, atomics, multiple waves,
   asynchronous counters or hardware scheduling.
 - `SET_RENDER_TARGET(offset)` binds the display at zero or a disjoint 64x64

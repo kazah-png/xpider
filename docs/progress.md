@@ -161,6 +161,16 @@ this completes an important detail of the existing TLS and cooperative
 thread model, but does not add a new kernel subsystem, static TLS for
 workers or general process/thread lifecycle support.
 
+### Narrow local data share review
+
+The byte and halfword LDS instructions now operate on the same little-endian
+storage as dwords. [Wave tests](../tests/test_rdna_wave.py) exercise truncation,
+signed and unsigned loads, adjacent lane stores and width-specific bounds;
+[device and guest tests](../tests/test_gpu.py) check all 32 packed RGBA texels
+and reject failed accesses without publishing output. GPU stays at 17% and
+the weighted total at 31.4%: these operations extend the existing local-memory
+path without adding global memory, workgroup sharing or a hardware pipeline.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

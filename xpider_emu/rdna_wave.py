@@ -2,7 +2,8 @@
 
 Every lane starts active. The synthetic ABI supplies the lane ID in v0 and
 returns v0 on termination. EXEC controls vector writes independently of VCC;
-a private, bounded LDS models local dword communication, not hardware scheduling.
+a private, bounded LDS models byte-addressed local communication, not
+hardware scheduling.
 """
 
 import math
@@ -21,7 +22,17 @@ LDS_BYTES = 4096
 DS_ENCODING = 0xD8000000
 DS_MASK = 0xFC000000
 DS_WRITE_B32 = 13
+DS_WRITE_B8 = 30
+DS_WRITE_B16 = 31
 DS_READ_B32 = 54
+DS_READ_I8 = 57
+DS_READ_U8 = 58
+DS_READ_I16 = 59
+DS_READ_U16 = 60
+LDS_WRITES = {DS_WRITE_B32: 4, DS_WRITE_B8: 1, DS_WRITE_B16: 2}
+LDS_READS = {DS_READ_B32: 4, DS_READ_I8: 1, DS_READ_U8: 1,
+             DS_READ_I16: 2, DS_READ_U16: 2}
+LDS_SIGNED = frozenset((DS_READ_I8, DS_READ_I16))
 S_WAIT_LGKMCNT_ZERO = 0xBF8CC07F
 VGPR_SELECTOR_BASE = 256
 VOP1_ENCODING = 0x7E000000
@@ -171,7 +182,7 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             continue
         if word & DS_MASK == DS_ENCODING:
             op = (word >> 18) & 0xFF
-            if word & 0x30000 or op not in (DS_WRITE_B32, DS_READ_B32):
+            if word & 0x30000 or (op not in LDS_WRITES and op not in LDS_READS):
                 raise WaveProgramError("unsupported data share operation")
             if index == len(words):
                 raise WaveProgramError("missing data share operand word")
@@ -180,8 +191,8 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             addr, data, unused, dst = ((operands >> shift) & 0xFF
                                        for shift in (0, 8, 16, 24))
             if (addr >= VGPR_COUNT or unused
-                    or (op == DS_WRITE_B32 and (data >= VGPR_COUNT or dst))
-                    or (op == DS_READ_B32 and (dst >= VGPR_COUNT or data))):
+                    or (op in LDS_WRITES and (data >= VGPR_COUNT or dst))
+                    or (op in LDS_READS and (dst >= VGPR_COUNT or data))):
                 raise WaveProgramError("unsupported data share operand")
             result[pc] = _Instruction("lds", op, dst, addr, data,
                                       word & 0xFFFF, index)
@@ -254,7 +265,7 @@ def execute_wave32(code: bytes) -> tuple[int, ...]:
     instructions = _decode(struct.unpack(f"<{len(code) // 4}I", code))
     registers = [tuple(range(WAVE_LANES))] + [(0,) * WAVE_LANES] * (VGPR_COUNT - 1)
     scalar_registers = [0] * SGPR_COUNT
-    lds = [0] * (LDS_BYTES // 4)
+    lds = bytearray(LDS_BYTES)
     index = 0
     vcc = 0
     exec_mask = MASK32
@@ -278,23 +289,31 @@ def execute_wave32(code: bytes) -> tuple[int, ...]:
         if kind == "lds":
             # Validate every active lane before any access. Addresses are
             # byte offsets into this wave's private, zero-initialized LDS.
+            write = op in LDS_WRITES
+            width = (LDS_WRITES if write else LDS_READS)[op]
             addresses = []
             for lane, base in enumerate(registers[src0]):
                 if not exec_mask & (1 << lane):
                     continue
                 address = base + literal
-                if address % 4 or address + 4 > LDS_BYTES:
+                if address % width or address + width > LDS_BYTES:
                     raise WaveProgramError("unaligned or out-of-range LDS address")
-                addresses.append((lane, address // 4))
-            if op == DS_WRITE_B32:
+                addresses.append((lane, address))
+            if write:
+                # Natural alignment and one width per instruction mean
+                # that overlapping lane ranges have the same start address.
                 if len({address for _, address in addresses}) != len(addresses):
                     raise WaveProgramError("conflicting LDS lane writes")
+                mask = (1 << (width * 8)) - 1
                 for lane, address in addresses:
-                    lds[address] = registers[src1][lane]
+                    value = registers[src1][lane] & mask
+                    lds[address:address + width] = value.to_bytes(width, "little")
             else:
                 values = list(registers[dst])
                 for lane, address in addresses:
-                    values[lane] = lds[address]
+                    value = int.from_bytes(lds[address:address + width],
+                                           "little", signed=op in LDS_SIGNED)
+                    values[lane] = value & MASK32
                 registers[dst] = tuple(values)
             continue
         if kind == "branch":

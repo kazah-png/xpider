@@ -288,6 +288,75 @@ class WaveProgramTests(unittest.TestCase):
         code = dwords(0xBEFE0380, 0xD834FFFF, 0, 0xD8D8FFFF, 0, 0xBF810000)
         self.assertEqual(execute_wave32(code), tuple(range(32)))
 
+    def test_lds_narrow_stores_share_little_endian_bytes_with_dwords(self):
+        # v1 = lane * 4. Overwrite byte 1 and halfword 2, and read
+        # the complete dword again; the low byte must survive unchanged.
+        code = dwords(0x34020082, 0x7E0402FF, 0x11223344,
+                      0xD8340100, 0x00000201,
+                      0x7E0402FF, 0xAABBCCDD,
+                      0xD8780101, 0x00000201, 0xD87C0102, 0x00000201,
+                      0xD8D80100, 0x00000001, 0xBF810000)
+        self.assertEqual(execute_wave32(code), (0xCCDDDD44,) * 32)
+
+    def test_lds_narrow_loads_extend_signed_and_unsigned_values(self):
+        prefix = (0x34020082, 0x7E0402FF, 0x7F8081FE,
+                  0xD8340100, 0x00000201)
+        for opcode, offset, expected in (
+                (0xD8E40000, 1, 0xFFFFFF81),  # signed byte
+                (0xD8E80000, 1, 0x81),
+                (0xD8EC0000, 0, 0xFFFF81FE),  # signed halfword
+                (0xD8F00000, 0, 0x81FE),
+                (0xD8E40000, 3, 0x7F),       # positive signed byte
+                (0xD8EC0000, 2, 0x7F80)):    # positive signed halfword
+            with self.subTest(opcode=opcode, offset=offset):
+                code = dwords(*prefix, opcode | (0x100 + offset),
+                              0x00000001, 0xBF810000)
+                self.assertEqual(execute_wave32(code), (expected,) * 32)
+
+    def test_lds_narrow_adjacent_lanes_and_edge_addresses(self):
+        # All 32 byte writes share just eight dwords without conflicting.
+        code = dwords(0xD8780000, 0, 0x4C02009F, 0xD8E80000, 1,
+                      0xBF810000)
+        self.assertEqual(execute_wave32(code), tuple(reversed(range(32))))
+        # Distinct halfwords are also allowed in the same dword.
+        code = dwords(0x34020081, 0xD87C0000, 1, 0xD8F00000, 1,
+                      0xBF810000)
+        self.assertEqual(execute_wave32(code), tuple(range(32)))
+        # Only lane 0 can address the final byte; inactive lanes keep v0.
+        code = dwords(0xBEFE0381, 0x7E0202FF, 0xABCD,
+                      0xD8780FFF, 0x00000100, 0xD8E40FFF, 0,
+                      0xBF810000)
+        self.assertEqual(execute_wave32(code), (0xFFFFFFCD, *range(1, 32)))
+        code = dwords(0xBEFE0381, 0x7E0202FF, 0xABCD,
+                      0xD87C0FFE, 0x00000100, 0xD8EC0FFE, 0,
+                      0xBF810000)
+        self.assertEqual(execute_wave32(code), (0xFFFFABCD, *range(1, 32)))
+
+    def test_lds_narrow_loads_are_zeroed_between_dispatches(self):
+        for store, load, offset in ((0xD8780000, 0xD8E80000, 4095),
+                                    (0xD87C0000, 0xD8F00000, 4094)):
+            with self.subTest(offset=offset):
+                write = dwords(0xBEFE0381, 0x7E020287,
+                               store | offset, 0x00000100,
+                               0xBEFE03C1, 0x7E020280,
+                               load | offset, 1, 0xBF810000)
+                self.assertEqual(execute_wave32(write), (7,) * 32)
+                read = dwords(0x7E020280, load | offset, 1, 0xBF810000)
+                self.assertEqual(execute_wave32(read), (0,) * 32)
+
+    def test_lds_narrow_operations_reject_bad_addresses_and_operands(self):
+        for words in ((0xD87C0000, 0),        # unaligned halfword lanes
+                      (0xD8E81000, 0),        # out-of-range byte
+                      (0xD8F00FFF, 1),        # unaligned/crosses bound
+                      (0xD8780000, 1),        # conflicting byte stores
+                      (0xD87C0000, 1),        # conflicting halfword stores
+                      (0xD8780000, 0x10000000),  # store destination set
+                      (0xD8E40000, 0x00000100),  # load data field set
+                      (0xD8F20000, 0),        # GDS is unsupported
+                      (0xBF820001, 0xD8E80000, 0)):
+            with self.subTest(words=words), self.assertRaises(WaveProgramError):
+                execute_wave32(dwords(*words, 0xBF810000))
+
     def test_lds_rejects_invalid_addresses_and_conflicting_stores(self):
         for words in ((0xD8D80000, 0),  # misaligned lane ID
                       (0xD8D81000, 1),  # offset beyond LDS

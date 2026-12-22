@@ -698,14 +698,19 @@ class GpuDeviceTests(unittest.TestCase):
         device = GpuDevice(memory)
         output = TEXTURE_OFFSET + 32
         # First store succeeds locally, then a later read exceeds the LDS bound.
-        wave = [0x34020082, 0xD8340100, 0x00000001,
-                0xD8D81000, 0x00000001, 0xBF810000]
-        write_commands(memory, wave, TEXTURE_ADDRESS)
-        before = b"\xa5" * 128
-        memory.write(VRAM_BASE + output, before)
-        write_commands(memory, [CMD_RUN_WAVE32, TEXTURE_OFFSET, len(wave), output, CMD_END])
-        self.assertEqual(device.submit(BUFFER, 5), 0)
-        self.assertEqual(memory.read(VRAM_BASE + output, 128), before)
+        for write, read in ((0xD8340100, 0xD8D81000),
+                            (0xD8780100, 0xD8E81000),
+                            (0xD87C0100, 0xD8F01000)):
+            with self.subTest(write=write, read=read):
+                wave = [0x34020082, write, 0x00000001,
+                        read, 0x00000001, 0xBF810000]
+                write_commands(memory, wave, TEXTURE_ADDRESS)
+                before = b"\xa5" * 128
+                memory.write(VRAM_BASE + output, before)
+                write_commands(memory, [CMD_RUN_WAVE32, TEXTURE_OFFSET,
+                                        len(wave), output, CMD_END])
+                self.assertEqual(device.submit(BUFFER, 5), 0)
+                self.assertEqual(memory.read(VRAM_BASE + output, 128), before)
 
     def test_pitched_texture_samples_rows_not_padding(self):
         memory = make_memory()
@@ -1449,6 +1454,29 @@ class GpuRunnerTests(unittest.TestCase):
         cpu.run(max_steps=100)
         self.assertEqual(cpu.regs["rax"], 1)
         expected = [0xFF000000 | (31 - x) for x in range(32)]
+        self.assertEqual(cpu.memory.read(VRAM_BASE + output, 128),
+                         struct.pack("<32I", *expected))
+        self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)], expected)
+
+    def test_guest_packs_texels_with_mixed_width_local_stores(self):
+        output = TEXTURE_OFFSET + 128
+        # A dword lays down the base color. A byte changes red and a
+        # halfword changes blue/alpha, at the same per-lane LDS address.
+        wave = [0x34020082, 0x7E0402FF, 0xFF112200,
+                0xD8340100, 0x00000201,
+                0x4C04009F, 0xD8780100, 0x00000201,
+                0x4A0400FF, 0x0000FF00, 0xD87C0102, 0x00000201,
+                0xBF8CC07F, 0xD8D80100, 0x00000001,
+                0xBF8CC07F, 0xBF810000]
+        commands = [CMD_RUN_WAVE32, TEXTURE_OFFSET, len(wave), output,
+                    CMD_SET_TEXTURE, output, 32, 1,
+                    CMD_DRAW_TEXTURED_QUAD, 0, 0, 32, 1, CMD_END]
+        cpu = create_pe_cpu(parse_pe(make_gpu_pe(commands)),
+                            return_from_entry=True, gpu=True)
+        write_commands(cpu.memory, wave, TEXTURE_ADDRESS)
+        cpu.run(max_steps=100)
+        self.assertEqual(cpu.regs["rax"], 1)
+        expected = [0xFF002200 | (x << 16) | (31 - x) for x in range(32)]
         self.assertEqual(cpu.memory.read(VRAM_BASE + output, 128),
                          struct.pack("<32I", *expected))
         self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)], expected)
