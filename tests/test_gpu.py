@@ -9,7 +9,7 @@ from pe_loader import parse_pe
 from tests.test_cli import run_cli
 from tests.test_pe_loader import make_pe
 from xpider_emu.gpu import (CMD_CLEAR, CMD_CLEAR_DEPTH, CMD_CLEAR_STENCIL,
-                            CMD_DRAW_INDEXED, CMD_COPY_COLOR_RECT,
+                            CMD_DRAW_INDEXED, CMD_COPY_COLOR_RECT, CMD_READ_DEPTH_STENCIL,
                             CMD_DRAW_TEXTURED_QUAD, CMD_DRAW_TEXTURED_TRIANGLES,
                             CMD_DRAW_TRIANGLE,
                             CMD_DRAW_TRIANGLE_Z, CMD_DRAW_SHADED_TRIANGLE, CMD_END,
@@ -25,6 +25,7 @@ from xpider_emu.gpu import (CMD_CLEAR, CMD_CLEAR_DEPTH, CMD_CLEAR_STENCIL,
                             CMD_SET_WRAP,
                             BLEND_ALPHA, CULL_BACK, CULL_FRONT, DEPTH_MAX,
                             FILTER_BILINEAR, WRAP_REPEAT, MAX_DEPTH_STENCIL_ATTACHMENTS,
+                            DEPTH_STENCIL_READBACK_BYTES,
                             CMD_FILL_RECT, CMD_NOP, CMD_SET_VIEWPORT,
                             FRAMEBUFFER_HEIGHT, FRAMEBUFFER_WIDTH, VRAM_BASE, VRAM_SIZE,
                             GpuDevice, gpu_services, ring_services)
@@ -1163,6 +1164,67 @@ class GpuDeviceTests(unittest.TestCase):
         self.assertFalse(device.copy_color_rect(size, 0, 0, 1, 1, 1, 1))
         self.assertEqual(device.present(), before)
 
+    def test_depth_stencil_export_is_exact_snapshot_of_selected_pair(self):
+        memory = Memory()
+        memory.map(VRAM_BASE, VRAM_SIZE, "rw")
+        device = GpuDevice(memory)
+        output = 0x10000
+        size = DEPTH_STENCIL_READBACK_BYTES
+        memory.write(VRAM_BASE + output - 4, b"left")
+        memory.write(VRAM_BASE + output + size, b"rght")
+        self.assertTrue(device.read_depth_stencil(output))
+        self.assertEqual(memory.read(VRAM_BASE + output, size),
+                         struct.pack("<II", DEPTH_MAX, 0) * (size // 8))
+        device.clear_depth(0xFEDCBA98)
+        device.clear_stencil(255)
+        device.set_stencil_state(1, 7, 42, 255, 255, 0, 0, 2)
+        device.set_color_mask(0)
+        device.draw_triangle_z(0, 0, 0x12345678, 4, 0, 0x12345678,
+                               0, 4, 0x12345678, 0)
+        self.assertTrue(device.read_depth_stencil(output))
+        expected = b"".join(struct.pack("<II", d, s)
+                            for d, s in zip(device.depth, device.stencil))
+        self.assertEqual(memory.read(VRAM_BASE + output, size), expected)
+        self.assertEqual(expected[:8], b"\x78\x56\x34\x12\x2a\x00\x00\x00")
+        self.assertEqual(expected[-8:], b"\x98\xba\xdc\xfe\xff\x00\x00\x00")
+        self.assertEqual(memory.read(VRAM_BASE + output - 4, 4), b"left")
+        self.assertEqual(memory.read(VRAM_BASE + output + size, 4), b"rght")
+        self.assertTrue(device.set_depth_stencil_attachment(1))
+        device.clear_depth(7)
+        device.clear_stencil(3)
+        self.assertEqual(memory.read(VRAM_BASE + output, size), expected)
+        second = output + size + 4
+        self.assertTrue(device.read_depth_stencil(second))
+        self.assertEqual(memory.read(VRAM_BASE + second, size),
+                         struct.pack("<II", 7, 3) * (size // 8))
+        self.assertTrue(device.set_depth_stencil_attachment(0))
+        self.assertEqual((device.depth[0], device.stencil[0]), (0x12345678, 42))
+
+    def test_depth_stencil_export_rejects_bad_addresses_without_partial_writes(self):
+        memory = Memory()
+        size = DEPTH_STENCIL_READBACK_BYTES
+        memory.map(VRAM_BASE, 0x10000, "rw")
+        memory.map(VRAM_BASE + 0x10000, size, "r", b"x" * size)
+        memory.map(VRAM_BASE + 0x20000, size - 4, "rw", b"y" * (size - 4))
+        device = GpuDevice(memory)
+        device.clear(0xFF123456)
+        self.assertTrue(device.set_render_target(0x4000))
+        device.clear(0xFF654321)
+        before = memory.read(VRAM_BASE, 0x10000)
+        for offset in (0, 4, 0x4000, 0x5000, 0x8001, -4, 0.5,
+                       0x10000, 0x20000, VRAM_SIZE - size + 4):
+            with self.subTest(offset=offset):
+                self.assertFalse(device.read_depth_stencil(offset))
+        self.assertEqual(memory.read(VRAM_BASE, 0x10000), before)
+        self.assertEqual(memory.read(VRAM_BASE + 0x10000, size), b"x" * size)
+        self.assertEqual(memory.read(VRAM_BASE + 0x20000, size - 4), b"y" * (size - 4))
+        # A complete export may end exactly at the VRAM limit.
+        end = VRAM_SIZE - size
+        memory.map(VRAM_BASE + end, size, "rw")
+        self.assertTrue(device.read_depth_stencil(end))
+        self.assertEqual(memory.read(VRAM_BASE + VRAM_SIZE - 8, 8),
+                         struct.pack("<II", DEPTH_MAX, 0))
+
     def test_depth_stencil_bindings_persist_independently_of_colour(self):
         memory = make_memory()
         device = GpuDevice(memory)
@@ -1679,6 +1741,31 @@ class GpuRingTests(unittest.TestCase):
         self.assertEqual(ring.read_pointer, 4)
         self.assertEqual(device.pixel(0, 0), 0x00123456)
 
+    def test_depth_stencil_export_ring_waits_for_complete_valid_command(self):
+        memory, device, rings, services = self.build()
+        size = DEPTH_STENCIL_READBACK_BYTES
+        output = 0x10000
+        memory.map(VRAM_BASE + output, size, "rw")
+        device.clear_depth(9)
+        device.clear_stencil(17)
+        handle = services[("gpu.dll", "CreateRing")](self.RING, 16)
+        ring = rings[0]
+        ring.read_pointer = ring.write_pointer = 15
+        self.write(memory, ring, 15, [CMD_READ_DEPTH_STENCIL])
+        ring.write_pointer = 0
+        self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 0)
+        self.assertEqual(ring.read_pointer, 15)
+        self.write(memory, ring, 0, [output + 1])
+        ring.write_pointer = 1
+        self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 0)
+        self.assertEqual(ring.read_pointer, 15)
+        self.assertEqual(memory.read(VRAM_BASE + output, size), bytes(size))
+        self.write(memory, ring, 0, [output])
+        self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 1)
+        self.assertEqual(ring.read_pointer, 1)
+        self.assertEqual(memory.read(VRAM_BASE + output, size),
+                         struct.pack("<II", 9, 17) * (size // 8))
+
     def test_an_unknown_command_stops_the_ring_without_consuming_it(self):
         memory, device, rings, services = self.build()
         handle = services[("gpu.dll", "CreateRing")](self.RING, 32)
@@ -2165,6 +2252,33 @@ class GpuRunnerTests(unittest.TestCase):
         self.assertEqual(cpu.gpu.present()[:32],
                          b"\xff\x00\x00\xff" * 2 + b"\x00\xff\x00\xff" * 2
                          + b"\x00\x00\xff\xff" * 2 + b"\xff\x00\x00\xff" * 2)
+
+    def test_guest_wave_reads_a_rasterized_depth_stencil_snapshot(self):
+        data_offset, output = 0x10000, TEXTURE_OFFSET + 128
+        # One lane per eight-byte record. Combine depth and zero-extended
+        # stencil as a colour to visualize the private planes in a new pass.
+        wave = [0x34020083, 0xDC348000, 0x007D0001, 0xBF8C3F70,
+                0x38000300, 0xBF810000]
+        commands = [CMD_CLEAR_DEPTH, 0xFF002000, CMD_CLEAR_STENCIL, 3,
+                    CMD_SET_STENCIL_STATE, 1, 7, 9, 255, 255, 0, 0, 2,
+                    CMD_DRAW_TRIANGLE_Z, 0, 0, 0xFF001000,
+                    16, 0, 0xFF001000, 0, 64, 0xFF001000, 0,
+                    CMD_READ_DEPTH_STENCIL, data_offset,
+                    CMD_CLEAR_DEPTH, DEPTH_MAX, CMD_CLEAR_STENCIL, 0,
+                    CMD_RUN_WAVE32_BUFFER, TEXTURE_OFFSET, len(wave), output,
+                    data_offset, DEPTH_STENCIL_READBACK_BYTES,
+                    CMD_SET_TEXTURE, output, 32, 1,
+                    CMD_DRAW_TEXTURED_QUAD, 0, 0, 32, 1, CMD_END]
+        cpu = create_pe_cpu(parse_pe(make_gpu_pe(commands)),
+                            return_from_entry=True, gpu=True)
+        write_commands(cpu.memory, wave, TEXTURE_ADDRESS)
+        cpu.run(max_steps=100)
+        self.assertEqual(cpu.regs["rax"], 1)
+        expected = [0xFF001009] * 16 + [0xFF002003] * 16
+        self.assertEqual(cpu.memory.read(VRAM_BASE + output, 128),
+                         struct.pack("<32I", *expected))
+        self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)], expected)
+        self.assertEqual((cpu.gpu.depth[0], cpu.gpu.stencil[0]), (DEPTH_MAX, 0))
 
     def test_guest_two_colour_passes_retain_separate_depth_and_stencil(self):
         target = FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT * 4

@@ -22,7 +22,7 @@ missing code that a title would execute immediately.
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads; no AVX or x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks and dword add/compare; wider SIMD and register allocation remain |
-| GPU (RDNA2 command processing and shaders) | 25% | 20% | 5.0 | synthetic rasteriser, independently bound depth/stencil attachments, explicit texture mip selection, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
+| GPU (RDNA2 command processing and shaders) | 25% | 21% | 5.2 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit texture mip selection, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 16% | 0.5 | deterministic mixer with queued mono/stereo PCM, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
 | Kernel and OS services | 15% | 9% | 1.4 | KernelX experiment, cooperative threads with identity and explicit exit/status queries, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, files and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
@@ -31,7 +31,7 @@ missing code that a title would execute immediately.
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 32.5% (no commercial title runs yet)
+Total estimated progress: 32.7% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -363,6 +363,21 @@ two-row offscreen pattern into the display and reaches the next fence.
 GPU stays at 20%, total 32.45% (32.5% displayed): this is a useful addition
 to the synthetic pass model, not multisampling, hardware DMA, guest
 depth/stencil surfaces or an RDNA command stream.
+
+### Depth/stencil readback and shader input review
+
+GPU moves from 20% to 21% for a new path between the synthetic graphics
+and shader execution stages. A command snapshots the selected rasterized
+depth/stencil pair into a bounded VRAM window, which a later wave can read
+independently of the live attachment. [Device tests](../tests/test_gpu.py)
+verify exact little-endian depth and zero-extended stencil records,
+independent slots, unchanged snapshots after later clears, permission and
+bounds rejection and split ring packets. A guest PE rasterizes one half of
+a row at a nearer depth with a different stencil value, exports the pair,
+clears the live planes, then reads the export in a wave and displays the
+two expected colours. This adds 0.25 weighted points, taking the exact
+total to 32.7%. Directly addressable depth surfaces, real texture
+descriptors, automatic barriers, multisampling and a driver remain absent.
 
 ## Related work: decomp.dev
 

@@ -570,7 +570,8 @@ any specific processor's undefined behavior.
   data size in bytes), `28` SET_DEPTH_STENCIL_ATTACHMENT(slot),
   `29` SET_TEXTURE_MIPS(offset, width, height, levels),
   `30` SET_TEXTURE_LEVEL(level), `31` COPY_COLOR_RECT(source offset,
-  sx, sy, dx, dy, width, height) and `0xFFFFFFFF` END.
+  sx, sy, dx, dy, width, height), `32` READ_DEPTH_STENCIL(output offset)
+  and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
   It reads at most 64 little-endian words in VRAM and starts with `s0` to
@@ -731,6 +732,18 @@ any specific processor's undefined behavior.
   both changes. Invalid slot indices or incomplete commands leave the
   binding alone. These are private emulator arrays, not RDNA 2 surface
   descriptors, guest-addressable planes or multisample targets.
+- `READ_DEPTH_STENCIL(offset)` exports the currently bound 64x64 pair to
+  one 32 KiB writable VRAM span at a four-byte-aligned offset outside both
+  the display and the current colour target. Each row-major eight-byte
+  record contains a little-endian uint32 depth followed by a uint32 holding
+  the zero-extended stencil byte. The whole export is committed with one
+  checked write; invalid spans and incomplete packets publish nothing.
+  The export is a snapshot, not an alias of the live planes. A self-authored
+  guest uses `RUN_WAVE32_BUFFER` to read two dwords per lane from the
+  exported rasterized data, even after clearing the attachment, and displays
+  the result as a two-colour texture. No real depth surface descriptors,
+  direct sampling of live planes, stencil writes from shaders or hardware
+  barriers are modeled.
 - `SET_COLOR_MASK(channels)` selects which colour bytes a draw can change:
   bits 0 through 3 enable R, G, B and A, respectively. All four are enabled by
   default. Disabled bytes retain their destination values even after blending.

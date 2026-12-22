@@ -55,6 +55,7 @@ CMD_SET_DEPTH_STENCIL_ATTACHMENT = 28
 CMD_SET_TEXTURE_MIPS = 29
 CMD_SET_TEXTURE_LEVEL = 30
 CMD_COPY_COLOR_RECT = 31
+CMD_READ_DEPTH_STENCIL = 32
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -93,6 +94,8 @@ TEXTURED_VERTEX_WORDS = 6              # x, y, z, u, v, w
 TEXTURED_VERTEX_BYTES = TEXTURED_VERTEX_WORDS * 4
 MAX_QUEUES = 4
 MAX_DEPTH_STENCIL_ATTACHMENTS = 4
+DEPTH_STENCIL_RECORD_BYTES = 8
+DEPTH_STENCIL_READBACK_BYTES = FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT * DEPTH_STENCIL_RECORD_BYTES
 
 
 class GpuDevice:
@@ -264,6 +267,27 @@ class GpuDevice:
                 [DEPTH_MAX] * pixels, bytearray(pixels))
         self.depth, self.stencil = self._depth_stencil_attachments[slot]
         self.depth_stencil_attachment = slot
+        return True
+
+    def read_depth_stencil(self, offset: int) -> bool:
+        """Export the bound pair as row-major little-endian D32/S8 records."""
+        size = DEPTH_STENCIL_READBACK_BYTES
+        if (type(offset) is not int or offset % 4
+                or not FRAMEBUFFER_BYTES <= offset <= VRAM_SIZE - size
+                or (offset < self.target_offset + FRAMEBUFFER_BYTES
+                    and self.target_offset < offset + size)):
+            return False
+        # The export must not overwrite the display or the active colour
+        # target. A single checked write publishes the complete snapshot;
+        # the private planes remain live and independent of the copy.
+        output = bytearray(size)
+        for index, (depth, stencil) in enumerate(zip(self.depth, self.stencil)):
+            struct.pack_into("<II", output, index * DEPTH_STENCIL_RECORD_BYTES,
+                             depth, stencil)
+        try:
+            self.memory.write(VRAM_BASE + offset, bytes(output))
+        except MemoryFault:
+            return False
         return True
 
     def clear_depth(self, value: int = DEPTH_MAX) -> None:
@@ -865,6 +889,7 @@ class GpuDevice:
         CMD_SET_TEXTURE_MIPS: (5, "set_texture_mips", True),
         CMD_SET_TEXTURE_LEVEL: (2, "set_texture_level", True),
         CMD_COPY_COLOR_RECT: (8, "copy_color_rect", True),
+        CMD_READ_DEPTH_STENCIL: (2, "read_depth_stencil", True),
         CMD_FENCE: (2, None, False),
     }
 
