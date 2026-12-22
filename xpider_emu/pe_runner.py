@@ -17,7 +17,7 @@ from .startup_data import encode_utf16, map_startup_data
 from .vfs import (FILE_SYMBOLS, VirtualFiles, file_service_placeholders,
                   file_services)
 from .sync import SYNC_SYMBOLS, EventTable, event_services, sync_service_placeholders
-from .threads import (THREAD_EXIT_ADDRESS, Scheduler, make_create_thread,
+from .threads import (THREAD_EXIT_ADDRESS, THREAD_SYMBOLS, Scheduler,
                       thread_services)
 from .tls import TLSDirectory, parse_tls
 from .unwind import unwind_directory, unwind_functions
@@ -317,7 +317,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     patches = {}
     callbacks = []
     occupied = set()
-    create_thread_address = None
+    thread_addresses = {}
     sync_addresses = {}
     tls_addresses = {}
     gpu_addresses = {}
@@ -343,8 +343,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
             patches[symbol.iat_rva] = address.to_bytes(8, "little")
             callbacks.append((address, registry[key]))
             if module.name.casefold() == "kernel32.dll":
-                if symbol.name == "CreateThread":
-                    create_thread_address = address
+                if symbol.name in THREAD_SYMBOLS:
+                    thread_addresses.setdefault(symbol.name, []).append(address)
                 elif symbol.name in TLS_SYMBOLS:
                     tls_addresses.setdefault(symbol.name, []).append(address)
                 elif symbol.name in SYNC_SYMBOLS:
@@ -492,12 +492,13 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         cpu.scheduler = scheduler
         if win32_sync:
             event_table = EventTable(scheduler)
-        if win32_threads and create_thread_address is not None:
-            memory.map(THREAD_EXIT_ADDRESS, 1, "x", bytes([0xF4]))
-            cpu.replace_service(
-                create_thread_address,
-                make_create_thread(scheduler, PEB_BASE, THREAD_EXIT_ADDRESS,
-                                   event_table))
+        if win32_threads:
+            if "CreateThread" in thread_addresses:
+                memory.map(THREAD_EXIT_ADDRESS, 1, "x", bytes([0xF4]))
+            for key, callback in thread_services(scheduler, PEB_BASE, THREAD_EXIT_ADDRESS,
+                                                 event_table).items():
+                for address in thread_addresses.get(key[1], ()):
+                    cpu.replace_service(address, callback)
         if win32_sync:
             for key, callback in event_services(event_table, memory).items():
                 address = sync_addresses.get(key[1])

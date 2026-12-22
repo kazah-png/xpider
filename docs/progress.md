@@ -24,14 +24,14 @@ missing code that a title would execute immediately.
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, XOR and dword add/compare; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 19% | 4.8 | synthetic rasteriser, depth/stencil, texture sampling and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 16% | 0.5 | deterministic mixer with queued PCM, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
-| Kernel and OS services | 15% | 7% | 1.1 | KernelX experiment, threads, sync with finite waits, heap, files and a deterministic clock |
+| Kernel and OS services | 15% | 8% | 1.2 | KernelX experiment, cooperative threads with identity and exit queries, sync with finite waits, heap, files and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
 | Input and peripherals | 3% | 12% | 0.4 | scripted controllers with buttons, triggers and sticks; no host hooks or force feedback |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 31.9% (no commercial title runs yet)
+Total estimated progress: 32.0% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -251,6 +251,19 @@ truncated records discard previous stores, and draw a 64-pixel row from
 two-dword stores. GPU stays at 19% and the weighted total at 31.9%:
 wider records extend the existing write path without introducing atomics,
 hardware addresses, workgroup scheduling or a driver.
+
+### Thread identity and exit-status review
+
+Kernel and OS services move from 7% to 8%: the cooperative thread model
+now exposes stable synthetic identifiers, current-thread pseudo-handle
+queries and DWORD termination status. The completion object can be waited
+on but cannot be signaled by an ordinary event service; handle exhaustion
+fails before starting an unjoinable worker.
+[Thread tests](../tests/test_threads.py) verify separate identities, running
+and finished exit codes, invalid output pointers and repeatable joins in
+a self-authored PE. This adds 0.15 weighted points, taking the exact total
+to 32.05% (32.0% displayed). Explicit thread termination, handle lifecycle,
+access rights, process services and native parallelism remain absent.
 
 ## Related work: decomp.dev
 

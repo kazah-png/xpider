@@ -7,7 +7,7 @@ real parallelism: two threads never execute
 at the same instant, but shared memory interleaves deterministically.
 """
 
-from .memory import Memory
+from .memory import Memory, MemoryFault
 
 
 QUANTUM_STEPS = 2000
@@ -19,6 +19,11 @@ THREAD_TEB_BASE = 0x7FFB10000000
 THREAD_TEB_SIZE = 0x2000
 THREAD_EXIT_ADDRESS = 0x7FFB20000000
 MAX_THREADS = 8
+THREAD_HANDLE_BASE = 0x10000
+CURRENT_THREAD = (1 << 64) - 2
+STILL_ACTIVE = 259
+THREAD_SYMBOLS = frozenset(("CreateThread", "GetCurrentThread", "GetCurrentThreadId",
+                            "GetThreadId", "GetExitCodeThread"))
 
 
 class ThreadState:
@@ -32,6 +37,7 @@ class ThreadState:
         self.rip = 0
         self.gs_base = 0
         self.halted = False
+        self.exit_code: int | None = None
         self.blocked = False
         self.sleeping_until: int | None = None
         self.waiting_until: int | None = None
@@ -68,6 +74,7 @@ class Scheduler:
         self._next_stack = THREAD_STACK_BASE
         self._next_teb = THREAD_TEB_BASE
         self._halt_notifiers: dict[int, object] = {}
+        self.thread_handles: dict[int, int] = {}
         self._yield_requested = False
         self.adopt_current()
 
@@ -126,6 +133,8 @@ class Scheduler:
         current = self.threads[self.index]
         current.capture(self.cpu)
         if current.halted:
+            if current.exit_code is None:
+                current.exit_code = current.regs["rax"] & 0xFFFFFFFF
             notifier = self._halt_notifiers.pop(self.index, None)
             if notifier is not None:
                 notifier()
@@ -212,31 +221,60 @@ def make_create_thread(scheduler: Scheduler, peb_base: int, return_address: int,
                        events=None):
     """Return a CreateThread-shaped callback for the service registry.
 
-    Only the start address and the parameter are used; attributes, stack size
-    and the returned thread id are ignored, and the handle is the thread index
-    plus one so zero keeps meaning failure.
+    Only the start address and parameter are used; attributes, stack size,
+    creation flags and the optional output thread ID are ignored. Thread
+    handles are distinct from the ordinary event and file handle ranges.
     """
     def create_thread(_attributes=0, _stack_size=0, start=0, parameter=0, *_rest):
-        handle = scheduler.create_thread(start, parameter, return_address)
-        if not handle:
+        if events is not None and not events.can_add():
             return 0
-        scheduler.describe_thread_environment(handle, peb_base)
+        thread_id = scheduler.create_thread(start, parameter, return_address)
+        if not thread_id:
+            return 0
+        scheduler.describe_thread_environment(thread_id, peb_base)
+        handle = THREAD_HANDLE_BASE + thread_id
+        scheduler.thread_handles[handle] = thread_id - 1
         if events is not None:
-            exit_handle = events.create(manual_reset=True)
-            if exit_handle:
-                scheduler.set_halt_notifier(
-                    handle - 1,
-                    lambda event_handle=exit_handle: events.set(event_handle))
-                return exit_handle
+            events.add_thread(handle)
+            scheduler.set_halt_notifier(
+                thread_id - 1,
+                lambda event_handle=handle: events.signal_thread(event_handle))
         return handle
     return create_thread
 
 
-def thread_services():
-    """Return a placeholder CreateThread mapping for import resolution.
+def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
+    """Return preflight placeholders or services bound to the synthetic scheduler."""
+    if scheduler is None:
+        return {("kernel32.dll", name): lambda *_args: 0 for name in THREAD_SYMBOLS}
 
-    The runner replaces it with a callback bound to the scheduler, but passing
-    this mapping lets a preflight check accept the import without executing
-    anything.
-    """
-    return {("kernel32.dll", "CreateThread"): lambda *_args: 0}
+    def thread_index(handle):
+        if handle == CURRENT_THREAD:
+            return scheduler.index
+        # Only handles issued by the guest CreateThread path are valid.
+        return scheduler.thread_handles.get(handle)
+
+    def get_thread_id(handle, *_args):
+        index = thread_index(handle)
+        return 0 if index is None else index + 1
+
+    def get_exit_code(handle, pointer, *_args):
+        index = thread_index(handle)
+        if index is None or not pointer:
+            return 0
+        code = scheduler.threads[index].exit_code
+        try:
+            scheduler.memory.write(pointer, (STILL_ACTIVE if code is None else code)
+                                   .to_bytes(4, "little"))
+        except MemoryFault:
+            return 0
+        return 1
+
+    callbacks = {
+        "CreateThread": make_create_thread(scheduler, peb_base, return_address, events),
+        "GetCurrentThread": lambda *_args: CURRENT_THREAD,
+        "GetCurrentThreadId": lambda *_args: scheduler.index + 1,
+        "GetThreadId": get_thread_id,
+        "GetExitCodeThread": get_exit_code,
+    }
+    return {("kernel32.dll", name): callback for name, callback in callbacks.items()}

@@ -1,6 +1,6 @@
 """Synthetic kernel wait objects for the cooperative thread model.
 
-Events, mutexes and semaphores share one handle table. Waiting does not spin:
+Events, mutexes, semaphores and thread completions share one handle table. Waiting does not spin:
 a service that cannot proceed flags the calling thread blocked, hands the
 interpreter to another thread and re-runs the same call when woken, so object
 state is always checked live. A finite wait retains its original virtual
@@ -51,6 +51,19 @@ class Event(WaitObject):
 
 
 @dataclass
+class ThreadCompletion(WaitObject):
+    """A permanently signaled wait object after a worker terminates."""
+
+    signaled: bool = False
+
+    def can_acquire(self, index: int) -> bool:
+        return self.signaled
+
+    def acquire(self, index: int) -> None:
+        pass
+
+
+@dataclass
 class Mutex(WaitObject):
     owner: int | None = None
     recursion: int = 0
@@ -95,8 +108,11 @@ class EventTable:
         self._objects: dict[int, WaitObject] = {}
         self._next_handle = 1
 
+    def can_add(self) -> bool:
+        return len(self._objects) < MAX_OBJECTS
+
     def _add(self, obj: WaitObject) -> int:
-        if len(self._objects) >= MAX_OBJECTS:
+        if not self.can_add():
             return 0
         handle = self._next_handle
         self._next_handle += 1
@@ -106,6 +122,19 @@ class EventTable:
     def create(self, manual_reset: bool = False, signaled: bool = False) -> int:
         return self._add(Event(manual_reset=bool(manual_reset),
                              signaled=bool(signaled)))
+
+    def add_thread(self, handle: int) -> None:
+        # The scheduler has already checked capacity. Thread handles occupy
+        # a separate range to distinguish them from other kernel objects.
+        if not self.can_add() or handle in self._objects:
+            raise ValueError("invalid thread handle registration")
+        self._objects[handle] = ThreadCompletion()
+
+    def signal_thread(self, handle: int) -> None:
+        obj = self._objects.get(handle)
+        if isinstance(obj, ThreadCompletion):
+            obj.signaled = True
+            self._wake(obj)
 
     def create_mutex(self, initial_owner: bool = False) -> int:
         mutex = Mutex()

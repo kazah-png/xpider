@@ -371,7 +371,8 @@ any specific processor's undefined behavior.
 
 - With `--win32-threads`, `kernel32!CreateThread` starts a second guest thread
   on its own 256 KiB stack, with its own TEB (self pointer, stack limits, PEB
-  pointer) swapped into the GS base. Up to eight threads exist at once.
+  pointer) swapped into the GS base. Up to eight thread records are allocated
+  per run; records are not recycled.
 - One interpreter serves every thread. A thread runs for a fixed quantum of
   2000 instructions and then the scheduler captures its registers, flags, XMM
   state and RIP and restores the next runnable thread, so shared-memory
@@ -406,11 +407,24 @@ any specific processor's undefined behavior.
   without spending instruction steps. Waits re-check object state when
   resumed, not in real-time signal order. An unknown handle in either wait
   API returns `WAIT_FAILED`.
-- The handle returned by `CreateThread` is a manual-reset event that the
-  scheduler signals when that thread halts, so `WaitForSingleObject` on a
-  thread handle waits for the thread to finish and then keeps returning
-  `WAIT_OBJECT_0`. `CloseHandle` only closes file handles; other objects stay
-  allocated until the run ends.
+- `CreateThread` returns a distinct synthetic worker handle. With sync
+  enabled it registers a thread-completion wait object, not an ordinary event.
+  Only the scheduler can signal it, once the worker halts: both wait APIs can
+  observe termination repeatedly, and `SetEvent`/`ResetEvent` cannot change
+  it. If the wait-object table is full, creation fails without starting a
+  worker. As before, the stack-size, creation flags and optional thread-ID
+  output arguments are not modelled. `CloseHandle` only closes file handles;
+  other objects stay allocated until the run ends.
+- With `--win32-threads`,
+  [thread identity queries](https://learn.microsoft.com/windows/win32/procthread/thread-handles-and-identifiers)
+  return stable synthetic IDs (`GetCurrentThreadId`, `GetThreadId`) and a
+  current-thread pseudo-handle (`GetCurrentThread`) usable by the query
+  services. [`GetExitCodeThread`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getexitcodethread)
+  writes a DWORD: 259 before termination and the low 32 bits of the final
+  RAX after a guest return or HLT. Invalid handles or output pointers fail
+  without writing. The pseudo-handle is not a waitable object here.
+  Explicit `ExitThread`, handle duplication/closure, thread access rights
+  and per-thread last-error values remain unimplemented.
 - There is no parallelism, priority or preemption inside an instruction. A
   thread that spins without yielding only makes progress at quantum
   boundaries; if every unfinished thread is blocked and no deadlines remain,
