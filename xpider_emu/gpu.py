@@ -54,6 +54,7 @@ CMD_RUN_WAVE32_MUTABLE = 27
 CMD_SET_DEPTH_STENCIL_ATTACHMENT = 28
 CMD_SET_TEXTURE_MIPS = 29
 CMD_SET_TEXTURE_LEVEL = 30
+CMD_COPY_COLOR_RECT = 31
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -133,10 +134,15 @@ class GpuDevice:
             return None
         return self.queues[handle]["fence"]
 
+    @staticmethod
+    def _valid_target_offset(offset: int) -> bool:
+        return (type(offset) is int and offset % PIXEL_BYTES == 0
+                and 0 <= offset <= VRAM_SIZE - FRAMEBUFFER_BYTES
+                and (offset == 0 or offset >= FRAMEBUFFER_BYTES))
+
     def set_render_target(self, offset: int) -> bool:
         """Bind the display at zero or a disjoint, aligned off-screen target."""
-        if (offset % PIXEL_BYTES or not 0 <= offset <= VRAM_SIZE - FRAMEBUFFER_BYTES
-                or 0 < offset < FRAMEBUFFER_BYTES):
+        if not self._valid_target_offset(offset):
             return False
         address = VRAM_BASE + offset
         try:
@@ -151,6 +157,33 @@ class GpuDevice:
     def _pixel_address(self, x: int, y: int) -> int:
         return (VRAM_BASE + self.target_offset
                 + (y * FRAMEBUFFER_WIDTH + x) * PIXEL_BYTES)
+
+    def copy_color_rect(self, source: int, sx: int, sy: int, dx: int, dy: int,
+                        width: int, height: int) -> bool:
+        """Copy exact RGBA bytes between 64x64 targets, independently of draw state."""
+        if (not self._valid_target_offset(source)
+                or not all(type(value) is int for value in (sx, sy, dx, dy, width, height))
+                or width <= 0 or height <= 0
+                or not (0 <= sx <= FRAMEBUFFER_WIDTH - width
+                        and 0 <= dx <= FRAMEBUFFER_WIDTH - width
+                        and 0 <= sy <= FRAMEBUFFER_HEIGHT - height
+                        and 0 <= dy <= FRAMEBUFFER_HEIGHT - height)):
+            return False
+        # Both complete surfaces must be mapped. Snapshot the source before
+        # writing anything: same-target moves and aliased offscreen surfaces
+        # then have exactly the same semantics as separate surfaces.
+        try:
+            snapshot = self.memory.read(VRAM_BASE + source, FRAMEBUFFER_BYTES)
+            self.memory.check_write(VRAM_BASE + self.target_offset, FRAMEBUFFER_BYTES)
+        except MemoryFault:
+            return False
+        stride = FRAMEBUFFER_WIDTH * PIXEL_BYTES
+        row_bytes = width * PIXEL_BYTES
+        for line in range(height):
+            start = (sy + line) * stride + sx * PIXEL_BYTES
+            self.memory.write(self._pixel_address(dx, dy + line),
+                              snapshot[start:start + row_bytes])
+        return True
 
     def set_color_mask(self, channels: int) -> bool:
         """Enable writes to R, G, B and A using bits zero through three."""
@@ -831,6 +864,7 @@ class GpuDevice:
         CMD_SET_DEPTH_STENCIL_ATTACHMENT: (2, "set_depth_stencil_attachment", True),
         CMD_SET_TEXTURE_MIPS: (5, "set_texture_mips", True),
         CMD_SET_TEXTURE_LEVEL: (2, "set_texture_level", True),
+        CMD_COPY_COLOR_RECT: (8, "copy_color_rect", True),
         CMD_FENCE: (2, None, False),
     }
 

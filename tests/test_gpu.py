@@ -9,7 +9,7 @@ from pe_loader import parse_pe
 from tests.test_cli import run_cli
 from tests.test_pe_loader import make_pe
 from xpider_emu.gpu import (CMD_CLEAR, CMD_CLEAR_DEPTH, CMD_CLEAR_STENCIL,
-                            CMD_DRAW_INDEXED,
+                            CMD_DRAW_INDEXED, CMD_COPY_COLOR_RECT,
                             CMD_DRAW_TEXTURED_QUAD, CMD_DRAW_TEXTURED_TRIANGLES,
                             CMD_DRAW_TRIANGLE,
                             CMD_DRAW_TRIANGLE_Z, CMD_DRAW_SHADED_TRIANGLE, CMD_END,
@@ -1066,6 +1066,103 @@ class GpuDeviceTests(unittest.TestCase):
         self.assertEqual(device.present()[:4], b"\x03\x02\x01\xff")
         self.assertEqual(device.present()[-4:], b"\x03\x02\x01\xff")
 
+    def test_colour_copy_preserves_rgba_ignores_draw_state_and_leaves_other_pixels(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        size = FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT * 4
+        self.assertTrue(device.set_render_target(size))
+        device.clear(0xFF112233)
+        device.fill_rect(5, 6, 2, 1, 0x00123456)
+        device.fill_rect(5, 7, 2, 1, 0x80456789)
+        original = memory.read(VRAM_BASE + size, size)
+        self.assertTrue(device.set_render_target(0))
+        device.clear(0xFF010203)
+        device.clear_depth(7)
+        device.clear_stencil(42)
+        device.set_viewport(0, 0, 0, 0)
+        device.set_scissor(0, 0, 0, 0)
+        device.set_color_mask(0)
+        device.set_blend(BLEND_ALPHA)
+        self.assertTrue(device.copy_color_rect(size, 5, 6, 62, 62, 2, 2))
+        for y in range(FRAMEBUFFER_HEIGHT):
+            for x in range(FRAMEBUFFER_WIDTH):
+                expected = (0x00123456 if y == 62 else 0x80456789) if (
+                    x >= 62 and y >= 62) else 0xFF010203
+                self.assertEqual(device.pixel(x, y), expected)
+        self.assertEqual(memory.read(VRAM_BASE + size, size), original)
+        self.assertEqual(device.depth, [7] * (size // 4))
+        self.assertEqual(device.stencil, bytearray([42]) * (size // 4))
+        self.assertEqual(device.target_offset, 0)
+
+    def test_overlapping_colour_copy_uses_original_source_rows(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        size = FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT * 4
+        stride = FRAMEBUFFER_WIDTH * 4
+        original = struct.pack("<%dI" % (size // 4), *range(size // 4))
+        memory.write(VRAM_BASE, original)
+        self.assertTrue(device.copy_color_rect(0, 0, 0, 1, 1, 63, 63))
+        expected = bytearray(original)
+        for y in range(63):
+            start = (y + 1) * stride + 4
+            expected[start:start + 252] = original[y * stride:y * stride + 252]
+        self.assertEqual(memory.read(VRAM_BASE, size), expected)
+
+        # Different nonzero target offsets can overlap. Both still read from
+        # the same initial source snapshot, even when the first row overwrites
+        # the next row of the old source.
+        memory.map(VRAM_BASE + 0x8000, size + stride, "rw")
+        source = 0x8000
+        memory.write(VRAM_BASE + source, original)
+        self.assertTrue(device.set_render_target(source + stride))
+        self.assertTrue(device.copy_color_rect(source, 0, 0, 0, 0, 64, 64))
+        self.assertEqual(memory.read(VRAM_BASE + source + stride, size), original)
+
+    def test_invalid_colour_copy_cannot_change_any_destination_bytes(self):
+        memory = make_memory()
+        device = GpuDevice(memory)
+        size = FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT * 4
+        device.clear(0xFF123456)
+        before = device.present()
+        for args in ((4, 0, 0, 0, 0, 1, 1),
+                     (size + 1, 0, 0, 0, 0, 1, 1),
+                     (VRAM_SIZE - size + 4, 0, 0, 0, 0, 1, 1),
+                     (VRAM_SIZE - size, 0, 0, 0, 0, 1, 1),
+                     (size, 0, 0, 0, 0, 0, 1),
+                     (size, 63, 0, 0, 0, 2, 1),
+                     (size, 0, 63, 0, 0, 1, 2),
+                     (size, 0, 0, 63, 0, 2, 1),
+                     (size, 0, 0, 0, 63, 1, 2),
+                     (size, -1, 0, 0, 0, 1, 1),
+                     (size, 0, 0, 0, 0, 1.5, 1)):
+            with self.subTest(args=args):
+                self.assertFalse(device.copy_color_rect(*args))
+                self.assertEqual(device.present(), before)
+        # A truncated submission also leaves the target unchanged.
+        write_commands(memory, [CMD_COPY_COLOR_RECT, size, 0, 0, 0, 0, 1],
+                       TEXTURE_ADDRESS)
+        self.assertEqual(device.submit(TEXTURE_ADDRESS, 7), 0)
+        self.assertEqual(device.present(), before)
+
+    def test_colour_copy_checks_complete_surface_permissions_before_writing(self):
+        memory = Memory()
+        size = FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT * 4
+        memory.map(VRAM_BASE, size, "rw", b"\x03\x02\x01\xff" * (size // 4))
+        memory.map(VRAM_BASE + size, size, "w")
+        device = GpuDevice(memory)
+        before = device.present()
+        self.assertFalse(device.copy_color_rect(size, 0, 0, 0, 0, 1, 1))
+        self.assertEqual(device.present(), before)
+        memory.unmap(VRAM_BASE + size, size)
+        memory.map(VRAM_BASE + size, size, "r", b"\x56\x34\x12\x00" * (size // 4))
+        self.assertTrue(device.copy_color_rect(size, 0, 0, 0, 0, 1, 1))
+        self.assertEqual(device.pixel(0, 0), 0x00123456)
+        before = device.present()
+        memory.unmap(VRAM_BASE, size)
+        memory.map(VRAM_BASE, size, "r", before)
+        self.assertFalse(device.copy_color_rect(size, 0, 0, 1, 1, 1, 1))
+        self.assertEqual(device.present(), before)
+
     def test_depth_stencil_bindings_persist_independently_of_colour(self):
         memory = make_memory()
         device = GpuDevice(memory)
@@ -1560,6 +1657,27 @@ class GpuRingTests(unittest.TestCase):
         self.write(memory, ring, 4, [2])
         self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 1)
         self.assertEqual(device.texture, (TEXTURE_OFFSET + 80, 1, 1, 4))
+
+    def test_colour_copy_ring_waits_for_complete_valid_rectangle(self):
+        memory, device, rings, services = self.build()
+        handle = services[("gpu.dll", "CreateRing")](self.RING, 16)
+        ring = rings[0]
+        size = FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT * 4
+        memory.write(VRAM_BASE + size, struct.pack("<I", 0x00123456))
+        ring.read_pointer = ring.write_pointer = 12
+        self.write(memory, ring, 12, [CMD_COPY_COLOR_RECT, size, 0, 0])
+        ring.write_pointer = 0
+        self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 0)
+        self.assertEqual(ring.read_pointer, 12)
+        self.write(memory, ring, 0, [0, 0, 1, 65])
+        ring.write_pointer = 4
+        self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 0)
+        self.assertEqual(ring.read_pointer, 12)
+        self.assertEqual(device.pixel(0, 0), 0)
+        self.write(memory, ring, 3, [1])
+        self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 1)
+        self.assertEqual(ring.read_pointer, 4)
+        self.assertEqual(device.pixel(0, 0), 0x00123456)
 
     def test_an_unknown_command_stops_the_ring_without_consuming_it(self):
         memory, device, rings, services = self.build()
@@ -2069,6 +2187,27 @@ class GpuRunnerTests(unittest.TestCase):
         self.assertEqual((cpu.gpu.depth[0], cpu.gpu.stencil[0]), (5, 9))
         self.assertTrue(cpu.gpu.set_depth_stencil_attachment(1))
         self.assertEqual((cpu.gpu.depth[0], cpu.gpu.stencil[0]), (7, 3))
+
+    def test_guest_copies_an_offscreen_subrectangle_to_the_display(self):
+        size = FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT * 4
+        commands = [CMD_CLEAR, 0xFF010203,
+                    CMD_SET_RENDER_TARGET, size, CMD_CLEAR, 0,
+                    CMD_FILL_RECT, 4, 5, 2, 1, 0xFF0000FF,
+                    CMD_FILL_RECT, 4, 6, 2, 1, 0xFF00FF00,
+                    CMD_SET_RENDER_TARGET, 0,
+                    CMD_COPY_COLOR_RECT, size, 4, 5, 1, 2, 2, 2,
+                    CMD_FENCE, 8, CMD_END]
+        cpu = create_pe_cpu(parse_pe(make_gpu_pe(commands)),
+                            return_from_entry=True, gpu=True)
+        cpu.run(max_steps=100)
+        self.assertEqual(cpu.regs["rax"], 1)
+        self.assertEqual(cpu.gpu.fence, 8)
+        pixels = cpu.gpu.present()
+        stride = FRAMEBUFFER_WIDTH * 4
+        self.assertEqual(pixels[2 * stride + 4:2 * stride + 12], b"\xff\x00\x00\xff" * 2)
+        self.assertEqual(pixels[3 * stride + 4:3 * stride + 12], b"\x00\xff\x00\xff" * 2)
+        self.assertEqual(pixels[2 * stride:2 * stride + 4], b"\x03\x02\x01\xff")
+        self.assertEqual(pixels[2 * stride + 12:2 * stride + 16], b"\x03\x02\x01\xff")
 
     def test_cli_renders_offscreen_then_samples_to_the_display(self):
         width, height = FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT

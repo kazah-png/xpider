@@ -569,7 +569,8 @@ any specific processor's undefined behavior.
   `27` RUN_WAVE32_MUTABLE(code offset, word count, data offset,
   data size in bytes), `28` SET_DEPTH_STENCIL_ATTACHMENT(slot),
   `29` SET_TEXTURE_MIPS(offset, width, height, levels),
-  `30` SET_TEXTURE_LEVEL(level) and `0xFFFFFFFF` END.
+  `30` SET_TEXTURE_LEVEL(level), `31` COPY_COLOR_RECT(source offset,
+  sx, sy, dx, dy, width, height) and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
   It reads at most 64 little-endian words in VRAM and starts with `s0` to
@@ -708,6 +709,17 @@ any specific processor's undefined behavior.
   Clear, colour draws and destination reads for blending use the selected
   target. Switching colour targets does not reset viewport, scissor, depth
   or stencil bindings; PNG capture always reads the display target.
+- `COPY_COLOR_RECT` copies a same-size rectangle of exact RGBA8888 bytes
+  from an explicit 64x64 source surface to the currently bound colour target.
+  The source uses the same aligned VRAM offsets as colour targets, and both
+  complete surfaces must be mapped (readable source, writable destination).
+  Both rectangles must fit entirely inside their surfaces and have positive
+  dimensions. A source snapshot taken before the first write makes overlap,
+  including a move within one target, deterministic. Invalid or incomplete
+  commands do not copy any bytes. The transfer ignores viewport, scissor,
+  blend, texture and colour-mask state, including transparent source pixels;
+  depth and stencil arrays are untouched. It is a synthetic colour copy,
+  not a multisample resolve or a hardware DMA command.
 - `SET_DEPTH_STENCIL_ATTACHMENT(slot)` selects one of four persistent
   64x64 pairs of private synthetic depth/stencil planes (slots 0–3).
   Slot 0 is bound by default, preserving the original shared-plane behavior.

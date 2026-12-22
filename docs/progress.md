@@ -22,7 +22,7 @@ missing code that a title would execute immediately.
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads; no AVX or x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks and dword add/compare; wider SIMD and register allocation remain |
-| GPU (RDNA2 command processing and shaders) | 25% | 20% | 5.0 | synthetic rasteriser, independently bound depth/stencil attachments, explicit texture mip selection and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
+| GPU (RDNA2 command processing and shaders) | 25% | 20% | 5.0 | synthetic rasteriser, independently bound depth/stencil attachments, explicit texture mip selection, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 16% | 0.5 | deterministic mixer with queued mono/stereo PCM, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
 | Kernel and OS services | 15% | 9% | 1.4 | KernelX experiment, cooperative threads with identity and explicit exit/status queries, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, files and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
@@ -351,6 +351,18 @@ colours. GPU stays at 20% and the weighted total at 32.45% (32.5% displayed):
 explicit level selection extends the existing synthetic sampler, but
 automatic LOD, mip generation, trilinear filtering, hardware descriptors
 and the real graphics pipeline remain absent.
+
+### Explicit colour surface transfer review
+
+The device now copies a checked rectangle of raw RGBA bytes between bounded
+colour surfaces, without routing the transfer through the texture sampler
+or fragment state. [Device tests](../tests/test_gpu.py) verify transparent
+pixels, exact clipping rejection, source/destination permissions, aliased
+surface moves and incomplete ring packets. A synthetic PE transfers a
+two-row offscreen pattern into the display and reaches the next fence.
+GPU stays at 20%, total 32.45% (32.5% displayed): this is a useful addition
+to the synthetic pass model, not multisampling, hardware DMA, guest
+depth/stencil surfaces or an RDNA command stream.
 
 ## Related work: decomp.dev
 
