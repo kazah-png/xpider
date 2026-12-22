@@ -1,10 +1,11 @@
-"""Bounded RDNA 2 integer operations on one synthetic 32-lane wave.
+"""Bounded RDNA 2 integer and FP32 operations on one synthetic 32-lane wave.
 
 Every lane starts active. The synthetic ABI supplies the lane ID in v0 and
 returns v0 on termination. EXEC controls vector writes independently of VCC;
 the subset does not model memory or hardware scheduling.
 """
 
+import math
 import operator
 import struct
 from typing import NamedTuple
@@ -24,6 +25,14 @@ VOPC_MASK = 0xFE000000
 V_CNDMASK_B32 = 1
 V_MOV_B32 = 1
 V_READFIRSTLANE_B32 = 2
+V_CVT_F32_I32 = 5
+V_CVT_F32_U32 = 6
+V_CVT_U32_F32 = 7
+V_CVT_I32_F32 = 8
+V_ADD_F32 = 3
+V_SUB_F32 = 4
+V_SUBREV_F32 = 5
+V_MUL_F32 = 8
 V_MIN_I32 = 17
 V_MAX_I32 = 18
 V_MIN_U32 = 19
@@ -51,6 +60,44 @@ def _signed32(value: int) -> int:
     return (value ^ 0x80000000) - 0x80000000
 
 
+def _float32(bits: int) -> float:
+    return struct.unpack("<f", struct.pack("<I", bits))[0]
+
+
+def _float_bits(value: float) -> int:
+    # Fixed synthetic mode: round to nearest-even, keep denormals and
+    # canonicalise NaNs. Do not model the hardware's programmable FP mode.
+    if math.isnan(value):
+        return 0x7FC00000
+    try:
+        return struct.unpack("<I", struct.pack("<f", value))[0]
+    except OverflowError:
+        return 0xFF800000 if value < 0 else 0x7F800000
+
+
+def _float_to_int(bits: int, low: int, high: int) -> int:
+    value = _float32(bits)
+    if math.isnan(value):
+        return 0
+    return int(min(high, max(low, value))) & MASK32
+
+
+CONVERSIONS = {
+    V_CVT_F32_I32: lambda a: _float_bits(float(_signed32(a))),
+    V_CVT_F32_U32: lambda a: _float_bits(float(a)),
+    V_CVT_U32_F32: lambda a: _float_to_int(a, 0, MASK32),
+    V_CVT_I32_F32: lambda a: _float_to_int(a, -(1 << 31), (1 << 31) - 1),
+}
+FLOAT_BINARY = {
+    V_ADD_F32: operator.add,
+    V_SUB_F32: operator.sub,
+    V_SUBREV_F32: lambda a, b: b - a,
+    V_MUL_F32: operator.mul,
+}
+FLOAT_INLINE = {240 + index: _float_bits(value) for index, value in
+                enumerate((0.5, -0.5, 1.0, -1.0, 2.0, -2.0, 4.0, -4.0))}
+
+
 # Reverse shifts take the count from the first source, independently per lane.
 BINARY_U32 = {
     V_MIN_I32: lambda a, b: min(_signed32(a), _signed32(b)),
@@ -67,7 +114,7 @@ BINARY_U32 = {
     V_SUB_NC_U32: operator.sub,
     V_SUBREV_NC_U32: lambda a, b: b - a,
 }
-VOP2_OPS = frozenset((V_CNDMASK_B32, *BINARY_U32))
+VOP2_OPS = frozenset((V_CNDMASK_B32, *BINARY_U32, *FLOAT_BINARY))
 COMPARE_U32 = {
     193: operator.lt,
     194: operator.eq,
@@ -132,6 +179,9 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             elif (word & VOP1_MASK == VOP1_ENCODING and dst < VGPR_COUNT
                   and src1 == V_MOV_B32):
                 kind, op = "move", V_MOV_B32
+            elif (word & VOP1_MASK == VOP1_ENCODING and dst < VGPR_COUNT
+                  and src1 in CONVERSIONS):
+                kind, op = "convert", src1
             elif vop2 in VOP2_OPS and dst < VGPR_COUNT and src1 < VGPR_COUNT:
                 kind, op = "binary", vop2
             else:
@@ -144,7 +194,7 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                 raise WaveProgramError("missing wave literal")
             literal = words[index]
             index += 1
-        elif not (register_source or 128 <= src0 <= 208):
+        elif not (register_source or 128 <= src0 <= 208 or src0 in FLOAT_INLINE):
             raise WaveProgramError("unsupported wave source")
         result[pc] = _Instruction(kind, op, dst, src0, src1, literal, index)
     else:
@@ -159,7 +209,7 @@ def _immediate(selector: int, literal: int) -> int:
         return selector - 128
     if selector <= 208:
         return (192 - selector) & MASK32
-    return literal
+    return FLOAT_INLINE.get(selector, literal)
 
 
 def execute_wave32(code: bytes) -> tuple[int, ...]:
@@ -227,9 +277,15 @@ def execute_wave32(code: bytes) -> tuple[int, ...]:
             continue
         if kind == "move":
             values = left
+        elif kind == "convert":
+            values = tuple(CONVERSIONS[op](a) for a in left)
         elif op == V_CNDMASK_B32:
             values = tuple(b if vcc & (1 << lane) else a
                            for lane, (a, b) in enumerate(zip(left, registers[src1])))
+        elif op in FLOAT_BINARY:
+            operation = FLOAT_BINARY[op]
+            values = tuple(_float_bits(operation(_float32(a), _float32(b)))
+                           for a, b in zip(left, registers[src1]))
         else:
             operation = BINARY_U32[op]
             values = tuple(operation(a, b) & MASK32 for a, b in zip(left, registers[src1]))

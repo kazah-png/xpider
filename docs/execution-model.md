@@ -534,6 +534,18 @@ any specific processor's undefined behavior.
   the count. `V_SUB_NC_U32` and `V_SUBREV_NC_U32` wrap at 32 bits and
   leave VCC unchanged. `V_MIN_{I32,U32}` and `V_MAX_{I32,U32}` compare
   either signed or unsigned values and return the selected 32-bit operand.
+  The first FP32 subset adds `V_CVT_F32_{I32,U32}`,
+  `V_CVT_{I32,U32}_F32`, `V_ADD_F32`, `V_SUB_F32`,
+  `V_SUBREV_F32` and `V_MUL_F32`. Float inline selectors 240–247
+  supply signed 0.5, 1, 2 and 4 as their raw binary32 bits. Arithmetic
+  uses a fixed synthetic mode: nearest-even rounding, preserved subnormals,
+  canonical quiet NaN and signed infinity on overflow. Integer conversions
+  from FP32 truncate toward zero, saturate to the destination range and
+  map NaN to zero. EXEC still controls writes and VCC is unchanged.
+  The public encodings were checked with LLVM's gfx1030 disassembler;
+  tests include a PE generating a float-scaled RGBA gradient. Hardware
+  rounding-mode controls, FP exception flags and NaN payloads are not
+  implemented.
   No instruction reads SCC in this subset.
   In this synthetic ABI `v0` starts with each lane's index and `v1` through
   `v31` start at zero. Successful completion writes all 32 final `v0`

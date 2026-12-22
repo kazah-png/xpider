@@ -162,6 +162,53 @@ class WaveProgramTests(unittest.TestCase):
         code = dwords(0x7D840080, 0x4E000081, 0x02000080, 0xBF810000)
         self.assertEqual(execute_wave32(code), (0xFFFFFFFF, *([0] * 31)))
 
+    def test_float_gradient_converts_and_scales_each_lane(self):
+        # v_cvt_f32_u32 v0, v0; v_mul_f32 v0, 0.5, v0;
+        # v_add_f32 v0, 1.0, v0; v_cvt_u32_f32 v0, v0.
+        code = dwords(0x7E000D00, 0x100000F0, 0x060000F2, 0x7E000F00,
+                      0xBF810000)
+        self.assertEqual(execute_wave32(code), tuple(1 + i // 2 for i in range(32)))
+
+    def test_float_arithmetic_rounding_and_operand_order(self):
+        for op, a, b, expected in (
+                (3, 0x3F800000, 0x33800000, 0x3F800000),  # halfway, even
+                (3, 0x3F800001, 0x33800000, 0x3F800002),  # halfway, odd
+                (4, 0x40400000, 0x3F800000, 0x40000000),
+                (5, 0x40400000, 0x3F800000, 0xC0000000),
+                (8, 0x7F7FFFFF, 0x40000000, 0x7F800000),
+                (8, 0x00800000, 0x3F000000, 0x00400000),
+                (8, 0x80000000, 0x40000000, 0x80000000),
+                (8, 0x7F800000, 0, 0x7FC00000),
+                (3, 0x7FC01234, 0x3F800000, 0x7FC00000)):
+            with self.subTest(op=op, a=a, b=b):
+                code = dwords(0x7E0202FF, b, (op << 25) | 0x2FF, a, 0xBF810000)
+                self.assertEqual(execute_wave32(code), (expected,) * 32)
+
+    def test_float_conversions_distinguish_signed_and_unsigned_and_saturate(self):
+        for op, value, expected in (
+                (5, 0xFFFFFFFF, 0xBF800000),
+                (6, 0xFFFFFFFF, 0x4F800000),
+                (7, 0xBFC00000, 0),
+                (8, 0xBFC00000, 0xFFFFFFFF),
+                (7, 0x7F800000, 0xFFFFFFFF),
+                (8, 0x7F800000, 0x7FFFFFFF),
+                (8, 0xFF800000, 0x80000000),
+                (7, 0x7FC00000, 0),
+                (8, 0x7FC00000, 0)):
+            with self.subTest(op=op, value=value):
+                code = dwords(0x7E0000FF | (op << 9), value, 0xBF810000)
+                self.assertEqual(execute_wave32(code), (expected,) * 32)
+
+    def test_float_ops_respect_exec_and_preserve_vcc(self):
+        # VCC records the first lane. Only that lane does a float round-trip;
+        # after restoring EXEC, CNDMASK still selects using the original VCC.
+        code = dwords(0x7D840080, 0xBEFE0381, 0x7E000D00, 0x060000F6,
+                      0x7E000F00, 0xBEFE03C1, 0x02000080, 0xBF810000)
+        self.assertEqual(execute_wave32(code), (4, *([0] * 31)))
+        code = dwords(0xBEFE03FF, 0x80000000, 0x7E000D00, 0x100000F0,
+                      0x7E000F00, 0xBF810000)
+        self.assertEqual(execute_wave32(code), (*range(31), 15))
+
     def test_program_rejects_unsupported_operands_and_truncation(self):
         for code in (b"", b"\x00", dwords(0x7E0002FF), dwords(0x7E000280),
                      dwords(0x7E000220, 0xBF810000),  # s32 is outside the subset

@@ -22,7 +22,7 @@ missing code that a title would execute immediately.
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads; no AVX or x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, XOR and dword add/compare; wider SIMD and register allocation remain |
-| GPU (RDNA2 command processing and shaders) | 25% | 15% | 3.8 | synthetic rasteriser, depth/stencil, texture sampling and queues; bounded public RDNA 2 scalar and masked wave32 integer subsets, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
+| GPU (RDNA2 command processing and shaders) | 25% | 16% | 4.0 | synthetic rasteriser, depth/stencil, texture sampling and queues; bounded public RDNA 2 scalar and masked wave32 integer and initial FP32 subsets, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 16% | 0.5 | deterministic mixer with queued PCM, basic source-rate conversion and WAV capture; no codecs, higher-quality resampling, hardware or XAudio2 |
 | Kernel and OS services | 15% | 6% | 0.9 | KernelX experiment, threads, sync, heap, files and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
@@ -31,7 +31,7 @@ missing code that a title would execute immediately.
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 30.8% (no commercial title runs yet)
+Total estimated progress: 31.0% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -84,6 +84,18 @@ at 6% and 3% respectively: this is a refinement of the existing virtual file
 model, not a new filesystem or content format. Directories, host metadata,
 writes and sharing are still absent. The weighted estimate stays at 30.75%
 (30.8% rounded).
+
+### Wave FP32 review
+
+GPU moves from 15% to 16%: wave programs now convert signed and unsigned
+integers to binary32, apply basic FP32 arithmetic, and convert the results
+back to integer channels. [Wave tests](../tests/test_rdna_wave.py) exercise
+masking, rounding, saturation and special values. A
+[synthetic PE](../tests/test_gpu.py) generates a scaled gradient and draws
+it as a texture, checking all 32 output pixels. This opens a previously
+absent numeric path, worth 0.25 weighted points, not a general shader
+pipeline. Programmable FP controls, memory instructions, hardware command
+processing and graphics drivers remain absent. Other scores are unchanged.
 
 ## Related work: decomp.dev
 

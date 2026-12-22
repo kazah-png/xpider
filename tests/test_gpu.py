@@ -1401,6 +1401,24 @@ class GpuRunnerTests(unittest.TestCase):
         self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)],
                          [0xFF000000 | min(16, max(0, x - 8)) for x in range(32)])
 
+    def test_guest_draws_a_float_scaled_gradient(self):
+        output = TEXTURE_OFFSET + 32
+        # Convert lane IDs to FP32, scale, bias, convert to integer red.
+        wave = [0x7E000D00, 0x100000F0, 0x060000F2, 0x7E000F00,
+                0x380000FF, 0xFF000000, 0xBF810000]
+        commands = [CMD_RUN_WAVE32, TEXTURE_OFFSET, len(wave), output,
+                    CMD_SET_TEXTURE, output, 32, 1,
+                    CMD_DRAW_TEXTURED_QUAD, 0, 0, 32, 1, CMD_END]
+        cpu = create_pe_cpu(parse_pe(make_gpu_pe(commands)),
+                            return_from_entry=True, gpu=True)
+        write_commands(cpu.memory, wave, TEXTURE_ADDRESS)
+        cpu.run(max_steps=100)
+        self.assertEqual(cpu.regs["rax"], 1)
+        expected = [0xFF000000 | (1 + x // 2) for x in range(32)]
+        self.assertEqual(cpu.memory.read(VRAM_BASE + output, 128),
+                         struct.pack("<32I", *expected))
+        self.assertEqual([cpu.gpu.pixel(x, 0) for x in range(32)], expected)
+
     def test_cli_samples_a_padded_texture_view_of_an_offscreen_target(self):
         width, height = FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT
         target = width * height * 4
