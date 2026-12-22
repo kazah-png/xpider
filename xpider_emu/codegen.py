@@ -69,6 +69,7 @@ SET_REG = 38
 TEST_MEM_IMM = 39
 TEST_IMM = 40
 CALL_REL = 41
+RET_NEAR = 42
 
 # The source width of a widening load, as it travels in the address word.
 WIDTH_BITS = {8: 0, 16: 1, 32: 2, 64: 3}

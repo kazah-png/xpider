@@ -258,6 +258,7 @@ class BlockRunner(NativeRunner):
                 self._refresh()
                 self._sync_in()
                 self._sync_registers()
+                self.core.reset_fault()
                 need_sync = False
             retired, last_start, last_done = self.dispatch.run(
                 self.core, max_steps - steps)
@@ -269,19 +270,21 @@ class BlockRunner(NativeRunner):
                 self.core.set_tsc((self.core.get_tsc() + retired) & MASK64)
                 self._sync_out()
                 self._adopt()
-                if self.core.fault() != FAULT_NONE:
-                    # The block that faulted left RIP at its own start; the
-                    # caller has to point it at the instruction that faulted,
-                    # which is where the interpreter will raise from.
-                    decoded = self.decoded.get(last_start)
-                    offset = 0
-                    if decoded is not None and last_done > 0:
-                        offset = decoded.ends[last_done - 1]
-                    cpu.rip = last_start + offset
-                    self.core.set_rip(cpu.rip)
-                    self._fallback_step()
-                    steps += 1
-                    need_sync = True
+            if self.core.fault() != FAULT_NONE:
+                # A fault can occur on the very first instruction, before
+                # dispatch retires anything. Replay that instruction through
+                # the interpreter rather than dispatching the block again.
+                decoded = self.decoded.get(last_start)
+                offset = 0
+                if decoded is not None and last_done > 0:
+                    offset = decoded.ends[last_done - 1]
+                cpu.rip = last_start + offset
+                self.core.set_rip(cpu.rip)
+                self._fallback_step()
+                steps += 1
+                need_sync = True
+                continue
+            if retired:
                 continue
             if cpu.halted:
                 break

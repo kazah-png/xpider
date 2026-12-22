@@ -251,6 +251,8 @@ def _decode_one(reader):
         if opcode == 0xE8:
             return codegen.call_direct(end + displacement, end)
         return codegen.jump(end + displacement)
+    if opcode == 0xC3 and not rex:
+        return codegen.operation(codegen.RET_NEAR)
     if opcode == 0x0F:
         second = reader.byte()
         if second == 0x1F:
@@ -449,7 +451,8 @@ def decode_block(memory, address, limit=32, max_bytes=256):
             break
         operations.append(operation)
         ends.append(reader.offset)
-        if operation[0] & 0xFF in (codegen.JCC, codegen.JMP, codegen.CALL_REL):
+        if operation[0] & 0xFF in (codegen.JCC, codegen.JMP,
+                                      codegen.CALL_REL, codegen.RET_NEAR):
             break                     # a branch ends the block
     return DecodedBlock(address, operations, ends, reader.offset)
 

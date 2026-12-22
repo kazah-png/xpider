@@ -119,6 +119,7 @@
 #define OP_TEST_MEM_IMM 39u
 #define OP_TEST_IMM 40u
 #define OP_CALL_REL 41u
+#define OP_RET_NEAR 42u
 #define OP_NOP 24u
 #define OP_TEST_REG 25u
 #define OP_STORE_IMM 26u
@@ -1103,6 +1104,22 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         resolve_fixups(e, &over_slow, e->size);
         return 1;
     }
+    if (id == OP_RET_NEAR) {
+        /* Pop through the checked accessor, then commit both registers.
+         * The failure exit restores flags without retiring the instruction. */
+        emit_load_guest(e, 1, HOST_ADDRESS, 4); /* guest RSP */
+        if (!flags_in_r15) emit_save_flags_for_call(e);
+        emit_read_arguments(e, 64);
+        emit_access_check(e);
+        if (!add_patch(e, e->size)) return 0;
+        emit_u32(e, 0);
+        emit_load_frame_value(e, HOST_ACC);
+        emit_lea(e, HOST_ADDRESS, HOST_ADDRESS, 0, 0, 8, 0);
+        emit_store_guest(e, 1, HOST_ADDRESS, 4);
+        emit_store_next_rip(e);
+        emit_count_one(e);
+        return 1;
+    }
     if (id == OP_STORE_IMM || id == OP_CALL_REL) {
         /* A direct call writes the full return address at RSP-8, like a
          * store, but commits RSP and RIP only after that write succeeds.
@@ -1321,7 +1338,7 @@ long xpider_block_compile(xpider_block *block, const uint64_t *ops,
          * Memory ALU operations save their own flags for the fault path and
          * leave their newly computed flags live on success. */
         int memory = id == OP_LOAD || id == OP_STORE || id == OP_STORE_IMM ||
-                     id == OP_LOAD_EXTEND || id == OP_CALL_REL;
+                     id == OP_LOAD_EXTEND || id == OP_CALL_REL || id == OP_RET_NEAR;
         if (memory && !flags_in_r15) {
             emit_save_flags_for_call(&e);
             flags_in_r15 = 1;
@@ -1329,7 +1346,8 @@ long xpider_block_compile(xpider_block *block, const uint64_t *ops,
             emit_restore_flags_after_call(&e);
             flags_in_r15 = 0;
         }
-        if ((id == OP_JCC || id == OP_JMP || id == OP_CALL_REL) && index + 1 != count) {
+        if ((id == OP_JCC || id == OP_JMP || id == OP_CALL_REL ||
+             id == OP_RET_NEAR) && index + 1 != count) {
             /* A branch ends the block: operations after it would run after the
              * guest had already moved somewhere else. */
             status = XPIDER_BLOCK_BAD_OPERATION;
@@ -1367,7 +1385,8 @@ long xpider_block_compile(xpider_block *block, const uint64_t *ops,
      * one that falls through leaves that to whoever runs it. */
     {
         unsigned last = (unsigned)(ops[(count - 1) * OP_WORDS] & 0xFFu);
-        block->writes_rip = last == OP_JCC || last == OP_JMP || last == OP_CALL_REL;
+        block->writes_rip = last == OP_JCC || last == OP_JMP ||
+                            last == OP_CALL_REL || last == OP_RET_NEAR;
     }
     return (long)count;
 }

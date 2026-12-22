@@ -477,6 +477,25 @@ from memory with a load and checks that the result flags survive to block exit.
 The earlier MSVC benchmark numbers above are historical; they were not
 remeasured for this change.
 
+## Return through the block table
+
+An unprefixed near return (`C3`) ends the block. The emitted code reads
+the full 64-bit return address through the checked guest stack accessor.
+Only a successful read advances RSP by eight and publishes the loaded RIP
+to the dispatcher; the instruction preserves flags. Prefixed, immediate
+and far returns are outside this block subset.
+
+When a read faults, the dispatcher hands the faulting instruction back to
+the interpreter even if the block retired nothing. Tests cover a return to
+an address above 4 GiB, and faulting stack reads with and without a preceding
+instruction in the same block.
+
+On the synthetic GCC 14.2 histogram fixture, both `-O2` and `-Os` go from
+1,452 to 738 interpreted instructions. The guest still takes 11,745 and
+11,678 steps respectively, with the same score and all 16 bins matching
+the native Linux oracle. This is coverage of that fixture, not a speed
+measurement.
+
 ## What to build next
 
 Coverage is no longer the problem: the fixture executes 99.8% of its

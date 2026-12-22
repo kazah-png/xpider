@@ -213,8 +213,57 @@ class JitEquivalenceTests(unittest.TestCase):
                     cpus.append(cpu)
                 plain, fast = cpus
                 self.assertEqual(state(plain), state(fast))
-                self.assertEqual(fast.native_runner.executed, 2)  # CALL and MOV
+                self.assertEqual(fast.native_runner.executed, 3)  # CALL, MOV and RET
                 self.assertNotIn(entry, fast.native_runner.fallback_sites)
+
+    def test_near_return_fault_does_not_consume_the_stack(self):
+        from xpider_emu import codegen
+        from xpider_emu.native_runner import BlockRunner
+
+        if not codegen.available():
+            self.skipTest("the block emitter is unavailable")
+        # Retire an instruction before the fault to check the block boundary
+        # and distinguish the incoming flags from the flags on exit.
+        code = bytes.fromhex("83f802c3b82a000000f4")  # CMP EAX,2; RET; MOV; HLT
+        for prefix, permissions, rsp in ((b"", None, 0x5000),
+                                         (code[:3], None, 0x5000),
+                                         (code[:3], "x", 0x5000),
+                                         (code[:3], "r", 0x5FFC)):
+            with self.subTest(prefix=prefix, permissions=permissions, rsp=rsp):
+                program = prefix + code[3:]
+                plain, fast = build(program), build(program)
+                fast.native_runner = BlockRunner(fast)
+                self.addCleanup(fast.native_runner.close)
+                for cpu in (plain, fast):
+                    if permissions is not None:
+                        cpu.memory.map(0x5000, 0x1000, permissions)
+                    cpu.regs["rax"] = 1
+                    cpu.regs["rsp"] = rsp
+                    cpu.flags["cf"] = not prefix
+                    with self.assertRaises(MemoryFault):
+                        cpu.run(10)
+                    self.assertEqual(cpu.regs["rsp"], rsp)
+                    self.assertEqual(cpu.regs["rax"], 1)
+                    self.assertEqual(cpu.last_instruction_address, CODE + len(prefix))
+                    self.assertTrue(cpu.flags["cf"])
+                    self.assertTrue(cpu.faulted)
+                self.assertEqual(state(plain), state(fast))
+                self.assertEqual(fast.native_runner.executed, int(bool(prefix)))
+                self.assertEqual(fast.native_runner.fallback_sites, {CODE + len(prefix)})
+
+    def test_near_return_ends_the_decoded_block(self):
+        from xpider_emu import codegen
+        from xpider_emu.blockcompiler import decode_block
+
+        for encoding in ("c3", "48c3", "f3c3", "c21000", "cb"):
+            with self.subTest(encoding=encoding):
+                cpu = build(bytes.fromhex(encoding + "b82a000000"))
+                block = decode_block(cpu.memory, CODE)
+                if encoding == "c3":
+                    self.assertEqual(block.ends, (1,))
+                    self.assertEqual(block.operations[0][0] & 0xFF, codegen.RET_NEAR)
+                else:
+                    self.assertFalse(block.operations)
 
     def test_unsupported_instructions_fall_back_to_the_interpreter(self):
         # RDTSC is outside the subset, so the block must fall back for it.
