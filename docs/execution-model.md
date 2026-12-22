@@ -218,8 +218,9 @@ any specific processor's undefined behavior.
   DIV/IDIV, NOT/NEG, SETcc, CMOVcc and the register and memory forms of
   ADD/OR/AND/SUB/XOR/CMP/TEST, the imm8 group and the accumulator-immediate
   forms, MOV r/m8 with an immediate, INC/DEC and MOV immediate. Vector data
-  movement (MOVUPS/MOVUPD, MOVAPS/MOVAPD, MOVDQA/MOVDQU, MOVSS/MOVSD, XORPS and
-  XORPD) and the lanewise integer operations (PXOR, PADDD, PCMPEQD, PSHUFD,
+  movement (MOVUPS/MOVUPD, MOVAPS/MOVAPD, MOVDQA/MOVDQU, MOVSS/MOVSD, AND/ANDN/OR/XOR in the packed PS and
+  PD forms) and the lanewise integer operations (PAND, PANDN, POR, PXOR,
+  PADDD, PCMPEQD, PSHUFD,
   MOVD/MOVQ, PMOVMSKB) are supported too, with the interpreter's scalar merge,
   alignment and upper-lane rules, along with floating-point ADD/MUL/SUB/DIV,
   the COMI compares and the float conversions (CVTPS2PD, CVTSD2SS, CVTSS2SD,

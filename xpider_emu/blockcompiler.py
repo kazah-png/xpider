@@ -274,11 +274,13 @@ def _decode_one(reader):
             return codegen.xmm_memory(field, store=store, aligned=second in (0x28, 0x29),
                                       **_address_fields(operand, reader))
         packed = None
-        if second == 0x57:  # XORPS or XORPD
-            packed = codegen.XMM_XOR
+        if second in (0x54, 0x55, 0x56, 0x57):  # packed PS/PD logical forms
+            packed = {0x54: codegen.XMM_AND, 0x55: codegen.XMM_ANDN,
+                      0x56: codegen.XMM_OR, 0x57: codegen.XMM_XOR}[second]
         elif operand_size:  # the 66-prefixed integer forms
             packed = {0xEF: codegen.XMM_XOR, 0xFE: codegen.XMM_ADD32,
-                      0x76: codegen.XMM_EQ32}.get(second)
+                      0x76: codegen.XMM_EQ32, 0xDB: codegen.XMM_AND,
+                      0xDF: codegen.XMM_ANDN, 0xEB: codegen.XMM_OR}.get(second)
         if packed is not None and not code_segment:
             operand, field = _modrm(reader, rex)
             if operand.is_register:

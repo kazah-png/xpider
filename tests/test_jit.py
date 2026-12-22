@@ -421,17 +421,26 @@ class JitEquivalenceTests(unittest.TestCase):
             self.skipTest("the block emitter is unavailable")
         address = 0x3001  # Use the same unaligned read model as the interpreter.
         left = (0xFFFFFFFF, 0x80000000, 7, 9)
-        right = (1, 0x80000000, 7, 1)
+        right = (1, 0x80000000, 7, 2)
 
         def packed(values):
             return sum(value << (32 * lane) for lane, value in enumerate(values))
 
         for mandatory, opcode, expected in (
-                ("", "57", (0xFFFFFFFE, 0, 0, 8)),
-                ("66", "57", (0xFFFFFFFE, 0, 0, 8)),
-                ("66", "ef", (0xFFFFFFFE, 0, 0, 8)),
-                ("66", "fe", (0, 0, 14, 10)),
-                ("66", "76", (0, 0xFFFFFFFF, 0xFFFFFFFF, 0))):
+                ("", "57", (0xFFFFFFFE, 0, 0, 11)),
+                ("66", "57", (0xFFFFFFFE, 0, 0, 11)),
+                ("66", "ef", (0xFFFFFFFE, 0, 0, 11)),
+                ("66", "fe", (0, 0, 14, 11)),
+                ("66", "76", (0, 0xFFFFFFFF, 0xFFFFFFFF, 0)),
+                ("", "54", (1, 0x80000000, 7, 0)),
+                ("66", "54", (1, 0x80000000, 7, 0)),
+                ("66", "db", (1, 0x80000000, 7, 0)),
+                ("", "55", (0, 0, 0, 2)),
+                ("66", "55", (0, 0, 0, 2)),
+                ("66", "df", (0, 0, 0, 2)),
+                ("", "56", (0xFFFFFFFF, 0x80000000, 7, 11)),
+                ("66", "56", (0xFFFFFFFF, 0x80000000, 7, 11)),
+                ("66", "eb", (0xFFFFFFFF, 0x80000000, 7, 11))):
             for memory in (False, True):
                 with self.subTest(opcode=mandatory + opcode, memory=memory):
                     setup = bytes.fromhex("83f802")  # CMP EAX,2 sets CF/SF.
@@ -468,9 +477,13 @@ class JitEquivalenceTests(unittest.TestCase):
 
         if not codegen.available():
             self.skipTest("the block emitter is unavailable")
-        for program, fault in (
-                (bytes.fromhex("660f76c0f4"), False),
-                (bytes.fromhex("660ffe05f81f0000f4"), True)):
+        for program, fault, expected in (
+                (bytes.fromhex("660f76c0f4"), False, (1 << 128) - 1),
+                (bytes.fromhex("660fdfc0f4"), False, 0),
+                (bytes.fromhex("0f55c0f4"), False, 0),
+                (bytes.fromhex("660ffe05f81f0000f4"), True, None),
+                (bytes.fromhex("660fdf05f81f0000f4"), True, None),
+                (bytes.fromhex("0f5605f91f0000f4"), True, None)):
             plain, fast = build(program), build(program)
             for cpu in (plain, fast):
                 cpu.xmm["xmm0"] = 0x123456789ABCDEF
@@ -485,7 +498,7 @@ class JitEquivalenceTests(unittest.TestCase):
                     self.assertEqual(cpu.xmm["xmm0"], 0x123456789ABCDEF)
                 else:
                     self.assertEqual(cpu.run(10), 2)
-                    self.assertEqual(cpu.xmm["xmm0"], (1 << 128) - 1)
+                    self.assertEqual(cpu.xmm["xmm0"], expected)
                 self.assertTrue(cpu.flags["cf"])
             self.assertEqual(state(plain), state(fast))
             self.assertEqual(plain.xmm, fast.xmm)

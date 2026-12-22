@@ -21,7 +21,7 @@ missing code that a title would execute immediately.
 | Subsystem | Weight | Done | Points | Notes |
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads; no AVX or x87 |
-| Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, XOR and dword add/compare; wider SIMD and register allocation remain |
+| Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks and dword add/compare; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 19% | 4.8 | synthetic rasteriser, depth/stencil, texture sampling and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 16% | 0.5 | deterministic mixer with queued mono/stereo PCM, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
 | Kernel and OS services | 15% | 9% | 1.4 | KernelX experiment, cooperative threads with identity and explicit exit/status queries, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, files and a deterministic clock |
@@ -310,6 +310,19 @@ PE that reads and writes the same field directly via GS before and after a
 join. Kernel stays at 9% and the weighted total at 32.2%: the error path
 covers only the two thread queries, not the general Win32 service set,
 process services or native parallelism.
+
+### Packed logical block review
+
+The native decoder and compiled block engine now accept AND, AND NOT and
+OR across all 128 bits, in packed single, double and SSE2 integer forms.
+[Block tests](../tests/test_jit.py) verify register/checked memory sources,
+distinct operands, self-aliasing, preserved flags and YMM upper halves and
+faulting reads; [native tests](../tests/test_native.py) check exact stored
+masks and refusal of unprefixed MMX encodings. The packed ALU path still
+uses relaxed alignment, matching the interpreter rather than modeling
+hardware alignment exceptions. CPU execution stays at 37%, recompiler
+at 98%, and the weighted total at 32.2%: additional legacy logical forms
+do not establish wider SIMD, register allocation or new hardware coverage.
 
 ## Related work: decomp.dev
 

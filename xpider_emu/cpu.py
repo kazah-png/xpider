@@ -3452,11 +3452,12 @@ class CPU:
                             value = (self.xmm[f"xmm{reg}"] >> (64 if high else 0)) & ((1 << 64) - 1)
                             self.memory.write(address, value.to_bytes(8, "little"))
                         return
-                    # Legacy SSE2 integer operations require aligned memory
-                    # operands; they do not affect the scalar status flags.
+                    # Packed logical/integer operations do not affect the
+                    # scalar flags. Keep the existing relaxed alignment model.
                     lane_ops = {0xdb: ("and", 128), 0xdf: ("andn", 128),
                                 0xeb: ("or", 128), 0xef: ("xor", 128),
-                                0x57: ("xor", 128),  # XORPD
+                                0x54: ("and", 128), 0x55: ("andn", 128),
+                                0x56: ("or", 128), 0x57: ("xor", 128),  # PD
                                 0xfc: ("add", 8), 0xfd: ("add", 16),
                                 0xfe: ("add", 32), 0xd4: ("add", 64),
                                 0xf8: ("sub", 8), 0xf9: ("sub", 16),

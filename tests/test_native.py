@@ -293,6 +293,30 @@ class NativeDifferentialTests(unittest.TestCase):
                 + bytes([0xF4]))
         self.run_all(code, data=data, steps=100)
 
+    def test_packed_bitwise_forms_match_and_store_exact_masks(self):
+        left = 0x1234567887654321FEDCBA9987654321
+        right = 0x0F0F0F0FF00FF00F1111EEEEFF00FF00
+        data = left.to_bytes(16, "little") + right.to_bytes(16, "little") + bytes(16)
+        for prefix, opcode, expected in (
+                ("", "54", left & right), ("66", "54", left & right),
+                ("66", "db", left & right),
+                ("", "55", ~left & right), ("66", "55", ~left & right),
+                ("66", "df", ~left & right),
+                ("", "56", left | right), ("66", "56", left | right),
+                ("66", "eb", left | right)):
+            for memory in (False, True):
+                with self.subTest(opcode=prefix + opcode, memory=memory):
+                    code = (b"\x48\xb8" + DATA.to_bytes(8, "little")
+                            + bytes.fromhex("440f1000 440f104810") # xmm8, xmm9
+                            + bytes.fromhex("83f802")             # cmp eax, 2
+                            + bytes.fromhex(prefix + ("440f" if memory else "450f")
+                                            + opcode + ("4010" if memory else "c1"))
+                            + bytes.fromhex("440f114020 f4"))
+                    cpu = self.run_all(code, data=data, steps=20)
+                    self.assertEqual(cpu.memory.read(DATA + 32, 16),
+                                     expected.to_bytes(16, "little"))
+                    self.assertEqual(cpu.xmm["xmm9"], right)
+
     def test_floating_point_arithmetic_matches(self):
         import struct
 
@@ -578,6 +602,16 @@ class NativeDifferentialTests(unittest.TestCase):
         self.assertEqual(core.fault(), FAULT_UNSUPPORTED)
         self.assertEqual(core.get_rip(), CODE)
         self.assertEqual(core.last_instruction(), CODE)
+
+    def test_mmx_bitwise_encodings_are_not_treated_as_xmm(self):
+        for opcode in ("db", "df", "eb", "ef", "fe", "76", "70"):
+            with self.subTest(opcode=opcode):
+                probe = self.build(bytes.fromhex("0f" + opcode + "c1 00 f4"))
+                core, _regions = build_core(probe.memory)
+                core.set_rip(CODE)
+                self.assertEqual(core.run(10), 0)
+                self.assertEqual(core.fault(), FAULT_UNSUPPORTED)
+                self.assertEqual(core.get_rip(), CODE)
 
     def test_unmapped_fetch_faults(self):
         probe = self.build(bytes([0xF4]))

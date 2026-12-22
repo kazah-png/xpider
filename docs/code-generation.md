@@ -547,13 +547,22 @@ no speed claim is made for this first vector subset.
 
 ## The first packed ALU operations
 
-XORPS, XORPD, PXOR, PADDD and PCMPEQD now stay in emitted blocks.
+XORPS, XORPD, PXOR, PADDD and PCMPEQD now stay in emitted blocks,
+as do AND/ANDN/OR in the PS, PD and SSE2 integer forms.
 They share the core's vector arithmetic with the direct decoder; a memory
 source is read as a checked 16-byte operand before any lane changes.
 The add wraps separately in each 32-bit lane and equality produces an
 all-ones or zero mask in each lane. Neither touches flags or the upper
 YMM halves. XORPD is also recognised by the Python interpreter, so the
 reference and compiled paths now agree on that legacy packed form.
+The ANDN operation complements the old destination, not the source;
+self-aliasing consequently clears all 128 bits. The direct native
+decoder rejects unprefixed MMX forms rather than changing XMM state.
+The memory access follows the existing relaxed alignment model for
+packed ALU operations: it checks all 16 bytes, but does not model the
+architectural alignment exception for these legacy opcodes. See the
+[Intel instruction set reference](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
+for hardware semantics.
 
 The differential tests run each register and memory encoding, including
 high XMM registers, wraparound, masks, self-aliasing and a faulting read.
@@ -574,7 +583,7 @@ of the generated code itself.
    in a register makes two memory round trips per instruction. This is the
    largest remaining cost and the one a real code generator spends its effort
    on.
-2. **Vector arithmetic and wider operations.** Packed moves, XOR and
+2. **Vector arithmetic and wider operations.** Packed moves, logical masks and
    dword add/compare provide a first slice; the broader SIMD set and YMM
    operations are still left to the interpreter.
 3. The remaining read-modify-write memory forms and branch boundaries, when

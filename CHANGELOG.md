@@ -22,6 +22,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Native blocks and the direct decoder handle packed AND, AND NOT and OR
+  across both 64-bit halves of an XMM register, in PS, PD and SSE2 integer
+  forms. Checked memory operands, source aliasing and unchanged flags
+  agree with the interpreter; unprefixed MMX encodings are rejected.
+
 - The cooperative thread services expose `GetLastError` and
   `SetLastError` through a DWORD in each synthetic TEB. The two thread
   query calls now record invalid handles and invalid exit-code pointers
