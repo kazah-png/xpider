@@ -23,7 +23,7 @@ missing code that a title would execute immediately.
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads; no AVX or x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, XOR and dword add/compare; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 17% | 4.2 | synthetic rasteriser, depth/stencil, texture sampling and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded local data share, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
-| Audio | 3% | 16% | 0.5 | deterministic mixer with queued PCM, basic source-rate conversion and WAV capture; no codecs, higher-quality resampling, hardware or XAudio2 |
+| Audio | 3% | 16% | 0.5 | deterministic mixer with queued PCM, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
 | Kernel and OS services | 15% | 7% | 1.1 | KernelX experiment, threads, sync with finite waits, heap, files and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
@@ -170,6 +170,15 @@ signed and unsigned loads, adjacent lane stores and width-specific bounds;
 and reject failed accesses without publishing output. GPU stays at 17% and
 the weighted total at 31.4%: these operations extend the existing local-memory
 path without adding global memory, workgroup sharing or a hardware pipeline.
+
+### Linear PCM resampling review
+
+The source cursor can now be sampled with an opt-in linear interpolator.
+[Device tests](../tests/test_audio.py) check signed rounding, queue and loop
+seams, pause/rate changes and identical retained capture after a bulk clock
+jump; a synthetic PE requests the mode and renders an exact stereo WAV ramp.
+Audio stays at 16% and the total at 31.4%: interpolation improves the
+existing PCM conversion without adding anti-aliasing, codecs or a general sound API.
 
 ## Related work: decomp.dev
 

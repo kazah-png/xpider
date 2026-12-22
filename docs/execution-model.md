@@ -758,13 +758,23 @@ any specific processor's undefined behavior.
   the pause state.
 - `SetVoiceSampleRate(handle, rate)` accepts integer source rates of 8,000
   through 96,000 Hz for an existing voice, returning 1, or 0 on rejection.
-  The mixer uses a zero-order hold: at each output frame it reads the source
-  frame at the integer part of a rational cursor and advances by
+  By default the mixer uses a zero-order hold: at each output frame it reads
+  the source frame at the integer part of a rational cursor and advances by
   `rate / 48000` source frames. The fractional part survives rate changes,
   pauses, loop wraps and queued buffer transitions. A replacement buffer
   resets the cursor; `VoicePosition` counts consumed source frames. The
-  rate applies to every queued buffer on its voice. There is no interpolation
-  or anti-aliasing filter, so this is not high-quality resampling.
+  rate applies to every queued buffer on its voice.
+- `SetVoiceResamplingMode(handle, mode)` selects zero-order hold (0, the
+  default) or linear interpolation (1), returning 1 on success and 0 for an
+  unknown handle or mode. Linear mode uses the exact fractional cursor to
+  blend between adjacent signed samples per channel, with integer rounding
+  to nearest and ties away from zero, before volume and mixing. The next
+  sample may be in the next queued buffer or across a loop wrap; one-shot
+  endpoints hold the last value. Lookahead does not advance playback or
+  dequeue a buffer. Changes take effect after rendering up to the current
+  virtual time and preserve the cursor. A new voice starts in hold mode;
+  replacement buffers keep the selected mode. There is no anti-aliasing
+  filter for downsampling, so linear mode is not high-quality resampling.
 - The mixer sums active, unpaused voices with symmetric integer rounding and
   saturates to the 16-bit range instead of wrapping; frames with no playing
   voice are silent. A looping voice wraps to the start of its buffer and its

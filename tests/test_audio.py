@@ -6,10 +6,12 @@ from pathlib import Path
 from pe_loader import parse_pe
 from tests.test_cli import run_cli
 from tests.test_pe_loader import make_pe
+from tests.test_tls import build_image
 from xpider_emu.audio import (AUDIO_SYMBOLS, BYTES_PER_FRAME, CHANNELS,
                               MAX_BUFFER_FRAMES, MAX_CAPTURE_FRAMES,
                               MAX_PENDING_BUFFERS, MAX_VOICES,
-                              SAMPLE_RATE, VOLUME_UNITY, AudioDevice,
+                              RESAMPLE_HOLD, RESAMPLE_LINEAR, SAMPLE_RATE,
+                              VOLUME_UNITY, AudioDevice,
                               audio_service_placeholders, audio_services)
 from xpider_emu.memory import Memory
 from xpider_emu.wav import decode_wav, encode_wav
@@ -271,6 +273,106 @@ class AudioDeviceTests(unittest.TestCase):
         self.assertEqual([frame[0] for frame in frames_of(device)[:10]], expected)
         self.assertEqual(device.position(handle), (end * rate // SAMPLE_RATE) % 3)
 
+    def test_linear_interpolation_has_signed_rounding_and_endpoint_hold(self):
+        device, clock = self.make()
+        handle = device.create_voice()
+        self.assertTrue(device.set_sample_rate(handle, 24000))
+        self.assertTrue(device.set_resampling_mode(handle, RESAMPLE_LINEAR))
+        self.assertTrue(device.submit(handle, struct.pack("<4h", 1, -1, 2, -2), 2))
+        clock.set_frames(5)
+        device.sync()
+        self.assertEqual(frames_of(device),
+                         [(1, -1), (2, -2), (2, -2), (2, -2), (0, 0)])
+        self.assertEqual(device.position(handle), 2)
+
+    def test_linear_interpolates_across_queue_and_keeps_fraction_when_paused(self):
+        device, clock = self.make()
+        handle = device.create_voice()
+        device.set_sample_rate(handle, 32000)
+        device.set_resampling_mode(handle, RESAMPLE_LINEAR)
+        device.submit(handle, constant_pcm(1, 300, -300), 1)
+        device.queue(handle, constant_pcm(1, 600, -600), 1)
+        device.queue(handle, constant_pcm(1, 900, -900), 1)
+        clock.set_frames(2)
+        device.set_paused(handle, True)
+        self.assertEqual(device.position(handle), 0)
+        clock.set_frames(5)
+        device.set_paused(handle, False)
+        clock.set_frames(9)
+        device.sync()
+        self.assertEqual(frames_of(device), [(x, -x) for x in
+                         (300, 500, 0, 0, 0, 700, 900, 900, 0)])
+        self.assertEqual(device.position(handle), 1)
+
+    def test_linear_loop_wrap_and_mode_change_are_clocked(self):
+        device, clock = self.make()
+        handle = device.create_voice()
+        device.set_sample_rate(handle, 24000)
+        device.submit(handle, struct.pack("<4h", 10, -10, 30, -30), 2,
+                      loop=True)
+        clock.set_frames(1)    # render a frame using the default hold
+        device.set_resampling_mode(handle, RESAMPLE_LINEAR)
+        clock.set_frames(4)    # second interpolation crosses the loop seam
+        device.set_resampling_mode(handle, RESAMPLE_HOLD)
+        clock.set_frames(6)
+        device.sync()
+        self.assertEqual(frames_of(device),
+                         [(x, -x) for x in (10, 20, 30, 20, 10, 10)])
+        for mode in (-1, 2, True, 0.5):
+            self.assertFalse(device.set_resampling_mode(handle, mode))
+        self.assertFalse(device.set_resampling_mode(99, RESAMPLE_LINEAR))
+
+    def test_linear_rate_change_preserves_fraction_and_mixing_order(self):
+        device, clock = self.make()
+        handle = device.create_voice()
+        device.set_sample_rate(handle, 24000)
+        device.set_resampling_mode(handle, RESAMPLE_LINEAR)
+        device.set_volume(handle, VOLUME_UNITY // 2)
+        device.submit(handle, struct.pack("<6h", 0, 0, 4, -4, 8, -8), 3)
+        clock.set_frames(1)
+        device.set_sample_rate(handle, 48000)
+        clock.set_frames(4)
+        device.sync()
+        self.assertEqual(frames_of(device),
+                         [(0, 0), (1, -1), (3, -3), (4, -4)])
+
+    def test_bulk_linear_loop_matches_incremental_capture(self):
+        def run(bulk):
+            device, clock = self.make()
+            handle = device.create_voice()
+            device.set_sample_rate(handle, 44100)
+            device.set_resampling_mode(handle, RESAMPLE_LINEAR)
+            device.submit(handle, struct.pack("<6h", 1, -1, 300, -300,
+                                               -400, 400), 3, loop=True)
+            end = MAX_CAPTURE_FRAMES + 137
+            if not bulk:
+                for frame in range(1000, end, 1000):
+                    clock.set_frames(frame)
+                    device.sync()
+            clock.set_frames(end)
+            device.sync()
+            return device.capture_pcm(), device.position(handle), device.voices[handle].phase
+        self.assertEqual(run(True), run(False))
+
+    def test_linear_hold_lookahead_does_not_consume_a_queued_buffer(self):
+        device, clock = self.make()
+        handle = device.create_voice()
+        device.set_sample_rate(handle, 24000)
+        device.set_resampling_mode(handle, RESAMPLE_LINEAR)
+        device.submit(handle, constant_pcm(1, 100), 1)
+        device.queue(handle, constant_pcm(1, 300), 1)
+        clock.set_frames(1)
+        device.sync()
+        self.assertEqual(device.position(handle), 0)
+        self.assertEqual(len(device.voices[handle].pending), 1)
+        clock.set_frames(2)
+        device.sync()
+        self.assertEqual(frames_of(device), [(100, 100), (200, 200)])
+        self.assertEqual(device.position(handle), 0)
+        clock.set_frames(5)
+        device.sync()
+        self.assertEqual(frames_of(device)[2:], [(300, 300), (300, 300), (0, 0)])
+
     def test_submit_rejects_bad_buffers(self):
         device, _clock = self.make()
         handle = device.create_voice()
@@ -377,6 +479,22 @@ class AudioGuestTests(unittest.TestCase):
         played = [frame for frame in struct.iter_unpack("<hh", pcm) if frame != (0, 0)]
         self.assertEqual(played, ([(0x1000, -0x1000)] * 2
                                   + [(-0x1000, 0x1000)] * 2) * 4)
+
+    def test_guest_selects_linear_resampling_and_captures_interpolated_wav(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "linear.exe"
+            path.write_bytes(make_linear_audio_pe())
+            wav = Path(directory) / "capture.wav"
+            checked = run_cli("check-pe", str(path), "--audio")
+            result = run_cli("run-pe", str(path), "--audio", "--audio-wav", str(wav))
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rate, channels, pcm = decode_wav(wav.read_bytes())
+        self.assertEqual((rate, channels), (SAMPLE_RATE, CHANNELS))
+        expected = [(value, -value - 1) for value in
+                    (1000, 1500, 2000, 2500, 3000, 3500, 4000, 4000)]
+        self.assertEqual(list(struct.iter_unpack("<hh", pcm))[:9],
+                         expected + [(0, 0)])
 
     def test_audio_wav_requires_the_device(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -504,6 +622,48 @@ def make_audio_pe(pause=False, queue=False, sample_rate=None):
     code.extend(b"\x75\xfc")                          # jnz -4
     code.extend(b"\xf4")                              # hlt
     data[0x200:0x200 + len(code)] = code
+    return data
+
+
+def make_linear_audio_pe():
+    """A synthetic PE sets the rate/mode before submitting a four-frame ramp."""
+    names = ("CreateVoice", "SetVoiceSampleRate", "SetVoiceResamplingMode",
+             "SubmitBuffer")
+    iat = {name: 0x20C0 + index * 8 for index, name in enumerate(names)}
+    code = bytearray.fromhex("48 83 ec 28")
+
+    def emit(hex_code):
+        code.extend(bytes.fromhex(hex_code))
+
+    def relative(prefix, target):
+        emit(prefix)
+        code.extend(struct.pack("<i", target - (0x1000 + len(code) + 4)))
+
+    def call(name):
+        relative("ff 15", iat[name])
+
+    call("CreateVoice")
+    emit("89 c6 89 f1 ba c0 5d 00 00")     # mov esi,eax; source rate 24000
+    call("SetVoiceSampleRate")
+    emit("89 f1 ba 01 00 00 00")
+    call("SetVoiceResamplingMode")
+    emit("89 f1")
+    relative("48 8d 15", 0x3100)
+    emit("41 b8 04 00 00 00 45 31 c9")
+    call("SubmitBuffer")
+    emit("b9 00 4e 00 00 ff c9 75 fc f4")  # enough guest time to capture all
+    data = build_image(code=bytes(code), callbacks=(), directory=(0, 0))
+    struct.pack_into("<II", data, 0x98 + 112 + 8, 0x2040, 40)
+    struct.pack_into("<IIIII", data, 0x440, 0x2080, 0, 0, 0x2100, 0x20C0)
+    data[0x500:0x50A] = b"audio.dll\0"
+    for index, name in enumerate(names):
+        rva = 0x2120 + 0x20 * index
+        struct.pack_into("<Q", data, 0x480 + index * 8, rva)
+        struct.pack_into("<Q", data, 0x4C0 + index * 8, rva)
+        offset = 0x400 + rva - 0x2000
+        data[offset:offset + 2 + len(name) + 1] = b"\0\0" + name.encode("ascii") + b"\0"
+    for index, value in enumerate((1000, 2000, 3000, 4000)):
+        struct.pack_into("<hh", data, 0xB00 + index * 4, value, -value - 1)
     return data
 
 

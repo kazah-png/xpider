@@ -11,6 +11,7 @@ program always renders the same samples.
 """
 
 from collections import deque
+import struct
 
 from .memory import MemoryFault
 
@@ -27,13 +28,16 @@ MAX_BUFFER_FRAMES = SAMPLE_RATE          # fixed cap, one second at 48 kHz
 MAX_CAPTURE_FRAMES = 2 * SAMPLE_RATE     # the capture keeps the latest 2 s
 VOLUME_UNITY = 0x10000
 MICROSECONDS_PER_SECOND = 1_000_000
+RESAMPLE_HOLD = 0
+RESAMPLE_LINEAR = 1
 
 
 class AudioVoice:
     """One synthetic voice: PCM data, a volume and a read position."""
 
     __slots__ = ("handle", "pcm", "frames", "loop", "volume", "position",
-                 "active", "paused", "pending", "source_rate", "phase")
+                 "active", "paused", "pending", "source_rate", "phase",
+                 "resampling_mode")
 
     def __init__(self, handle: int) -> None:
         self.handle = handle
@@ -47,6 +51,7 @@ class AudioVoice:
         self.pending = deque()
         self.source_rate = SAMPLE_RATE
         self.phase = 0
+        self.resampling_mode = RESAMPLE_HOLD
 
     def start(self, pcm: bytes, frames: int, loop: bool = False) -> None:
         self.pcm, self.frames, self.loop = pcm, frames, loop
@@ -58,6 +63,33 @@ class AudioVoice:
     def played(self) -> int:
         """Frames consumed in the current or most recently finished buffer."""
         return min(self.position, self.frames)
+
+
+def _interpolate(a: int, b: int, phase: int) -> int:
+    """Linear interpolation at a rational position, rounding ties away from zero."""
+    weighted = a * (SAMPLE_RATE - phase) + b * phase
+    if weighted >= 0:
+        return (weighted + SAMPLE_RATE // 2) // SAMPLE_RATE
+    return -((-weighted + SAMPLE_RATE // 2) // SAMPLE_RATE)
+
+
+def _voice_frame(voice: AudioVoice) -> tuple[int, int]:
+    """Read the selected source frame, looking ahead without consuming it."""
+    offset = voice.position * BYTES_PER_FRAME
+    left, right = struct.unpack_from("<hh", voice.pcm, offset)
+    if voice.resampling_mode == RESAMPLE_HOLD or not voice.phase:
+        return left, right
+    if voice.position + 1 < voice.frames:
+        following = struct.unpack_from("<hh", voice.pcm, offset + BYTES_PER_FRAME)
+    elif voice.loop:
+        following = struct.unpack_from("<hh", voice.pcm)
+    elif voice.pending:
+        following = struct.unpack_from("<hh", voice.pending[0][0])
+    else:
+        # Without another source frame, hold the endpoint until completion.
+        return left, right
+    return (_interpolate(left, following[0], voice.phase),
+            _interpolate(right, following[1], voice.phase))
 
 
 def _scale(sample: int, volume: int) -> int:
@@ -118,6 +150,17 @@ class AudioDevice:
             return False
         self.sync()
         voice.source_rate = rate
+        return True
+
+    def set_resampling_mode(self, handle: int, mode: int) -> bool:
+        """Switch between hold and linear sampling at the current guest time."""
+        voice = self.voices.get(handle)
+        if voice is None or not isinstance(mode, int) or isinstance(mode, bool):
+            return False
+        if mode not in (RESAMPLE_HOLD, RESAMPLE_LINEAR):
+            return False
+        self.sync()
+        voice.resampling_mode = mode
         return True
 
     def set_paused(self, handle: int, paused: bool) -> bool:
@@ -191,11 +234,9 @@ class AudioDevice:
         for voice in self.voices.values():
             if not voice.active or voice.paused or not voice.frames:
                 continue
-            offset = voice.position * BYTES_PER_FRAME
-            left += _scale(int.from_bytes(voice.pcm[offset:offset + 2], "little",
-                                          signed=True), voice.volume)
-            right += _scale(int.from_bytes(voice.pcm[offset + 2:offset + 4],
-                                           "little", signed=True), voice.volume)
+            sample_left, sample_right = _voice_frame(voice)
+            left += _scale(sample_left, voice.volume)
+            right += _scale(sample_right, voice.volume)
             self._advance(voice, 1)
         self.capture += (_saturate(left).to_bytes(2, "little", signed=True)
                          + _saturate(right).to_bytes(2, "little", signed=True))
@@ -242,7 +283,7 @@ class AudioDevice:
 
 AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "QueueBuffer", "SetVoiceVolume", "SetVoicePaused", "SetVoiceSampleRate",
-                 "VoicePosition",
+                 "SetVoiceResamplingMode", "VoicePosition",
                  "FramesRendered")
 
 
@@ -279,6 +320,9 @@ def audio_services(device: AudioDevice, memory):
     def set_voice_sample_rate(handle=0, rate=0, *_rest):
         return int(device.set_sample_rate(handle, rate))
 
+    def set_voice_resampling_mode(handle=0, mode=0, *_rest):
+        return int(device.set_resampling_mode(handle, mode))
+
     def voice_position(handle=0, *_rest):
         return device.position(handle) & 0xFFFFFFFF
 
@@ -293,6 +337,7 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "SetVoiceVolume"): set_voice_volume,
         ("audio.dll", "SetVoicePaused"): set_voice_paused,
         ("audio.dll", "SetVoiceSampleRate"): set_voice_sample_rate,
+        ("audio.dll", "SetVoiceResamplingMode"): set_voice_resampling_mode,
         ("audio.dll", "VoicePosition"): voice_position,
         ("audio.dll", "FramesRendered"): frames_rendered,
     }
