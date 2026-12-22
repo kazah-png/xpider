@@ -439,8 +439,19 @@ any specific processor's undefined behavior.
   without writing. The pseudo-handle is not a waitable object here.
   A returned code equal to 259 is still a valid termination result: use
   a wait to distinguish it from a running thread. Handle duplication,
-  thread access rights, per-thread detach callbacks and last-error values
-  remain unimplemented.
+  thread access rights and per-thread detach callbacks remain unimplemented.
+- [`GetLastError`](https://learn.microsoft.com/windows/win32/api/errhandlingapi/nf-errhandlingapi-getlasterror)
+  and [`SetLastError`](https://learn.microsoft.com/windows/win32/api/errhandlingapi/nf-errhandlingapi-setlasterror)
+  under `--win32-threads` access a little-endian DWORD in the calling
+  thread's synthetic TEB at offset 0x68. This slot starts at zero in each
+  thread and follows its GS base across scheduling; a worker does not
+  inherit its creator's value. `SetLastError` takes the low 32 bits.
+  Invalid handles in `GetThreadId` and `GetExitCodeThread` set
+  `ERROR_INVALID_HANDLE` (6); a null or unwritable exit-code pointer sets
+  the synthetic `ERROR_INVALID_PARAMETER` (87). Successful queries leave
+  the error slot alone. Other services have not been integrated into this
+  error path; the separate KernelX experiment and host error state are
+  unchanged.
 - There is no parallelism, priority or preemption inside an instruction. A
   thread that spins without yielding only makes progress at quantum
   boundaries; if every unfinished thread is blocked and no deadlines remain,

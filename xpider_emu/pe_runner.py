@@ -17,7 +17,7 @@ from .startup_data import encode_utf16, map_startup_data
 from .vfs import (FILE_SYMBOLS, VirtualFiles, file_service_placeholders,
                   file_services)
 from .sync import SYNC_SYMBOLS, EventTable, event_services, sync_service_placeholders
-from .threads import (THREAD_EXIT_ADDRESS, THREAD_SYMBOLS, Scheduler,
+from .threads import (LAST_ERROR_OFFSET, THREAD_EXIT_ADDRESS, THREAD_SYMBOLS, Scheduler,
                       thread_services)
 from .tls import TLSDirectory, parse_tls
 from .unwind import unwind_directory, unwind_functions
@@ -70,6 +70,7 @@ def _install_thread_environment(memory: Memory, image_base: int) -> None:
     put(TEB_BASE + 0x40, 0x1234)                    # ClientId.UniqueProcess
     put(TEB_BASE + 0x48, 0x5678)                    # ClientId.UniqueThread
     put(TEB_BASE + 0x60, PEB_BASE)                  # ProcessEnvironmentBlock
+    put(TEB_BASE + LAST_ERROR_OFFSET, 0, 4)         # LastErrorValue
     put(PEB_BASE + 0x02, 0, 1)                      # BeingDebugged
     put(PEB_BASE + 0x10, image_base)                # ImageBaseAddress
     put(PEB_BASE + 0x18, 0)                         # Ldr, set by its installer

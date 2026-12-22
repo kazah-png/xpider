@@ -24,7 +24,7 @@ missing code that a title would execute immediately.
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, XOR and dword add/compare; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 19% | 4.8 | synthetic rasteriser, depth/stencil, texture sampling and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 16% | 0.5 | deterministic mixer with queued mono/stereo PCM, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
-| Kernel and OS services | 15% | 9% | 1.4 | KernelX experiment, cooperative threads with identity and explicit exit/status queries, sync with finite waits, typed handle closure, heap, files and a deterministic clock |
+| Kernel and OS services | 15% | 9% | 1.4 | KernelX experiment, cooperative threads with identity and explicit exit/status queries, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, files and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
 | Input and peripherals | 3% | 12% | 0.4 | scripted controllers with buttons, triggers and sticks; no host hooks or force feedback |
@@ -298,6 +298,18 @@ and an exact stereo WAV from a self-authored PE.
 Audio stays at 16% and the weighted total at 32.2%: mono input removes a
 format restriction on the existing PCM path but adds no codec, anti-aliasing
 filter, effects, real audio API or hardware behavior.
+
+### Per-thread last-error review
+
+The cooperative thread service set now has a DWORD last-error slot in each
+synthetic TEB. The query services set a documented synthetic error for
+invalid handles and unwritable exit-code pointers and leave it alone on
+success. [Thread tests](../tests/test_threads.py) verify initial zero,
+DWORD truncation, independent values across scheduling and a self-authored
+PE that reads and writes the same field directly via GS before and after a
+join. Kernel stays at 9% and the weighted total at 32.2%: the error path
+covers only the two thread queries, not the general Win32 service set,
+process services or native parallelism.
 
 ## Related work: decomp.dev
 

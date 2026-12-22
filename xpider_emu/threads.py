@@ -22,8 +22,12 @@ MAX_THREADS = 8
 THREAD_HANDLE_BASE = 0x10000
 CURRENT_THREAD = (1 << 64) - 2
 STILL_ACTIVE = 259
+LAST_ERROR_OFFSET = 0x68  # DWORD in the synthetic TEB
+ERROR_INVALID_HANDLE = 6
+ERROR_INVALID_PARAMETER = 87
 THREAD_SYMBOLS = frozenset(("CreateThread", "GetCurrentThread", "GetCurrentThreadId",
-                            "GetThreadId", "GetExitCodeThread", "ExitThread", "CloseHandle"))
+                            "GetThreadId", "GetExitCodeThread", "ExitThread", "CloseHandle",
+                            "GetLastError", "SetLastError"))
 
 
 class ThreadExit(Exception):
@@ -135,6 +139,7 @@ class Scheduler:
         put(0x30, teb)                                 # Self
         put(0x58, 0)                                   # ThreadLocalStoragePointer
         put(0x60, peb_base)                            # ProcessEnvironmentBlock
+        put(LAST_ERROR_OFFSET, 0, 4)                   # LastErrorValue
 
     def switch(self) -> bool:
         """Move to the next runnable thread; return False when all finished."""
@@ -280,19 +285,36 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
         # Only handles issued by the guest CreateThread path are valid.
         return scheduler.thread_handles.get(handle)
 
+    def get_last_error(*_args):
+        return int.from_bytes(scheduler.memory.read(
+            scheduler.cpu.gs_base + LAST_ERROR_OFFSET, 4), "little")
+
+    def set_last_error(code=0, *_args):
+        scheduler.memory.write(scheduler.cpu.gs_base + LAST_ERROR_OFFSET,
+                               (code & 0xFFFFFFFF).to_bytes(4, "little"))
+        return 0  # VOID service; the synthetic ABI needs an integer result.
+
     def get_thread_id(handle, *_args):
         index = thread_index(handle)
-        return 0 if index is None else index + 1
+        if index is None:
+            set_last_error(ERROR_INVALID_HANDLE)
+            return 0
+        return index + 1
 
     def get_exit_code(handle, pointer, *_args):
         index = thread_index(handle)
-        if index is None or not pointer:
+        if index is None:
+            set_last_error(ERROR_INVALID_HANDLE)
+            return 0
+        if not pointer:
+            set_last_error(ERROR_INVALID_PARAMETER)
             return 0
         code = scheduler.threads[index].exit_code
         try:
             scheduler.memory.write(pointer, (STILL_ACTIVE if code is None else code)
                                    .to_bytes(4, "little"))
         except MemoryFault:
+            set_last_error(ERROR_INVALID_PARAMETER)
             return 0
         return 1
 
@@ -306,6 +328,8 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
         "GetThreadId": get_thread_id,
         "GetExitCodeThread": get_exit_code,
         "ExitThread": exit_thread,
+        "GetLastError": get_last_error,
+        "SetLastError": set_last_error,
         "CloseHandle": lambda handle, *_args: scheduler.close_thread_handle(handle, events),
     }
     return {("kernel32.dll", name): callback for name, callback in callbacks.items()}

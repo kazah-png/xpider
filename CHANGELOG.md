@@ -22,6 +22,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The cooperative thread services expose `GetLastError` and
+  `SetLastError` through a DWORD in each synthetic TEB. The two thread
+  query calls now record invalid handles and invalid exit-code pointers
+  without changing another thread's error value.
+
 - Synthetic audio accepts mono s16 via `SubmitMonoBuffer` and
   `QueueMonoBuffer`. Mono samples are copied to both channels at submission,
   so mixed mono/stereo queues use the existing interpolation and volume

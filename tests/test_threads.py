@@ -9,7 +9,9 @@ from tests.test_tls import build_image
 from xpider_emu.pe_runner import create_pe_cpu
 from xpider_emu.sync import (Blocked, EventTable, MAX_OBJECTS, WAIT_FAILED,
                              WAIT_OBJECT_0, WAIT_TIMEOUT)
-from xpider_emu.threads import (CURRENT_THREAD, MAX_THREADS, QUANTUM_STEPS,
+from xpider_emu.threads import (CURRENT_THREAD, ERROR_INVALID_HANDLE,
+                                ERROR_INVALID_PARAMETER, LAST_ERROR_OFFSET,
+                                MAX_THREADS, QUANTUM_STEPS,
                                 STILL_ACTIVE, THREAD_STACK_BASE, THREAD_STACK_SIZE,
                                 thread_services)
 
@@ -139,6 +141,71 @@ def make_thread_query_pe(*, explicit_exit=False, main_exit=False, worker_code=0x
         emit("48 b8")
         code.extend(struct.pack("<Q", worker_code))
         emit("48 83 c4 28 c3")
+
+    data = build_image(code=bytes(code), callbacks=(), directory=(0, 0))
+    struct.pack_into("<II", data, 0x98 + 112 + 8, 0x2040, 40)
+    struct.pack_into("<IIIII", data, 0x440, 0x2080, 0, 0, 0x2120, 0x20D0)
+    data[0x520:0x52D] = b"kernel32.dll\0"
+    for index, name in enumerate(names):
+        rva = 0x2140 + 0x20 * index
+        struct.pack_into("<Q", data, 0x480 + index * 8, rva)
+        struct.pack_into("<Q", data, 0x4D0 + index * 8, rva)
+        offset = 0x400 + rva - 0x2000
+        data[offset:offset + 2 + len(name) + 1] = b"\0\0" + name.encode("ascii") + b"\0"
+    return data
+
+
+def make_last_error_pe():
+    """Two threads use the services and the same synthetic TEB field."""
+    names = ("CreateThread", "GetLastError", "SetLastError",
+             "GetThreadId", "WaitForSingleObject")
+    iat = {name: 0x20D0 + i * 8 for i, name in enumerate(names)}
+    code = bytearray()
+
+    def emit(hex_code):
+        code.extend(bytes.fromhex(hex_code))
+
+    def relative(prefix, target):
+        emit(prefix)
+        code.extend(struct.pack("<i", target - (0x1000 + len(code) + 4)))
+
+    def call(name):
+        relative("ff 15", iat[name])
+
+    def save(slot):
+        relative("89 05", FLAG_RVA + slot * 4)
+
+    emit("48 83 ec 28")
+    call("GetLastError")
+    save(0)
+    emit("48 b9 78 56 34 12 ef be ad de")  # DWORD truncation
+    call("SetLastError")
+    emit("65 8b 04 25 68 00 00 00")        # mov eax, gs:[0x68]
+    save(1)
+    emit("31 c9 31 d2 49 b8")
+    code.extend(struct.pack("<Q", IMAGE_BASE + THREAD_FN_RVA))
+    emit("45 31 c9")
+    call("CreateThread")
+    emit("48 89 c1 ba ff ff ff ff")
+    call("WaitForSingleObject")
+    save(2)
+    call("GetLastError")
+    save(3)
+    emit("f4")
+    assert len(code) < THREAD_FN_RVA - 0x1000
+    code.extend(bytes(THREAD_FN_RVA - 0x1000 - len(code)))
+    emit("48 83 ec 28")
+    call("GetLastError")
+    save(4)
+    emit("65 c7 04 25 68 00 00 00 aa 55 aa 55") # mov dword gs:[0x68], 0x55aa55aa
+    call("GetLastError")
+    save(5)
+    emit("31 c9")
+    call("GetThreadId")                     # invalid handle sets last error
+    save(6)
+    call("GetLastError")
+    save(7)
+    emit("48 83 c4 28 c3")
 
     data = build_image(code=bytes(code), callbacks=(), directory=(0, 0))
     struct.pack_into("<II", data, 0x98 + 112 + 8, 0x2040, 40)
@@ -297,6 +364,40 @@ class ThreadServiceTests(unittest.TestCase):
                     self.assertEqual(events.wait(handle, 0), WAIT_OBJECT_0)
                     self.assertEqual(events.wait(handle, 0), WAIT_OBJECT_0)
 
+    def test_last_error_is_dword_local_to_teb_and_query_failures_set_it(self):
+        cpu = make_cpu()
+        scheduler = cpu.scheduler
+        services = thread_services(scheduler)
+        def call(name, *args):
+            return services[("kernel32.dll", name)](*args)
+        pointer = IMAGE_BASE + FLAG_RVA
+        self.assertEqual(call("GetLastError"), 0)
+        call("SetLastError", 0xDEADBEEF12345678)
+        self.assertEqual(call("GetLastError"), 0x12345678)
+        self.assertEqual(cpu.memory.read(cpu.gs_base + LAST_ERROR_OFFSET, 4),
+                         struct.pack("<I", 0x12345678))
+        handle = call("CreateThread", 0, 0, IMAGE_BASE + THREAD_FN_RVA)
+        self.assertTrue(scheduler.switch())
+        self.assertEqual(call("GetLastError"), 0)
+        self.assertEqual(call("GetThreadId", 0), 0)
+        self.assertEqual(call("GetLastError"), ERROR_INVALID_HANDLE)
+        self.assertEqual(call("GetExitCodeThread", 0, pointer), 0)
+        self.assertEqual(call("GetLastError"), ERROR_INVALID_HANDLE)
+        self.assertEqual(call("GetExitCodeThread", handle, 0), 0)
+        self.assertEqual(call("GetLastError"), ERROR_INVALID_PARAMETER)
+        self.assertEqual(call("GetExitCodeThread", handle, IMAGE_BASE), 0)
+        self.assertEqual(call("GetLastError"), ERROR_INVALID_PARAMETER)
+        self.assertEqual(call("GetExitCodeThread", handle, pointer), 1)
+        self.assertEqual(call("GetLastError"), ERROR_INVALID_PARAMETER)
+        self.assertEqual(call("GetThreadId", handle), 2)
+        self.assertEqual(call("GetLastError"), ERROR_INVALID_PARAMETER)
+        self.assertTrue(scheduler.switch())
+        self.assertEqual(call("GetLastError"), 0x12345678)
+        call("SetLastError", 0)
+        self.assertEqual(call("GetLastError"), 0)
+        self.assertTrue(scheduler.switch())
+        self.assertEqual(call("GetLastError"), ERROR_INVALID_PARAMETER)
+
     def test_close_thread_handle_keeps_worker_runnable_and_invalidates_queries(self):
         for with_sync in (False, True):
             with self.subTest(with_sync=with_sync):
@@ -361,6 +462,20 @@ class ThreadRunnerTests(unittest.TestCase):
             cpu.memory.read(IMAGE_BASE + FLAG_RVA, 4), "little"), 1)
         self.assertEqual([thread.halted for thread in cpu.scheduler.threads],
                          [True, True])
+
+    def test_guest_last_error_is_independent_across_join_and_matches_teb(self):
+        image = make_last_error_pe()
+        cpu = create_pe_cpu(parse_pe(image), return_from_entry=True,
+                            win32_threads=True, win32_sync=True)
+        cpu.run(max_steps=1000)
+        self.assertEqual(struct.unpack("<8I", cpu.memory.read(IMAGE_BASE + FLAG_RVA, 32)),
+                         (0, 0x12345678, WAIT_OBJECT_0, 0x12345678,
+                          0, 0x55AA55AA, 0, ERROR_INVALID_HANDLE))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "last-error.exe"
+            path.write_bytes(image)
+            result = run_cli("check-pe", str(path), "--win32-threads", "--win32-sync")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_guest_observes_thread_identity_and_exit_code_before_and_after_join(self):
         cpu = create_pe_cpu(parse_pe(make_thread_query_pe()), return_from_entry=True,
