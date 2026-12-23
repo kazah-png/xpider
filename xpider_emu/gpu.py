@@ -120,6 +120,8 @@ MAX_VERTICES = 4096
 MAX_INDICES = 4096
 TOPOLOGY_TRIANGLES = 0
 TOPOLOGY_STRIP = 1
+TOPOLOGY_POINTS = 2
+TOPOLOGY_LINES = 3
 MAX_TEXTURE_SIZE = 256
 TEXTURED_VERTEX_WORDS = 6              # x, y, z, u, v, w
 TEXTURED_VERTEX_BYTES = TEXTURED_VERTEX_WORDS * 4
@@ -967,10 +969,11 @@ class GpuDevice:
         return True
 
     def set_primitive_topology(self, mode: int, restart: int) -> bool:
-        """Choose triangle lists or strips, optionally cutting strips."""
-        if (type(mode) is not int or mode not in (TOPOLOGY_TRIANGLES, TOPOLOGY_STRIP)
+        """Choose indexed triangles, strips, points or lines; restart is strip-only."""
+        if (type(mode) is not int or mode not in (TOPOLOGY_TRIANGLES, TOPOLOGY_STRIP,
+                                                 TOPOLOGY_POINTS, TOPOLOGY_LINES)
                 or type(restart) is not int or restart not in (0, 1)
-                or (mode == TOPOLOGY_TRIANGLES and restart)):
+                or (mode != TOPOLOGY_STRIP and restart)):
             return False
         self.primitive_topology = mode
         self.primitive_restart = bool(restart)
@@ -978,10 +981,11 @@ class GpuDevice:
 
     def _indexed_geometry(self, vertex_offset: int, index_offset: int,
                           index_count: int, stride: int):
-        """Snapshot and validate the entire batch before returning triangles."""
+        """Snapshot and validate the entire batch before returning primitives."""
         if (not all(type(v) is int for v in (vertex_offset, index_offset, index_count))
                 or not 1 <= index_count <= MAX_INDICES
                 or (self.primitive_topology == TOPOLOGY_TRIANGLES and index_count % 3)
+                or (self.primitive_topology == TOPOLOGY_LINES and index_count % 2)
                 or not 0 <= vertex_offset < VRAM_SIZE
                 or not 0 <= index_offset <= VRAM_SIZE - index_count * self.index_width):
             return None
@@ -1004,10 +1008,13 @@ class GpuDevice:
         except MemoryFault:
             return None
 
-        if self.primitive_topology == TOPOLOGY_TRIANGLES:
-            triangles = [tuple(indices[at:at + 3]) for at in range(0, len(indices), 3)]
+        if self.primitive_topology != TOPOLOGY_STRIP:
+            arity = {TOPOLOGY_TRIANGLES: 3, TOPOLOGY_POINTS: 1, TOPOLOGY_LINES: 2}[
+                self.primitive_topology]
+            primitives = [tuple(indices[at:at + arity])
+                          for at in range(0, len(indices), arity)]
         else:
-            triangles = []
+            primitives = []
             count = 0
             first = second = 0
             for index in indices:
@@ -1018,24 +1025,109 @@ class GpuDevice:
                     # Odd-numbered triangles exchange the first two
                     # vertices to keep consistent face orientation. Even a
                     # degenerate triangle advances the parity; cuts reset it.
-                    triangles.append((second, first, index) if count & 1
-                                     else (first, second, index))
+                    primitives.append((second, first, index) if count & 1
+                                      else (first, second, index))
                 first, second = second, index
                 count += 1
-        return vertices, triangles
+        return vertices, primitives
+
+    def _rasterize_line(self, x0: int, y0: int, x1: int, y1: int, shade) -> None:
+        """Walk only visible major-axis samples of an inclusive integer line.
+
+        Each integer major-axis coordinate chooses the nearest minor-axis
+        coordinate (ties toward positive infinity). Weights refer to the
+        original segment, not a shortened segment after clipping.
+        """
+        left, top, right, bottom = self._clip_bounds()
+        horizontal = abs(x1 - x0) >= abs(y1 - y0)
+        start, end = (x0, x1) if horizontal else (y0, y1)
+        minor0, minor1 = (y0, y1) if horizontal else (x0, x1)
+        low, high = (left, right) if horizontal else (top, bottom)
+        other_low, other_high = (top, bottom) if horizontal else (left, right)
+        length = abs(end - start)
+        # A coincident pair emits its first vertex, once.
+        if length == 0:
+            if left <= x0 < right and top <= y0 < bottom:
+                shade(x0, y0, 0, 1)
+            return
+        # The iteration is bounded by the framebuffer's major dimension
+        # even at opposite signed-DWORD endpoints.
+        for pos in range(max(low, min(start, end)), min(high - 1, max(start, end)) + 1):
+            t = abs(pos - start)
+            minor = (minor0 * (length - t) + minor1 * t + length // 2) // length
+            if other_low <= minor < other_high:
+                x, y = (pos, minor) if horizontal else (minor, pos)
+                shade(x, y, t, length)
 
     def draw_indexed(self, vertex_offset: int, index_offset: int,
                      index_count: int, color: int) -> bool:
-        """Draw indexed solid triangles with the current geometry state."""
+        """Draw indexed solid primitives with the current geometry state."""
         geometry = self._indexed_geometry(vertex_offset, index_offset, index_count, 8)
         if geometry is None:
             return False
-        raw_vertices, triangles = geometry
+        raw_vertices, primitives = geometry
         vertices = list(struct.iter_unpack("<ii", raw_vertices))
-        for first, second, third in triangles:
-            self.draw_triangle(*vertices[first], *vertices[second],
-                               *vertices[third], color)
+        for primitive in primitives:
+            if len(primitive) == 3:
+                first, second, third = primitive
+                self.draw_triangle(*vertices[first], *vertices[second],
+                                   *vertices[third], color)
+            else:
+                first = vertices[primitive[0]]
+                second = vertices[primitive[-1]]
+                self._rasterize_line(*first, *second,
+                                     lambda x, y, t, length: self._write_pixel(x, y, color))
         return True
+
+    def _shade_textured_fragment(self, x: int, y: int, depth: int,
+                                 u: int, v: int, texture, upper) -> None:
+        """Apply the shared texture, depth/stencil, blend and colour state."""
+        index = self._depth_index(x, y)
+        if self.stencil_state is None and not self._fragment_passes(index, depth):
+            return
+        offset, width, height, pitch = texture
+        u0, v0 = u >> 8, v >> 8
+        texel = self._sample_texture(offset, width, height, pitch,
+                                     u0, u0 + 1, u & 0xFF,
+                                     v0, v0 + 1, v & 0xFF)
+        if upper is not None:
+            # The guest speaks in the lower level's texel-centre units.
+            # Preserve normalized position, including negative repeat
+            # coordinates, when rescaling to an odd-sized upper level.
+            uu = ((u + 128) * upper[1]) // width - 128
+            vv = ((v + 128) * upper[2]) // height - 128
+            iu, iv = uu >> 8, vv >> 8
+            texel = self._mix_mip_samples(texel, self._sample_texture(
+                *upper, iu, iu + 1, uu & 0xFF, iv, iv + 1, vv & 0xFF))
+        if not self._alpha_passes(texel):
+            return
+        if self.stencil_state is not None and not self._fragment_passes(index, depth):
+            return
+        result = self._blend_fragment(x, y, texel)
+        if self.depth_write:
+            self.depth[index] = depth
+        self._write_pixel(x, y, result)
+
+    def _draw_textured_line(self, first, second) -> None:
+        """Draw an indexed point or line using original segment weights."""
+        ax, ay, az, au, av, aw = first
+        bx, by, bz, bu, bv, bw = second
+        texture = self.texture
+        upper = (self.texture_levels[self.texture_level + 1]
+                 if self.texture_lod_fraction else None)
+
+        def shade(x, y, t, length):
+            start = length - t
+            depth = (az * start + bz * t + length // 2) // length
+            # Slope-scaled bias is defined only for triangle depth planes.
+            depth = self._biased_depth(depth, self.depth_bias[0])
+            wa, wb = start * bw, t * aw
+            denominator = wa + wb
+            u = (wa * au + wb * bu + denominator // 2) // denominator
+            v = (wa * av + wb * bv + denominator // 2) // denominator
+            self._shade_textured_fragment(x, y, depth, u, v, texture, upper)
+
+        self._rasterize_line(ax, ay, bx, by, shade)
 
     def _draw_textured_triangle(self, vertices) -> None:
         """Draw one perspective-correct textured triangle.
@@ -1046,7 +1138,7 @@ class GpuDevice:
         and divided per pixel, so the texture stays correct under perspective.
         Depth is interpolated linearly and tested as in the solid triangle.
         """
-        offset, width, height, pitch = self.texture
+        texture = self.texture
         upper = (self.texture_levels[self.texture_level + 1]
                  if self.texture_lod_fraction else None)
         (ax, ay, az, au, av, aw) = vertices[0]
@@ -1064,9 +1156,6 @@ class GpuDevice:
             scale = 4 * area
             depth = (w0 * cz + w1 * az + w2 * bz + scale // 2) // scale
             depth = self._biased_depth(depth, bias)
-            index = self._depth_index(x, y)
-            if self.stencil_state is None and not self._fragment_passes(index, depth):
-                return
             # w1 weights the first vertex, w2 the second and w0 the third, so
             # every term is scaled by the other two homogeneous weights.
             denominator = w0 * aw * bw + w1 * cw * bw + w2 * aw * cw
@@ -1076,33 +1165,13 @@ class GpuDevice:
                  + denominator // 2) // denominator
             v = (w0 * cv * aw * bw + w1 * av * cw * bw + w2 * bv * aw * cw
                  + denominator // 2) // denominator
-            u0, v0 = u >> 8, v >> 8
-            texel = self._sample_texture(offset, width, height, pitch,
-                                         u0, u0 + 1, u & 0xFF,
-                                         v0, v0 + 1, v & 0xFF)
-            if upper is not None:
-                # The guest speaks in the lower level's texel-centre units.
-                # Preserve normalized position, including negative repeat
-                # coordinates, when rescaling to an odd-sized upper level.
-                uu = ((u + 128) * upper[1]) // width - 128
-                vv = ((v + 128) * upper[2]) // height - 128
-                iu, iv = uu >> 8, vv >> 8
-                texel = self._mix_mip_samples(texel, self._sample_texture(
-                    *upper, iu, iu + 1, uu & 0xFF, iv, iv + 1, vv & 0xFF))
-            if not self._alpha_passes(texel):
-                return
-            if self.stencil_state is not None and not self._fragment_passes(index, depth):
-                return
-            result = self._blend_fragment(x, y, texel)
-            if self.depth_write:
-                self.depth[index] = depth
-            self._write_pixel(x, y, result)
+            self._shade_textured_fragment(x, y, depth, u, v, texture, upper)
 
         self._rasterize(ax, ay, bx, by, cx, cy, shade)
 
     def draw_textured_triangles(self, vertex_offset: int, index_offset: int,
                                 index_count: int) -> bool:
-        """Draw indexed textured triangles with the current geometry state.
+        """Draw indexed textured primitives with the current geometry state.
 
         Vertices are six little-endian 32-bit words (x, y, z, u, v, w);
         nonpositive w and invalid geometry reject the whole batch.
@@ -1113,7 +1182,7 @@ class GpuDevice:
                                           TEXTURED_VERTEX_BYTES)
         if geometry is None:
             return False
-        raw_vertices, triangles = geometry
+        raw_vertices, primitives = geometry
         vertices = []
         for at in range(0, len(raw_vertices), TEXTURED_VERTEX_BYTES):
             words = [int.from_bytes(raw_vertices[at + index * 4:at + index * 4 + 4],
@@ -1122,8 +1191,11 @@ class GpuDevice:
             if words[5] <= 0:
                 return False
             vertices.append(tuple(words))
-        for triangle in triangles:
-            self._draw_textured_triangle([vertices[index] for index in triangle])
+        for primitive in primitives:
+            if len(primitive) == 3:
+                self._draw_textured_triangle([vertices[index] for index in primitive])
+            else:
+                self._draw_textured_line(vertices[primitive[0]], vertices[primitive[-1]])
         return True
 
     def _run_program(self, code_offset: int, word_count: int, output_offset: int,

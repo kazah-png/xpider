@@ -1081,7 +1081,7 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   A slot starts with far depth and zero stencil on first use; subsequent
   binds retain its contents. `CLEAR_DEPTH` and `CLEAR_STENCIL` affect only
   the selected pair, as do the depth/stencil tests and updates of solid
-  depth and textured triangles. Color targets and attachment bindings are
+  depth and indexed textured primitives. Color targets and attachment bindings are
   independent, and depth/stencil comparison and write states persist across
   both changes. Invalid slot indices or incomplete commands leave the
   binding alone. These are private emulator arrays, not RDNA 2 surface
@@ -1263,7 +1263,7 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   selectors reject the entire command without changing state.
   A valid legacy SET_BLEND restores its fixed equation and clears
   custom state; mode 4 is still invalid for SET_BLEND. Custom state
-  persists across rebinds. Filtering, alpha discard, and triangle
+  persists across rebinds. Filtering, alpha discard, and applicable
   depth/stencil tests still precede blending; the colour mask applies
   after it. Solid draws, clears and copies retain their previous
   semantics. These are synthetic byte equations, not hardware blend
@@ -1274,19 +1274,20 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   pairs of little-endian int32. `SET_INDEX_FORMAT(bytes)` selects unsigned
   little-endian indices of either two or four bytes (default four).
   `SET_PRIMITIVE_TOPOLOGY(mode, restart)` sets topology 0 for triangle lists
-  (default), or 1 for triangle strips. Restart must be 0 or 1 and is only
-  valid with strip mode; in a strip with restart enabled, the all-ones
+  (default), 1 for triangle strips, 2 for point lists or 3 for line lists.
+  Restart must be 0 or 1 and is only valid with strip mode; in a strip with restart enabled, the all-ones
   index (0xffff or 0xffffffff depending on width) cuts the strip. Each
   subsequent segment begins with fresh winding parity. The assembler
   reverses the first two vertices of every odd-numbered triangle, including
   advancement on degenerates, so culling sees consistent winding.
-  Segments shorter than three indices produce no triangles; a list still
-  requires a count divisible by three. All draws require a positive count
+  Segments shorter than three indices produce no triangles. Triangle
+  lists require a count divisible by three, line lists require pairs,
+  and point lists consume one index per point. All draws require a positive count
   of at most 4096, and all non-restart indices must be below 4096 even
   in an incomplete segment. Both byte spans must fit and be readable
   inside VRAM; unaligned offsets are permitted in the synthetic model.
   The entire index and vertex span is snapshotted and validated before
-  drawing any triangles. Rejected state commands preserve the previous
+  drawing any primitives. Rejected state commands preserve the previous
   state, which persists across draws, binds and render targets. Both
   indexed paths use the same assembler. Nonindexed draws ignore it.
   The command values are synthetic, not a hardware input-assembly API.
@@ -1299,6 +1300,19 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   assigns a pixel centre on a shared edge to exactly one of two adjacent
   triangles. Winding does not change coverage when culling is off, and
   degenerate triangles draw nothing.
+- Indexed points emit one pixel at the signed integer coordinate. Lines
+  emit one sample per integer major-axis coordinate between both
+  endpoints inclusive, choosing the nearest minor coordinate with ties
+  toward positive infinity. The major axis is x when absolute deltas
+  are equal. Clip the major iteration to the viewport/scissor/framebuffer
+  first, then test the minor coordinate; at most 64 candidate samples
+  are visited even for full signed-DWORD endpoints. Interpolation retains
+  its original unclipped weights. Coincident endpoints emit the first
+  vertex once; separate primitives may share a pixel and execute in
+  index order. Points and lines ignore face culling. Solid ones use only
+  the colour mask like solid triangles, while textured ones use the
+  full existing fragment state. There is no line width, antialiasing,
+  subpixel point size, line strip or claim of hardware raster rules.
 - `SET_CULL(mode)` selects no culling (`0`), back-face culling (`1`) or
   front-face culling (`2`). A positive signed area is front facing in this
   y-down framebuffer, so the mode discards the opposite winding for solid,
@@ -1308,7 +1322,7 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   a fragment passes if its depth is strictly smaller than the stored depth;
   a passing fragment stores both colour and depth.
 - `SET_DEPTH_STATE(comparison, write)` applies to solid depth-tested and
-  textured triangles. Comparison codes `0` through `7` are never, less,
+  indexed textured primitives. Comparison codes `0` through `7` are never, less,
   equal, less-or-equal, greater, not-equal, greater-or-equal and always.
   The incoming depth is the left operand. Write `0` retains the stored depth
   even on a passing fragment; write `1` stores the new depth. Other values
@@ -1325,7 +1339,8 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   comparison or storage. The calculation uses exact integer ratios
   and is independent of winding and clipping. A comparison failure
   takes the usual stencil depth-fail path; disabling depth writes
-  retains the stored depth. The default `(0, 0)` is unchanged legacy
+  retains the stored depth. Textured points and lines apply only the
+  constant component (they have no triangle depth plane). The default `(0, 0)` is unchanged legacy
   behaviour; clear, non-depth draws, coverage, texture coordinates and
   transparent-fragment discard are unaffected. The bias persists
   across target/attachment binds and depth-state changes. This is a
@@ -1339,7 +1354,7 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   masks. `SET_STENCIL_STATE` enables or disables it with `1` or `0`.
   It uses the same eight comparisons as depth, with the masked reference
   on the left and the masked stored value on the right. Stencil runs before
-  depth on solid depth-tested and textured triangles only.
+  depth on solid depth-tested triangles and indexed textured primitives only.
 - Stencil operation codes `0` through `7` are keep, zero, replace with
   reference, saturating increment, saturating decrement, invert, wrapping
   increment and wrapping decrement. Select an operation for stencil
@@ -1358,10 +1373,12 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   `u`, `v` and `w`. The coordinates x, y, u and v are signed; z and w
   are unsigned. `u` and `v` are texture coordinates in 1/256 texel units and
   `w` is a homogeneous distance in 1/256 units that must be positive.
-  Coverage uses the same edge functions as the other triangles; `u/w`, `v/w`
-  and `1/w` are interpolated and divided per pixel, so the texture is
-  perspective correct, and `z` is interpolated linearly and tested exactly as
-  in `DRAW_TRIANGLE_Z`. Pixels rejected by the alpha test write neither colour
+  Despite the legacy command name, point and line lists use the same
+  vertex records. Triangle coverage uses the edge functions above,
+  while lines use the original major-axis weights and points use their
+  vertex attributes directly. `u/w`, `v/w` and `1/w` are interpolated and divided
+  per pixel, so the texture is perspective correct, and `z` is
+  interpolated linearly and tested as in `DRAW_TRIANGLE_Z`. Pixels rejected by the alpha test write neither colour
   nor depth or stencil. Culling, scissor and blending apply as they do elsewhere.
 - `scripts/render_gpu_sample.py` renders [gpu-sample.png](gpu-sample.png), the
   frame the documentation shows: a gradient, a tiled texture drawn as a quad
