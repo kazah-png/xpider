@@ -28,6 +28,7 @@ MAX_BUFFER_FRAMES = SAMPLE_RATE          # fixed cap, one second at 48 kHz
 MAX_CAPTURE_FRAMES = 2 * SAMPLE_RATE     # the capture keeps the latest 2 s
 VOLUME_UNITY = 0x10000
 MAX_VOLUME_RAMP_FRAMES = 10 * SAMPLE_RATE
+MAX_START_DELAY_FRAMES = 10 * SAMPLE_RATE
 MICROSECONDS_PER_SECOND = 1_000_000
 RESAMPLE_HOLD = 0
 RESAMPLE_LINEAR = 1
@@ -39,7 +40,8 @@ class AudioVoice:
 
     __slots__ = ("handle", "pcm", "frames", "loop", "volume", "channel_volumes", "position",
                  "active", "paused", "pending", "source_rate", "phase",
-                 "resampling_mode", "loop_start", "loop_end", "volume_ramp")
+                 "resampling_mode", "loop_start", "loop_end", "volume_ramp",
+                 "start_delay")
 
     def __init__(self, handle: int) -> None:
         self.handle = handle
@@ -49,6 +51,7 @@ class AudioVoice:
         self.loop_start = self.loop_end = 0
         self.volume = VOLUME_UNITY
         self.volume_ramp = None
+        self.start_delay = 0
         self.channel_volumes = (VOLUME_UNITY, VOLUME_UNITY)
         self.position = 0
         self.active = False
@@ -264,6 +267,20 @@ class AudioDevice:
             voice.position, voice.phase = start, 0
         return True
 
+    def set_start_delay(self, handle: int, frames: int) -> bool:
+        """Gate source playback for a bounded number of output frames.
+
+        The delay elapses on the mixer clock, independently of pause, buffer
+        submission and gain automation. Zero opens the gate immediately.
+        """
+        voice = self.voices.get(handle)
+        if (voice is None or type(frames) is not int
+                or not 0 <= frames <= MAX_START_DELAY_FRAMES):
+            return False
+        self.sync()
+        voice.start_delay = frames
+        return True
+
     def set_paused(self, handle: int, paused: bool) -> bool:
         """Pause or resume one voice at the current guest time."""
         voice = self.voices.get(handle)
@@ -319,7 +336,12 @@ class AudioDevice:
                 voice.volume = (start * (duration - elapsed)
                                 + target * elapsed + duration // 2) // duration
                 voice.volume_ramp = (start, target, duration, elapsed)
-        if not voice.active or voice.paused:
+        # Only the portion of a bulk advance after the gate opens can
+        # consume PCM. The gate itself elapses even while paused or idle.
+        delayed = min(voice.start_delay, output_frames)
+        voice.start_delay -= delayed
+        output_frames -= delayed
+        if not output_frames or not voice.active or voice.paused:
             return
         # A rational source cursor with denominator SAMPLE_RATE makes
         # repeated one-frame advances and a bulk clock jump identical.
@@ -351,7 +373,7 @@ class AudioDevice:
         left = 0
         right = 0
         for voice in self.voices.values():
-            if voice.active and not voice.paused and voice.frames:
+            if voice.active and not voice.paused and not voice.start_delay and voice.frames:
                 sample_left, sample_right = _voice_frame(voice)
                 left += _scale(sample_left, voice.volume, voice.channel_volumes[0])
                 right += _scale(sample_right, voice.volume, voice.channel_volumes[1])
@@ -402,7 +424,7 @@ class AudioDevice:
 AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "QueueBuffer", "SubmitMonoBuffer", "QueueMonoBuffer",
                  "SetVoiceVolume", "SetVoiceVolumeRamp", "SetVoiceChannelVolumes", "SetVoicePaused", "SetVoiceSampleRate",
-                 "SetVoiceResamplingMode", "SetVoiceLoopRegion", "VoicePosition",
+                 "SetVoiceResamplingMode", "SetVoiceLoopRegion", "SetVoiceStartDelay", "VoicePosition",
                  "FramesRendered")
 
 
@@ -460,6 +482,9 @@ def audio_services(device: AudioDevice, memory):
     def set_voice_loop_region(handle=0, start=0, end=0, *_rest):
         return int(device.set_loop_region(handle, start, end))
 
+    def set_voice_start_delay(handle=0, frames=0, *_rest):
+        return int(device.set_start_delay(handle, frames & 0xFFFFFFFF))
+
     def voice_position(handle=0, *_rest):
         return device.position(handle) & 0xFFFFFFFF
 
@@ -480,6 +505,7 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "SetVoiceSampleRate"): set_voice_sample_rate,
         ("audio.dll", "SetVoiceResamplingMode"): set_voice_resampling_mode,
         ("audio.dll", "SetVoiceLoopRegion"): set_voice_loop_region,
+        ("audio.dll", "SetVoiceStartDelay"): set_voice_start_delay,
         ("audio.dll", "VoicePosition"): voice_position,
         ("audio.dll", "FramesRendered"): frames_rendered,
     }

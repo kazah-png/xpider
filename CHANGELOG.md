@@ -49,6 +49,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Synthetic PCM voices can defer their next consumption with
+  `SetVoiceStartDelay`, a bounded output-frame gate independent of
+  pause, source rate and gain ramps. Separate submissions can start
+  at the same mixer frame. Delay expiry, fractional cursors, bulk
+  capture skips and exact guest-generated WAV samples are tested.
+
 - Relative one-shot waitable timers join the cooperative wait table and
   virtual-clock scheduler. Manual/auto reset, rearm, cancel, atomic waits
   and idle jumps are supported, with checked signed 100 ns delays and all

@@ -1238,7 +1238,8 @@ Python JIT and block engine support these ten forms.
   capture-window skips without walking every omitted frame.
 - `QueueBuffer(handle, address, frames)` copies a one-shot buffer, returning 1
   on success or 0 for an invalid buffer, full queue or looping voice. It
-  starts right away on an idle voice. Otherwise buffers play in order without
+  places the buffer on an idle voice (playback respects pause and any start
+  delay). Otherwise buffers play in order without
   a silent frame between them. `VoicePosition` resets to zero when playback
   advances to the next buffer and stays at the final buffer's length after
   the queue is exhausted.
@@ -1249,6 +1250,21 @@ Python JIT and block engine support these ten forms.
   when submitted, at unity before the voice volume. A queue can mix mono and
   stereo buffers; interpolation across either kind of boundary uses the same
   source cursor. The capture remains stereo. Existing stereo calls are unchanged.
+- `SetVoiceStartDelay(handle, frames)` defers source playback for the next
+  0..480,000 mixer output frames (up to ten seconds). The low DWORD
+  specifies a duration relative to the synchronized current output
+  frame. During that interval the voice contributes no samples and its
+  source cursor (including fractional phase) is unchanged. The delay
+  counts down on the output clock even if the voice is idle or paused;
+  gain ramps and other voices continue. Submissions, replacements and
+  queue transitions do not reset the gate. Multiple voices can align
+  their playback to the same output frame with suitable delays. A new
+  request replaces the remaining delay, zero opens the gate immediately,
+  and releasing the voice forgets the delay. Pause still holds the
+  cursor after the delay expires. Invalid handles or durations return
+  0 without synchronizing; valid requests return 1. Bulk clock jumps
+  count only the frames after the delay towards source consumption.
+  This is a synthetic frame-clock gate, not hardware scheduling.
 - `SetVoicePaused(handle, paused)` returns 1 for an existing voice and 0 for
   an unknown handle. A nonzero 32-bit value pauses that voice; zero resumes it
   at its current position. It contributes silence while paused without

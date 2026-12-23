@@ -23,7 +23,7 @@ missing code that a title would execute immediately.
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks and immediate word/dword/qword/byte shifts; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 24% | 6.0 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirrored texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets with uniform SCC control inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
-| Audio | 3% | 20% | 0.6 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains and timed master-gain ramps, source-rate conversion with hold, linear and area-filtered downsampling and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
+| Audio | 3% | 20% | 0.6 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains, timed master-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
 | Kernel and OS services | 15% | 15% | 2.2 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, typed handle closure, per-thread last-error for thread queries and checked event, mutex, semaphore, timer and wait operations, heap, read-only file lookup and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
@@ -978,6 +978,24 @@ notifications, including a bounded idle-scheduler model for recurring
 objects. The weighted estimate goes from 34.38% to 34.53% (34.5%
 displayed). These are deterministic relative timers, not real-time
 scheduling, UTC timers, APCs or host/hardware timer integration.
+
+### Deferred PCM playback review
+
+The mixer can gate a voice for a bounded number of output frames.
+Several separately submitted voices can therefore begin playing at
+the same output frame, regardless of source rate or queue structure.
+A pending delay freezes the source cursor but not gain automation,
+other voices or the guest clock. The six [delay tests](../tests/test_audio_delay.py)
+check simultaneous starts, idle and paused expiry, replacement
+and queue transitions, retargeting and cancellation, fractional
+cursor preservation, a bulk jump across the delay and a partial
+loop, bounded arguments and a self-authored PE whose WAV begins
+with exactly four silent frames followed by three known samples.
+
+Audio coverage remains 20% after review: the gate adds scheduling
+within the existing synthetic PCM mixer, not a new codec, audio
+library or device implementation. The weighted estimate remains
+34.53% (34.5% displayed), not a commercial-title compatibility rate.
 
 ## Related work: decomp.dev
 
