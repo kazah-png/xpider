@@ -146,7 +146,8 @@ class VirtualFiles:
         return chunk
 
     def seek(self, handle: int, offset: int, method: int = 0,
-             *, allow_past_end: bool = False) -> int | None:
+             *, allow_past_end: bool = False,
+             max_position: int = MAX_FILE_POSITION) -> int | None:
         entry = self._handles.get(handle)
         if entry is None or not entry.readable:
             return None
@@ -154,7 +155,8 @@ class VirtualFiles:
         if base is None:
             return None
         new_position = base + offset
-        limit = MAX_FILE_POSITION if allow_past_end else len(entry.data)
+        limit = min(max_position,
+                    MAX_FILE_POSITION if allow_past_end else len(entry.data))
         if not 0 <= new_position <= limit:
             return None
         entry.position = new_position
@@ -235,16 +237,39 @@ def file_services(table: VirtualFiles, memory):
         table.seek(handle, len(data), 1, allow_past_end=True)
         return 1
 
-    def set_file_pointer(handle=0, offset=0, _high=0, method=0, *_rest):
-        position = table.seek(handle, offset, method)
-        return 0xFFFFFFFF if position is None else position
+    def set_file_pointer(handle=0, offset=0, high_pointer=0, method=0, *_rest):
+        # The low LONG and move method occupy the low DWORD of ABI slots.
+        low = offset & 0xFFFFFFFF
+        method &= 0xFFFFFFFF
+        if high_pointer:
+            try:
+                high = int.from_bytes(memory.read(high_pointer, 4), "little",
+                                      signed=True)
+                memory.check_write(high_pointer, 4)
+            except MemoryFault:
+                return 0xFFFFFFFF
+            distance = (high << 32) | low
+            limit = MAX_FILE_POSITION
+        else:
+            distance = low if low < (1 << 31) else low - (1 << 32)
+            limit = 0xFFFFFFFF
+        position = table.seek(handle, distance, method, allow_past_end=True,
+                              max_position=limit)
+        if position is None:
+            return 0xFFFFFFFF
+        if high_pointer:
+            memory.write(high_pointer, (position >> 32).to_bytes(4, "little"))
+        return position & 0xFFFFFFFF
 
     def get_file_size(handle=0, high_pointer=0, *_rest):
         size = table.size(handle)
         if size is None:
             return 0xFFFFFFFF
         if high_pointer:
-            memory.write(high_pointer, (size >> 32).to_bytes(4, "little"))
+            try:
+                memory.write(high_pointer, (size >> 32).to_bytes(4, "little"))
+            except MemoryFault:
+                return 0xFFFFFFFF
         return size & 0xFFFFFFFF
 
     def set_file_pointer_ex(handle=0, distance=0, output=0, method=0, *_rest):

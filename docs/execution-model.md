@@ -586,8 +586,20 @@ Python JIT and block engine support these ten forms.
   cursor. This synthetic subset deliberately leaves both outputs unchanged
   on rejection instead of Windows' general error-count convention; no
   asynchronous I/O or VFS last-error is implemented.
-  `SetFilePointer` supports begin/current/end, and size/close operate on
-  the virtual handle table.
+  [`SetFilePointer`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfilepointer)
+  supports begin/current/end using the low DWORD of the origin argument.
+  With a null high-part pointer the distance is signed 32-bit and the
+  resulting position must fit in a DWORD. Otherwise the checked readable
+  and writable four-byte high part combines with the low LONG as a signed
+  64-bit distance; success writes the new position's high DWORD and
+  returns its low DWORD. Both forms allow seeking past EOF without
+  extending the file. Invalid pointers, negative positions, overflow and
+  invalid handles/origins leave the cursor and output unchanged. In this
+  subset a successful low DWORD of 0xffffffff is indistinguishable from
+  failure by the return value alone (VFS last-error is not implemented).
+  `GetFileSize` returns the low DWORD and, if requested, writes a checked
+  high DWORD; invalid output is rejected without a guest memory fault.
+  Size and close operate on the virtual handle table.
 - `GetFileSizeEx` writes an eight-byte length without moving the file cursor.
   `SetFilePointerEx` takes a 64-bit distance and optionally writes the new
   cursor. This read-only model allows seeking past EOF up to the largest

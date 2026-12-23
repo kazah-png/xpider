@@ -670,6 +670,25 @@ These are two useful fixed equations in the existing synthetic
 rasterizer, not programmable blend factors, hardware formats or a
 complete hardware graphics pipeline.
 
+### Legacy split-DWORD file seek review
+
+The four-argument legacy seek now handles signed 32-bit distances and
+signed 64-bit distances built from both guest DWORDs. The checked
+in/out high part receives the new position's upper half, with the low
+half returned separately. Both forms allow past-EOF positions within
+their result width without extending the asset. Negative/overflowing
+results, invalid handles/origins and inaccessible high parts preserve
+the cursor and output. Legacy file-size queries also reject inaccessible
+high-part output. The [regression tests](../tests/test_vfs_legacy_seek.py)
+cover both forms, carry/borrow, the largest signed 64-bit cursor, the
+ambiguous low result 0xffffffff and a synthetic PE that moves past
+4 GiB, then seeks backward from EOF and reads the last three bytes.
+
+Kernel/OS services stay at 12% and storage at 3%, so the weighted total
+stays at 33.46% (33.5% displayed). This aligns another entry point of the
+existing read-only virtual file model; VFS last-error, asynchronous I/O
+and real content formats remain absent.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

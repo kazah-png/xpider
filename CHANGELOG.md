@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Legacy virtual `SetFilePointer` now sign-extends a lone LONG or combines
+  the checked high and low DWORDs as a signed 64-bit distance. The new
+  position is bounded and returned in the correct halves, including
+  read-only seeks beyond EOF. Failed seeks change neither the cursor nor
+  the high part. `GetFileSize` rejects invalid optional output pointers.
+
 - Virtual `ReadFile` consumes the fifth Win64 argument and rejects
   overlapped requests. Low-DWORD lengths, short reads and EOF are handled
   without partial writes: the actual payload and count spans are checked
