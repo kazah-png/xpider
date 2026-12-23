@@ -899,6 +899,32 @@ same weighted estimate of 34.38% (34.4% displayed). This is an ABI and
 error-path correction within already counted wait-object families,
 not a new kernel subsystem, naming/security model or title compatibility.
 
+### VEX packed shuffle review
+
+The native word permutations previously disagreed with the real
+instruction, and the interpreter did not implement the VEX high/low
+word forms at all. The three forms (VPSHUFD, VPSHUFHW, VPSHUFLW) now
+select four elements from the appropriate dword lane or word half,
+without crossing a 128-bit lane. Both backends require all four encoded
+VEX.vvvv bits to be ones before reading the operand. The Python block
+delegate shares the interpreter semantics. The native block engine
+continues to use its existing fallback path for these instructions.
+
+The [shuffle tests](../tests/test_vpshuf.py) compare all 3,072
+instruction/length/source/control combinations across the four engines
+against a byte-selection oracle, independently confirmed by GNU assembly
+on a real AVX2 CPU. Separate cases cover the three-byte W-ignored
+prefix, high registers, self-aliasing, RIP-relative addressing, complete
+memory reads even for repeated selectors, invalid vvvv values, the upper
+YMM half and preserved flags. See the
+[Intel instruction set reference](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html),
+volume 2, for these instruction semantics.
+
+CPU and recompiler coverage were reviewed. CPU remains 37% and
+recompiler 98%, so the weighted estimate stays 34.38% (34.4% displayed).
+This is a correction and extension within an existing SIMD family,
+not full AVX2 coverage or additional commercial-title compatibility.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

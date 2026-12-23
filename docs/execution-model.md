@@ -125,12 +125,19 @@ Python JIT and block engine support these ten forms.
   double precision, VCMPPS/PD, VCOMISS/SD, integer conversions,
   CVTSS2SD/CVTSD2SS and packed integer add/sub/compare/logic/min/max/multiply
   for 128- and 256-bit operands.
-- Lane-local operations cover VPSHUFD, VSHUFPS/PD, VPUNPCK/VPACK, per-lane
+- Lane-local operations cover VPSHUFD/HW/LW, VSHUFPS/PD, VPUNPCK/VPACK, per-lane
   shifts, VPSHUFB, VPALIGNR, VBLENDPS/PD/W, broadcasts and 128-bit lane
   insert/extract. [VPALIGNR](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
   concatenates two 16-byte source blocks independently in each 128-bit
   lane, then shifts by the full unsigned immediate byte count. Counts
   of 32 or more produce zero; a memory source is still read in full.
+  VPSHUFD permutes four dwords per 128-bit lane, while VPSHUFHW and
+  VPSHUFLW select among the four 16-bit words in the high or low qword and
+  retain the other qword. All three support register and unaligned memory
+  sources, both vector lengths, and the complete 8-bit control. The
+  encoded VEX.vvvv must be 1111b; invalid encodings are rejected before
+  reading memory. VEX.W is ignored. The result never changes flags and
+  128-bit forms clear the upper YMM half.
 - VEX 0F 38/3A additions include VPMOVSX/ZX, VPABS, VPMIN/MAX, VPMULDQ,
   VPMULLD, VPCMPEQQ/GTQ, VPACKUSDW, VROUNDPS/PD/SS/SD, VPEXTR/VPINSR,
   VPERMIL and VPERM2F128, plus the is4 variable blends.

@@ -2239,14 +2239,21 @@ class CPU:
                     signed=opcode != 0xE4, total_bits=bits)
                 self._write_vector(reg, result, bits)
                 return
-            if prefix == 1 and opcode == 0x70:
-                # VPSHUFD shuffles dwords within each 128-bit lane.
+            if prefix in (1, 2, 3) and opcode == 0x70:
+                # VPSHUFD permutes dwords; VPSHUFHW/LW permute only the
+                # selected half of each 128-bit lane. Encoded vvvv is reserved.
+                if vvvv != 0:
+                    raise UnsupportedInstruction(
+                        f"VPSHUF requires encoded VEX.vvvv=1111 at {start:#x}")
                 _, reg, rm = self._modrm(rex)
                 immediate = self._fetch(1)
                 source = self._read_vex_operand(rm, bits, aligned=False)
-                result = self._lane128_binary(
-                    lambda dest, src: self._xmm_shuffle_dwords(src, immediate),
-                    source, source, bits)
+                if prefix == 1:
+                    shuffle = lambda dest, src: self._xmm_shuffle_dwords(src, immediate)
+                else:
+                    shuffle = lambda dest, src: self._xmm_shuffle_words(
+                        src, immediate, high=prefix == 2)
+                result = self._lane128_binary(shuffle, source, source, bits)
                 self._write_vector(reg, result, bits)
                 return
             if prefix in (0, 1) and opcode == 0xC6:

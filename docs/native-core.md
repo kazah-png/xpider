@@ -88,7 +88,8 @@ VEX is in as well. The core decodes the `C5` and `C4` prefixes, keeps the
 - the bitwise forms (`VANDPS`/`VANDNPS`/`VORPS`/`VXORPS` and
   `VPAND`/`VPANDN`/`VPOR`/`VPXOR`), the integer lanes
   (`VPADDD`/`VPADDQ`/`VPSUBD`/`VPSUBQ`), the shift-immediate group,
-  `VSHUFPS`/`VSHUFPD`, `VPSHUFD`/`VPSHUFHW`/`VPSHUFLW`,
+  `VSHUFPS`/`VSHUFPD`, `VPSHUFD`/`VPSHUFHW`/`VPSHUFLW` (all immediate
+  values, with the selected word half and 128-bit lane kept independent),
   `VCVTSI2SS`/`VCVTTSS2SI`, `VPEXTRD`/`VPEXTRQ`, `VPINSRD`/`VPINSRQ`,
   `VEXTRACTF128`/`VEXTRACTI128`, the byte, word, dword and qword add, subtract
   and compare lanes, `VPSHUFB`, `VPABSB/W/D`, `VPACKSSWB/DW`,
