@@ -71,6 +71,8 @@ CMD_SET_BLEND_EQUATION = 44
 CMD_SET_DEPTH_TEXTURE_COMPARE = 45
 CMD_DRAW_INDEXED_INSTANCED = 46
 CMD_DRAW_TEXTURED_INSTANCED = 47
+CMD_DRAW_VERTICES = 48
+CMD_DRAW_TEXTURED_VERTICES = 49
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -1043,6 +1045,27 @@ class GpuDevice:
         except MemoryFault:
             return None
 
+        return vertices, self._assemble_primitives(indices, cut)
+
+    def _vertex_geometry(self, vertex_offset: int, first: int, count: int, stride: int):
+        """Snapshot only the selected consecutive vertex records, without indices."""
+        if (not all(type(v) is int for v in (vertex_offset, first, count))
+                or not 1 <= count <= MAX_VERTICES
+                or not 0 <= first <= MAX_VERTICES - count
+                or (self.primitive_topology == TOPOLOGY_TRIANGLES and count % 3)
+                or (self.primitive_topology == TOPOLOGY_LINES and count % 2)
+                or not 0 <= vertex_offset <= VRAM_SIZE - (first + count) * stride):
+            return None
+        try:
+            vertices = self.memory.read(VRAM_BASE + vertex_offset + first * stride,
+                                        count * stride)
+        except MemoryFault:
+            return None
+        # The selected range starts a fresh primitive sequence. Restart cuts
+        # apply only to index streams, not to consecutive vertex numbers.
+        return vertices, self._assemble_primitives(range(count), None)
+
+    def _assemble_primitives(self, indices, cut):
         if self.primitive_topology != TOPOLOGY_STRIP:
             arity = {TOPOLOGY_TRIANGLES: 3, TOPOLOGY_POINTS: 1, TOPOLOGY_LINES: 2}[
                 self.primitive_topology]
@@ -1064,7 +1087,7 @@ class GpuDevice:
                                       else (first, second, index))
                 first, second = second, index
                 count += 1
-        return vertices, primitives
+        return primitives
 
     def _instance_translations(self, index_count: int, instance_offset: int,
                                instance_count: int):
@@ -1130,6 +1153,16 @@ class GpuDevice:
                      index_count: int, color: int) -> bool:
         """Draw indexed solid primitives with the current geometry state."""
         geometry = self._indexed_geometry(vertex_offset, index_offset, index_count, 8)
+        if geometry is None:
+            return False
+        raw_vertices, primitives = geometry
+        vertices = list(struct.iter_unpack("<ii", raw_vertices))
+        self._draw_solid_geometry(vertices, primitives, color)
+        return True
+
+    def draw_vertices(self, vertex_offset: int, first: int, count: int, color: int) -> bool:
+        """Draw consecutive solid vertex records in the current topology."""
+        geometry = self._vertex_geometry(vertex_offset, first, count, 8)
         if geometry is None:
             return False
         raw_vertices, primitives = geometry
@@ -1269,6 +1302,20 @@ class GpuDevice:
             return False
         geometry = self._indexed_geometry(vertex_offset, index_offset, index_count,
                                           TEXTURED_VERTEX_BYTES)
+        if geometry is None:
+            return False
+        raw_vertices, primitives = geometry
+        vertices = self._decode_textured_vertices(raw_vertices)
+        if vertices is None:
+            return False
+        self._draw_textured_geometry(vertices, primitives)
+        return True
+
+    def draw_textured_vertices(self, vertex_offset: int, first: int, count: int) -> bool:
+        """Draw consecutive textured vertex records in the current topology."""
+        if not self._can_sample_texture():
+            return False
+        geometry = self._vertex_geometry(vertex_offset, first, count, TEXTURED_VERTEX_BYTES)
         if geometry is None:
             return False
         raw_vertices, primitives = geometry
@@ -1445,6 +1492,8 @@ class GpuDevice:
         CMD_SET_DEPTH_TEXTURE_COMPARE: (5, "set_depth_texture_compare", True),
         CMD_DRAW_INDEXED_INSTANCED: (7, "draw_indexed_instanced", True),
         CMD_DRAW_TEXTURED_INSTANCED: (6, "draw_textured_instanced", True),
+        CMD_DRAW_VERTICES: (5, "draw_vertices", True),
+        CMD_DRAW_TEXTURED_VERTICES: (4, "draw_textured_vertices", True),
         CMD_FENCE: (2, None, False),
     }
 

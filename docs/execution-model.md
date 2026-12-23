@@ -943,7 +943,9 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   `46` DRAW_INDEXED_INSTANCED(vertex offset, index offset, index count,
   instance offset, instance count, color),
   `47` DRAW_TEXTURED_INSTANCED(vertex offset, index offset, index count,
-  instance offset, instance count)
+  instance offset, instance count),
+  `48` DRAW_VERTICES(vertex offset, first vertex, vertex count, color),
+  `49` DRAW_TEXTURED_VERTICES(vertex offset, first vertex, vertex count)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -1461,6 +1463,17 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   per pixel, so the texture is perspective correct, and `z` is
   interpolated linearly and tested as in `DRAW_TRIANGLE_Z`. Pixels rejected by the alpha test write neither colour
   nor depth or stencil. Culling, scissor and blending apply as they do elsewhere.
+- The two consecutive-vertex draws use the same solid and textured layouts
+  and all four topologies without an index buffer. First vertex and count are
+  unsigned; count must be positive and first + count at most 4096.
+  Triangle lists require a count divisible by three, line lists by two.
+  Only the selected contiguous complete range is read and snapshotted from
+  VRAM; an unmapped or invalid unused prefix does not invalidate the draw.
+  Strips start with fresh parity and ignore the index width and restart flag;
+  a short strip reads its selected records but emits no primitives.
+  The entire selected range is checked before any drawing, including
+  positive homogeneous distances for textured vertices. All existing
+  raster state and texture feedback rules apply.
 - The two instanced draws reuse the same indexed geometry and current
   topology (including restart), rendering it once for each translation
   record in order. Each record is two signed little-endian DWORDs

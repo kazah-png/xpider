@@ -1814,6 +1814,28 @@ execution or a real kernel/user time split. Weighted estimate
 moves from 36.53% to 36.68% (36.7% displayed). No commercial title
 execution has been demonstrated.
 
+### Consecutive vertex draw review
+
+The solid and textured raster paths now accept consecutive vertex ranges
+without an index stream. Both reuse the primitive assembly rules and draw
+state of the indexed paths: a new strip starts at parity zero, and index
+width and restart markers do not affect non-indexed geometry. Only the
+selected range is snapshotted, preserving draw-local geometry even if it
+aliases the render target. An incomplete list, out-of-range span or invalid
+selected textured vertex rejects the draw before any writes.
+
+Seven [range tests](../tests/test_gpu_vertices.py) compare 128 seeded
+draws with their indexed equivalents across both raster paths and all
+four topologies, check a selected range at the exact VRAM end with an
+unmapped prefix, reject invalid ranges and late homogeneous-distance
+errors, exercise render-target aliasing and ring wrapping, and render
+two separate strips without any index data from a self-authored PE.
+
+GPU remains 29%: the vertex submission interface is broader but this
+reuses existing rasterization, not a new hardware execution stage.
+The weighted estimate remains 36.68% (36.7% displayed); no native
+hardware commands, complete vertex shaders or commercial title runs.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:
