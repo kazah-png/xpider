@@ -43,6 +43,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Synthetic audio voices can schedule a bounded linear master-gain
+  transition in mixer frames with `SetVoiceVolumeRamp`. A new ramp starts
+  at the current gain; immediate volume changes cancel it. The exact
+  endpoint calculation follows guest output time through pauses, queues,
+  source-rate changes and skipped capture frames.
+
 - Textured quads and triangles share the same fixed blend equations.
   `SET_BLEND` now supports saturated additive and premultiplied alpha-over
   in addition to the existing copy and opaque-output straight alpha-over.

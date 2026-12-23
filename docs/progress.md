@@ -23,7 +23,7 @@ missing code that a title would execute immediately.
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality masks and immediate word/dword/qword/byte shifts; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 22% | 5.5 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit texture mip generation and fractional/trilinear sampling with independent mirrored texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
-| Audio | 3% | 16% | 0.5 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
+| Audio | 3% | 18% | 0.5 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains and timed master-gain ramps, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
 | Kernel and OS services | 15% | 12% | 1.8 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, read-only file lookup and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
@@ -688,6 +688,27 @@ Kernel/OS services stay at 12% and storage at 3%, so the weighted total
 stays at 33.46% (33.5% displayed). This aligns another entry point of the
 existing read-only virtual file model; VFS last-error, asynchronous I/O
 and real content formats remain absent.
+
+### Guest-clock audio gain automation review
+
+The synthetic mixer previously accepted only instantaneous gain changes.
+A guest can now schedule a bounded linear master-gain transition in
+output frames, retarget from the current gain or cancel it by setting
+the immediate volume. Endpoints and elapsed frames determine each
+fixed-point gain without cumulative error. The transition advances
+independently of the source cursor, including while paused or idle,
+and across source-rate changes, queue boundaries and capture-window skips.
+The [ramp tests](../tests/test_audio_ramp.py) use exact rational gain
+and sample references for a nonintegral ramp and channel gains, retarget
+and cancellation, pause/idle/queue behaviour and a 180,000-frame jump.
+A synthetic PE passes import preflight and captures the exact fade
+8000, 6000, 4000, 2000, 0 with opposite-sign right-channel samples.
+
+Audio moves from 16% to 18% for the first clocked gain automation
+rather than another static gain parameter. The weighted total moves
+from 33.46% to 33.52% (both display as 33.5%). This remains a synthetic
+fixed-point mixer: general envelope curves, filtering, codecs, hardware
+and real XAudio2 integration are absent.
 
 ## Related work: decomp.dev
 

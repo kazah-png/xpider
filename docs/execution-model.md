@@ -1069,6 +1069,22 @@ Python JIT and block engine support these ten forms.
   gains. Muting a channel does not stop the source cursor. The capture
   remains stereo and different voices can set different gains. An invalid
   handle returns 0; a successful change returns 1.
+- `SetVoiceVolumeRamp(handle, target, frames)` schedules one linear
+  master-gain transition over 0..480,000 output frames (up to ten seconds).
+  Target and duration use the low DWORD; the target is clamped as for
+  SetVoiceVolume. After synchronizing, the next frame uses the current
+  gain and the frame at the end of the duration uses the target. Each
+  intermediate gain is the rounded nonnegative weighted sum of the
+  original endpoints, in 1/65536 units, not an accumulation of rounded
+  increments. The mixer applies the usual sample and channel gain
+  equation to that gain. The ramp follows the output clock even when a
+  voice is paused, idle or replacing a buffer; it is not a source-frame
+  envelope. A new ramp begins from the gain reached at the current guest
+  time, zero duration sets the target immediately, and SetVoiceVolume
+  cancels the ramp. Invalid handles or durations return 0 before
+  synchronization; valid requests return 1. Release discards the ramp.
+  The elapsed-frame calculation also handles bulk clock jumps and
+  capture-window skips without walking every omitted frame.
 - `QueueBuffer(handle, address, frames)` copies a one-shot buffer, returning 1
   on success or 0 for an invalid buffer, full queue or looping voice. It
   starts right away on an idle voice. Otherwise buffers play in order without
