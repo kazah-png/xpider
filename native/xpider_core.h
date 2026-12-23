@@ -206,7 +206,9 @@ XPIDER_API int xpider_xmm_move(xpider_cpu *cpu, uint64_t operand,
 #define XPIDER_VEC_MAXUB 36u
 #define XPIDER_VEC_MINSW 37u
 #define XPIDER_VEC_MAXSW 38u
-#define XPIDER_VEC_LAST XPIDER_VEC_MAXSW
+#define XPIDER_VEC_AVG8 39u
+#define XPIDER_VEC_AVG16 40u
+#define XPIDER_VEC_LAST XPIDER_VEC_AVG16
 #define XPIDER_VEC_MEMORY 16u
 #define XPIDER_VEC_VALID(kind) ((kind) <= XPIDER_VEC_EQ16 || \
     ((kind) >= XPIDER_VEC_GT8 && (kind) <= XPIDER_VEC_LAST))

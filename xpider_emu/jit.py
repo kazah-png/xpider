@@ -1607,6 +1607,7 @@ _LANEWISE = {
     0x64: ("gt", 8), 0x65: ("gt", 16), 0x66: ("gt", 32),
     0xDA: ("min_u", 8), 0xDE: ("max_u", 8),
     0xEA: ("min_s", 16), 0xEE: ("max_s", 16),
+    0xE0: ("avg", 8), 0xE3: ("avg", 16),
 }
 
 
@@ -1775,6 +1776,8 @@ def _sse_lanewise(kind, reg, operand, next_rip):
             result = cpu._xmm_lane_minmax(cpu.xmm[register], source, _b,
                                          signed=_k.endswith("_s"),
                                          maximum=_k.startswith("max"))
+        elif _k == "avg":
+            result = cpu._xmm_average(cpu.xmm[register], source, _b)
         else:
             result = cpu._xmm_lane_combine(cpu.xmm[register], source, _b, _k)
         cpu.xmm[register] = result

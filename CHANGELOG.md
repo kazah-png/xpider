@@ -55,6 +55,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Legacy SSE2 PAVGB/PAVGW now execute in the native core, emitted blocks
+  and Python JIT rather than falling back to the interpreter. Both unsigned
+  lane widths use an extended sum and round up without cross-lane carry.
+  The register and checked memory paths preserve scalar flags and upper
+  YMM halves; all byte pairs agree with an actual SSE2 CPU.
+
 - The synthetic textured rasterizer now accepts `SET_ALPHA_STATE`
   with eight comparisons against an eight-bit reference. The default
   greater-than-zero test retains the old transparency behavior; explicit

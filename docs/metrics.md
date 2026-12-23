@@ -102,26 +102,36 @@ emulators.
 
 ## How much is tested
 
-| Metric | Value |
-| --- | --- |
-| Tests | 513 |
-| Skipped | 0 when the MSVC toolchain is installed, 41 without it |
-| Differential suites | interpreter vs block recompiler vs native core |
+This is a dated CI snapshot, not an automatically updated count. The
+[23 December 2026 run](https://github.com/kazah-png/xpider/actions/runs/51339116083)
+at commit [1ee7744](https://github.com/kazah-png/xpider/commit/1ee7744a73148a37b0f03ca5f809f07d0b1a5e38)
+passed all four unit-test jobs and packaging.
 
-`python -m unittest discover -s tests -t .` runs them. The three-way suites are
-`tests/test_native.py` (every program runs on all three engines and must end
-with identical registers, flags, vectors, memory, RIP and timestamp) and
-`tests/test_native_runner.py` (the same for a real PE image through
-`--backend native`, including a fallback instruction, a memory fault and a
-divide error).
+| CI environment | Discovered | Passed | Skipped |
+| --- | ---: | ---: | ---: |
+| Ubuntu, Python 3.10 | 1,023 | 980 | 43 |
+| Ubuntu, Python 3.13 | 1,023 | 980 | 43 |
+| Windows, Python 3.10 | 1,023 | 1,013 | 10 |
+| Windows, Python 3.13 | 1,023 | 1,013 | 10 |
 
-Forty-one of those tests compile a fixture with MSVC and compare the emulated
-result against the same binary executed by Windows. They used to be skipped
-outside a developer prompt because they looked for `cl.exe` on `PATH`;
-`xpider_emu/toolchain.py` now finds the toolchain through `vswhere` and
-sources `vcvars64` for each command, so a plain checkout runs them too. That
-is the closest thing this project has to a hardware oracle: on this host all
-41 agree with the real machine.
+The [Ubuntu 3.13](https://github.com/kazah-png/xpider/actions/runs/51339116083/job/158605536351)
+and [Windows 3.13](https://github.com/kazah-png/xpider/actions/runs/51339116083/job/158605536369)
+logs enumerate the same test IDs with disjoint skip sets. Every one of
+the 1,023 tests passed on at least one of the two systems; no single
+platform passed every test. Skips reflect platform/toolchain requirements,
+not a measured percentage of commercial software compatibility.
+
+Run `python -m unittest discover -s tests -v` after building the native
+core to obtain the counts for a current checkout. The differential suites
+include `tests/test_native.py` (programs run on all three engines and
+must end with identical registers, flags, vectors, memory, RIP and
+timestamp) and `tests/test_native_runner.py` (including a real PE image,
+a fallback instruction, a memory fault and a divide error).
+
+Windows/MSVC fixtures compare emulation against binaries executed by
+Windows. The toolchain helper finds MSVC through `vswhere` and sources
+`vcvars64` for each command; a developer prompt is not required.
+Linux/GNU fixtures provide separate instruction and compiler oracles.
 
 On Linux x86-64, `python -m unittest tests.test_gcc_workload -v` checks an
 independent height-field histogram compiled with GCC at `-O2` and `-Os`.

@@ -1229,6 +1229,8 @@ static int packed_xmm_kind(unsigned opcode) {
         case 0xDE: return XPIDER_VEC_MAXUB;
         case 0xEA: return XPIDER_VEC_MINSW;
         case 0xEE: return XPIDER_VEC_MAXSW;
+        case 0xE0: return XPIDER_VEC_AVG8;
+        case 0xE3: return XPIDER_VEC_AVG16;
         default: return -1;
     }
 }
@@ -1422,7 +1424,7 @@ int xpider_xmm_move(xpider_cpu *cpu, uint64_t operand,
 static void xmm_apply_lanes(xpider_cpu *cpu, unsigned reg, unsigned kind,
                             uint64_t low, uint64_t high) {
     unsigned bits, half_index, shift;
-    int subtract, equal, greater, minimum, maximum, signed_order;
+    int subtract, equal, greater, minimum, maximum, signed_order, average;
     uint64_t mask, source[2] = {low, high};
     switch (kind) {
         case XPIDER_VEC_XOR:
@@ -1442,10 +1444,10 @@ static void xmm_apply_lanes(xpider_cpu *cpu, unsigned reg, unsigned kind,
             cpu->xmm[reg][1] |= high;
             return;
         case XPIDER_VEC_ADD8: case XPIDER_VEC_SUB8: case XPIDER_VEC_EQ8: case XPIDER_VEC_GT8:
-        case XPIDER_VEC_MINUB: case XPIDER_VEC_MAXUB:
+        case XPIDER_VEC_MINUB: case XPIDER_VEC_MAXUB: case XPIDER_VEC_AVG8:
             bits = 8; break;
         case XPIDER_VEC_ADD16: case XPIDER_VEC_SUB16: case XPIDER_VEC_EQ16: case XPIDER_VEC_GT16:
-        case XPIDER_VEC_MINSW: case XPIDER_VEC_MAXSW:
+        case XPIDER_VEC_MINSW: case XPIDER_VEC_MAXSW: case XPIDER_VEC_AVG16:
             bits = 16; break;
         case XPIDER_VEC_ADD32: case XPIDER_VEC_SUB32: case XPIDER_VEC_EQ32: case XPIDER_VEC_GT32:
             bits = 32; break;
@@ -1463,6 +1465,7 @@ static void xmm_apply_lanes(xpider_cpu *cpu, unsigned reg, unsigned kind,
     minimum = kind == XPIDER_VEC_MINUB || kind == XPIDER_VEC_MINSW;
     maximum = kind == XPIDER_VEC_MAXUB || kind == XPIDER_VEC_MAXSW;
     signed_order = greater || kind == XPIDER_VEC_MINSW || kind == XPIDER_VEC_MAXSW;
+    average = kind == XPIDER_VEC_AVG8 || kind == XPIDER_VEC_AVG16;
     /* Each lane wraps independently, even when a carry/borrow crosses a
      * byte or dword boundary in the host integer representation. */
     for (half_index = 0; half_index < 2; half_index++) {
@@ -1479,6 +1482,7 @@ static void xmm_apply_lanes(xpider_cpu *cpu, unsigned reg, unsigned kind,
                              : greater ? (left_greater ? mask : 0)
                              : minimum ? (left_greater ? right : left)
                              : maximum ? (left_greater ? left : right)
+                             : average ? (left + right + 1) >> 1
                              : subtract ? left - right : left + right;
             result |= (value & mask) << shift;
         }

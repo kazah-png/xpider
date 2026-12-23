@@ -553,6 +553,9 @@ stay in emitted blocks. The wrapping SSE2 add/subtract families
 The four SSE2 extrema instructions (`PMINUB`, `PMAXUB`, `PMINSW`,
 `PMAXSW`) also stay in emitted blocks. They select one original lane
 from the two operands, using unsigned byte order or signed word order.
+The legacy SSE2 `PAVGB` and `PAVGW` forms compute an unsigned byte or
+word average with an extended sum and upward rounding. Their original
+interpreter semantics also stay inside the Python JIT and native blocks.
 The extended operation kinds keep the existing memory flag separate;
 unsupported kinds remain invalid.
 They share the core's vector arithmetic with the direct decoder; a memory
@@ -572,7 +575,7 @@ for hardware semantics.
 
 The differential tests run each register and memory encoding, including
 high XMM registers, wraparound, masks, self-aliasing and a faulting read.
-The mixed-mode fixture uses a not-yet-emitted packed shift to verify
+The mixed-mode fixture uses a not-yet-emitted packed multiply to verify
 that fallback still carries XMM state in both directions. The operation
 kind occupies four bits of the internal native block descriptor; the
 separate source-memory bit is now bit 4 of the helper mode. Rebuild the
