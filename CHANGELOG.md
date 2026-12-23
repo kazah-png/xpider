@@ -49,6 +49,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Legacy SSE2 unsigned-byte and signed-word minima/maxima now execute
+  directly in the native core, in emitted blocks and in the Python JIT.
+  The four forms preserve flags and the upper YMM half, check the whole
+  memory operand and reject unprefixed MMX encodings. Register aliasing,
+  signed boundaries, all unsigned byte values and real SSE2 hardware
+  are covered.
+
+
 - Independent texture axes now accept border addressing with an explicit
   decoded RGBA8 border colour, transparent black by default. Each
   filtered tap and mip resolves the border independently before channel

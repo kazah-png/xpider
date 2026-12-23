@@ -550,6 +550,11 @@ no speed claim is made for this first vector subset.
 XORPS, XORPD, PXOR and AND/ANDN/OR in the PS, PD and SSE2 integer forms
 stay in emitted blocks. The wrapping SSE2 add/subtract families
 (PADDB/W/D/Q and PSUBB/W/D/Q) and equality masks (PCMPEQB/W/D) do too.
+The four SSE2 extrema instructions (`PMINUB`, `PMAXUB`, `PMINSW`,
+`PMAXSW`) also stay in emitted blocks. They select one original lane
+from the two operands, using unsigned byte order or signed word order.
+The extended operation kinds keep the existing memory flag separate;
+unsupported kinds remain invalid.
 They share the core's vector arithmetic with the direct decoder; a memory
 source is read as a checked 16-byte operand before any lane changes.
 Adds and subtracts wrap independently at the 8-, 16-, 32- or 64-bit lane

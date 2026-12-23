@@ -21,7 +21,7 @@ missing code that a title would execute immediately.
 | Subsystem | Weight | Done | Points | Notes |
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
-| Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, immediate word/dword/qword/byte shifts and word/dword shuffles; wider SIMD and register allocation remain |
+| Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, unsigned-byte and signed-word extrema, immediate word/dword/qword/byte shifts and word/dword shuffles; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 24% | 6.0 | synthetic rasteriser with constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets with uniform SCC control inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 20% | 0.6 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains, timed master-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
 | Kernel and OS services | 15% | 16% | 2.4 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, typed handle closure, per-thread last-error for thread queries and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
@@ -1105,6 +1105,32 @@ addressing completes another part of the existing synthetic
 sampler, but does not add a new hardware rendering stage or real
 surface descriptor support. The weighted estimate stays 34.68%
 (34.7% displayed); no evidence of commercial-title compatibility.
+
+### Legacy packed extrema review
+
+Four legacy SSE2 instructions select the unsigned-byte or signed-word
+minimum or maximum of two packed operands: `PMINUB/PMAXUB` and
+`PMINSW/PMAXSW`. The interpreter already had them; the Python JIT
+now calls the same lane-selection helper. Native direct and emitted
+execution share an unsigned comparison with a sign-bit transform for
+signed words. They read the full 16-byte source before writing and
+leave scalar flags and the upper YMM half unchanged. Existing relaxed
+alignment applies; mandatory 66 and invalid kind checks remain.
+
+Six [extrema tests](../tests/test_sse_minmax.py) compare 9,392 lane
+pairs (including padding) across both selections: every unsigned
+byte against sixteen representative values, all signed boundary pairs
+and seeded signed words. Register, memory and self-aliasing are
+checked on all four engines and on real SSE2 hardware using GNU
+assembly with aligned memory. RIP-relative and scaled-index sources,
+full-span faults and reserved prefixes have separate fixtures. The
+freestanding GCC histogram still matches Linux at both optimization
+levels: 11,745 and 11,678 guest steps, each with five block fallbacks.
+
+CPU coverage remains 37% and the block recompiler remains 98% after
+reassessment. Removing fallbacks for four operations within the
+existing SSE2 subset improves parity, but adds no broader ISA family.
+The weighted estimate remains 34.68% (34.7% displayed).
 
 ## Related work: decomp.dev
 

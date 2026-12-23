@@ -1605,6 +1605,8 @@ _LANEWISE = {
     0xFA: ("sub", 32), 0xFB: ("sub", 64),
     0x74: ("eq", 8), 0x75: ("eq", 16), 0x76: ("eq", 32),
     0x64: ("gt", 8), 0x65: ("gt", 16), 0x66: ("gt", 32),
+    0xDA: ("min_u", 8), 0xDE: ("max_u", 8),
+    0xEA: ("min_s", 16), 0xEE: ("max_s", 16),
 }
 
 
@@ -1769,7 +1771,13 @@ def _sse_lanewise(kind, reg, operand, next_rip):
         cpu.rip = _n
         source = _vector_read(cpu, _o, _n, False)
         register = f"xmm{_r}"
-        cpu.xmm[register] = cpu._xmm_lane_combine(cpu.xmm[register], source, _b, _k)
+        if _k in ("min_u", "max_u", "min_s", "max_s"):
+            result = cpu._xmm_lane_minmax(cpu.xmm[register], source, _b,
+                                         signed=_k.endswith("_s"),
+                                         maximum=_k.startswith("max"))
+        else:
+            result = cpu._xmm_lane_combine(cpu.xmm[register], source, _b, _k)
+        cpu.xmm[register] = result
         return False
     return handler
 
