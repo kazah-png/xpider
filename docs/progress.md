@@ -23,7 +23,7 @@ missing code that a title would execute immediately.
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks and immediate word/dword/qword/byte shifts; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 24% | 6.0 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views and fractional/trilinear sampling with independent mirrored texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets with uniform SCC control inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
-| Audio | 3% | 18% | 0.5 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains and timed master-gain ramps, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
+| Audio | 3% | 20% | 0.6 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains and timed master-gain ramps, source-rate conversion with hold, linear and area-filtered downsampling and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
 | Kernel and OS services | 15% | 13% | 1.9 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits and abandoned-mutex recovery, typed handle closure, per-thread last-error for thread queries and checked semaphore operations, heap, read-only file lookup and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
@@ -837,6 +837,27 @@ The weighted estimate moves from 33.92% to 34.17% (34.2% displayed).
 This remains one bounded synthetic wave; no scalar memory loads,
 wave scheduling, hardware descriptors, driver or commercial title
 execution are implemented.
+
+### Area-filtered PCM downsampling review
+
+Mode 2 averages the held PCM over an output interval when the source
+rate exceeds 48 kHz; at lower rates it uses the linear path. The
+rational cursor is unchanged, with at most three exact overlap weights
+per sample. Lookahead can cross two queued buffers, loop boundaries or
+hold the final sample without consuming the queue. The
+[box-filter tests](../tests/test_audio_box.py) use independent Fraction
+integrals at five above-output rates and three loop regions, test
+rate/phase changes, mono/stereo queue seams, signed rounding before
+gain, and compare a bulk 96,137-frame jump with incremental rendering.
+A 96 kHz alternating component cancels exactly, preserving a nonzero
+DC offset. A self-authored PE selects mode 2 and captures the exact
+two downsampled stereo frames in a WAV.
+
+Audio moves from 18% to 20% for the first explicit downsampling
+prefilter (rather than a new interpolation alias). The weighted
+estimate goes from 34.17% to 34.23% (both display as 34.2%).
+This is an elementary box filter, not a general band-limited
+resampler, and effects, codecs, hardware and XAudio2 remain absent.
 
 ## Related work: decomp.dev
 

@@ -1189,7 +1189,8 @@ Python JIT and block engine support these ten forms.
   resets the cursor; `VoicePosition` counts consumed source frames. The
   rate applies to every queued buffer on its voice.
 - `SetVoiceResamplingMode(handle, mode)` selects zero-order hold (0, the
-  default) or linear interpolation (1), returning 1 on success and 0 for an
+  default), linear interpolation (1) or area-filtered downsampling (2),
+  returning 1 on success and 0 for an
   unknown handle or mode. Linear mode uses the exact fractional cursor to
   blend between adjacent signed samples per channel, with integer rounding
   to nearest and ties away from zero, before volume and mixing. The next
@@ -1197,13 +1198,25 @@ Python JIT and block engine support these ten forms.
   endpoints hold the last value. Lookahead does not advance playback or
   dequeue a buffer. Changes take effect after rendering up to the current
   virtual time and preserve the cursor. A new voice starts in hold mode;
-  replacement buffers keep the selected mode. There is no anti-aliasing
-  filter for downsampling, so linear mode is not high-quality resampling.
+  replacement buffers keep the selected mode. Mode 2 uses linear
+  interpolation at source rates up to 48 kHz. Above 48 kHz it averages
+  the held source PCM over the next output interval: in rational cursor
+  units each contributing frame is weighted by its overlap with the
+  interval of length source_rate (denominator 48000), then the weighted
+  sum is divided by source_rate and rounded nearest, ties away from
+  zero, independently for each channel before gains. Because the maximum
+  rate is 96 kHz, at most three source frames contribute, even with a
+  nonzero phase after a rate change. Lookahead can cross two short
+  queued buffers or a partial-loop seam without altering playback;
+  the final one-shot sample holds through the last interval. At 96 kHz
+  the box cancels an alternating source component while retaining DC.
+  This is a bounded box prefilter, not a band-limited converter; it
+  does not remove all aliases.
 - `SetVoiceLoopRegion(handle, start, end)` selects a half-open interval of
   source frames in the current looping buffer (0 <= start < end <= frames).
   A newly submitted looping buffer defaults to the full extent. An intro
   before start plays once, then the cursor wraps from end to start, never
-  playing the tail after end. Linear lookahead uses start at the seam.
+  playing the tail after end. Filter lookahead uses start at the seam.
   A valid change renders up to the current guest time using the old region;
   if the cursor is already at or beyond the new end, it moves to start and
   resets the fractional phase, otherwise its position and phase are retained.
@@ -1219,7 +1232,7 @@ Python JIT and block engine support these ten forms.
   not require mixing one frame per elapsed sample.
 - `--audio-wav out.wav` writes the capture as 16-bit PCM WAV with the project's
   own writer in `xpider_emu/wav.py`. There is no codec other than PCM, no
-  higher-quality resampling, no effects, no device enumeration and no hardware.
+  band-limited resampling, no effects, no device enumeration and no hardware.
 
 ## Synthetic controller device
 

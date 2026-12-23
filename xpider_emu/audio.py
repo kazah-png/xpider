@@ -31,6 +31,7 @@ MAX_VOLUME_RAMP_FRAMES = 10 * SAMPLE_RATE
 MICROSECONDS_PER_SECOND = 1_000_000
 RESAMPLE_HOLD = 0
 RESAMPLE_LINEAR = 1
+RESAMPLE_BOX = 2
 
 
 class AudioVoice:
@@ -94,21 +95,56 @@ def _stereo_pcm(pcm: bytes, frames: int, channels: int) -> bytes | None:
                     for offset in range(0, len(pcm), 2))
 
 
+def _source_frame(voice: AudioVoice, delta: int = 0) -> tuple[int, int]:
+    """Look ahead by a bounded number of frames without consuming the queue."""
+    position = voice.position + delta
+    pcm, frames = voice.pcm, voice.frames
+    if voice.loop:
+        if position >= voice.loop_end:
+            position = voice.loop_start + (
+                position - voice.loop_end) % (voice.loop_end - voice.loop_start)
+    elif position >= frames:
+        # Only the selected lookahead crosses a buffer; a one-frame buffer
+        # can be followed by another one-frame buffer.
+        for following, length in voice.pending:
+            position -= frames
+            pcm, frames = following, length
+            if position < frames:
+                break
+        position = min(position, frames - 1)  # Hold the last one-shot endpoint.
+    return struct.unpack_from("<hh", pcm, position * BYTES_PER_FRAME)
+
+
+def _box_frame(voice: AudioVoice) -> tuple[int, int]:
+    """Average held source samples over one output interval, without advancing."""
+    remaining = voice.source_rate
+    phase = voice.phase
+    totals = [0, 0]
+    delta = 0
+    # Cursor units have denominator SAMPLE_RATE. With source_rate <= 96000
+    # the interval intersects at most three source frames (even off-grid).
+    while remaining:
+        weight = min(SAMPLE_RATE - phase, remaining)
+        left, right = _source_frame(voice, delta)
+        totals[0] += left * weight
+        totals[1] += right * weight
+        remaining -= weight
+        delta += 1
+        phase = 0
+    divisor = voice.source_rate
+    return tuple((1 if value >= 0 else -1) *
+                 ((abs(value) * 2 + divisor) // (2 * divisor))
+                 for value in totals)
+
+
 def _voice_frame(voice: AudioVoice) -> tuple[int, int]:
     """Read the selected source frame, looking ahead without consuming it."""
-    offset = voice.position * BYTES_PER_FRAME
-    left, right = struct.unpack_from("<hh", voice.pcm, offset)
+    if voice.resampling_mode == RESAMPLE_BOX and voice.source_rate > SAMPLE_RATE:
+        return _box_frame(voice)
+    left, right = _source_frame(voice)
     if voice.resampling_mode == RESAMPLE_HOLD or not voice.phase:
         return left, right
-    if voice.position + 1 < (voice.loop_end if voice.loop else voice.frames):
-        following = struct.unpack_from("<hh", voice.pcm, offset + BYTES_PER_FRAME)
-    elif voice.loop:
-        following = struct.unpack_from("<hh", voice.pcm, voice.loop_start * BYTES_PER_FRAME)
-    elif voice.pending:
-        following = struct.unpack_from("<hh", voice.pending[0][0])
-    else:
-        # Without another source frame, hold the endpoint until completion.
-        return left, right
+    following = _source_frame(voice, 1)
     return (_interpolate(left, following[0], voice.phase),
             _interpolate(right, following[1], voice.phase))
 
@@ -203,11 +239,11 @@ class AudioDevice:
         return True
 
     def set_resampling_mode(self, handle: int, mode: int) -> bool:
-        """Switch between hold and linear sampling at the current guest time."""
+        """Switch between hold, linear and area-filtered downsampling."""
         voice = self.voices.get(handle)
         if voice is None or not isinstance(mode, int) or isinstance(mode, bool):
             return False
-        if mode not in (RESAMPLE_HOLD, RESAMPLE_LINEAR):
+        if mode not in (RESAMPLE_HOLD, RESAMPLE_LINEAR, RESAMPLE_BOX):
             return False
         self.sync()
         voice.resampling_mode = mode

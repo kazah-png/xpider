@@ -478,7 +478,7 @@ class AudioDeviceTests(unittest.TestCase):
         device.sync()
         self.assertEqual(frames_of(device),
                          [(x, -x) for x in (10, 20, 30, 20, 10, 10)])
-        for mode in (-1, 2, True, 0.5):
+        for mode in (-1, 3, True, 0.5):
             self.assertFalse(device.set_resampling_mode(handle, mode))
         self.assertFalse(device.set_resampling_mode(99, RESAMPLE_LINEAR))
 
@@ -902,7 +902,8 @@ def make_audio_pe(pause=False, queue=False, sample_rate=None):
     return data
 
 
-def make_linear_audio_pe(mono=False, channel_gains=False, loop_region=False):
+def make_linear_audio_pe(mono=False, channel_gains=False, loop_region=False,
+                         rate=24000, mode=RESAMPLE_LINEAR):
     """A synthetic PE sets the rate/mode before submitting a four-frame ramp."""
     names = ("CreateVoice", "SetVoiceSampleRate", "SetVoiceResamplingMode",
              "SubmitBuffer")
@@ -926,9 +927,9 @@ def make_linear_audio_pe(mono=False, channel_gains=False, loop_region=False):
         relative("ff 15", iat[name])
 
     call("CreateVoice")
-    emit("89 c6 89 f1 ba c0 5d 00 00")     # mov esi,eax; source rate 24000
+    emit("89 c6 89 f1 ba" + struct.pack("<I", rate).hex())
     call("SetVoiceSampleRate")
-    emit("89 f1 ba 01 00 00 00")
+    emit("89 f1 ba" + struct.pack("<I", mode).hex())
     call("SetVoiceResamplingMode")
     if channel_gains:
         emit("89 f1 ba 00 80 00 00 41 b8 00 00 01 00")

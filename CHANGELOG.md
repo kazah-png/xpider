@@ -49,6 +49,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Resampling mode 2 uses an exact area average of held PCM when the source
+  rate exceeds 48 kHz, with linear interpolation otherwise. It reads at
+  most three source frames, including queued and partial-loop boundaries,
+  before gains. A 96 kHz alternating component cancels without losing
+  its DC offset; this is a basic box filter, not band-limited resampling.
+
 - Wave32 now executes nine public scalar SOP2 operations and twelve SOPC
   comparisons with shared scalar semantics, independent SCC, and SCC0/1
   branches. Scalar work continues with empty EXEC; mask-save operations
