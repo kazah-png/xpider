@@ -55,6 +55,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The synthetic audio endpoint accepts unsigned 8-bit mono and stereo
+  PCM, normalizing each input snapshot to signed 16-bit stereo before
+  queueing. Mixed-format queues, loops, gain and resampling use the
+  same frame cursor and capture format as the existing s16 path.
+
 - The legacy SSE2 PMULLW, PMULHUW and PMULHW word products execute in
   the native decoder, emitted blocks and Python JIT. Each lane keeps
   the low or appropriate high word of its 32-bit product; flags and

@@ -1344,7 +1344,7 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
 
 - `--audio` enables an `audio.dll` endpoint with up to eight voices. Each voice
   holds a current PCM buffer and up to four pending buffers. Each contains at
-  most 48,000 frames of 16-bit mono or interleaved stereo. Voices default to a
+  most 48,000 frames of unsigned 8-bit or signed 16-bit mono or interleaved stereo. Voices default to a
   48 kHz source rate; the stereo mixer and capture always run at 48 kHz. The
   voice has a master volume, independent left/right output gains in
   1/65536 units and a source-frame read position.
@@ -1431,6 +1431,20 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   when submitted, at unity before the voice volume. A queue can mix mono and
   stereo buffers; interpolation across either kind of boundary uses the same
   source cursor. The capture remains stereo. Existing stereo calls are unchanged.
+- `SubmitU8Buffer(handle, address, frames, loop)` and
+  `QueueU8Buffer(handle, address, frames)` read two unsigned bytes per
+  stereo source frame, left then right. Their mono counterparts,
+  `SubmitMonoU8Buffer` and `QueueMonoU8Buffer`, read one byte per frame
+  and duplicate the normalized sample. PCM u8 uses 128 for silence
+  ([waveform PCM data formats](https://learn.microsoft.com/en-us/windows/win32/multimedia/devices-and-data-types)).
+  Each sample maps exactly to `(sample - 128) * 256` in signed s16,
+  including 0 → −32768 and 255 → 32512. The conversion snapshots the
+  full checked source before synchronization; an invalid source span,
+  count or Python format does not modify the voice or advance time.
+  The existing frame/queue limits and loop rules apply without change.
+  These synthetic imports are opt-in and may be mixed with the s16
+  imports in arbitrary queue order. The capture remains s16 stereo,
+  regardless of input format; this is not a WAV parser or hardware API.
 - `SetVoiceStartDelay(handle, frames)` defers source playback for the next
   0..480,000 mixer output frames (up to ten seconds). The low DWORD
   specifies a duration relative to the synchronized current output
