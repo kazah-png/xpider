@@ -1436,6 +1436,17 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   synchronization; valid requests return 1. Release discards the ramp.
   The elapsed-frame calculation also handles bulk clock jumps and
   capture-window skips without walking every omitted frame.
+- `SetVoiceChannelVolumeRamp(handle, left, right, frames)` applies the
+  same bounded output-clock interpolation to the two channel gains,
+  with separate endpoints and one duration. All three values are low
+  DWORDs. Each channel rounds its own interpolated gain before the
+  single sample scaling step. Master and channel envelopes coexist;
+  setting or retargeting one does not cancel the other. The channel
+  ramp starts from both reached gains, advances while idle, paused or
+  delayed, and survives buffer replacement, but release discards it.
+  `SetVoiceChannelVolumes` cancels only the channel envelope. Zero
+  duration changes both gains immediately. A bad handle or duration
+  returns 0 before synchronization; valid requests return 1.
 - `QueueBuffer(handle, address, frames)` copies a one-shot buffer, returning 1
   on success or 0 for an invalid buffer, full queue or looping voice. It
   places the buffer on an idle voice (playback respects pause and any start

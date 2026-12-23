@@ -61,7 +61,7 @@ class AudioVoice:
     __slots__ = ("handle", "pcm", "frames", "loop", "volume", "channel_volumes", "position",
                  "active", "paused", "pending", "source_rate", "phase",
                  "resampling_mode", "loop_start", "loop_end", "volume_ramp",
-                 "start_delay", "consumed_frames", "completed_buffers")
+                 "channel_volume_ramp", "start_delay", "consumed_frames", "completed_buffers")
 
     def __init__(self, handle: int) -> None:
         self.handle = handle
@@ -71,6 +71,7 @@ class AudioVoice:
         self.loop_start = self.loop_end = 0
         self.volume = VOLUME_UNITY
         self.volume_ramp = None
+        self.channel_volume_ramp = None
         self.start_delay = 0
         self.channel_volumes = (VOLUME_UNITY, VOLUME_UNITY)
         self.position = 0
@@ -258,6 +259,24 @@ class AudioDevice:
         self.sync()
         voice.channel_volumes = (min(VOLUME_UNITY, left & 0xFFFFFFFF),
                                  min(VOLUME_UNITY, right & 0xFFFFFFFF))
+        voice.channel_volume_ramp = None
+        return True
+
+    def set_channel_volume_ramp(self, handle: int, left: int, right: int,
+                                frames: int) -> bool:
+        """Ramp both output gains independently of the master envelope."""
+        voice = self.voices.get(handle)
+        if (voice is None or type(left) is not int or type(right) is not int
+                or type(frames) is not int or not 0 <= frames <= MAX_VOLUME_RAMP_FRAMES):
+            return False
+        self.sync()
+        targets = (min(VOLUME_UNITY, left & 0xFFFFFFFF),
+                   min(VOLUME_UNITY, right & 0xFFFFFFFF))
+        if frames == 0 or voice.channel_volumes == targets:
+            voice.channel_volumes = targets
+            voice.channel_volume_ramp = None
+        else:
+            voice.channel_volume_ramp = (voice.channel_volumes, targets, frames, 0)
         return True
 
     def set_sample_rate(self, handle: int, rate: int) -> bool:
@@ -352,6 +371,10 @@ class AudioDevice:
             voice.start(stereo, frames)
         return True
 
+    @staticmethod
+    def _ramp_gain(start: int, target: int, duration: int, elapsed: int) -> int:
+        return (start * (duration - elapsed) + target * elapsed + duration // 2) // duration
+
     def _advance(self, voice: AudioVoice, output_frames: int) -> None:
         # Gain automation uses the output clock, independently of the source
         # cursor. Bulk jumps (including skipped capture frames) use the same
@@ -363,9 +386,19 @@ class AudioDevice:
                 voice.volume = target
                 voice.volume_ramp = None
             else:
-                voice.volume = (start * (duration - elapsed)
-                                + target * elapsed + duration // 2) // duration
+                voice.volume = self._ramp_gain(start, target, duration, elapsed)
                 voice.volume_ramp = (start, target, duration, elapsed)
+        if voice.channel_volume_ramp is not None:
+            starts, targets, duration, elapsed = voice.channel_volume_ramp
+            elapsed += output_frames
+            if elapsed >= duration:
+                voice.channel_volumes = targets
+                voice.channel_volume_ramp = None
+            else:
+                voice.channel_volumes = tuple(
+                    self._ramp_gain(start, target, duration, elapsed)
+                    for start, target in zip(starts, targets))
+                voice.channel_volume_ramp = (starts, targets, duration, elapsed)
         # Only the portion of a bulk advance after the gate opens can
         # consume PCM. The gate itself elapses even while paused or idle.
         delayed = min(voice.start_delay, output_frames)
@@ -473,7 +506,8 @@ class AudioDevice:
 AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "QueueBuffer", "SubmitMonoBuffer", "QueueMonoBuffer",
                  "SubmitU8Buffer", "QueueU8Buffer", "SubmitMonoU8Buffer", "QueueMonoU8Buffer",
-                 "SetVoiceVolume", "SetVoiceVolumeRamp", "SetVoiceChannelVolumes", "SetVoicePaused", "SetVoiceSampleRate",
+                 "SetVoiceVolume", "SetVoiceVolumeRamp", "SetVoiceChannelVolumes",
+                 "SetVoiceChannelVolumeRamp", "SetVoicePaused", "SetVoiceSampleRate",
                  "SetVoiceResamplingMode", "SetVoiceLoopRegion", "SetVoiceStartDelay", "VoicePosition",
                  "FramesRendered", "GetVoiceState")
 
@@ -534,6 +568,9 @@ def audio_services(device: AudioDevice, memory):
     def set_voice_channel_volumes(handle=0, left=0, right=0, *_rest):
         return int(device.set_channel_volumes(handle, left, right))
 
+    def set_voice_channel_volume_ramp(handle=0, left=0, right=0, frames=0, *_rest):
+        return int(device.set_channel_volume_ramp(handle, left, right, frames & 0xFFFFFFFF))
+
     def set_voice_paused(handle=0, paused=0, *_rest):
         return 1 if device.set_paused(handle, bool(paused & 0xFFFFFFFF)) else 0
 
@@ -585,6 +622,7 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "SetVoiceVolume"): set_voice_volume,
         ("audio.dll", "SetVoiceVolumeRamp"): set_voice_volume_ramp,
         ("audio.dll", "SetVoiceChannelVolumes"): set_voice_channel_volumes,
+        ("audio.dll", "SetVoiceChannelVolumeRamp"): set_voice_channel_volume_ramp,
         ("audio.dll", "SetVoicePaused"): set_voice_paused,
         ("audio.dll", "SetVoiceSampleRate"): set_voice_sample_rate,
         ("audio.dll", "SetVoiceResamplingMode"): set_voice_resampling_mode,
