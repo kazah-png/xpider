@@ -853,12 +853,20 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
   It reads at most 64 little-endian words in VRAM and starts with `s0` to
   `s31` and the scalar condition code (SCC) clear. The subset includes `S_MOV_B32`,
-  `S_ADD_U32`, `S_ADDC_U32`, the six `S_CMP_*` predicates for each of
+  `S_ADD_U32`, `S_ADDC_U32`, `S_SUB_U32`, `S_SUBB_U32`,
+  `S_ADD_I32`, `S_SUB_I32`, `S_MIN_I32/U32`, `S_MAX_I32/U32`,
+  `S_MUL_I32`, `S_ABSDIFF_I32`, the six `S_CMP_*` predicates for each of
   signed and unsigned 32-bit operands, `S_CSELECT_B32`, `S_AND_B32`,
   `S_OR_B32`, `S_XOR_B32`, `S_LSHL_B32`, `S_LSHR_B32`, `S_ASHR_I32`,
   and terminal `S_ENDPGM`. Comparisons set SCC; select reads it without
   changing it. The bitwise operations and shifts set SCC when their 32-bit
   result is nonzero. Shift counts use the low five bits.
+  ADD/ADDC report unsigned carry, SUB/SUBB report unsigned borrow;
+  ADDC/SUBB consume the previous SCC. Signed ADD/SUB report signed
+  overflow, while MIN/MAX set it exactly when the first operand wins
+  (ties clear it). MUL keeps the low dword and preserves SCC.
+  ABSDIFF takes the absolute value of the wrapped signed difference
+  (INT_MIN remains 0x80000000) and sets SCC for nonzero results.
   Sources can be an ordinary scalar register, an inline integer, or one
   literal operand per instruction. `S_BRANCH` and `S_CBRANCH_SCC0/1` use a
   signed word displacement relative to the next instruction. Targets must
@@ -881,11 +889,11 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   `S_MOV_B32` writes an SGPR or EXEC_LO from an SGPR, EXEC_LO, VCC_LO,
   inline integer or literal. The 32 SGPRs start zero; scalar operations
   continue with empty EXEC. The wave executes the standalone scalar
-  subset's nine SOP2 arithmetic/bitwise/select operations and twelve
+  subset's nineteen SOP2 arithmetic/bitwise/select operations and twelve
   signed/unsigned SOPC predicates against the same SGPR file.
-  SCC holds unsigned carry for ADD/ADDC, nonzero result for logical
-  operations and shifts, and the predicate result for SOPC. CSELECT
-  reads but does not change it. The two scalar sources may be SGPRs,
+  SCC has the same carry, borrow, signed-overflow, selection and
+  nonzero-result rules as the scalar dispatch. SOPC sets it to the
+  predicate result. CSELECT reads but does not change it; MUL preserves it. The two scalar sources may be SGPRs,
   EXEC_LO, VCC_LO, inline values or at most one literal; SOP2 writes
   only ordinary SGPRs. The existing scalar MOV and vector instructions
   preserve SCC. No special-register arithmetic destination is added.

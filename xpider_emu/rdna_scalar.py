@@ -26,7 +26,15 @@ SOPC_MASK = 0xFF800000
 SOPC_ENCODING = 0xBF000000
 S_MOV_B32 = 3
 S_ADD_U32 = 0
+S_SUB_U32 = 1
+S_ADD_I32 = 2
+S_SUB_I32 = 3
 S_ADDC_U32 = 4
+S_SUBB_U32 = 5
+S_MIN_I32 = 6
+S_MIN_U32 = 7
+S_MAX_I32 = 8
+S_MAX_U32 = 9
 S_CSELECT_B32 = 10
 S_AND_B32 = 14
 S_OR_B32 = 16
@@ -34,6 +42,8 @@ S_XOR_B32 = 18
 S_LSHL_B32 = 30
 S_LSHR_B32 = 32
 S_ASHR_I32 = 34
+S_MUL_I32 = 38
+S_ABSDIFF_I32 = 44
 # SOPC 0..5 compare signed values; 6..11 repeat the predicates unsigned.
 COMPARE = (operator.eq, operator.ne, operator.gt, operator.ge,
            operator.lt, operator.le)
@@ -57,7 +67,15 @@ BITWISE = {
     S_LSHR_B32: lambda a, b: a >> (b & 31),
     S_ASHR_I32: lambda a, b: _signed32(a) >> (b & 31),
 }
-BINARY_OPS = frozenset((S_ADD_U32, S_ADDC_U32, S_CSELECT_B32, *BITWISE))
+EXTREMA = {
+    S_MIN_I32: (True, operator.lt),
+    S_MIN_U32: (False, operator.lt),
+    S_MAX_I32: (True, operator.gt),
+    S_MAX_U32: (False, operator.gt),
+}
+BINARY_OPS = frozenset((S_ADD_U32, S_SUB_U32, S_ADD_I32, S_SUB_I32,
+                        S_ADDC_U32, S_SUBB_U32, S_CSELECT_B32,
+                        S_MUL_I32, S_ABSDIFF_I32, *EXTREMA, *BITWISE))
 
 
 def compare_scalar(op: int, a: int, b: int) -> int:
@@ -74,6 +92,25 @@ def binary_scalar(op: int, a: int, b: int, scc: int) -> tuple[int, int]:
     if op in BITWISE:
         result = BITWISE[op](a, b) & MASK32
         return result, int(result != 0)
+    if op in EXTREMA:
+        signed, predicate = EXTREMA[op]
+        first = predicate(_signed32(a), _signed32(b)) if signed else predicate(a, b)
+        return (a if first else b), int(first)
+    if op == S_MUL_I32:
+        # Only the low word is retained; signedness does not change it.
+        return (a * b) & MASK32, scc
+    if op == S_ABSDIFF_I32:
+        # The subtraction wraps to a signed dword before the absolute
+        # value. In particular abs(INT_MIN) is still 0x80000000.
+        result = abs(_signed32((a - b) & MASK32)) & MASK32
+        return result, int(result != 0)
+    if op in (S_ADD_I32, S_SUB_I32):
+        total = (_signed32(a) + _signed32(b) if op == S_ADD_I32
+                 else _signed32(a) - _signed32(b))
+        return total & MASK32, int(not -(1 << 31) <= total < (1 << 31))
+    if op in (S_SUB_U32, S_SUBB_U32):
+        total = a - b - (scc if op == S_SUBB_U32 else 0)
+        return total & MASK32, int(total < 0)
     total = a + b + (scc if op == S_ADDC_U32 else 0)
     return total & MASK32, total >> 32
 

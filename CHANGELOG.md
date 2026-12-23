@@ -49,6 +49,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The scalar and wave32 RDNA 2 interpreters share ten additional
+  public SOP2 arithmetic operations: unsigned subtraction with borrow,
+  signed addition/subtraction with overflow, signed/unsigned extrema,
+  low-word multiplication and wrapped signed absolute difference.
+  The SCC outcomes are checked with an independent integer oracle,
+  multiword borrow chains, branches and exact PE-generated texels.
+
+
 - The opt-in Win64 sync model now supports opaque address-keyed critical
   sections with recursive ownership, nonblocking try-enter, cooperative
   blocking enter and final-release wakes. Initialization and deletion

@@ -22,7 +22,7 @@ missing code that a title would execute immediately.
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, unsigned-byte and signed-word extrema, immediate word/dword/qword/byte shifts and word/dword shuffles; wider SIMD and register allocation remain |
-| GPU (RDNA2 command processing and shaders) | 25% | 24% | 6.0 | synthetic rasteriser with constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets with uniform SCC control inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
+| GPU (RDNA2 command processing and shaders) | 25% | 24% | 6.0 | synthetic rasteriser with constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 20% | 0.6 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains, timed master-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
 | Kernel and OS services | 15% | 17% | 2.5 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections with cooperative contention, typed handle closure, per-thread last-error for thread queries and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
@@ -1160,6 +1160,33 @@ use process-local address-keyed recursive locks independently of
 kernel handles. The weighted estimate goes from 34.68% to 34.83%
 (34.8% displayed). Full OS synchronization and hardware scheduling
 remain absent.
+
+### Scalar arithmetic and condition-code review
+
+Ten public RDNA 2 SOP2 arithmetic instructions now share the
+standalone and wave32 scalar interpreter. The unsigned subtract forms
+propagate borrow between words; signed add/subtract compute overflow.
+Signed and unsigned extrema report whether the first operand wins
+strictly. Low-word multiplication preserves SCC, and absolute difference
+first wraps the difference to a signed dword, including INT_MIN.
+The public [RDNA 2 ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf),
+sections 5.4 and 12.1, defines these encodings and SCC results. LLVM
+gfx1030 disassembly independently confirms all ten opcode values.
+Only the existing ordinary SGPR destination and bounded source/branch
+rules are accepted.
+
+Six [arithmetic tests](../tests/test_rdna_scalar_arithmetic.py)
+compare 3,620 operation/input/initial-SCC combinations against a
+separate integer oracle in both interpreters, observing both the result
+and SCC. They check multiword borrow chains, overflow-controlled
+branches, equality ties, empty EXEC and bad encodings. A self-authored
+PE generates an opaque texel and a 32-lane gradient using the new
+scalar arithmetic and displays both.
+
+GPU stays at 24% after reassessment. These operations enrich the
+existing uniform arithmetic/control subset but do not add another
+shader pipeline stage or hardware scheduling model. The weighted
+estimate remains 34.83% (34.8% displayed).
 
 ## Related work: decomp.dev
 
