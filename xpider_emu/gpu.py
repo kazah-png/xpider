@@ -61,6 +61,7 @@ CMD_SET_TEXTURE_LOD = 34
 CMD_SET_WRAP_AXES = 35
 CMD_SET_TEXTURE_FORMAT = 36
 CMD_SET_TEXTURE_FORMAT_MIPS = 37
+CMD_SET_TEXTURE_SWIZZLE = 38
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -94,6 +95,9 @@ TEXTURE_BGRA8 = 1
 TEXTURE_R8 = 2
 TEXTURE_RG8 = 3
 _TEXTURE_BYTES = (4, 4, 1, 2)
+SWIZZLE_R, SWIZZLE_G, SWIZZLE_B, SWIZZLE_A = range(4)
+SWIZZLE_ZERO, SWIZZLE_ONE = 4, 5
+_SWIZZLE_IDENTITY = (SWIZZLE_R, SWIZZLE_G, SWIZZLE_B, SWIZZLE_A)
 FILTER_NEAREST = 0
 FILTER_BILINEAR = 1
 WRAP_CLAMP = 0
@@ -123,6 +127,7 @@ class GpuDevice:
         self.texture = None          # (offset from VRAM_BASE, width, height, pitch)
         self.texture_levels = ()
         self.texture_format = TEXTURE_RGBA8
+        self.texture_swizzle = _SWIZZLE_IDENTITY
         self.texture_level = 0
         self.texture_lod_fraction = 0
         self.blend = BLEND_COPY
@@ -658,6 +663,15 @@ class GpuDevice:
         self.blend = mode
         return True
 
+    def set_texture_swizzle(self, red: int, green: int, blue: int, alpha: int) -> bool:
+        """Select decoded RGBA channels or constant 0/1 for each sampled component."""
+        selectors = (red, green, blue, alpha)
+        if not all(type(value) is int and SWIZZLE_R <= value <= SWIZZLE_ONE
+                   for value in selectors):
+            return False
+        self.texture_swizzle = selectors
+        return True
+
     def set_filter(self, mode: int) -> bool:
         """Select nearest or bilinear texture filtering."""
         if mode not in (FILTER_NEAREST, FILTER_BILINEAR):
@@ -696,10 +710,19 @@ class GpuDevice:
         data = self.memory.read(address, bpp)
         if self.texture_format == TEXTURE_BGRA8:
             b, g, r, a = data
-            return r | (g << 8) | (b << 16) | (a << 24)
-        if self.texture_format in (TEXTURE_R8, TEXTURE_RG8):
-            return 0xFF000000 | int.from_bytes(data, "little")
-        return int.from_bytes(data, "little")
+            rgba = r | (g << 8) | (b << 16) | (a << 24)
+        elif self.texture_format in (TEXTURE_R8, TEXTURE_RG8):
+            rgba = 0xFF000000 | int.from_bytes(data, "little")
+        else:
+            rgba = int.from_bytes(data, "little")
+        # Always read the encoded texel, even if all four selectors are
+        # constants. The selection applies to decoded components, not to
+        # storage byte order, and it precedes filtering and alpha discard.
+        if self.texture_swizzle == _SWIZZLE_IDENTITY:
+            return rgba
+        channels = tuple((rgba >> (8 * i)) & 0xFF for i in range(4)) + (0, 255)
+        return sum(channels[selector] << (8 * i)
+                   for i, selector in enumerate(self.texture_swizzle))
 
     @staticmethod
     def _sample_axis(position: int, destination: int, texture: int):
@@ -1084,6 +1107,7 @@ class GpuDevice:
         CMD_SET_WRAP_AXES: (3, "set_wrap_axes", True),
         CMD_SET_TEXTURE_FORMAT: (6, "set_texture_format", True),
         CMD_SET_TEXTURE_FORMAT_MIPS: (6, "set_texture_format_mips", True),
+        CMD_SET_TEXTURE_SWIZZLE: (5, "set_texture_swizzle", True),
         CMD_FENCE: (2, None, False),
     }
 

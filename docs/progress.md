@@ -22,7 +22,7 @@ missing code that a title would execute immediately.
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks and immediate word/dword/qword/byte shifts; wider SIMD and register allocation remain |
-| GPU (RDNA2 command processing and shaders) | 25% | 24% | 6.0 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views and fractional/trilinear sampling with independent mirrored texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets with uniform SCC control inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
+| GPU (RDNA2 command processing and shaders) | 25% | 24% | 6.0 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirrored texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets with uniform SCC control inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 20% | 0.6 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains and timed master-gain ramps, source-rate conversion with hold, linear and area-filtered downsampling and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
 | Kernel and OS services | 15% | 14% | 2.1 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot waitable timers, typed handle closure, per-thread last-error for thread queries and checked event, mutex, semaphore, timer and wait operations, heap, read-only file lookup and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
@@ -924,6 +924,31 @@ CPU and recompiler coverage were reviewed. CPU remains 37% and
 recompiler 98%, so the weighted estimate stays 34.38% (34.4% displayed).
 This is a correction and extension within an existing SIMD family,
 not full AVX2 coverage or additional commercial-title compatibility.
+
+### Decoded texture component swizzle review
+
+The synthetic sampler now accepts independent selectors for the four
+decoded RGBA channels, including constant zero and opaque one. It
+keeps the selection across binds, applies it to every addressed tap
+before filtering, and uses the resulting alpha for fragment discard,
+blend and depth/stencil updates. It never rewrites the encoded source
+or mip data, and constant mappings still require valid, non-feedback
+sources. The legacy identity mapping remains the default.
+
+Six [swizzle tests](../tests/test_gpu_swizzle.py) check all 5,184
+selector/format combinations (6 to the fourth power times four
+formats). They compare explicit swizzles to independently expanded RGBA
+mips across 192 combinations of format, swizzle, fractional level,
+filter and wrap modes, using both the quad and perspective triangle
+paths. They also verify alpha, blend and depth/stencil order, mip
+storage and bind state, rejected and split ring packets, and a
+self-authored PE rendering grayscale, component selection and restored
+identity as exact RGBA pixels.
+
+GPU coverage was reviewed and remains 24% (34.38% weighted total,
+34.4% displayed). This improves the existing texture sampler, not the
+hardware resource descriptors or a complete graphics pipeline, and
+does not establish any commercial-title compatibility.
 
 ## Related work: decomp.dev
 

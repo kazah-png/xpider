@@ -772,7 +772,8 @@ Python JIT and block engine support these ten forms.
   `34` SET_TEXTURE_LOD(lod in 1/256 level units),
   `35` SET_WRAP_AXES(u mode, v mode),
   `36` SET_TEXTURE_FORMAT(offset, width, height, pitch, format),
-  `37` SET_TEXTURE_FORMAT_MIPS(offset, width, height, levels, format)
+  `37` SET_TEXTURE_FORMAT_MIPS(offset, width, height, levels, format),
+  `38` SET_TEXTURE_SWIZZLE(red, green, blue, alpha)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -1017,6 +1018,19 @@ Python JIT and block engine support these ten forms.
   an older texture bind restores RGBA8. Render targets and
   GENERATE_TEXTURE_MIPS remain RGBA8, with no sRGB, compression,
   hardware layouts or native surface descriptors.
+- `SET_TEXTURE_SWIZZLE(red, green, blue, alpha)` selects one of six
+  inputs for each output component: 0 red, 1 green, 2 blue, 3 alpha
+  from the decoded format, 4 zero or 5 one (255 in unorm8). The default
+  mapping (0,1,2,3) leaves older draws unchanged; repeated components
+  can expose a single channel as greyscale or use a channel as alpha.
+  This is persistent sampling state, independent of binds, mip level,
+  fractional LOD, wrap and filtering. A bad selector rejects the whole
+  command without changing the mapping. Each encoded texel is read
+  and decoded before the swizzle, then filtered normally; the remapped
+  alpha controls discard, depth/stencil writes and blending. Constant
+  mappings do not relax source or feedback checks. Mip generation,
+  surface copies and the native RGBA target bytes are unchanged.
+  The command is synthetic, not a hardware texture descriptor.
 - `SET_TEXTURE_LOD(lod)` selects an explicit fractional level with eight
   fractional bits, from 0 through (levels - 1) * 256 inclusive. The
   integer part is the first level; a nonzero fraction samples the next
