@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- The thread-enabled TLS services now distinguish a valid null slot from
+  an invalid index through the calling thread's last-error value.
+  TlsGetValue clears it on every successful retrieval; rejected indexes
+  and allocation exhaustion report distinct synthetic errors. Successful
+  allocation, free and set preserve it.
+
 - Semaphore creation and release now consume signed low-DWORD LONG counts.
   Invalid or zero maxima, nonpositive releases, overflow, unsupported
   creation arguments and unwritable previous-count pointers fail before

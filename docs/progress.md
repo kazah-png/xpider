@@ -24,7 +24,7 @@ missing code that a title would execute immediately.
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, unsigned-byte and signed-word extrema, immediate word/dword/qword/byte shifts and word/dword shuffles; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 24% | 6.0 | synthetic rasteriser with explicit filtered-alpha comparisons and constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 21% | 0.6 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains, timed master-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling, coherent voice state with lifetime consumption/completion counters and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
-| Kernel and OS services | 15% | 17% | 2.5 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections with cooperative contention, typed handle closure, per-thread last-error for thread queries and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
+| Kernel and OS services | 15% | 17% | 2.5 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections with cooperative contention, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
 | Input and peripherals | 3% | 14% | 0.4 | scripted controllers with buttons, triggers and sticks, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
@@ -1235,6 +1235,30 @@ GPU remains 24% after reassessment: the new fixed predicate improves
 fragment-state coverage but adds no hardware command stream, programmable
 fragment stage or GPU scheduling. The weighted estimate stays 34.86%
 (34.9% displayed), not a measurement of commercial game compatibility.
+
+### Dynamic TLS last-error review
+
+The four opt-in dynamic TLS calls now share the caller's existing
+TEB-backed last-error machinery when thread services are enabled.
+A valid slot containing zero is distinguishable from a rejected index:
+successful TlsGetValue clears the error even for a nonzero pointer, as
+specified by the public [TlsGetValue documentation](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-tlsgetvalue).
+The synthetic table requires a live allocation; invalid indexes set 87,
+allocation exhaustion sets 8, and successful allocate/free/set preserve
+the error. TLS alone remains opt-in without exposing thread imports.
+
+Six [TLS error tests](../tests/test_tls_errors.py) distinguish valid zero,
+full-width pointers, dirty high DWORD index bits, freed and unallocated
+indexes, exhaustion and reuse. Two actual cooperative threads verify
+independent last-error slots and cleared recycled values. A self-authored
+PE records twelve values from interleaved calls and proves that a
+worker's failed lookup does not affect the owner's error. The old
+runtime left both successful and failed lookups' errors unchanged.
+
+Kernel coverage remains 17% after reassessment. This fixes an important
+contract of an already supported dynamic TLS family, not static module
+TLS for workers, FLS or actual OS threading. The weighted estimate stays
+34.86% (34.9% displayed).
 
 ## Related work: decomp.dev
 

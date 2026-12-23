@@ -13,6 +13,8 @@ from .cpu import MASK64
 TLS_SYMBOLS = ("TlsAlloc", "TlsFree", "TlsSetValue", "TlsGetValue")
 MAX_TLS_INDEXES = 64
 TLS_OUT_OF_INDEXES = 0xFFFFFFFF
+ERROR_NOT_ENOUGH_MEMORY = 8
+ERROR_INVALID_PARAMETER = 87
 
 
 class TlsTable:
@@ -50,28 +52,69 @@ class TlsTable:
         return 1
 
     def get(self, index: int = 0, *_args, thread: int = 0) -> int:
-        return self._values.get(thread, {}).get(index & 0xFFFFFFFF, 0)
+        value = self.get_checked(index, thread=thread)
+        return 0 if value is None else value
+
+    def get_checked(self, index: int, *, thread: int = 0) -> int | None:
+        """Distinguish a live slot containing zero from an invalid index."""
+        index &= 0xFFFFFFFF
+        if index not in self._used:
+            return None
+        return self._values.get(thread, {}).get(index, 0)
 
 
-def tls_services(table: TlsTable | None = None, *, current_thread=None):
+def tls_services(table: TlsTable | None = None, *, current_thread=None,
+                 set_last_error=None):
     """Return the ``(dll, symbol)`` mapping for the TLS services.
 
     ``kernel32.dll`` names are matched case-insensitively by the runner, and
     symbol names are case-sensitive. An existing table can be supplied so the
     caller can inspect the state it is testing. A thread-index callback
     selects the calling thread at dispatch time; without one, use thread zero.
+    The optional last-error callback lets the thread-enabled runner distinguish
+    an unset but valid slot from a rejected index. It runs in the caller's
+    context and does not store error state in the shared TLS table.
     """
     table = table if table is not None else TlsTable()
 
+    def thread():
+        return 0 if current_thread is None else current_thread()
+
+    def error(code):
+        if set_last_error is not None:
+            set_last_error(code)
+
+    def alloc(*_args):
+        index = table.alloc()
+        if index == TLS_OUT_OF_INDEXES:
+            error(ERROR_NOT_ENOUGH_MEMORY)
+        return index
+
+    def free(index=0, *_args):
+        result = table.free(index)
+        if not result:
+            error(ERROR_INVALID_PARAMETER)
+        return result
+
     def set_value(index=0, value=0, *_args):
-        return table.set(index, value, thread=current_thread())
+        result = table.set(index, value, thread=thread())
+        if not result:
+            error(ERROR_INVALID_PARAMETER)
+        return result
 
     def get_value(index=0, *_args):
-        return table.get(index, thread=current_thread())
+        result = table.get_checked(index, thread=thread())
+        if result is None:
+            error(ERROR_INVALID_PARAMETER)
+            return 0
+        # Unlike most Win32 services, TlsGetValue clears the calling
+        # thread's last error on every successful retrieval.
+        error(0)
+        return result
 
     return {
-        ("kernel32.dll", "TlsAlloc"): table.alloc,
-        ("kernel32.dll", "TlsFree"): table.free,
-        ("kernel32.dll", "TlsSetValue"): table.set if current_thread is None else set_value,
-        ("kernel32.dll", "TlsGetValue"): table.get if current_thread is None else get_value,
+        ("kernel32.dll", "TlsAlloc"): alloc,
+        ("kernel32.dll", "TlsFree"): free,
+        ("kernel32.dll", "TlsSetValue"): set_value,
+        ("kernel32.dll", "TlsGetValue"): get_value,
     }

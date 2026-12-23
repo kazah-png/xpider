@@ -808,8 +808,20 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   `create_pe_cpu(..., win32_tls=True)`; standalone `tls_services(table)`
   uses thread zero unless given a thread-index callback. These are separate
   from the module TLS block published through `ThreadLocalStoragePointer`,
-  which models `__declspec(thread)` data. There is no per-worker static TLS,
-  last-error reporting, FLS or TLS destructor support.
+  which models `__declspec(thread)` data. When `--win32-threads` is also
+  enabled, the services use the calling thread's TEB-backed last-error
+  slot. In particular, a successful
+  [TlsGetValue](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-tlsgetvalue)
+  clears last error to zero, whether the retrieved pointer is null or
+  nonzero. A rejected index returns zero and sets the synthetic
+  ERROR_INVALID_PARAMETER (87); this bounded model requires a live
+  allocation, rather than accepting arbitrary indexes in range.
+  TlsSetValue and TlsFree similarly report 87 for rejected indexes;
+  TlsAlloc exhaustion sets ERROR_NOT_ENOUGH_MEMORY (8). Successful
+  allocation, free and set preserve last error. Without the thread
+  services (or an explicit Python `set_last_error` callback), no error
+  slot is exposed by TLS alone. There is no per-worker static TLS, FLS
+  or TLS destructor support.
 
 ## Synthetic GPU device
 

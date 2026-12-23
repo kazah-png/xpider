@@ -525,7 +525,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         def current_thread():
             return cpu.scheduler.index if cpu.scheduler is not None else 0
 
-        for key, callback in tls_services(cpu.tls, current_thread=current_thread).items():
+        for key, callback in tls_services(cpu.tls, current_thread=current_thread,
+                                          set_last_error=last_error_setter).items():
             for address in tls_addresses.get(key[1], ()):
                 cpu.replace_service(address, callback)
     if gpu:
