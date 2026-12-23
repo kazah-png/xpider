@@ -730,6 +730,18 @@ Python JIT and block engine support these ten forms.
   the count. `V_SUB_NC_U32` and `V_SUBREV_NC_U32` wrap at 32 bits and
   leave VCC unchanged. `V_MIN_{I32,U32}` and `V_MAX_{I32,U32}` compare
   either signed or unsigned values and return the selected 32-bit operand.
+  Single-source VOP1 bit operations include `V_NOT_B32`, `V_BFREV_B32`
+  (reverse all 32 bit positions), `V_FFBH_U32` (leading zero count),
+  `V_FFBL_B32` (index of the lowest set bit) and `V_FFBH_I32` (leading
+  bits equal to the sign bit). A scan without a matching bit returns
+  0xffffffff, including all ones for the signed high scan. The four
+  `V_CVT_F32_UBYTE{0,1,2,3}` forms extract one little-endian byte from a
+  packed word and convert its unsigned value exactly to FP32, not a
+  normalized 0..1 value. These use the public RDNA 2 VOP1 encodings
+  (AMD reference, section 12.8; checked using LLVM gfx1030). They preserve
+  VCC and inactive destinations, accept supported scalar, VGPR, inline
+  and literal sources, and reject out-of-subset operands. No modifiers,
+  DPP or SDWA are added.
   The first FP32 subset adds `V_CVT_F32_{I32,U32}`,
   `V_CVT_{I32,U32}_F32`, `V_ADD_F32`, `V_SUB_F32`,
   `V_SUBREV_F32` and `V_MUL_F32`. Float inline selectors 240–247

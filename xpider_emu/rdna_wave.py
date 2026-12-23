@@ -73,6 +73,15 @@ V_CVT_F32_I32 = 5
 V_CVT_F32_U32 = 6
 V_CVT_U32_F32 = 7
 V_CVT_I32_F32 = 8
+V_CVT_F32_UBYTE0 = 17
+V_CVT_F32_UBYTE1 = 18
+V_CVT_F32_UBYTE2 = 19
+V_CVT_F32_UBYTE3 = 20
+V_NOT_B32 = 55
+V_BFREV_B32 = 56
+V_FFBH_U32 = 57
+V_FFBL_B32 = 58
+V_FFBH_I32 = 59
 V_ADD_F32 = 3
 V_SUB_F32 = 4
 V_SUBREV_F32 = 5
@@ -131,7 +140,33 @@ CONVERSIONS = {
     V_CVT_F32_U32: lambda a: _float_bits(float(a)),
     V_CVT_U32_F32: lambda a: _float_to_int(a, 0, MASK32),
     V_CVT_I32_F32: lambda a: _float_to_int(a, -(1 << 31), (1 << 31) - 1),
+    V_CVT_F32_UBYTE0: lambda a: _float_bits(float(a & 0xFF)),
+    V_CVT_F32_UBYTE1: lambda a: _float_bits(float((a >> 8) & 0xFF)),
+    V_CVT_F32_UBYTE2: lambda a: _float_bits(float((a >> 16) & 0xFF)),
+    V_CVT_F32_UBYTE3: lambda a: _float_bits(float(a >> 24)),
 }
+
+
+def _reverse_bits(value: int) -> int:
+    for shift, mask in ((1, 0x55555555), (2, 0x33333333), (4, 0x0F0F0F0F),
+                        (8, 0x00FF00FF), (16, 0x0000FFFF)):
+        value = ((value & mask) << shift) | ((value >> shift) & mask)
+    return value
+
+
+def _first_high(value: int) -> int:
+    return 32 - value.bit_length() if value else MASK32
+
+
+UNARY_BITS = {
+    V_NOT_B32: lambda a: a ^ MASK32,
+    V_BFREV_B32: _reverse_bits,
+    V_FFBH_U32: _first_high,
+    V_FFBL_B32: lambda a: (a & -a).bit_length() - 1 if a else MASK32,
+    V_FFBH_I32: lambda a: _first_high(a ^ MASK32 if a & 0x80000000 else a),
+}
+
+
 FLOAT_BINARY = {
     V_ADD_F32: operator.add,
     V_SUB_F32: operator.sub,
@@ -274,6 +309,9 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             elif (word & VOP1_MASK == VOP1_ENCODING and dst < VGPR_COUNT
                   and src1 in CONVERSIONS):
                 kind, op = "convert", src1
+            elif (word & VOP1_MASK == VOP1_ENCODING and dst < VGPR_COUNT
+                  and src1 in UNARY_BITS):
+                kind, op = "unary-bits", src1
             elif vop2 in VOP2_OPS and dst < VGPR_COUNT and src1 < VGPR_COUNT:
                 kind, op = "binary", vop2
             else:
@@ -477,6 +515,8 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
             values = left
         elif kind == "convert":
             values = tuple(CONVERSIONS[op](a) for a in left)
+        elif kind == "unary-bits":
+            values = tuple(UNARY_BITS[op](a) for a in left)
         elif op == V_CNDMASK_B32:
             values = tuple(b if vcc & (1 << lane) else a
                            for lane, (a, b) in enumerate(zip(left, registers[src1])))

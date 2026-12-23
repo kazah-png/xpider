@@ -710,6 +710,25 @@ from 33.46% to 33.52% (both display as 33.5%). This remains a synthetic
 fixed-point mixer: general envelope curves, filtering, codecs, hardware
 and real XAudio2 integration are absent.
 
+### Wave32 single-source arithmetic review
+
+Nine public VOP1 encodings add bit negation, reversal and three bit
+scans, plus four packed byte-to-FP32 conversions. The
+[AMD RDNA 2 ISA reference](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf)
+(section 12.8) defines the operations; LLVM gfx1030 disassembly confirms
+the encodings, including literals. The [unary tests](../tests/test_rdna_unary.py)
+compare 4,032 lane results against independent string/packing references
+on all byte values, single-bit and inverted single-bit words, extremes
+and seeded mixed words. Additional checks exercise scalar and literal
+sources, empty and alternating EXEC, preserved VCC and malformed operands.
+A synthetic PE reads packed colour from the bounded global window,
+halves its blue component in FP32, writes green and bit-reversed red lane
+indices, and draws the exact 32 resulting texels.
+
+GPU remains 22%, weighted total 33.52% (33.5% displayed): these
+instructions expand an existing wave arithmetic subset rather than
+implementing a new shader stage, native surfaces or hardware scheduling.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

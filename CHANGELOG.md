@@ -43,6 +43,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The wave32 VOP1 subset supports bit negation/reversal, unsigned high/low
+  bit scans, signed high bit scan and all four packed unsigned-byte to
+  FP32 conversions. The guest texture fixture extracts and scales a packed
+  colour component and reverses the lane index independently.
+
 - Synthetic audio voices can schedule a bounded linear master-gain
   transition in mixer frames with `SetVoiceVolumeRamp`. A new ramp starts
   at the current gain; immediate volume changes cancel it. The exact
