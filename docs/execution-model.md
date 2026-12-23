@@ -678,6 +678,26 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   a wait to distinguish it from a running thread. Handle duplication,
   thread access rights and per-thread detach callbacks remain unimplemented.
 - With `--win32-threads`,
+  [`GetThreadTimes`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadtimes)
+  accepts a current-thread pseudo-handle or issued, unclosed worker
+  handle and four separate writable eight-byte FILETIME outputs.
+  The fifth argument (user time) is read from the Win64 stack.
+  The synthetic epoch is 1970-01-01 UTC, not the host wall clock:
+  creation and termination timestamps add ten 100-ns units per
+  virtual microsecond. The live exit timestamp is deterministically
+  zero, and termination freezes the timestamp even if other threads
+  continue. The kernel duration is zero because no separate kernel
+  execution mode is modelled. User duration counts ten 100-ns units
+  per dispatch started by that thread, including synthetic service
+  dispatches/retries and a faulting instruction attempt, but never
+  idle clock jumps, time spent suspended/blocked, or other threads'
+  dispatches. Queries of the current thread include their own dispatch.
+  Converted values saturate at the maximum uint64. Invalid handles
+  return 0 and set error 6; null, overlapping or unwritable output
+  spans return 0 and set error 87 without writing any output. Successful
+  queries return 1 and preserve last error. These are deterministic
+  timing estimates, not measured host CPU time or Windows scheduling.
+- With `--win32-threads`,
   [`GetCurrentProcess`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getcurrentprocess)
   returns the 64-bit current-process pseudo-handle (-1) and
   [`GetCurrentProcessId`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getcurrentprocessid)

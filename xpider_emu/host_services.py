@@ -224,6 +224,11 @@ class HostServiceCPU(CPU):
         self._services[address] = callback
 
     def _step_impl(self) -> None:
+        # CPU.step has already advanced the synthetic instruction clock.
+        # Charge before dispatch because a blocking service can switch
+        # to a different thread from inside the callback.
+        if self.scheduler is not None:
+            self.scheduler.account_dispatch()
         callback = self._services.get(self.rip)
         if callback is None:
             super()._step_impl()

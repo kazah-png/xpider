@@ -24,14 +24,14 @@ missing code that a title would execute immediately.
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, unsigned-byte and signed-word extrema, rounded unsigned byte/word averages, low and high word products, grouped multiply-add, widened products and byte difference sums, signed/unsigned saturating narrowing packs, immediate word/dword/qword/byte shifts and word/dword shuffles; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 29% | 7.2 | synthetic rasteriser with 16/32-bit indexed triangle lists and strips with restart, clipped point and line lists with perspective-correct textured fragments, bounded indexed instancing with checked screen-space translations, explicit filtered-alpha comparisons and constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 and D32/S8 snapshot texture views with exact per-tap depth comparisons, explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, fixed additive and premultiplied blending plus separate configurable RGB/alpha equations, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets (including four explicit integral rounding modes) with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 23% | 0.7 | deterministic mixer with queued unsigned 8-bit and signed 16-bit mono/stereo PCM, bounded loop regions, independent per-channel gains, timed master and stereo channel-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling, coherent voice state with lifetime consumption/completion counters, bounded tagged completion records with exact output-frame boundaries and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
-| Kernel and OS services | 15% | 19% | 2.9 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section and shared/exclusive SRW condition waits with notification/expiry and untimed mode-preserving reacquisition, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
+| Kernel and OS services | 15% | 20% | 3.0 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries and per-thread timing accounting independent of virtual idle time, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section and shared/exclusive SRW condition waits with notification/expiry and untimed mode-preserving reacquisition, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
 | Input and peripherals | 3% | 16% | 0.5 | scripted controllers with buttons, triggers, sticks and bounded guest-readable timestamped press/release FIFOs with overflow accounting, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 36.5% (no commercial title runs yet)
+Total estimated progress: 36.7% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -1786,6 +1786,33 @@ buffer completion stream with its original timing rather than a
 lifetime count alone. Weighted estimate moves from 36.50% to 36.53%
 (36.5% displayed). This does not implement native asynchronous
 callbacks, audio codecs or commercial title execution.
+
+### Cooperative thread timing review
+
+The scheduler retains a creation tick, frozen termination tick and
+per-thread dispatch counter. A started interpreter step is charged
+before the callback can switch threads; the counter includes service
+dispatches and retries, but excludes virtual idle jumps and other
+threads' work. GetThreadTimes converts the global timestamps to a
+fixed epoch and dispatch counts to saturated 100 ns units. Live exit
+time and kernel duration are defined as zero in the synthetic model.
+All four disjoint output spans are checked before writing, including
+the pointer in the fifth Win64 argument.
+
+Five [thread timing tests](../tests/test_thread_times.py) cover
+initial suspension, closed handles, invalid and overlapping spans,
+saturation, a full scheduling quantum and two self-authored PE
+fixtures. Both fixtures wait for a suspended worker, include five
+milliseconds of virtual idle time and show that the worker's eight
+dispatches count for only 80 FILETIME units regardless of ordinary
+return or explicit thread exit. Combined dispatch counts match the
+step count; the virtual clock also includes the idle intervals.
+
+Kernel/service coverage moves from 19% to 20% for the first
+per-thread execution accounting and timing query, not for faster
+execution or a real kernel/user time split. Weighted estimate
+moves from 36.53% to 36.68% (36.7% displayed). No commercial title
+execution has been demonstrated.
 
 ## Related work: decomp.dev
 

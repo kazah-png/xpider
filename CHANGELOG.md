@@ -59,6 +59,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Cooperative threads expose synthetic GetThreadTimes snapshots with
+  creation/termination FILETIMEs and per-thread dispatch duration.
+  Blocked, suspended and idle time is not charged to a thread; checked
+  output spans and the fifth Win64 stack argument preserve atomicity.
+
 - Synthetic audio voices now expose bounded one-shot completion queues,
   optional opaque 64-bit tags on stereo s16 submissions, and exact
   output-frame completion boundaries even across bulk clock jumps.

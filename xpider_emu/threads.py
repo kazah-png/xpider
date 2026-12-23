@@ -33,8 +33,12 @@ RESUME_FAILED = 0xFFFFFFFF
 LAST_ERROR_OFFSET = 0x68  # DWORD in the synthetic TEB
 ERROR_INVALID_HANDLE = 6
 ERROR_INVALID_PARAMETER = 87
+# A fixed epoch, not the host wall clock. FILETIME counts 100 ns units.
+FILETIME_EPOCH = 116444736000000000  # 1970-01-01 UTC
+FILETIME_PER_TICK = 10
+FILETIME_MAX = (1 << 64) - 1
 THREAD_SYMBOLS = frozenset(("CreateThread", "GetCurrentThread", "GetCurrentThreadId",
-                            "GetThreadId", "GetExitCodeThread", "ExitThread", "CloseHandle",
+                            "GetThreadId", "GetExitCodeThread", "GetThreadTimes", "ExitThread", "CloseHandle",
                             "GetLastError", "SetLastError", "GetCurrentProcess",
                             "GetCurrentProcessId", "GetProcessId", "GetProcessIdOfThread",
                             "SuspendThread", "ResumeThread"))
@@ -65,6 +69,9 @@ class ThreadState:
         self.suspend_count = 0
         self.sleeping_until: int | None = None
         self.waiting_until: int | None = None
+        self.creation_tick = 0
+        self.exit_tick: int | None = None
+        self.execution_ticks = 0
 
     @property
     def runnable(self) -> bool:
@@ -112,6 +119,7 @@ class Scheduler:
         """Record the running CPU as the first thread."""
         thread = ThreadState()
         thread.capture(self.cpu)
+        thread.creation_tick = self.cpu.tsc
         self.threads.append(thread)
 
     def create_thread(self, start: int, parameter: int = 0,
@@ -128,6 +136,7 @@ class Scheduler:
 
         thread = ThreadState()
         thread.capture(self.cpu)          # inherit the current register file
+        thread.creation_tick = self.cpu.tsc
         thread.regs["rcx"] = parameter & ((1 << 64) - 1)
         thread.regs["rsp"] = stack + THREAD_STACK_SIZE - 8
         thread.rip = start
@@ -162,12 +171,18 @@ class Scheduler:
         put(0x60, peb_base)                            # ProcessEnvironmentBlock
         put(LAST_ERROR_OFFSET, 0, 4)                   # LastErrorValue
 
+    def account_dispatch(self) -> None:
+        """Charge one synthetic microsecond to the thread starting a step."""
+        self.threads[self.index].execution_ticks += 1
+
     def switch(self) -> bool:
         """Move to the next runnable thread; return False when all finished."""
         current = self.threads[self.index]
         current.capture(self.cpu)
         if current.halted and not current.halt_notified:
             current.halt_notified = True
+            if current.exit_tick is None:
+                current.exit_tick = self.cpu.tsc
             if current.exit_code is None:
                 current.exit_code = current.regs["rax"] & 0xFFFFFFFF
             # Ownership cleanup must precede the completion signal, and it
@@ -192,6 +207,8 @@ class Scheduler:
         """Record an explicit DWORD exit before the next scheduling boundary."""
         current = self.threads[self.index]
         current.exit_code = code & 0xFFFFFFFF
+        if current.exit_tick is None:
+            current.exit_tick = self.cpu.tsc
         current.sleeping_until = None
         current.waiting_until = None
         self.cpu.blocked = False
@@ -414,6 +431,35 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
             return 0
         return 1
 
+    def get_thread_times(handle, created, exited, kernel, user, *_args):
+        index = thread_index(handle)
+        if index is None:
+            set_last_error(ERROR_INVALID_HANDLE)
+            return 0
+        pointers = (created, exited, kernel, user)
+        # The four fixed-size outputs must be independently writable.
+        if (not all(type(p) is int and p > 0 for p in pointers)
+                or any(abs(a - b) < 8 for i, a in enumerate(pointers)
+                       for b in pointers[i+1:])):
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        try:
+            for pointer in pointers:
+                scheduler.memory.check_write(pointer, 8)
+        except MemoryFault:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        thread = scheduler.threads[index]
+        creation_time = min(FILETIME_MAX, FILETIME_EPOCH + thread.creation_tick * FILETIME_PER_TICK)
+        exit_time = (0 if thread.exit_tick is None else
+                     min(FILETIME_MAX, FILETIME_EPOCH + thread.exit_tick * FILETIME_PER_TICK))
+        user_time = min(FILETIME_MAX, thread.execution_ticks * FILETIME_PER_TICK)
+        # The runtime has no kernel/user mode split: charge all dispatches
+        # to synthetic user time, never an idle clock jump.
+        for pointer, value in zip(pointers, (creation_time, exit_time, 0, user_time)):
+            scheduler.memory.write(pointer, value.to_bytes(8, "little"))
+        return 1
+
     def exit_thread(code, *_args):
         raise ThreadExit(code)
 
@@ -429,6 +475,7 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
         "SuspendThread": suspend_thread,
         "ResumeThread": resume_thread,
         "GetExitCodeThread": get_exit_code,
+        "GetThreadTimes": get_thread_times,
         "ExitThread": exit_thread,
         "GetLastError": get_last_error,
         "SetLastError": set_last_error,

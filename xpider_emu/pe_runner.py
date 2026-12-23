@@ -509,6 +509,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
             for key, callback in thread_callbacks.items():
                 if key[1] == "CreateThread":
                     callback = StackArgumentService(callback, 2)
+                elif key[1] == "GetThreadTimes":
+                    callback = StackArgumentService(callback, 1)
                 for address in thread_addresses.get(key[1], ()):
                     cpu.replace_service(address, callback)
         if win32_sync:
