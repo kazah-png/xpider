@@ -59,6 +59,7 @@ class ThreadState:
         self.rip = 0
         self.gs_base = 0
         self.halted = False
+        self.halt_notified = False
         self.exit_code: int | None = None
         self.blocked = False
         self.suspend_count = 0
@@ -101,6 +102,7 @@ class Scheduler:
         self._next_stack = THREAD_STACK_BASE
         self._next_teb = THREAD_TEB_BASE
         self._halt_notifiers: dict[int, object] = {}
+        self._halt_observers = []
         self.thread_handles: dict[int, int] = {}
         self._yield_requested = False
         self.adopt_current()
@@ -163,9 +165,14 @@ class Scheduler:
         """Move to the next runnable thread; return False when all finished."""
         current = self.threads[self.index]
         current.capture(self.cpu)
-        if current.halted:
+        if current.halted and not current.halt_notified:
+            current.halt_notified = True
             if current.exit_code is None:
                 current.exit_code = current.regs["rax"] & 0xFFFFFFFF
+            # Ownership cleanup must precede the completion signal, and it
+            # cannot depend on whether a thread still has an open handle.
+            for observer in self._halt_observers:
+                observer(self.index)
             notifier = self._halt_notifiers.pop(self.index, None)
             if notifier is not None:
                 notifier()
@@ -197,6 +204,10 @@ class Scheduler:
             return events.close(handle)
         del self.thread_handles[handle]
         return 1
+
+    def add_halt_observer(self, callback) -> None:
+        """Observe every thread's first halt, independently of its handle."""
+        self._halt_observers.append(callback)
 
     def set_halt_notifier(self, index: int, callback) -> None:
         """Run ``callback`` once when the thread at ``index`` halts."""

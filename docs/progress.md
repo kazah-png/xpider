@@ -24,14 +24,14 @@ missing code that a title would execute immediately.
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks and immediate word/dword/qword/byte shifts; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 22% | 5.5 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit texture mip generation and fractional/trilinear sampling with independent mirrored texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 18% | 0.5 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains and timed master-gain ramps, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
-| Kernel and OS services | 15% | 12% | 1.8 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, read-only file lookup and bounded flat enumeration, and a deterministic clock |
+| Kernel and OS services | 15% | 13% | 1.9 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits and abandoned-mutex recovery, typed handle closure, per-thread last-error for thread queries, heap, read-only file lookup and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
 | Input and peripherals | 3% | 14% | 0.4 | scripted controllers with buttons, triggers and sticks, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 33.5% (no commercial title runs yet)
+Total estimated progress: 33.7% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -748,6 +748,28 @@ CPU execution stays at 37%, recompiler at 98%, so the weighted total
 stays at 33.52% (33.5% displayed): these three encodings improve
 the current packed integer subset without adding a wider ISA family.
 The existing relaxed alignment model for packed ALU reads is unchanged.
+
+### Abandoned mutex ownership review
+
+Thread termination now notifies the wait-object table independently of
+the thread's open handle. It abandons every mutex owned by the terminating
+thread, discards recursion and wakes registered waiters before publishing
+completion. The successful acquiring thread observes WAIT_ABANDONED
+(single wait), the selected index (wait-any), or the base abandonment
+result when all objects can be acquired (wait-all). A failed or expired
+wait does not consume ownership or the abandoned flag. The
+[mutex tests](../tests/test_abandoned_mutex.py) cover recursive and multiple
+ownership, wait-any/all with ordinary events and semaphores, deadlines,
+suspension, and a worker whose completion handle was closed.
+A synthetic PE makes another thread block on a recursively owned mutex,
+then terminates the owning main thread by HLT and ExitThread; the worker
+resumes, observes abandonment and exercises normal acquire/release again.
+
+Kernel/OS services move from 12% to 13% for the newly modeled ownership
+transition on thread death, rather than a new alias for existing waits.
+The weighted estimate moves from 33.52% to 33.67% (33.7% displayed).
+This is cooperative synthetic execution only, not host thread
+termination, real-time scheduling or persistent-state repair.
 
 ## Related work: decomp.dev
 

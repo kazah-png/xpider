@@ -13,6 +13,7 @@ from .threads import THREAD_HANDLE_BASE, TICKS_PER_MILLISECOND
 
 
 WAIT_OBJECT_0 = 0
+WAIT_ABANDONED_0 = 0x80
 WAIT_TIMEOUT = 0x102
 WAIT_FAILED = 0xFFFFFFFF
 INFINITE = 0xFFFFFFFF
@@ -67,6 +68,7 @@ class ThreadCompletion(WaitObject):
 class Mutex(WaitObject):
     owner: int | None = None
     recursion: int = 0
+    abandoned: bool = False
 
     def can_acquire(self, index: int) -> bool:
         return self.owner is None or self.owner == index
@@ -77,6 +79,15 @@ class Mutex(WaitObject):
         else:
             self.owner = index
             self.recursion = 1
+            self.abandoned = False
+
+    def abandon(self, index: int) -> bool:
+        if self.owner != index:
+            return False
+        self.owner = None
+        self.recursion = 0
+        self.abandoned = True
+        return True
 
     def release(self, index: int) -> bool:
         if self.owner != index:
@@ -107,6 +118,18 @@ class EventTable:
         self.scheduler = scheduler
         self._objects: dict[int, WaitObject] = {}
         self._next_handle = 1
+        scheduler.add_halt_observer(self.abandon_thread)
+
+    def abandon_thread(self, index: int) -> None:
+        """Release all mutex ownership on termination, regardless of recursion."""
+        for obj in self._objects.values():
+            obj.waiters.discard(index)
+            if isinstance(obj, Mutex) and obj.abandon(index):
+                self._wake(obj)
+
+    @staticmethod
+    def _abandoned(obj: WaitObject) -> bool:
+        return isinstance(obj, Mutex) and obj.abandoned
 
     def can_add(self) -> bool:
         return len(self._objects) < MAX_OBJECTS
@@ -233,8 +256,9 @@ class EventTable:
             return self._finish(WAIT_TIMEOUT)
         index = self.scheduler.index
         if obj.can_acquire(index):
+            result = WAIT_ABANDONED_0 if self._abandoned(obj) else WAIT_OBJECT_0
             obj.acquire(index)
-            return self._finish(WAIT_OBJECT_0)
+            return self._finish(result)
         if timeout == 0:
             return self._finish(WAIT_TIMEOUT)
         self._block((obj,), timeout)
@@ -254,14 +278,17 @@ class EventTable:
         index = self.scheduler.index
         if wait_all:
             if all(obj.can_acquire(index) for obj in objects):
+                result = (WAIT_ABANDONED_0 if any(self._abandoned(obj) for obj in objects)
+                          else WAIT_OBJECT_0)
                 for obj in objects:
                     obj.acquire(index)
-                return self._finish(WAIT_OBJECT_0)
+                return self._finish(result)
         else:
             for position, obj in enumerate(objects):
                 if obj.can_acquire(index):
+                    base = WAIT_ABANDONED_0 if self._abandoned(obj) else WAIT_OBJECT_0
                     obj.acquire(index)
-                    return self._finish(WAIT_OBJECT_0 + position)
+                    return self._finish(base + position)
         if timeout == 0:
             return self._finish(WAIT_TIMEOUT)
         self._block(objects, timeout)

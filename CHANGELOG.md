@@ -43,6 +43,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Owned synthetic mutexes are abandoned when their thread terminates.
+  The scheduler clears all recursion and wakes waiters independently of
+  the worker completion handle. Single and multi-waits return the
+  abandonment result only on successful acquisition, granting ownership
+  to the caller; incomplete waits, timeouts and suspension preserve state.
+
 - Legacy SSE2 `PCMPGTB/W/D` signed lane comparisons execute in the
   interpreter, Python JIT, native core and block emitter. Register and
   checked memory operands produce all-ones or zero lane masks without

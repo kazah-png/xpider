@@ -144,6 +144,10 @@ class EventTableTests(unittest.TestCase):
             self.woken = []
             self.blocked = False
             self.switches = 0
+            self.halt_observers = []
+
+        def add_halt_observer(self, callback):
+            self.halt_observers.append(callback)
 
         def block_current(self):
             self.blocked = True

@@ -413,7 +413,22 @@ Python JIT and block engine support these ten forms.
   `CreateSemaphoreW`, `SetEvent`, `ResetEvent`, `ReleaseMutex`,
   `ReleaseSemaphore`, `WaitForSingleObject` and `WaitForMultipleObjects` model
   kernel wait objects. Mutexes are owned and recursive: a second thread blocks
-  until the owner releases, and a non-owner release fails. Semaphores count
+  until the owner releases, and a non-owner release fails. When a synthetic
+  thread terminates (normal return, HLT or ExitThread), all mutexes it
+  still owns become available and abandoned, with recursion reset to zero.
+  This occurs once at the scheduling boundary, before signaling any worker
+  completion object, even if the worker handle was previously closed.
+  Suspension alone does not abandon a mutex. The next successful
+  [single wait](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject)
+  returns 0x80 (WAIT_ABANDONED), and the caller owns the mutex with a
+  recursion count of one. A [wait-any](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitformultipleobjects)
+  returns 0x80 plus the selected index if that object is abandoned; a
+  wait-all with any abandoned mutex returns the base 0x80 after acquiring
+  every object. An expired or incomplete wait consumes no abandonment.
+  Subsequent waits behave normally after acquisition until a new owner
+  terminates while holding the mutex. The runtime cannot repair the protected
+  guest state; the guest must decide whether it remains consistent.
+  No real host mutex or thread is used. Semaphores count
   down on acquire and cannot exceed their maximum. Multi-waits accept up to 16
   distinct handles with "any" or "all" semantics. The array uses eight-byte
   HANDLE entries in the x64 ABI. "Any" returns the first satisfied index;
