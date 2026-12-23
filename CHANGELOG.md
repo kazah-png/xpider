@@ -59,6 +59,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The solid and textured indexed draw paths accept bounded instancing
+  with signed screen-space translations. One validated geometry
+  snapshot is reused in instance order, with the current topology and
+  raster state; invalid spans or coordinate overflow reject the batch
+  before any pixels change.
+
 - Eight legacy SSE2 PUNPCKL/H byte, word, dword and qword interleaves
   execute in the Python JIT, direct native decoder and emitted blocks.
   Source aliases, scalar flags and the upper YMM halves are preserved.

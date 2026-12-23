@@ -69,6 +69,8 @@ CMD_SET_INDEX_FORMAT = 42
 CMD_SET_PRIMITIVE_TOPOLOGY = 43
 CMD_SET_BLEND_EQUATION = 44
 CMD_SET_DEPTH_TEXTURE_COMPARE = 45
+CMD_DRAW_INDEXED_INSTANCED = 46
+CMD_DRAW_TEXTURED_INSTANCED = 47
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -120,6 +122,8 @@ WRAP_BORDER = 3
 MAX_COMMAND_WORDS = 4096
 MAX_VERTICES = 4096
 MAX_INDICES = 4096
+MAX_INSTANCES = 64
+INSTANCE_BYTES = 8
 TOPOLOGY_TRIANGLES = 0
 TOPOLOGY_STRIP = 1
 TOPOLOGY_POINTS = 2
@@ -1062,6 +1066,38 @@ class GpuDevice:
                 count += 1
         return vertices, primitives
 
+    def _instance_translations(self, index_count: int, instance_offset: int,
+                               instance_count: int):
+        """Read a complete bounded translation table before any draw."""
+        if (not all(type(v) is int for v in (index_count, instance_offset, instance_count))
+                or not 1 <= instance_count <= MAX_INSTANCES
+                or not 1 <= index_count <= MAX_INDICES // instance_count
+                or not 0 <= instance_offset <= VRAM_SIZE - instance_count * INSTANCE_BYTES):
+            return None
+        try:
+            raw = self.memory.read(VRAM_BASE + instance_offset, instance_count * INSTANCE_BYTES)
+        except MemoryFault:
+            return None
+        return list(struct.iter_unpack("<ii", raw))
+
+    @staticmethod
+    def _valid_translations(vertices, translations) -> bool:
+        # Validate the entire loaded vertex prefix against every translation
+        # before rasterization. Extremes suffice for a uniform translation.
+        if not vertices:
+            return True
+        min_x = min(v[0] for v in vertices)
+        max_x = max(v[0] for v in vertices)
+        min_y = min(v[1] for v in vertices)
+        max_y = max(v[1] for v in vertices)
+        return all(-0x80000000 <= min_x + dx <= max_x + dx <= 0x7FFFFFFF
+                   and -0x80000000 <= min_y + dy <= max_y + dy <= 0x7FFFFFFF
+                   for dx, dy in translations)
+
+    @staticmethod
+    def _translated_vertices(vertices, dx: int, dy: int):
+        return [(v[0] + dx, v[1] + dy, *v[2:]) for v in vertices]
+
     def _rasterize_line(self, x0: int, y0: int, x1: int, y1: int, shade) -> None:
         """Walk only visible major-axis samples of an inclusive integer line.
 
@@ -1098,6 +1134,29 @@ class GpuDevice:
             return False
         raw_vertices, primitives = geometry
         vertices = list(struct.iter_unpack("<ii", raw_vertices))
+        self._draw_solid_geometry(vertices, primitives, color)
+        return True
+
+    def draw_indexed_instanced(self, vertex_offset: int, index_offset: int,
+                               index_count: int, instance_offset: int,
+                               instance_count: int, color: int) -> bool:
+        """Repeat a checked solid batch using signed screen-space translations."""
+        translations = self._instance_translations(index_count, instance_offset, instance_count)
+        if translations is None:
+            return False
+        geometry = self._indexed_geometry(vertex_offset, index_offset, index_count, 8)
+        if geometry is None:
+            return False
+        raw_vertices, primitives = geometry
+        vertices = list(struct.iter_unpack("<ii", raw_vertices))
+        if not self._valid_translations(vertices, translations):
+            return False
+        for dx, dy in translations:
+            self._draw_solid_geometry(self._translated_vertices(vertices, dx, dy),
+                                      primitives, color)
+        return True
+
+    def _draw_solid_geometry(self, vertices, primitives, color: int) -> None:
         for primitive in primitives:
             if len(primitive) == 3:
                 first, second, third = primitive
@@ -1108,7 +1167,6 @@ class GpuDevice:
                 second = vertices[primitive[-1]]
                 self._rasterize_line(*first, *second,
                                      lambda x, y, t, length: self._write_pixel(x, y, color))
-        return True
 
     def _shade_textured_fragment(self, x: int, y: int, depth: int,
                                  u: int, v: int, texture, upper) -> None:
@@ -1214,20 +1272,51 @@ class GpuDevice:
         if geometry is None:
             return False
         raw_vertices, primitives = geometry
+        vertices = self._decode_textured_vertices(raw_vertices)
+        if vertices is None:
+            return False
+        self._draw_textured_geometry(vertices, primitives)
+        return True
+
+    def draw_textured_instanced(self, vertex_offset: int, index_offset: int,
+                                index_count: int, instance_offset: int,
+                                instance_count: int) -> bool:
+        """Repeat a checked textured batch with unchanged texture/depth attributes."""
+        if not self._can_sample_texture():
+            return False
+        translations = self._instance_translations(index_count, instance_offset, instance_count)
+        if translations is None:
+            return False
+        geometry = self._indexed_geometry(vertex_offset, index_offset, index_count,
+                                          TEXTURED_VERTEX_BYTES)
+        if geometry is None:
+            return False
+        raw_vertices, primitives = geometry
+        vertices = self._decode_textured_vertices(raw_vertices)
+        if vertices is None or not self._valid_translations(vertices, translations):
+            return False
+        for dx, dy in translations:
+            self._draw_textured_geometry(self._translated_vertices(vertices, dx, dy), primitives)
+        return True
+
+    @staticmethod
+    def _decode_textured_vertices(raw_vertices):
         vertices = []
         for at in range(0, len(raw_vertices), TEXTURED_VERTEX_BYTES):
             words = [int.from_bytes(raw_vertices[at + index * 4:at + index * 4 + 4],
                                     "little", signed=index in (0, 1, 3, 4))
                      for index in range(TEXTURED_VERTEX_WORDS)]
             if words[5] <= 0:
-                return False
+                return None
             vertices.append(tuple(words))
+        return vertices
+
+    def _draw_textured_geometry(self, vertices, primitives) -> None:
         for primitive in primitives:
             if len(primitive) == 3:
                 self._draw_textured_triangle([vertices[index] for index in primitive])
             else:
                 self._draw_textured_line(vertices[primitive[0]], vertices[primitive[-1]])
-        return True
 
     def _run_program(self, code_offset: int, word_count: int, output_offset: int,
                      output_words: int, execute) -> bool:
@@ -1354,6 +1443,8 @@ class GpuDevice:
         CMD_SET_PRIMITIVE_TOPOLOGY: (3, "set_primitive_topology", True),
         CMD_SET_BLEND_EQUATION: (7, "set_blend_equation", True),
         CMD_SET_DEPTH_TEXTURE_COMPARE: (5, "set_depth_texture_compare", True),
+        CMD_DRAW_INDEXED_INSTANCED: (7, "draw_indexed_instanced", True),
+        CMD_DRAW_TEXTURED_INSTANCED: (6, "draw_textured_instanced", True),
         CMD_FENCE: (2, None, False),
     }
 

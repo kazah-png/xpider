@@ -919,7 +919,11 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   `40` SET_BORDER_COLOR(rgba), `41` SET_ALPHA_STATE(compare, reference),
   `42` SET_INDEX_FORMAT(bytes), `43` SET_PRIMITIVE_TOPOLOGY(mode, restart),
   `44` SET_BLEND_EQUATION(rgb op, rgb source, rgb dest, alpha op, alpha source, alpha dest),
-  `45` SET_DEPTH_TEXTURE_COMPARE(enable, comparison, reference, border depth)
+  `45` SET_DEPTH_TEXTURE_COMPARE(enable, comparison, reference, border depth),
+  `46` DRAW_INDEXED_INSTANCED(vertex offset, index offset, index count,
+  instance offset, instance count, color),
+  `47` DRAW_TEXTURED_INSTANCED(vertex offset, index offset, index count,
+  instance offset, instance count)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -1437,6 +1441,19 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   per pixel, so the texture is perspective correct, and `z` is
   interpolated linearly and tested as in `DRAW_TRIANGLE_Z`. Pixels rejected by the alpha test write neither colour
   nor depth or stencil. Culling, scissor and blending apply as they do elsewhere.
+- The two instanced draws reuse the same indexed geometry and current
+  topology (including restart), rendering it once for each translation
+  record in order. Each record is two signed little-endian DWORDs
+  (screen-space dx and dy), with 1..64 records and at most 4096 total
+  index invocations, including strip cuts. Vertices, indices and the
+  complete instance table are snapshotted from checked VRAM spans
+  before any drawing. The translated x/y of every loaded vertex must
+  remain representable as signed DWORDs for every instance; overflow
+  or any invalid geometry rejects the entire draw. Texture inputs,
+  depth, stencil, blending, culling and clipping retain their existing
+  meaning, and only x/y change: all other vertex attributes and the
+  shared draw state remain intact. There is no instance shader,
+  arbitrary instance vertex layout or hardware command encoding.
 - `scripts/render_gpu_sample.py` renders [gpu-sample.png](gpu-sample.png), the
   frame the documentation shows: a gradient, a tiled texture drawn as a quad
   with nearest sampling, a perspective-correct textured triangle with repeat
