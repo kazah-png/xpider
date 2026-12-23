@@ -319,6 +319,7 @@ class SRWLock:
     readers: set[int] = field(default_factory=set)
     writer: int | None = None
     waiters: set[int] = field(default_factory=set)
+    condition_waiters: set[int] = field(default_factory=set)
     poisoned: bool = False
 
     def owns(self, index: int) -> bool:
@@ -326,7 +327,8 @@ class SRWLock:
 
     @property
     def idle(self) -> bool:
-        return self.writer is None and not self.readers and not self.waiters and not self.poisoned
+        return (self.writer is None and not self.readers and not self.waiters
+                and not self.condition_waiters and not self.poisoned)
 
 
 class SRWLocks:
@@ -419,6 +421,7 @@ class SRWLocks:
     def thread_halted(self, index: int) -> None:
         for address, obj in list(self.objects.items()):
             obj.waiters.discard(index)
+            obj.condition_waiters.discard(index)
             if obj.owns(index):
                 # SRW locks have no abandoned-ownership result. Treat
                 # termination while owning one as invalid guest usage.
@@ -454,7 +457,7 @@ def srw_lock_services(table: SRWLocks):
 CONDITION_VARIABLE_BYTES = 8
 CONDITION_VARIABLE_SYMBOLS = (
     "InitializeConditionVariable", "SleepConditionVariableCS",
-    "WakeConditionVariable", "WakeAllConditionVariable",
+    "WakeConditionVariable", "WakeAllConditionVariable", "SleepConditionVariableSRW",
 )
 
 
@@ -463,6 +466,7 @@ class ConditionWait:
     address: int
     section: int
     deadline: int | None
+    shared: bool | None = None  # None: critical section; False/True: SRW mode
     error: int | None = None  # None: waiting; zero: notified; ERROR_TIMEOUT: expired
 
 
@@ -527,55 +531,81 @@ class ConditionVariables:
                 self._finish_wait(index, wait, 0)
                 selected = True
 
-    def sleep(self, address: int, section: int, timeout: int) -> int:
-        """Return a synthetic error code, after reacquiring the section."""
+    def _checked_lock(self, section: int, shared: bool | None) -> CriticalSection | SRWLock | None:
+        return (self.sections._checked(section) if shared is None
+                else self.srw_locks._checked(section))
+
+    def _release(self, section: int, shared: bool | None) -> None:
+        if shared is None:
+            self.sections.leave(section)
+        else:
+            self.srw_locks.release(section, shared=shared)
+
+    def _acquire(self, section: int, shared: bool | None) -> None:
+        if shared is None:
+            self.sections.enter(section, blocking=True)
+        else:
+            self.srw_locks.acquire(section, shared=shared, blocking=True)
+
+    def sleep(self, address: int, section: int, timeout: int, *,
+              shared: bool | None = None) -> int:
+        """Return a synthetic error code, after reacquiring the original mode."""
         index = self.scheduler.index
         wait = self.pending.get(index)
         if wait is None:
             try:
                 self._checked(address)
-                obj = self.sections._checked(section)
+                obj = self._checked_lock(section, shared)
             except ValueError:
                 return ERROR_INVALID_PARAMETER
-            if (obj.owner != index or obj.recursion != 1
-                    or type(timeout) is not int or not 0 <= timeout <= INFINITE):
+            if isinstance(obj, CriticalSection):
+                owned = obj.owner == index and obj.recursion == 1
+            elif isinstance(obj, SRWLock):
+                owned = index in obj.readers if shared else obj.writer == index
+            else:
+                owned = False
+            if not owned or type(timeout) is not int or not 0 <= timeout <= INFINITE:
                 return ERROR_INVALID_PARAMETER
             if timeout == 0:
                 # A nonblocking poll releases and reacquires without a
                 # scheduling boundary, so the caller still owns it.
-                self.sections.leave(section)
-                self.sections.enter(section, blocking=True)
+                self._release(section, shared)
+                self._acquire(section, shared)
                 return ERROR_TIMEOUT
             deadline = (None if timeout == INFINITE else
                         self.scheduler.cpu.tsc + timeout * TICKS_PER_MILLISECOND)
-            wait = self.pending[index] = ConditionWait(address, section, deadline)
+            wait = self.pending[index] = ConditionWait(address, section, deadline, shared)
             obj.condition_waiters.add(index)
             # Register before releasing ownership; neither operation
             # yields the interpreter. No notification can be lost between.
             self.scheduler.threads[index].waiting_until = deadline
-            self.sections.leave(section)
+            self._release(section, shared)
         else:
-            if (address, section) != (wait.address, wait.section):
+            if (address, section, shared) != (wait.address, wait.section, wait.shared):
                 raise ValueError("condition wait changed while pending")
             self._checked(address)
-            obj = self.sections._checked(section)
+            obj = self._checked_lock(section, shared)
+            if obj is None:
+                raise ValueError("condition lock lost while pending")
             if wait.error is None and self._expired(wait):
                 self._finish_wait(index, wait, ERROR_TIMEOUT)
         if wait.error is None:
             self.scheduler.block_current()
             self.scheduler.switch()
             raise Blocked()
-        self.sections.enter(section, blocking=True)
+        self._acquire(section, shared)
         obj.condition_waiters.discard(index)
         del self.pending[index]
         return wait.error
 
     def thread_halted(self, index: int) -> None:
         self.pending.pop(index, None)
-        # CriticalSections observes termination first. Undefined owner
+        # Both lock tables observe termination first. Undefined owner
         # death should diagnose even a condition sleeper with no deadline.
         for waiting, wait in self.pending.items():
-            obj = self.sections.objects.get(wait.section)
+            objects = (self.sections.objects if wait.shared is None
+                       else self.srw_locks.objects)
+            obj = objects.get(wait.section)
             if obj is not None and obj.poisoned:
                 self.scheduler.threads[waiting].waiting_until = None
                 self.scheduler.wake(waiting)
@@ -592,6 +622,14 @@ def condition_variable_services(table: ConditionVariables, set_last_error=None):
             set_last_error(error)
         return int(not error)
 
+    def sleep_srw(address=0, section=0, timeout=0, flags=0, *_args):
+        mode = flags & 0xFFFFFFFF
+        error = (table.sleep(address, section, timeout & 0xFFFFFFFF, shared=bool(mode))
+                 if mode in (0, 1) else ERROR_INVALID_PARAMETER)
+        if error and set_last_error is not None:
+            set_last_error(error)
+        return int(not error)
+
     def wake(all_waiters):
         def service(address=0, *_args):
             table.wake(address, all_waiters=all_waiters)
@@ -599,7 +637,7 @@ def condition_variable_services(table: ConditionVariables, set_last_error=None):
         return service
 
     return {("kernel32.dll", name): callback for name, callback in zip(
-        CONDITION_VARIABLE_SYMBOLS, (initialize, sleep, wake(False), wake(True)))}
+        CONDITION_VARIABLE_SYMBOLS, (initialize, sleep, wake(False), wake(True), sleep_srw))}
 
 
 class EventTable:

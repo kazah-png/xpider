@@ -24,7 +24,7 @@ missing code that a title would execute immediately.
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, unsigned-byte and signed-word extrema, rounded unsigned byte/word averages, low and high word products, grouped multiply-add, widened products and byte difference sums, immediate word/dword/qword/byte shifts and word/dword shuffles; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 27% | 6.8 | synthetic rasteriser with 16/32-bit indexed triangle lists and strips with restart, clipped point and line lists with perspective-correct textured fragments, explicit filtered-alpha comparisons and constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, fixed additive and premultiplied blending plus separate configurable RGB/alpha equations, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets (including four explicit integral rounding modes) with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 22% | 0.7 | deterministic mixer with queued unsigned 8-bit and signed 16-bit mono/stereo PCM, bounded loop regions, independent per-channel gains, timed master and stereo channel-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling, coherent voice state with lifetime consumption/completion counters and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
-| Kernel and OS services | 15% | 19% | 2.9 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section condition waits with notification/expiry and untimed reacquisition, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
+| Kernel and OS services | 15% | 19% | 2.9 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section and shared/exclusive SRW condition waits with notification/expiry and untimed mode-preserving reacquisition, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
 | Input and peripherals | 3% | 16% | 0.5 | scripted controllers with buttons, triggers, sticks and bounded guest-readable timestamped press/release FIFOs with overflow accounting, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
@@ -1603,6 +1603,33 @@ Kernel coverage rises from 18% to 19% for this first condition-variable
 protocol and its integrated lock reacquisition. Weighted estimate
 35.85% to 36.00% (36.0% displayed); no native concurrency, SRW condition
 waits, complete Windows sync or commercial title execution.
+
+### SRW condition wait review
+
+The same condition protocol now accepts SleepConditionVariableSRW.
+The wait record distinguishes a critical section from exclusive or
+shared SRW ownership, and an SRW record remains live during either
+the condition phase or lock reacquisition. The original acquisition
+mode is restored after wake or timeout, including after suspension.
+Ordinary lock release cannot select a sleeper; it only wakes lock
+contenders. A notification remains separate from the ownership test.
+Invalid flags or mismatched ownership leave the original lock intact.
+
+Eight additional [condition tests](../tests/test_condition_variables.py)
+cover shared/exclusive zero polls, invalid flags and aliases, retained
+lock storage, contended reacquisition, expiry while two readers still
+hold a lock, wake-all with two shared waiters, mixed modes, owner
+termination and a notification during suspension. The independent PE
+fixture runs with both SRW modes: a worker acquires the exclusive lock
+and publishes 42 while the main thread sleeps; notification preserves
+last error 99, and a later three-millisecond timeout returns 1460
+with the original lock reacquired in each case.
+
+Kernel coverage remains 19%: this extends the existing condition
+protocol to both SRW modes rather than introducing a new independent
+subsystem. The weighted estimate after review remains 36.00%.
+Native thread scheduling, complete Win32 synchronization, spontaneous
+wakes and commercial-game execution are still outside this model.
 
 ## Related work: decomp.dev
 

@@ -25,7 +25,7 @@ experiment, the GPU and the virtual file system stay separate.
 | `--experimental-kernelx` | `kernelx.dll!GetConsoleType` | one reference-derived experiment |
 | `--win32-tls` | `TlsAlloc`, `TlsFree`, `TlsSetValue`, `TlsGetValue` | 64 shared indexes, values private to each synthetic thread; last-error reporting with thread services |
 | `--win32-threads` | cooperative threads, identity/status and per-thread last-error | 8 threads, 2000-instruction quantum, no parallelism |
-| `--win32-sync` | events, mutexes, semaphores, relative one-shot/periodic timers, single/multiple waits, critical sections, SRW locks and critical-section condition variables | 24 wait objects, 16 handles per wait, 64 opaque sections and 64 live SRW locks, synthetic finite timeouts |
+| `--win32-sync` | events, mutexes, semaphores, relative one-shot/periodic timers, single/multiple waits, critical sections, SRW locks and condition variables (critical-section and SRW modes) | 24 wait objects, 16 handles per wait, 64 opaque sections and 64 live SRW locks, synthetic finite timeouts |
 | `--win32-memory` | `VirtualAlloc`, `VirtualFree` | 16 MiB heap, 64 KiB granularity, always read/write |
 | `--win32-clock` | `GetTickCount`, `GetTickCount64`, `QueryPerformanceCounter`/`Frequency`, `Sleep` | derived from the instruction counter |
 | `--gpu` | video memory and the device API | synthetic 2D device with points, lines and triangles, not RDNA2 |

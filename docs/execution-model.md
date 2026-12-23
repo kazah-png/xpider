@@ -513,7 +513,7 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   TryAcquire by an existing owner returns 0. Termination while owning
   a lock poisons it and wakes registered waiters to diagnose the
   misuse, not to grant abandoned ownership. No last-error changes,
-  timed SRW calls, native locks or host threads are modeled.
+  timed direct SRW acquisitions, native locks or host threads are modeled.
   [Condition variables](https://learn.microsoft.com/en-us/windows/win32/sync/condition-variables)
   use separate aligned, readable/writable eight-byte opaque storage,
   initialized explicitly with InitializeConditionVariable or statically
@@ -522,26 +522,31 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   HANDLE or permanent record is allocated for an idle variable.
   [SleepConditionVariableCS](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-sleepconditionvariablecs)
   requires the caller to own the supplied critical section exactly once.
-  It registers the wait and relinquishes ownership without a scheduling
+  [SleepConditionVariableSRW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-sleepconditionvariablesrw)
+  requires the matching SRW ownership mode: the low DWORD flags value
+  0 is exclusive and 1 is shared. Other flag values are rejected.
+  Both register the wait and relinquish ownership without a scheduling
   boundary between those operations. WakeConditionVariable selects one
   unexpired sleeper (deterministically by thread index), WakeAllConditionVariable
   selects all, and a notification without a sleeper is not stored.
   A selected or timed-out thread retries acquisition of the original
-  section, without a new condition wait or a reacquisition deadline.
+  lock in its original mode, without a new condition wait or a
+  reacquisition deadline.
   The original low-DWORD timeout is measured on the synthetic clock;
   zero polls atomically and INFINITE has no deadline. Expiry at or before
   a notification wins, but selection before the deadline fixes success
   even if reacquisition or suspension delays the return. The BOOL result
   is 1 on notification or 0 on timeout with last error 1460 when thread
   services are enabled; success preserves last error. Invalid initial
-  arguments return 0 with error 87 without releasing the section. The
-  address and section stay live until the call has reacquired it; deleting
-  the section, reinitializing the active variable or overlapping live
-  storage is rejected. Owner death while another thread awaits its
-  section wakes the sleeper for the existing poison diagnostic.
-  No spontaneous wakes, atomic host primitives, FIFO guarantee or
-  SleepConditionVariableSRW is modeled; callers must still recheck
-  their predicate after acquiring the lock.
+  arguments return 0 with error 87 without releasing the lock. The
+  variable and lock stay live until the call has reacquired it; deleting
+  its critical section, reinitializing its SRW lock or active variable,
+  or overlapping live storage is rejected. Mere lock release does not
+  notify a condition sleeper. SRW storage is reclaimed only after both
+  kinds of waiters and all owners are gone. Owner death while a thread
+  awaits either lock wakes the sleeper for the existing poison diagnostic.
+  No spontaneous wakes, atomic host primitives or FIFO guarantee are
+  modeled; callers must still recheck their predicate after reacquisition.
   No real host mutex or thread is used. Semaphores count
   down on acquire and cannot exceed their maximum.
   [CreateSemaphoreW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createsemaphorew)

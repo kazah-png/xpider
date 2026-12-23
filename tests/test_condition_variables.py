@@ -1,4 +1,4 @@
-"""Condition waits release and reacquire an opaque critical section."""
+"""Condition waits release and reacquire opaque critical sections and SRW locks."""
 
 import struct
 import unittest
@@ -213,11 +213,19 @@ class ConditionTests(unittest.TestCase):
             self.wait()
 
 
-def make_guest():
+def make_guest(srw_shared=None):
     names = ("InitializeCriticalSection", "InitializeConditionVariable",
              "EnterCriticalSection", "LeaveCriticalSection", "SleepConditionVariableCS",
              "WakeConditionVariable", "CreateThread", "WaitForSingleObject",
              "GetLastError", "SetLastError", "DeleteCriticalSection")
+    init, enter, leave, sleep_name = (names[0], names[2], names[3], names[4])
+    if srw_shared is not None:
+        mode = "Shared" if srw_shared else "Exclusive"
+        init, enter, leave, sleep_name = ("InitializeSRWLock", "AcquireSRWLock"+mode,
+                                        "ReleaseSRWLock"+mode, "SleepConditionVariableSRW")
+        names = (init, names[1], enter, leave, sleep_name, *names[5:-1])
+        if srw_shared:
+            names += ("AcquireSRWLockExclusive", "ReleaseSRWLockExclusive")
     iat = {name: 0x20F0+i*8 for i,name in enumerate(names)}
     lock, cond, result = 0x3040, 0x3080, 0x3100
     code = bytearray()
@@ -241,17 +249,20 @@ def make_guest():
         rel("48 8d 15",lock)
         emit("41 b8")
         code.extend(struct.pack("<I",ms))
-        call("SleepConditionVariableCS")
+        if srw_shared is not None:
+            emit("41 b9")
+            code.extend(struct.pack("<I", int(srw_shared)))
+        call(sleep_name)
 
     def save(slot):
         rel("89 05",result+slot*4)
 
     emit("48 83 ec 38")
-    unary("InitializeCriticalSection",lock)
+    unary(init,lock)
     unary("InitializeConditionVariable",cond)
     emit("b9 63 00 00 00")
     call("SetLastError")
-    unary("EnterCriticalSection",lock)
+    unary(enter,lock)
     emit("31 c9 31 d2 49 b8")
     code.extend(struct.pack("<Q",BASE+0x1120))
     emit("45 31 c9 48 c7 44 24 20 00 00 00 00 48 c7 44 24 28 00 00 00 00")
@@ -263,26 +274,27 @@ def make_guest():
     save(1)
     rel("8b 05",result+24)
     save(2)
-    unary("LeaveCriticalSection",lock)
+    unary(leave,lock)
     emit("48 89 d9 ba ff ff ff ff")
     call("WaitForSingleObject")
     save(3)
-    unary("EnterCriticalSection",lock)
+    unary(enter,lock)
     sleep(3)
     save(4)
     call("GetLastError")
     save(5)
-    unary("LeaveCriticalSection",lock)
-    unary("DeleteCriticalSection",lock)
+    unary(leave,lock)
+    if srw_shared is None:
+        unary("DeleteCriticalSection",lock)
     emit("48 83 c4 38 31 c0 c3")
     assert len(code) <= 0x120
     code.extend(bytes(0x120-len(code)))
     emit("48 83 ec 28")
-    unary("EnterCriticalSection",lock)
+    unary("AcquireSRWLockExclusive" if srw_shared else enter,lock)
     emit("b8 2a 00 00 00")
     save(6)
     unary("WakeConditionVariable",cond)
-    unary("LeaveCriticalSection",lock)
+    unary("ReleaseSRWLockExclusive" if srw_shared else leave,lock)
     emit("48 83 c4 28 31 c0 c3")
     assert len(code) <= 0x200
     data = build_image(code=bytes(code),callbacks=(),directory=(0,0))
@@ -311,3 +323,191 @@ class GuestConditionTests(unittest.TestCase):
         self.assertEqual(struct.unpack("<7I",cpu.memory.read(BASE+0x3100,28)),
                          (1,99,42,0,0,1460,42))
         self.assertTrue(all(thread.halted for thread in cpu.scheduler.threads))
+
+
+class SRWConditionTests(unittest.TestCase):
+    def setUp(self):
+        self.memory = Memory()
+        self.memory.map(0x1000, 0x1000, "rw")
+        self.cpu = CPU(self.memory, rip=0x1000)
+        self.scheduler = Scheduler(self.memory, self.cpu)
+        self.events = EventTable(self.scheduler)
+        self.errors = []
+        self.services = event_services(self.events, self.memory, set_last_error=self.errors.append)
+
+    def call(self, name, *args):
+        return self.services["kernel32.dll", name](*args)
+
+    def acquire(self, shared):
+        self.call("AcquireSRWLock" + ("Shared" if shared else "Exclusive"), LOCK)
+
+    def release(self, shared):
+        self.call("ReleaseSRWLock" + ("Shared" if shared else "Exclusive"), LOCK)
+
+    def sleep(self, shared, timeout=INFINITE, cond=COND):
+        return self.call("SleepConditionVariableSRW", cond, LOCK, timeout, shared)
+
+    def test_zero_poll_invalid_modes_and_storage(self):
+        for shared in (0, 1):
+            self.acquire(shared)
+            obj = self.events.srw_locks.objects[LOCK]
+            for flags in (1-shared, 2, 0xffffffff):
+                self.assertEqual(self.sleep(flags, 2), 0)
+                self.assertEqual(self.errors[-1], 87)
+                self.assertTrue(obj.owns(0))
+            self.assertEqual(self.sleep(shared, 1, cond=LOCK), 0)
+            self.assertEqual(self.errors[-1], 87)
+            self.call("WakeAllConditionVariable", COND)
+            self.assertEqual(self.sleep((1<<32) | shared, 1<<32), 0)
+            self.assertEqual(self.errors[-1], 1460)
+            self.release(shared)
+            self.assertNotIn(LOCK, self.events.srw_locks.objects)
+        self.assertEqual(self.sleep(0, 1), 0)
+        self.assertEqual(self.errors[-1], 87)
+
+    def test_shared_then_exclusive_contended_reacquisition(self):
+        self.acquire(1)
+        self.scheduler.create_thread(0x1000)
+        with self.assertRaises(Blocked):
+            self.sleep(1)
+        obj = self.events.srw_locks.objects[LOCK]
+        self.assertEqual(obj.condition_waiters, {0})
+        self.assertFalse(obj.readers)
+        with self.assertRaises(ValueError):
+            self.call("InitializeSRWLock", LOCK)
+        with self.assertRaises(ValueError):
+            self.call("InitializeConditionVariable", LOCK)
+        self.acquire(0)
+        self.release(0)
+        self.assertTrue(self.scheduler.threads[0].blocked)
+        self.acquire(0)
+        self.call("WakeConditionVariable", COND)
+        self.scheduler.switch()
+        with self.assertRaises(Blocked):
+            self.sleep(1)
+        self.assertEqual(obj.waiters, {0})
+        self.assertEqual(obj.condition_waiters, {0})
+        self.release(0)
+        self.scheduler.switch()
+        self.assertEqual(self.sleep(1), 1)
+        self.assertEqual(obj.readers, {0})
+        self.assertFalse(obj.condition_waiters)
+        self.release(1)
+        self.assertNotIn(LOCK, self.events.srw_locks.objects)
+
+    def test_exclusive_timeout_waits_for_last_reader(self):
+        self.acquire(0)
+        self.scheduler.create_thread(0x1000)
+        self.scheduler.create_thread(0x1000)
+        with self.assertRaises(Blocked):
+            self.sleep(0, 2)
+        self.acquire(1)
+        self.scheduler.switch()
+        self.acquire(1)
+        obj = self.events.srw_locks.objects[LOCK]
+        self.cpu.tsc = 2000
+        self.call("WakeConditionVariable", COND)
+        self.scheduler.switch()
+        with self.assertRaises(Blocked):
+            self.sleep(0, 2)
+        self.assertIsNone(self.scheduler.next_deadline())
+        self.release(1)
+        self.assertTrue(self.scheduler.threads[0].blocked)
+        self.scheduler.switch()
+        self.release(1)
+        self.scheduler.switch()
+        self.assertEqual(self.sleep(0, 2), 0)
+        self.assertEqual(self.errors, [1460])
+        self.assertEqual(obj.writer, 0)
+        self.release(0)
+
+    def test_wake_all_shared_waiters_retain_original_mode(self):
+        for i in range(2):
+            self.scheduler.create_thread(0x1000)
+        for i in range(2):
+            self.acquire(1)
+            with self.assertRaises(Blocked):
+                self.sleep(1)
+        self.acquire(0)
+        self.call("WakeAllConditionVariable", COND)
+        self.release(0)
+        self.scheduler.switch()
+        self.assertEqual(self.sleep(1), 1)
+        self.scheduler.switch()
+        self.assertEqual(self.sleep(1), 1)
+        obj = self.events.srw_locks.objects[LOCK]
+        self.assertEqual(obj.readers, {0, 1})
+        self.release(1)
+        self.scheduler.switch()
+        self.scheduler.switch()
+        self.release(1)
+        self.assertNotIn(LOCK, self.events.srw_locks.objects)
+
+    def test_poisoned_lock_wakes_condition_sleeper(self):
+        self.acquire(0)
+        self.scheduler.create_thread(0x1000)
+        with self.assertRaises(Blocked):
+            self.sleep(0)
+        self.acquire(1)
+        self.scheduler.exit_current(12)
+        self.assertTrue(self.scheduler.switch())
+        with self.assertRaisesRegex(ValueError, "owner terminated"):
+            self.sleep(0)
+
+    def test_shared_notification_survives_suspension_and_original_deadline(self):
+        self.acquire(1)
+        self.scheduler.create_thread(0x1000)
+        with self.assertRaises(Blocked):
+            self.sleep(1, 2)
+        self.scheduler.threads[0].suspend_count = 1
+        self.cpu.tsc = 1999
+        self.call("WakeConditionVariable", COND)
+        self.assertIsNone(self.scheduler.threads[0].waiting_until)
+        self.acquire(1)
+        self.cpu.tsc = 3000
+        self.scheduler.threads[0].suspend_count = 0
+        self.scheduler.switch()
+        self.assertEqual(self.sleep(1, 2), 1)
+        self.assertEqual(self.events.srw_locks.objects[LOCK].readers, {0, 1})
+        self.assertFalse(self.errors)
+        self.release(1)
+        self.scheduler.switch()
+        self.release(1)
+
+    def test_mixed_wait_modes_share_notification_order(self):
+        self.acquire(0)
+        self.scheduler.create_thread(0x1000)
+        self.scheduler.create_thread(0x1000)
+        with self.assertRaises(Blocked):
+            self.sleep(0)
+        self.acquire(1)
+        with self.assertRaises(Blocked):
+            self.sleep(1)
+        self.call("WakeConditionVariable", COND)
+        self.assertFalse(self.scheduler.threads[0].blocked)
+        self.assertTrue(self.scheduler.threads[1].blocked)
+        self.scheduler.switch()
+        self.assertEqual(self.sleep(0), 1)
+        self.call("WakeAllConditionVariable", COND)
+        self.scheduler.switch()
+        with self.assertRaises(Blocked):
+            self.sleep(1)
+        self.scheduler.switch()
+        self.assertEqual(self.scheduler.index, 0)
+        self.release(0)
+        self.scheduler.switch()
+        self.assertEqual(self.sleep(1), 1)
+        self.release(1)
+        self.assertNotIn(LOCK, self.events.srw_locks.objects)
+
+    def test_guest_shared_and_exclusive(self):
+        for mode in (False, True):
+            with self.subTest(shared=mode):
+                image = parse_pe(make_guest(mode))
+                cpu = create_pe_cpu(image, return_from_entry=True, win32_threads=True, win32_sync=True)
+                steps = cpu.run(max_steps=1000)
+                self.assertLess(steps, 200)
+                self.assertGreaterEqual(cpu.tsc-steps, 2900)
+                self.assertEqual(struct.unpack("<7I", cpu.memory.read(BASE+0x3100,28)),
+                                 (1,99,42,0,0,1460,42))
+                self.assertTrue(all(thread.halted for thread in cpu.scheduler.threads))
