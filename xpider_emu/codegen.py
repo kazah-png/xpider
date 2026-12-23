@@ -78,7 +78,11 @@ XMM_STORE = 47
 XMM_ALU_REG = 48
 XMM_ALU_MEM = 49
 XMM_SHIFT = 50
-XMM_OPERATIONS = (XMM_MOVE_REG, XMM_LOAD, XMM_STORE, XMM_ALU_REG, XMM_ALU_MEM, XMM_SHIFT)
+XMM_SHUFFLE_REG = 51
+XMM_SHUFFLE_MEM = 52
+XMM_OPERATIONS = (XMM_MOVE_REG, XMM_LOAD, XMM_STORE, XMM_ALU_REG, XMM_ALU_MEM,
+                  XMM_SHIFT, XMM_SHUFFLE_REG, XMM_SHUFFLE_MEM)
+XMM_SHUFFLE_KINDS = {0x66: 0, 0xF3: 1, 0xF2: 2}
 XMM_SHIFT_KINDS = {
     (0x71, 2): 0, (0x71, 4): 1, (0x71, 6): 2,
     (0x72, 2): 3, (0x72, 4): 4, (0x72, 6): 5,
@@ -283,6 +287,19 @@ def xmm_shift(kind, dst, count):
         raise ValueError("packed XMM shift requires an imm8")
     plain = operation(XMM_SHIFT, dst, immediate=count)
     return (*plain[:4], kind)
+
+
+def xmm_shuffle(kind, dst, count, src=None, **address):
+    """Shuffle dwords or one qword of words from a complete XMM source."""
+    if type(kind) is not int or kind not in XMM_SHUFFLE_KINDS.values():
+        raise ValueError("unknown packed XMM shuffle")
+    if type(count) is not int or not 0 <= count <= 255:
+        raise ValueError("packed XMM shuffle requires an imm8")
+    if src is None:
+        plain = memory_operation(XMM_SHUFFLE_MEM, dst, **address)
+    else:
+        plain = operation(XMM_SHUFFLE_REG, dst, src)
+    return (*plain[:4], plain[4] | (((kind << 8) | count) << ADDRESS_KIND_SHIFT))
 
 
 def add_memory_immediate(immediate, width=64, **address):

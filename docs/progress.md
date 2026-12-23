@@ -21,7 +21,7 @@ missing code that a title would execute immediately.
 | Subsystem | Weight | Done | Points | Notes |
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
-| Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks and immediate word/dword/qword/byte shifts; wider SIMD and register allocation remain |
+| Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, immediate word/dword/qword/byte shifts and word/dword shuffles; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 24% | 6.0 | synthetic rasteriser with constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirrored texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets with uniform SCC control inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 20% | 0.6 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains, timed master-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
 | Kernel and OS services | 15% | 15% | 2.2 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, typed handle closure, per-thread last-error for thread queries and checked event, mutex, semaphore, timer and wait operations, heap, read-only file lookup and bounded flat enumeration, and a deterministic clock |
@@ -1022,6 +1022,35 @@ GPU coverage remains 24% after review: this extends depth-state
 control within the same synthetic rasterizer, not a new hardware
 pipeline or graphics API. The weighted estimate remains 34.53%
 (34.5% displayed), not a commercial-title compatibility rate.
+
+### Legacy SSE2 packed shuffle review
+
+PSHUFD, PSHUFHW and PSHUFLW are emitted for register and memory
+sources. The word forms also gain direct C and Python JIT execution;
+all three leave scalar flags and the upper YMM half unchanged.
+The native implementation shares the pure 128-bit permutation with
+the VEX forms and retains their distinct upper-half semantics.
+The complete 16-byte source is read before a destination update;
+RIP-relative addressing includes the immediate, and the block
+decoder's F2/F3 handling stays limited to these two word shuffles.
+
+Eight [legacy shuffle tests](../tests/test_pshuf.py) exercise all
+2,304 combinations (three instructions, register alias, separate
+register or memory, and every control byte) across the four engines.
+The native blocks retire all 768 operations in each test program,
+with only HLT interpreted. An independent GNU x86-64 assembly
+oracle executes all 2,304 combinations on actual SSE2 hardware.
+High XMM registers, REX.W, scaled addresses, RIP-relative addressing,
+memory faults, upper YMM state and malformed operation words are
+checked; the six VEX shuffle regressions still pass. The GCC histogram
+fixtures at -O2 and -Os match the Linux oracle (11,745 and 11,678
+steps, respectively, with five interpreter fallbacks apiece).
+
+CPU 37% and recompiler 98% remain unchanged after reviewing
+the new implementation: the interpreter already supported these
+three instructions, and emitting them removes fallbacks within
+the existing SIMD subset, rather than adding a broad instruction
+family. The weighted estimate remains 34.53% (34.5% displayed).
 
 ## Related work: decomp.dev
 

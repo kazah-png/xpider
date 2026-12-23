@@ -115,6 +115,21 @@ word/dword right shifts replicate the sign, and PSLLDQ/PSRLDQ move bytes
 across the whole XMM (zero at 16 bytes or more). The direct native core,
 Python JIT and block engine support these ten forms.
 
+The three legacy SSE2 packed shuffles use opcode 0F 70 with mandatory
+prefixes 66 (PSHUFD), F3 (PSHUFHW) or F2 (PSHUFLW). Every immediate is
+four two-bit selectors: PSHUFD permutes the four 32-bit elements,
+PSHUFHW and PSHUFLW permute the selected four 16-bit words and copy
+the other half from the source. Register aliases and complete
+16-byte memory sources are supported by all four engines, including
+the existing relaxed alignment rule for the synthetic core. RIP-relative
+addresses use the end of the instruction including its immediate.
+The operations preserve scalar flags and the destination's upper YMM
+half. The block decoder only accepts these shuffle forms behind F2/F3;
+unrelated repeat/scalar-prefixed instructions retain their previous
+fallback behaviour. The direct and VEX native paths share the pure
+128-bit permutation but retain their different upper-lane write rules.
+See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/821612/248966-Optimization-Reference-Manual-V1-050.pdf#page=238).
+
 ## AVX / VEX arithmetic
 
 - XMM registers hold the low 128 bits and the upper YMM halves are stored
@@ -244,7 +259,7 @@ Python JIT and block engine support these ten forms.
   forms, MOV r/m8 with an immediate, INC/DEC and MOV immediate. Vector data
   movement (MOVUPS/MOVUPD, MOVAPS/MOVAPD, MOVDQA/MOVDQU, MOVSS/MOVSD, AND/ANDN/OR/XOR in the packed PS and
   PD forms) and the lanewise integer operations (PAND, PANDN, POR, PXOR,
-  PADDB/W/D/Q, PSUBB/W/D/Q, PCMPEQB/W/D, PCMPGTB/W/D, PSHUFD,
+  PADDB/W/D/Q, PSUBB/W/D/Q, PCMPEQB/W/D, PCMPGTB/W/D, PSHUFD/HW/LW,
   MOVD/MOVQ, PMOVMSKB) are supported too, with the interpreter's scalar merge,
   alignment and upper-lane rules, along with floating-point ADD/MUL/SUB/DIV,
   the COMI compares and the float conversions (CVTPS2PD, CVTSD2SS, CVTSS2SD,

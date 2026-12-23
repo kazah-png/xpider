@@ -128,6 +128,8 @@
 #define OP_XMM_ALU_REG 48u
 #define OP_XMM_ALU_MEM 49u
 #define OP_XMM_SHIFT 50u
+#define OP_XMM_SHUFFLE_REG 51u
+#define OP_XMM_SHUFFLE_MEM 52u
 #define OP_NOP 24u
 #define OP_TEST_REG 25u
 #define OP_STORE_IMM 26u
@@ -906,6 +908,28 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         emit_count_one(e);
         return 1;
     }
+    if (id == OP_XMM_SHUFFLE_REG || id == OP_XMM_SHUFFLE_MEM) {
+        uint64_t mode = op[4] >> ADDR_KIND_SHIFT;
+        if (op[0] != id || op[1] >= 16 || mode > 0x2FFu) return 0;
+        if (id == OP_XMM_SHUFFLE_REG) {
+            if (op[2] >= 16 || op[3] != 0 || (op[4] & 0xFFFFu)) return 0;
+            emit_mov_immediate(e, 1, HOST_ADDRESS, src);
+        } else {
+            /* Only index/scale and absent base/index flags belong below the
+             * control word. No width or alignment flags change this read. */
+            if ((op[4] & 0xFFFFu) & ~UINT64_C(0x33F)) return 0;
+            if (op[2] >= 16 || !emit_address(e, op)) return 0;
+            mode |= XPIDER_SHUFFLE_MEMORY;
+        }
+        if (!flags_in_r15) emit_save_flags_for_call(e);
+        emit_immediate_memory_arguments(e, dst, mode);
+        emit_call(e, (const void *)&xpider_xmm_shuffle);
+        emit_access_check(e);
+        if (!add_patch(e, e->size)) return 0;
+        emit_u32(e, 0);
+        emit_count_one(e);
+        return 1;
+    }
     if (id == OP_XMM_SHIFT) {
         if (op[1] >= 16 || op[3] > 255 || op[4] > XPIDER_SHIFT_LAST
                 || op[0] != OP_XMM_SHIFT || op[2] != 0) return 0;
@@ -1419,7 +1443,8 @@ long xpider_block_compile(xpider_block *block, const uint64_t *ops,
         int memory = id == OP_LOAD || id == OP_STORE || id == OP_STORE_IMM ||
                      id == OP_LOAD_EXTEND || id == OP_CALL_REL || id == OP_RET_NEAR ||
                      id == OP_XMM_MOVE_REG || id == OP_XMM_LOAD || id == OP_XMM_STORE ||
-                     id == OP_XMM_ALU_REG || id == OP_XMM_ALU_MEM || id == OP_XMM_SHIFT;
+                     id == OP_XMM_ALU_REG || id == OP_XMM_ALU_MEM || id == OP_XMM_SHIFT ||
+                     id == OP_XMM_SHUFFLE_REG || id == OP_XMM_SHUFFLE_MEM;
         if (memory && !flags_in_r15) {
             emit_save_flags_for_call(&e);
             flags_in_r15 = 1;

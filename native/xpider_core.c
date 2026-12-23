@@ -1491,6 +1491,45 @@ int xpider_xmm_alu(xpider_cpu *cpu, uint64_t operand,
     return 1;
 }
 
+/* Permute one complete 128-bit source, shared by legacy and VEX forms. */
+static void shuffle_lane(uint64_t low, uint64_t high, unsigned kind,
+                         unsigned immediate, uint64_t *out_low, uint64_t *out_high) {
+    if (kind == XPIDER_SHUFFLE_D) {
+        uint64_t lanes[4] = {low & UINT64_C(0xFFFFFFFF), low >> 32,
+                             high & UINT64_C(0xFFFFFFFF), high >> 32};
+        *out_low = lanes[immediate & 3] | (lanes[(immediate >> 2) & 3] << 32);
+        *out_high = lanes[(immediate >> 4) & 3] | (lanes[(immediate >> 6) & 3] << 32);
+    } else {
+        uint64_t source = kind == XPIDER_SHUFFLE_HW ? high : low;
+        uint64_t shuffled = 0;
+        unsigned lane;
+        for (lane = 0; lane < 4; lane++) {
+            unsigned chosen = (immediate >> (2 * lane)) & 3;
+            shuffled |= ((source >> (16 * chosen)) & UINT64_C(0xFFFF)) << (16 * lane);
+        }
+        *out_low = kind == XPIDER_SHUFFLE_LW ? shuffled : low;
+        *out_high = kind == XPIDER_SHUFFLE_HW ? shuffled : high;
+    }
+}
+
+int xpider_xmm_shuffle(xpider_cpu *cpu, uint64_t operand,
+                       unsigned reg, uint64_t mode) {
+    unsigned kind = (unsigned)((mode >> 8) & 3);
+    uint64_t low, high;
+    if (cpu == NULL || reg >= 16 || mode > 0x7FFu || kind > XPIDER_SHUFFLE_LW)
+        return 0;
+    if (mode & XPIDER_SHUFFLE_MEMORY) {
+        if (!load16(cpu, operand, 0, &low, &high)) return 0;
+    } else {
+        if (operand >= 16) return 0;
+        low = cpu->xmm[operand][0];
+        high = cpu->xmm[operand][1];
+    }
+    shuffle_lane(low, high, kind, (unsigned)(mode & 0xFFu),
+                 &cpu->xmm[reg][0], &cpu->xmm[reg][1]);
+    return 1;
+}
+
 static int read_vector(xpider_cpu *cpu, const struct operand *op,
                        uint64_t next_rip, int aligned, uint64_t *low,
                        uint64_t *high) {
@@ -1840,8 +1879,9 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
     } else if (second >= 0x54 && second <= 0x57) {
         /* Packed PS/PD logical operations accept no prefix or 66. */
         if (mandatory != 0 && mandatory != 0x66) return -1;
-    } else if (packed_xmm_kind(second) >= 0 || second == 0x70
-            || (second >= 0x71 && second <= 0x73)) {
+    } else if (second == 0x70) {
+        if (mandatory != 0x66 && mandatory != 0xF2 && mandatory != 0xF3) return -1;
+    } else if (packed_xmm_kind(second) >= 0 || (second >= 0x71 && second <= 0x73)) {
         /* Only the SSE2 XMM forms, not unprefixed MMX encodings. */
         if (mandatory != 0x66) return -1;
     } else if (second == 0x6E || second == 0x7E || second == 0xD7) {
@@ -1966,25 +2006,12 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
         return 1;
     }
     if (second == 0x70) {
-        unsigned lane, immediate;
-        uint8_t raw = 0;
-        if (!fetch8(cpu, &raw)) return 0;
-        immediate = raw;
+        unsigned kind = mandatory == 0x66 ? XPIDER_SHUFFLE_D
+                      : mandatory == 0xF3 ? XPIDER_SHUFFLE_HW : XPIDER_SHUFFLE_LW;
+        uint8_t immediate;
+        if (!fetch8(cpu, &immediate)) return 0;
         if (!read_vector(cpu, &op, cpu->rip, 0, &low, &high)) return 0;
-        {
-            uint64_t lanes[4];
-            lanes[0] = low & 0xFFFFFFFFu;
-            lanes[1] = (low >> 32) & 0xFFFFFFFFu;
-            lanes[2] = high & 0xFFFFFFFFu;
-            lanes[3] = (high >> 32) & 0xFFFFFFFFu;
-            cpu->xmm[reg][0] = 0;
-            cpu->xmm[reg][1] = 0;
-            for (lane = 0; lane < 4; lane++) {
-                uint64_t chosen = lanes[(immediate >> (2 * lane)) & 3];
-                if (lane < 2) cpu->xmm[reg][0] |= chosen << (32 * lane);
-                else cpu->xmm[reg][1] |= chosen << (32 * (lane - 2));
-            }
-        }
+        shuffle_lane(low, high, kind, immediate, &cpu->xmm[reg][0], &cpu->xmm[reg][1]);
         return 1;
     }
     if (scalar) {
@@ -2244,36 +2271,16 @@ static int run_vex_lane_transfer(xpider_cpu *cpu, const struct vex_prefix *vex,
 static int run_vex_shuffle(xpider_cpu *cpu, const struct vex_prefix *vex) {
     struct operand op;
     uint64_t immediate, result[4], source[4];
-    unsigned index, lane;
+    unsigned index;
     int reg;
     /* Encoded VEX.vvvv must be 1111b, which decodes to zero. */
     if (vex->vvvv != 0) return -1;
     if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
     if (!fetch_n(cpu, 1, &immediate)) return 0;
     if (!read_vec_operand(cpu, &op, vex->bits, 0, cpu->rip, source)) return 0;
-    for (index = 0; index < vex->bits / 64; index += 2) {
-        if (vex->pp == 1) {
-            uint64_t lanes[4] = {source[index] & UINT64_C(0xFFFFFFFF),
-                                 source[index] >> 32,
-                                 source[index + 1] & UINT64_C(0xFFFFFFFF),
-                                 source[index + 1] >> 32};
-            result[index] = lanes[immediate & 3]
-                            | (lanes[(immediate >> 2) & 3] << 32);
-            result[index + 1] = lanes[(immediate >> 4) & 3]
-                                | (lanes[(immediate >> 6) & 3] << 32);
-        } else {
-            unsigned half = index + (vex->pp == 2);
-            uint64_t shuffled = 0;
-            result[index] = source[index];
-            result[index + 1] = source[index + 1];
-            for (lane = 0; lane < 4; lane++) {
-                unsigned chosen = (unsigned)((immediate >> (2 * lane)) & 3);
-                uint64_t value = (source[half] >> (16 * chosen)) & UINT64_C(0xFFFF);
-                shuffled |= value << (16 * lane);
-            }
-            result[half] = shuffled;
-        }
-    }
+    for (index = 0; index < vex->bits / 64; index += 2)
+        shuffle_lane(source[index], source[index + 1], vex->pp - 1,
+                     (unsigned)immediate, &result[index], &result[index + 1]);
     write_vec(cpu, reg, vex->bits, result);
     return 1;
 }

@@ -49,6 +49,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The three legacy SSE2 packed immediate shuffles now run in the native
+  block engine. PSHUFHW/LW also run directly in C and the Python JIT.
+  The native legacy and VEX paths share their lane permutation while
+  retaining upper-YMM preservation/clearing rules. Register aliasing,
+  REX/SIB and RIP-relative memory, faults and every control byte are
+  checked against independent results and real SSE2 hardware.
+
 - Solid depth-tested and textured triangles accept a deterministic
   constant plus slope-scaled bias. The signed depth offset is calculated
   once from the screen-space depth plane, rounds symmetrically and

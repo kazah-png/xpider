@@ -201,6 +201,15 @@ GROUP1 = {0: codegen.ADD_IMM, 1: codegen.OR_IMM, 4: codegen.AND_IMM,
 SHIFTS = {4: codegen.SHL_IMM, 5: codegen.SHR_IMM, 7: codegen.SAR_IMM}
 UNARY = {0: codegen.INC, 1: codegen.DEC}
 
+def _decode_xmm_shuffle(reader, rex, prefix):
+    operand, field = _modrm(reader, rex)
+    count = reader.byte()
+    kind = codegen.XMM_SHUFFLE_KINDS[prefix]
+    if operand.is_register:
+        return codegen.xmm_shuffle(kind, field, count, src=operand.register)
+    return codegen.xmm_shuffle(kind, field, count, **_address_fields(operand, reader))
+
+
 def _decode_one(reader):
     """Decode one instruction; raises DecoderError to stop the prefix."""
     start = reader.offset
@@ -224,6 +233,17 @@ def _decode_one(reader):
             code_segment = True
             continue
         break
+    if byte in (0xF2, 0xF3) and not (operand_size or code_segment or rex):
+        # Only the two packed word shuffle forms are emitted behind these
+        # prefixes. Do not treat other scalar/repeat-prefixed ops as unprefixed.
+        prefix = byte
+        byte = reader.byte()
+        if 0x40 <= byte <= 0x4F:
+            rex = byte
+            byte = reader.byte()
+        if byte == 0x0F and reader.byte() == 0x70:
+            return _decode_xmm_shuffle(reader, rex, prefix)
+        raise DecoderError("unsupported F2/F3-prefixed operation")
     if byte in (0x67, 0xF0, 0xF2, 0xF3, 0x26, 0x36, 0x3E,
                 0x64, 0x65):
         raise DecoderError(f"prefix 0x{byte:02X}")
@@ -273,6 +293,8 @@ def _decode_one(reader):
                 return codegen.operation(codegen.XMM_MOVE_REG, dst=dst, src=src)
             return codegen.xmm_memory(field, store=store, aligned=second in (0x28, 0x29),
                                       **_address_fields(operand, reader))
+        if operand_size and not code_segment and second == 0x70:
+            return _decode_xmm_shuffle(reader, rex, 0x66)
         if operand_size and not code_segment and second in (0x71, 0x72, 0x73):
             operand, field = _modrm(reader, rex)
             kind = codegen.XMM_SHIFT_KINDS.get((second, field & 7))

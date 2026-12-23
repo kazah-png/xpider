@@ -1711,6 +1711,9 @@ def _decode_sse(window, address, length, rex, width, mandatory, second):
         if 0x54 <= second <= 0x57:
             if mandatory not in (0, 0x66):
                 return None
+        elif second == 0x70:
+            if mandatory not in (0x66, 0xF2, 0xF3):
+                return None
         elif mandatory != 0x66:
             return None
         decoded = _decode_modrm(window, length, rex)
@@ -1723,7 +1726,7 @@ def _decode_sse(window, address, length, rex, width, mandatory, second):
             immediate = window[length]
             length += 1
             return (length, _sse_shuffle(reg, operand, immediate,
-                                         address + length), False)
+                                         address + length, mandatory), False)
         return (length, _sse_lanewise(_LANEWISE[second], reg, operand,
                                       address + length), False)
     store = second == 0x11 or second == 0x29 or second == 0x7F
@@ -1771,15 +1774,13 @@ def _sse_lanewise(kind, reg, operand, next_rip):
     return handler
 
 
-def _sse_shuffle(reg, operand, immediate, next_rip):
-    def handler(cpu, _r=reg, _o=operand, _i=immediate, _n=next_rip):
-        cpu.rip = _n
-        source = _vector_read(cpu, _o, _n, False)
-        lanes = [(source >> (32 * lane)) & 0xFFFFFFFF for lane in range(4)]
-        result = 0
-        for lane in range(4):
-            result |= lanes[(_i >> (2 * lane)) & 3] << (32 * lane)
-        cpu.xmm[f"xmm{_r}"] = result
+def _sse_shuffle(reg, operand, immediate, next_rip, mandatory):
+    def handler(cpu):
+        cpu.rip = next_rip
+        source = _vector_read(cpu, operand, next_rip, False)
+        result = (cpu._xmm_shuffle_dwords(source, immediate) if mandatory == 0x66
+                  else cpu._xmm_shuffle_words(source, immediate, high=mandatory == 0xF3))
+        cpu.xmm[f"xmm{reg}"] = result
         return False
     return handler
 

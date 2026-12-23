@@ -672,7 +672,8 @@ class NativeDifferentialTests(unittest.TestCase):
     def test_mmx_and_wrong_mandatory_prefixes_are_not_treated_as_xmm(self):
         for opcode in ("db", "df", "eb", "ef", "fe", "76", "70",
                        "fc", "fd", "d4", "f8", "f9", "fa", "fb", "74", "75"):
-            for prefix in ("", "f2", "f3"):
+            # F2/F3 0F 70 are valid PSHUFLW/PSHUFHW, unlike MMX 0F 70.
+            for prefix in ("",) if opcode == "70" else ("", "f2", "f3"):
                 with self.subTest(opcode=prefix + opcode):
                     probe = self.build(bytes.fromhex(prefix + "0f" + opcode + "c1 00 f4"))
                     core, _regions = build_core(probe.memory)
