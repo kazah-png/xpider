@@ -68,6 +68,7 @@ CMD_SET_ALPHA_STATE = 41
 CMD_SET_INDEX_FORMAT = 42
 CMD_SET_PRIMITIVE_TOPOLOGY = 43
 CMD_SET_BLEND_EQUATION = 44
+CMD_SET_DEPTH_TEXTURE_COMPARE = 45
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -105,7 +106,8 @@ TEXTURE_RGBA8 = 0
 TEXTURE_BGRA8 = 1
 TEXTURE_R8 = 2
 TEXTURE_RG8 = 3
-_TEXTURE_BYTES = (4, 4, 1, 2)
+TEXTURE_D32S8 = 4  # READ_DEPTH_STENCIL snapshot record
+_TEXTURE_BYTES = (4, 4, 1, 2, 8)
 SWIZZLE_R, SWIZZLE_G, SWIZZLE_B, SWIZZLE_A = range(4)
 SWIZZLE_ZERO, SWIZZLE_ONE = 4, 5
 _SWIZZLE_IDENTITY = (SWIZZLE_R, SWIZZLE_G, SWIZZLE_B, SWIZZLE_A)
@@ -144,6 +146,7 @@ class GpuDevice:
         self.texture_levels = ()
         self.texture_format = TEXTURE_RGBA8
         self.texture_swizzle = _SWIZZLE_IDENTITY
+        self.depth_texture_compare = (0, DEPTH_LESS, 0, 0)  # enable, comparison, ref, border
         self.texture_level = 0
         self.texture_lod_fraction = 0
         self.blend = BLEND_COPY
@@ -583,7 +586,8 @@ class GpuDevice:
             return False
         bpp = _TEXTURE_BYTES[format_id]
         row_bytes = width * bpp
-        if offset % bpp or pitch % bpp or not row_bytes <= pitch <= VRAM_SIZE:
+        alignment = min(bpp, 4)  # D32/S8 records are two DWORDs
+        if offset % alignment or pitch % alignment or not row_bytes <= pitch <= VRAM_SIZE:
             return False
         size = (height - 1) * pitch + row_bytes
         if not 0 <= offset <= VRAM_SIZE - size:
@@ -601,7 +605,7 @@ class GpuDevice:
                            bpp: int = PIXEL_BYTES):
         """Return the packed layout or None, without touching video memory."""
         if not (all(type(value) is int for value in (offset, width, height, levels))
-                and 0 <= offset < VRAM_SIZE and offset % bpp == 0
+                and 0 <= offset < VRAM_SIZE and offset % min(bpp, 4) == 0
                 and 0 < width <= MAX_TEXTURE_SIZE and 0 < height <= MAX_TEXTURE_SIZE
                 and 1 <= levels <= max(width, height).bit_length()):
             return None
@@ -783,6 +787,26 @@ class GpuDevice:
         self.border_color = rgba
         return True
 
+    def set_depth_texture_compare(self, enabled: int, comparison: int,
+                                  reference: int, border_depth: int) -> bool:
+        """Configure comparison of the reference to each raw D32 tap."""
+        if (not all(type(v) is int for v in (enabled, comparison, reference, border_depth))
+                or enabled not in (0, 1) or not 0 <= comparison < len(_COMPARISONS)
+                or not 0 <= reference <= DEPTH_MAX or not 0 <= border_depth <= DEPTH_MAX):
+            return False
+        self.depth_texture_compare = (enabled, comparison, reference, border_depth)
+        return True
+
+    def _depth_texel(self, depth: int) -> int:
+        enabled, comparison, reference, _border = self.depth_texture_compare
+        if enabled:
+            intensity = 255 if _COMPARISONS[comparison](reference, depth) else 0
+        else:
+            intensity = (depth * 255 + DEPTH_MAX // 2) // DEPTH_MAX
+        # Depth visualization and comparison are grayscale, with opaque
+        # alpha; the usual component swizzle may map coverage to alpha.
+        return 0xFF000000 | intensity * 0x010101
+
     @staticmethod
     def _wrap(value: int, size: int, mode: int) -> int | None:
         """Resolve one texel index, including negative mirrored periods."""
@@ -797,7 +821,9 @@ class GpuDevice:
 
     def _texel(self, offset: int, pitch: int, u: int | None, v: int | None) -> int:
         if u is None or v is None:
-            return self._swizzle(self.border_color)
+            rgba = (self._depth_texel(self.depth_texture_compare[3])
+                    if self.texture_format == TEXTURE_D32S8 else self.border_color)
+            return self._swizzle(rgba)
         bpp = _TEXTURE_BYTES[self.texture_format]
         address = VRAM_BASE + offset + v * pitch + u * bpp
         data = self.memory.read(address, bpp)
@@ -806,6 +832,10 @@ class GpuDevice:
             rgba = r | (g << 8) | (b << 16) | (a << 24)
         elif self.texture_format in (TEXTURE_R8, TEXTURE_RG8):
             rgba = 0xFF000000 | int.from_bytes(data, "little")
+        elif self.texture_format == TEXTURE_D32S8:
+            # The full eight-byte record was read, but its stencil DWORD
+            # is not sampled. Compare before bilinear or mip filtering.
+            rgba = self._depth_texel(int.from_bytes(data[:4], "little"))
         else:
             rgba = int.from_bytes(data, "little")
         # Always read the encoded texel, even if all four selectors are
@@ -916,7 +946,8 @@ class GpuDevice:
         return result
 
     def _can_sample_texture(self) -> bool:
-        if self.texture is None:
+        if (self.texture is None or
+                (self.depth_texture_compare[0] and self.texture_format != TEXTURE_D32S8)):
             return False
         levels = (self.texture,)
         if self.texture_lod_fraction:
@@ -1322,6 +1353,7 @@ class GpuDevice:
         CMD_SET_INDEX_FORMAT: (2, "set_index_format", True),
         CMD_SET_PRIMITIVE_TOPOLOGY: (3, "set_primitive_topology", True),
         CMD_SET_BLEND_EQUATION: (7, "set_blend_equation", True),
+        CMD_SET_DEPTH_TEXTURE_COMPARE: (5, "set_depth_texture_compare", True),
         CMD_FENCE: (2, None, False),
     }
 

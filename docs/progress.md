@@ -22,7 +22,7 @@ missing code that a title would execute immediately.
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, unsigned-byte and signed-word extrema, rounded unsigned byte/word averages, low and high word products, grouped multiply-add, widened products and byte difference sums, signed/unsigned saturating narrowing packs, immediate word/dword/qword/byte shifts and word/dword shuffles; wider SIMD and register allocation remain |
-| GPU (RDNA2 command processing and shaders) | 25% | 27% | 6.8 | synthetic rasteriser with 16/32-bit indexed triangle lists and strips with restart, clipped point and line lists with perspective-correct textured fragments, explicit filtered-alpha comparisons and constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, fixed additive and premultiplied blending plus separate configurable RGB/alpha equations, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets (including four explicit integral rounding modes) with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
+| GPU (RDNA2 command processing and shaders) | 25% | 28% | 7.0 | synthetic rasteriser with 16/32-bit indexed triangle lists and strips with restart, clipped point and line lists with perspective-correct textured fragments, explicit filtered-alpha comparisons and constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 and D32/S8 snapshot texture views with exact per-tap depth comparisons, explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, fixed additive and premultiplied blending plus separate configurable RGB/alpha equations, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets (including four explicit integral rounding modes) with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 22% | 0.7 | deterministic mixer with queued unsigned 8-bit and signed 16-bit mono/stereo PCM, bounded loop regions, independent per-channel gains, timed master and stereo channel-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling, coherent voice state with lifetime consumption/completion counters and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
 | Kernel and OS services | 15% | 19% | 2.9 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section and shared/exclusive SRW condition waits with notification/expiry and untimed mode-preserving reacquisition, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
@@ -31,7 +31,7 @@ missing code that a title would execute immediately.
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 36.0% (no commercial title runs yet)
+Total estimated progress: 36.2% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -1658,6 +1658,37 @@ CPU remains 37% and recompiler 98% after review: this closes focused
 integer-vector correctness and compilation gaps rather than providing
 a new execution subsystem. Weighted estimate remains 36.00%;
 no commercial title execution has been demonstrated.
+
+### Depth snapshot texture and comparison review
+
+The synthetic rasterizer can now bind exported D32/S8 snapshots as
+eight-byte texture records with DWORD alignment. It reads the complete
+record, uses the unsigned 32-bit depth and ignores stencil. The
+comparison sampler tests a full-precision DWORD reference against each
+raw depth tap before swizzle, bilinear filtering or fractional mip
+selection. Passing and failing taps become opaque white and black;
+when comparison is disabled the sampled depth becomes rounded
+grayscale. Independent depth-border state handles out-of-range taps.
+Comparison-enabled draws require a depth texture; old colour bindings
+and default drawing still retain their previous semantics.
+
+Eight [depth texture tests](../tests/test_gpu_depth_texture.py)
+contrast 11,520 comparison samples with a rational reference over
+all eight predicates, five references, sixteen address-mode pairs,
+two filters and nine coordinate pairs. Adjacent raw depths that
+quantize to the same byte remain distinguishable. Further cases
+cover exact snapshot export and later attachment changes, pitched
+and packed mip spans, overlapping color targets, filtered coverage
+before alpha/depth/stencil, invalid and split ring packets, and two
+self-authored PE fixtures that produce exact compared and filtered
+pixels, including a guest-generated snapshot.
+
+GPU rises from 27% to 28% for the first depth sampling view and
+per-tap comparison filtering, closing an attachment-to-sampler gap
+in both textured paths. Weighted estimate 36.00% to 36.25%
+(36.2% displayed). This is a bounded synthetic view;
+hardware surface descriptors, native depth sampling and a complete
+shader pipeline are still absent. No commercial title has run.
 
 ## Related work: decomp.dev
 

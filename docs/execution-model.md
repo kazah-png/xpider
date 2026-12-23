@@ -918,7 +918,8 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   `39` SET_DEPTH_BIAS(constant, slope factor),
   `40` SET_BORDER_COLOR(rgba), `41` SET_ALPHA_STATE(compare, reference),
   `42` SET_INDEX_FORMAT(bytes), `43` SET_PRIMITIVE_TOPOLOGY(mode, restart),
-  `44` SET_BLEND_EQUATION(rgb op, rgb source, rgb dest, alpha op, alpha source, alpha dest)
+  `44` SET_BLEND_EQUATION(rgb op, rgb source, rgb dest, alpha op, alpha source, alpha dest),
+  `45` SET_DEPTH_TEXTURE_COMPARE(enable, comparison, reference, border depth)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -1165,9 +1166,12 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   `SET_TEXTURE_FORMAT_MIPS` binds a packed chain with the same level
   dimensions as the older command. Both accept synthetic format IDs:
   0 RGBA8 (R,G,B,A), 1 BGRA8 (B,G,R,A), 2 R8 (R), and
-  3 RG8 (R,G), with 4, 4, 1 and 2 bytes per texel respectively.
-  The offset and pitch must be multiples of the texel size; each
-  visible row occupies width times that size. The complete pitched
+  3 RG8 (R,G), and 4 D32/S8 (a READ_DEPTH_STENCIL snapshot record),
+  with 4, 4, 1, 2 and 8 bytes per texel respectively.
+  Colour offsets and pitches must be multiples of the texel size;
+  D32/S8 offsets and pitches require DWORD alignment (the snapshot
+  command uses this alignment). Each visible row occupies width
+  times the encoded texel size. The complete pitched
   span (including inter-row padding but not trailing padding) or packed
   chain must be readable. Each tap is decoded to RGBA before filtering:
   BGRA exchanges red and blue, R8 supplies zero green and blue and
@@ -1178,6 +1182,26 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   an older texture bind restores RGBA8. Render targets and
   GENERATE_TEXTURE_MIPS remain RGBA8, with no sRGB, compression,
   hardware layouts or native surface descriptors.
+- A D32/S8 texture reads the full eight-byte little-endian record and uses
+  its first DWORD as an unsigned normalized depth; the stencil DWORD
+  is ignored. The default unfiltered tap quantizes depth to the nearest
+  grayscale byte (RGB equal, alpha 255). `SET_DEPTH_TEXTURE_COMPARE`
+  accepts enable 0 or 1, the existing depth comparison codes 0..7, and
+  unsigned DWORD reference and border depth. When enabled it compares
+  the reference to the raw stored depth at **each** tap, producing RGB
+  255 on success or 0 on failure and alpha 255; no quantization occurs
+  before the comparison. The border-depth value supplies out-of-range
+  taps, separate from the colour border. The existing component swizzle
+  follows this operation, then nearest or bilinear filtering and
+  fractional mip blending; linear comparison sampling thus averages
+  comparisons rather than comparing an averaged depth. The comparison
+  state persists across binds, but draws with comparison enabled require
+  a D32/S8 view; disable it for ordinary colour draws. It is independent
+  of the destination's depth/stencil tests. Snapshots can be rebound
+  directly and remain unchanged by subsequent attachment writes.
+  The depth/stencil sampling view is synthetic, not a hardware texture
+  descriptor or a hardware shadow sampler; there is no automatic depth
+  mip generation or direct sampling of an attached plane.
 - `SET_TEXTURE_SWIZZLE(red, green, blue, alpha)` selects one of six
   inputs for each output component: 0 red, 1 green, 2 blue, 3 alpha
   from the decoded format, 4 zero or 5 one (255 in unorm8). The default
