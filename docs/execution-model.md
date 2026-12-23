@@ -495,16 +495,26 @@ Python JIT and block engine support these ten forms.
   cannot change it. [SetWaitableTimer](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-setwaitabletimer)
   consumes all six Win64 arguments, including the two stack slots at
   callee RSP+0x28 and +0x30. The due-time pointer must supply a readable
-  signed little-endian LARGE_INTEGER. Only negative relative delays in
-  100 ns units and a zero low-DWORD period are supported: they are rounded
-  up to the next virtual microsecond and checked for deadline overflow.
+  signed little-endian LARGE_INTEGER. Negative relative delays in 100 ns
+  units are rounded up to the next virtual microsecond and checked for
+  deadline overflow. The period is the signed low-DWORD LONG in
+  milliseconds: zero is one-shot, positive is periodic, negative fails.
   Completion routine, its argument and the low DWORD of resume must be
   zero. Rejecting invalid options leaves the timer unchanged.
   Setting a timer cancels the previous deadline and clears its signal.
-  A one-shot expiration sets the signal and wakes registered waiters
-  even if no thread can currently run. The idle scheduler considers
-  both thread and timer deadlines, and checks due timers as virtual
-  instructions retire. A successful wait consumes an auto-reset signal
+  On expiration the timer latches its signal and wakes registered waiters.
+  A one-shot becomes inactive; a repeating timer advances to its first
+  scheduled deadline strictly after the current clock, preserving the
+  phase of the original due time. Missed periods coalesce into one
+  signal, not a queued count. If a repeat deadline would exceed the
+  64-bit virtual time range, it becomes inactive but retains the last
+  signal. The scheduler checks due timers as virtual instructions
+  retire and can advance an idle guest to a pending timer. For periodic
+  timers an idle jump is needed only for a nonsignaled object with a
+  live nonsuspended blocked waiter. Already-latched wait-all objects and
+  unattended timers cannot spin the idle scheduler forever; elapsed
+  periods are accounted for when the clock next advances or a wait
+  polls the object. A successful wait consumes an auto-reset signal
   once; a manual-reset timer stays signaled until rearmed. Both wait
   APIs retain their existing atomic acquisition and timeout precedence.
   [CancelWaitableTimer](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-cancelwaitabletimer)
@@ -512,7 +522,7 @@ Python JIT and block engine support these ten forms.
   or waking a pending unsignaled waiter. Closing an eligible timer
   discards its pending deadline. With --win32-threads, invalid handles,
   parameters and exhausted capacity report synthetic errors 6, 87 and 8;
-  successes preserve last error. Absolute UTC timers, periods, named
+  successes preserve last error. Absolute UTC timers, named
   timers, inheritance, APC callbacks, hardware and host timers are absent.
 - `CreateThread` returns a distinct synthetic worker handle. With sync
   enabled it registers a thread-completion wait object, not an ordinary event.

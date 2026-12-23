@@ -69,11 +69,12 @@ class Event(WaitObject):
 
 @dataclass
 class WaitableTimer(WaitObject):
-    """One-shot manual-reset or auto-reset timer, in virtual microseconds."""
+    """Relative manual-reset or auto-reset timer, in virtual microseconds."""
 
     manual_reset: bool = False
     signaled: bool = False
     deadline: int | None = None
+    period_ticks: int = 0
 
     def can_acquire(self, index: int) -> bool:
         return self.signaled
@@ -221,28 +222,55 @@ class EventTable:
         return handle
 
     def next_timer_deadline(self) -> int | None:
-        deadlines = [obj.deadline for obj in self._objects.values()
-                     if isinstance(obj, WaitableTimer) and obj.deadline is not None]
+        deadlines = []
+        for obj in self._objects.values():
+            if not isinstance(obj, WaitableTimer) or obj.deadline is None:
+                continue
+            if obj.period_ticks:
+                # A repeating signal that is already latched cannot make a
+                # blocked wait-all progress. Nor can an unobserved timer or
+                # one whose only waiters are suspended revive an idle guest.
+                if obj.signaled or not any(
+                        self.scheduler.threads[index].blocked
+                        and not self.scheduler.threads[index].halted
+                        and not self.scheduler.threads[index].suspend_count
+                        for index in obj.waiters):
+                    continue
+            deadlines.append(obj.deadline)
         return min(deadlines) if deadlines else None
 
     def poll_timers(self, now: int) -> bool:
-        """Signal elapsed one-shots once; report whether any waiter was woken."""
+        """Latch elapsed signals; a periodic timer retains its original phase."""
         if not self._clock_registered:
             return False
         woke = False
         for obj in self._objects.values():
-            if isinstance(obj, WaitableTimer) and obj.deadline is not None and now >= obj.deadline:
+            if not isinstance(obj, WaitableTimer) or obj.deadline is None or now < obj.deadline:
+                continue
+            if obj.period_ticks:
+                # Skip missed periods arithmetically, never queue multiple
+                # signals or round each subsequent deadline from the poll.
+                difference = now - obj.deadline
+                deadline = obj.deadline + (difference // obj.period_ticks + 1) * obj.period_ticks
+                if deadline < 1 << 64:
+                    obj.deadline = deadline
+                else:
+                    obj.deadline = None
+                    obj.period_ticks = 0
+            else:
                 obj.deadline = None
+            if not obj.signaled:
                 obj.signaled = True
                 woke |= bool(obj.waiters)
                 self._wake(obj)
         return woke
 
-    def set_timer(self, handle: int, relative_100ns: int) -> int:
-        """Arm a relative one-shot, rounding the delay up to a virtual tick."""
+    def set_timer(self, handle: int, relative_100ns: int, period_ms: int = 0) -> int:
+        """Arm a relative timer, rounding the first delay up to a virtual tick."""
         obj = self._objects.get(handle)
         if (not isinstance(obj, WaitableTimer) or type(relative_100ns) is not int
-                or not -(1 << 63) <= relative_100ns < 0):
+                or not -(1 << 63) <= relative_100ns < 0
+                or type(period_ms) is not int or not 0 <= period_ms <= 0x7FFFFFFF):
             return 0
         now = self.scheduler.cpu.tsc
         deadline = now + (-relative_100ns + 9) // 10
@@ -251,6 +279,7 @@ class EventTable:
         self.poll_timers(now)
         obj.signaled = False
         obj.deadline = deadline
+        obj.period_ticks = period_ms * TICKS_PER_MILLISECOND
         return 1
 
     def cancel_timer(self, handle: int) -> int:
@@ -259,6 +288,7 @@ class EventTable:
             return 0
         self.poll_timers(self.scheduler.cpu.tsc)
         obj.deadline = None           # Do not clear an already signaled timer.
+        obj.period_ticks = 0
         return 1
 
     def get(self, handle: int):
@@ -415,14 +445,15 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
     def set_timer(handle, due_pointer, period, completion, argument, resume, *_rest):
         if not isinstance(table.get(handle), WaitableTimer):
             return fail(ERROR_INVALID_HANDLE)
-        if (memory is None or not due_pointer or period & 0xFFFFFFFF
+        period = _signed_long(period)
+        if (memory is None or not due_pointer or period < 0
                 or completion or argument or resume & 0xFFFFFFFF):
             return fail(ERROR_INVALID_PARAMETER)
         try:
             due = int.from_bytes(memory.read(due_pointer, 8), "little", signed=True)
         except MemoryFault:
             return fail(ERROR_INVALID_PARAMETER)
-        return table.set_timer(handle, due) or fail(ERROR_INVALID_PARAMETER)
+        return table.set_timer(handle, due, period) or fail(ERROR_INVALID_PARAMETER)
 
     def cancel_timer(handle=0, *_rest):
         return table.cancel_timer(handle) or fail(ERROR_INVALID_HANDLE)
