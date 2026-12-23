@@ -1234,6 +1234,9 @@ static int packed_xmm_kind(unsigned opcode) {
         case 0xD5: return XPIDER_VEC_MULLO16;
         case 0xE4: return XPIDER_VEC_MULHI_U16;
         case 0xE5: return XPIDER_VEC_MULHI_S16;
+        case 0xF4: return XPIDER_VEC_MULUDQ;
+        case 0xF5: return XPIDER_VEC_MADDWD;
+        case 0xF6: return XPIDER_VEC_SADBW;
         default: return -1;
     }
 }
@@ -1424,6 +1427,18 @@ int xpider_xmm_move(xpider_cpu *cpu, uint64_t operand,
     }
 }
 
+static int64_t signed_word(uint64_t value) {
+    value &= 0xffffu;
+    return (int64_t)value - ((value & 0x8000u) ? 65536 : 0);
+}
+
+static uint64_t madd_words_pair(uint64_t left, uint64_t right) {
+    int64_t total = signed_word(left) * signed_word(right)
+                  + signed_word(left >> 16) * signed_word(right >> 16);
+    /* PMADDWD wraps the unique +2^31 case to 0x80000000. */
+    return (uint64_t)total & 0xffffffffu;
+}
+
 static void xmm_apply_lanes(xpider_cpu *cpu, unsigned reg, unsigned kind,
                             uint64_t low, uint64_t high) {
     unsigned bits, half_index, shift;
@@ -1445,6 +1460,26 @@ static void xmm_apply_lanes(xpider_cpu *cpu, unsigned reg, unsigned kind,
         case XPIDER_VEC_OR:
             cpu->xmm[reg][0] |= low;
             cpu->xmm[reg][1] |= high;
+            return;
+        case XPIDER_VEC_MULUDQ:
+        case XPIDER_VEC_MADDWD:
+        case XPIDER_VEC_SADBW:
+            for (half_index = 0; half_index < 2; half_index++) {
+                uint64_t a = cpu->xmm[reg][half_index], b = source[half_index];
+                uint64_t result = 0;
+                if (kind == XPIDER_VEC_MULUDQ)
+                    result = (a & 0xffffffffu) * (b & 0xffffffffu);
+                else if (kind == XPIDER_VEC_MADDWD)
+                    result = madd_words_pair(a, b)
+                           | (madd_words_pair(a >> 32, b >> 32) << 32);
+                else {
+                    for (shift = 0; shift < 64; shift += 8) {
+                        uint64_t x = (a >> shift) & 255u, y = (b >> shift) & 255u;
+                        result += x >= y ? x - y : y - x;
+                    }
+                }
+                cpu->xmm[reg][half_index] = result;
+            }
             return;
         case XPIDER_VEC_ADD8: case XPIDER_VEC_SUB8: case XPIDER_VEC_EQ8: case XPIDER_VEC_GT8:
         case XPIDER_VEC_MINUB: case XPIDER_VEC_MAXUB: case XPIDER_VEC_AVG8:
@@ -2494,16 +2529,8 @@ static uint64_t lane_op(uint64_t a, uint64_t b, unsigned bits, int operation) {
     case LANE_GT_S: return sa > sb ? mask : 0;
     case LANE_MULUDQ:
         return ((a & 0xFFFFFFFFu) * (b & 0xFFFFFFFFu)) & ((uint64_t)0 - 1);
-    case LANE_MADDWD: {
-        int64_t a0 = (int16_t)(a & 0xFFFF);
-        int64_t a1 = (int16_t)((a >> 16) & 0xFFFF);
-        int64_t b0 = (int16_t)(b & 0xFFFF);
-        int64_t b1 = (int16_t)((b >> 16) & 0xFFFF);
-        int64_t total = a0 * b0 + a1 * b1;
-        if (total < -2147483648LL) total = -2147483648LL;
-        if (total > 2147483647LL) total = 2147483647LL;
-        return (uint64_t)total & 0xFFFFFFFFu;
-    }
+    case LANE_MADDWD:
+        return madd_words_pair(a, b);
     default: return a;
     }
 }

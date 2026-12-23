@@ -1783,7 +1783,7 @@ class CPU:
                 left = left - 0x10000 if left & 0x8000 else left
                 right = right - 0x10000 if right & 0x8000 else right
                 total += left * right
-            total = max(-(1 << 31), min((1 << 31) - 1, total))
+            # The +2^31 result wraps rather than saturating.
             result |= (total & 0xFFFFFFFF) << (32 * lane)
         return result
 
@@ -3350,25 +3350,13 @@ class CPU:
                         _, reg, rm = self._modrm(rex)
                         self._fp_compare(rm, reg, 64)
                         return
-                    if second == 0xF5:
-                        # PMADDWD sums two signed word products into each dword.
+                    if second in (0xF4, 0xF5):
+                        # PMULUDQ widens even dwords; PMADDWD sums word products.
                         _, reg, rm = self._modrm(rex)
                         source = self._read_xmm_operand(rm, aligned=False)
-                        destination = self.xmm[f"xmm{reg}"]
-                        result = 0
-                        for half in range(2):
-                            for dword in range(2):
-                                total = 0
-                                for pair in range(2):
-                                    shift = half * 64 + dword * 32 + pair * 16
-                                    left = self._as_signed(
-                                        (destination >> shift) & 0xFFFF, 16)
-                                    right = self._as_signed(
-                                        (source >> shift) & 0xFFFF, 16)
-                                    total += left * right
-                                result |= (total & 0xFFFFFFFF) << (
-                                    half * 64 + dword * 32)
-                        self.xmm[f"xmm{reg}"] = result
+                        combine = (self._xmm_madd_words if second == 0xF5
+                                   else self._xmm_multiply_unsigned_dwords)
+                        self.xmm[f"xmm{reg}"] = combine(self.xmm[f"xmm{reg}"], source)
                         return
                     if second == 0x5B:
                         # CVTPS2DQ rounds each packed single to a signed dword.

@@ -559,6 +559,11 @@ interpreter semantics also stay inside the Python JIT and native blocks.
 The legacy SSE2 `PMULLW`, `PMULHUW` and `PMULHW` forms independently
 multiply each pair of 16-bit lanes. They retain the low word, unsigned
 high word or signed high word of the full product, respectively.
+The grouped SSE2 `PMULUDQ`, `PMADDWD` and `PSADBW` forms also
+stay in emitted blocks. They widen the even unsigned doublewords,
+sum adjacent signed word products modulo 2^32, or sum eight unsigned
+byte absolute differences per qword respectively. VEX PMADDWD shares
+the same product-sum wrap rule rather than signed saturation.
 The extended operation kinds keep the existing memory flag separate;
 unsupported kinds remain invalid.
 They share the core's vector arithmetic with the direct decoder; a memory
@@ -578,7 +583,7 @@ for hardware semantics.
 
 The differential tests run each register and memory encoding, including
 high XMM registers, wraparound, masks, self-aliasing and a faulting read.
-The mixed-mode fixture uses a not-yet-emitted PSADBW to verify
+The mixed-mode fixture uses a not-yet-emitted PUNPCKLBW to verify
 that fallback still carries XMM state in both directions. Extended
 operation kinds occupy bits 0–3 and 5 of the helper mode; bit 4
 remains the separate source-memory flag. Rebuild the

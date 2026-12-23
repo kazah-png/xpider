@@ -6,6 +6,10 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- VEX VPMADDWD wraps the unique positive overflow case (both pairs
+  of signed words equal to -32768) to 0x80000000 rather than saturating.
+  Register and memory forms now agree in both vector widths.
+
 - The thread-enabled TLS services now distinguish a valid null slot from
   an invalid index through the calling thread's last-error value.
   TlsGetValue clears it on every successful retrieval; rejected indexes
@@ -54,6 +58,11 @@ All notable changes to Xpider are documented here.
   roles.
 
 ### Added
+
+- Legacy PMULUDQ (even unsigned dwords widened to qwords), PMADDWD
+  (paired signed word products) and PSADBW (byte difference sums per
+  qword) execute in all four engines. Legacy flags and upper YMM
+  halves are preserved; the VEX product-sum shares the wrap rule.
 
 - Textured draws can select independent RGB/alpha blend equations with
   add, subtract, reverse subtract, min/max and ten source/destination

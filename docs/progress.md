@@ -21,7 +21,7 @@ missing code that a title would execute immediately.
 | Subsystem | Weight | Done | Points | Notes |
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
-| Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, unsigned-byte and signed-word extrema, rounded unsigned byte/word averages, low and high word products, immediate word/dword/qword/byte shifts and word/dword shuffles; wider SIMD and register allocation remain |
+| Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, unsigned-byte and signed-word extrema, rounded unsigned byte/word averages, low and high word products, grouped multiply-add, widened products and byte difference sums, immediate word/dword/qword/byte shifts and word/dword shuffles; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 26% | 6.5 | synthetic rasteriser with 16/32-bit indexed triangle lists and strips with restart, explicit filtered-alpha comparisons and constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, fixed additive and premultiplied blending plus separate configurable RGB/alpha equations, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets (including four explicit integral rounding modes) with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 22% | 0.7 | deterministic mixer with queued unsigned 8-bit and signed 16-bit mono/stereo PCM, bounded loop regions, independent per-channel gains, timed master-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling, coherent voice state with lifetime consumption/completion counters and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
 | Kernel and OS services | 15% | 18% | 2.7 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
@@ -1484,6 +1484,41 @@ the small set of legacy presets. The weighted estimate moves from
 35.35% to 35.60% (35.6% displayed). This still is not programmable
 hardware blend state, sRGB conversion, a complete RDNA pipeline or
 evidence of game compatibility.
+
+### Grouped packed arithmetic review
+
+Legacy SSE2 PMULUDQ now widens unsigned even dwords into independent
+64-bit products; the reference interpreter previously did not decode
+this form. PMADDWD sums pairs of signed word products modulo 2^32,
+and PSADBW reduces eight absolute unsigned byte differences into
+each zero-extended qword. All three are compiled in native blocks
+and the Python JIT and execute in the direct native decoder, retaining
+checked 16-byte source spans, relaxed ALU alignment, preserved
+scalar flags and untouched upper YMM halves. The existing VEX
+VPMADDWD helper had saturated the one positive overflow case:
+both pairs of words equal to -32768. It now wraps to 0x80000000
+in both widths, as defined in the
+[Intel instruction set reference](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+The mixed-fallback fixture uses uncompiled PUNPCKLBW with exact
+interleaved-byte output to retain its original coverage.
+
+Eight [grouped arithmetic tests](../tests/test_sse_grouped.py) use
+all 289 pairs of independent boundary vectors and 512 seeded pairs
+per legacy operation, including the wrap case, ignored odd dwords
+and maximum byte differences. All three form variants agree in the
+four engines, with extended registers, RIP-relative and scaled-index
+operands, invalid prefixes and short source reads. GNU SSE2 assembly
+checks the same 2,403 vectors and their register/memory/self forms
+on the host. A separate GNU AVX2 oracle and the four guest engines
+verify VPMADDWD's wrap in both vector widths and both source forms.
+The existing GCC histogram fixtures still match native Linux at both
+optimization levels, with 11,745 / 11,678 guest steps and five block
+fallbacks each.
+
+CPU remains 37% and recompiler 98% after reassessment. The grouped
+arithmetic fills a focused gap and corrects an existing vector corner
+case, but does not expand the wider execution model enough for a
+coarse subsystem score change. Weighted estimate stays 35.60%.
 
 ## Related work: decomp.dev
 
