@@ -103,6 +103,7 @@ class Scheduler:
         self._next_teb = THREAD_TEB_BASE
         self._halt_notifiers: dict[int, object] = {}
         self._halt_observers = []
+        self._clock_observers = []
         self.thread_handles: dict[int, int] = {}
         self._yield_requested = False
         self.adopt_current()
@@ -209,6 +210,10 @@ class Scheduler:
         """Observe every thread's first halt, independently of its handle."""
         self._halt_observers.append(callback)
 
+    def add_clock_observer(self, poll, next_deadline) -> None:
+        """Register a bounded timed-object source with the virtual scheduler."""
+        self._clock_observers.append((poll, next_deadline))
+
     def set_halt_notifier(self, index: int, callback) -> None:
         """Run ``callback`` once when the thread at ``index`` halts."""
         self._halt_notifiers[index] = callback
@@ -254,14 +259,21 @@ class Scheduler:
                    for deadline in (thread.sleeping_until, thread.waiting_until)):
                 self.wake(index)
                 woke = True
+        for poll, _ in self._clock_observers:
+            if poll(now):
+                woke = True
         return woke
 
     def next_deadline(self) -> int | None:
-        """Earliest deadline of a live blocked thread, if one exists."""
+        """Earliest thread or timed-object deadline, if one exists."""
         deadlines = [deadline for thread in self.threads
                      if thread.blocked and not thread.halted
                      for deadline in (thread.sleeping_until, thread.waiting_until)
                      if deadline is not None]
+        for _, next_deadline in self._clock_observers:
+            deadline = next_deadline()
+            if deadline is not None:
+                deadlines.append(deadline)
         return min(deadlines) if deadlines else None
 
     def all_blocked(self) -> bool:

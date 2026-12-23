@@ -1,6 +1,6 @@
 """Synthetic kernel wait objects for the cooperative thread model.
 
-Events, mutexes, semaphores and thread completions share one handle table. Waiting does not spin:
+Events, mutexes, semaphores, timers and thread completions share one handle table. Waiting does not spin:
 a service that cannot proceed flags the calling thread blocked, hands the
 interpreter to another thread and re-runs the same call when woken, so object
 state is always checked live. A finite wait retains its original virtual
@@ -57,6 +57,22 @@ class WaitObject:
 class Event(WaitObject):
     manual_reset: bool = False
     signaled: bool = False
+
+    def can_acquire(self, index: int) -> bool:
+        return self.signaled
+
+    def acquire(self, index: int) -> None:
+        if not self.manual_reset:
+            self.signaled = False
+
+
+@dataclass
+class WaitableTimer(WaitObject):
+    """One-shot manual-reset or auto-reset timer, in virtual microseconds."""
+
+    manual_reset: bool = False
+    signaled: bool = False
+    deadline: int | None = None
 
     def can_acquire(self, index: int) -> bool:
         return self.signaled
@@ -133,6 +149,7 @@ class EventTable:
         self.scheduler = scheduler
         self._objects: dict[int, WaitObject] = {}
         self._next_handle = 1
+        self._clock_registered = False
         scheduler.add_halt_observer(self.abandon_thread)
 
     def abandon_thread(self, index: int) -> None:
@@ -194,6 +211,54 @@ class EventTable:
         if not _valid_semaphore_counts(initial, maximum):
             return 0
         return self._add(Semaphore(count=initial, maximum=maximum))
+
+    def create_timer(self, manual_reset: bool = False) -> int:
+        handle = self._add(WaitableTimer(manual_reset=bool(manual_reset)))
+        if handle and not self._clock_registered:
+            self.scheduler.add_clock_observer(self.poll_timers, self.next_timer_deadline)
+            self._clock_registered = True
+        return handle
+
+    def next_timer_deadline(self) -> int | None:
+        deadlines = [obj.deadline for obj in self._objects.values()
+                     if isinstance(obj, WaitableTimer) and obj.deadline is not None]
+        return min(deadlines) if deadlines else None
+
+    def poll_timers(self, now: int) -> bool:
+        """Signal elapsed one-shots once; report whether any waiter was woken."""
+        if not self._clock_registered:
+            return False
+        woke = False
+        for obj in self._objects.values():
+            if isinstance(obj, WaitableTimer) and obj.deadline is not None and now >= obj.deadline:
+                obj.deadline = None
+                obj.signaled = True
+                woke |= bool(obj.waiters)
+                self._wake(obj)
+        return woke
+
+    def set_timer(self, handle: int, relative_100ns: int) -> int:
+        """Arm a relative one-shot, rounding the delay up to a virtual tick."""
+        obj = self._objects.get(handle)
+        if (not isinstance(obj, WaitableTimer) or type(relative_100ns) is not int
+                or not -(1 << 63) <= relative_100ns < 0):
+            return 0
+        now = self.scheduler.cpu.tsc
+        deadline = now + (-relative_100ns + 9) // 10
+        if deadline >= 1 << 64:
+            return 0
+        self.poll_timers(now)
+        obj.signaled = False
+        obj.deadline = deadline
+        return 1
+
+    def cancel_timer(self, handle: int) -> int:
+        obj = self._objects.get(handle)
+        if not isinstance(obj, WaitableTimer):
+            return 0
+        self.poll_timers(self.scheduler.cpu.tsc)
+        obj.deadline = None           # Do not clear an already signaled timer.
+        return 1
 
     def get(self, handle: int):
         return self._objects.get(handle)
@@ -264,6 +329,7 @@ class EventTable:
 
     def wait(self, handle: int, timeout: int = 0) -> int:
         """Poll once, or suspend the caller when it has to block."""
+        self.poll_timers(self.scheduler.cpu.tsc)
         self._clear_waiters()
         obj = self._objects.get(handle)
         if obj is None:
@@ -282,6 +348,7 @@ class EventTable:
 
     def wait_multiple(self, handles, wait_all: bool = False, timeout: int = 0) -> int:
         """Wait on several handles; returns the satisfied object's index."""
+        self.poll_timers(self.scheduler.cpu.tsc)
         self._clear_waiters()
         handles = tuple(handles)
         if not 0 < len(handles) <= MAX_HANDLES_PER_WAIT or len(set(handles)) != len(handles):
@@ -331,6 +398,26 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
             return fail(ERROR_INVALID_PARAMETER)
         handle = table.create_semaphore(initial, maximum)
         return handle or fail(ERROR_NOT_ENOUGH_MEMORY)
+
+    def create_timer(attributes=0, manual_reset=0, name=0, *_rest):
+        if attributes or name:
+            return fail(ERROR_INVALID_PARAMETER)
+        return table.create_timer(bool(manual_reset & 0xFFFFFFFF)) or fail(ERROR_NOT_ENOUGH_MEMORY)
+
+    def set_timer(handle, due_pointer, period, completion, argument, resume, *_rest):
+        if not isinstance(table.get(handle), WaitableTimer):
+            return fail(ERROR_INVALID_HANDLE)
+        if (memory is None or not due_pointer or period & 0xFFFFFFFF
+                or completion or argument or resume & 0xFFFFFFFF):
+            return fail(ERROR_INVALID_PARAMETER)
+        try:
+            due = int.from_bytes(memory.read(due_pointer, 8), "little", signed=True)
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        return table.set_timer(handle, due) or fail(ERROR_INVALID_PARAMETER)
+
+    def cancel_timer(handle=0, *_rest):
+        return table.cancel_timer(handle) or fail(ERROR_INVALID_HANDLE)
 
     def set_event(handle=0, *_rest):
         return table.set(handle)
@@ -385,6 +472,9 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
         ("kernel32.dll", "CreateEventW"): create_event,
         ("kernel32.dll", "CreateMutexW"): create_mutex,
         ("kernel32.dll", "CreateSemaphoreW"): create_semaphore,
+        ("kernel32.dll", "CreateWaitableTimerW"): create_timer,
+        ("kernel32.dll", "SetWaitableTimer"): set_timer,
+        ("kernel32.dll", "CancelWaitableTimer"): cancel_timer,
         ("kernel32.dll", "SetEvent"): set_event,
         ("kernel32.dll", "ResetEvent"): reset_event,
         ("kernel32.dll", "ReleaseMutex"): release_mutex,
@@ -395,7 +485,8 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
     }
 
 
-SYNC_SYMBOLS = ("CreateEventW", "CreateMutexW", "CreateSemaphoreW", "SetEvent",
+SYNC_SYMBOLS = ("CreateEventW", "CreateMutexW", "CreateSemaphoreW",
+                "CreateWaitableTimerW", "SetWaitableTimer", "CancelWaitableTimer", "SetEvent",
                 "ResetEvent", "ReleaseMutex", "ReleaseSemaphore",
                 "WaitForSingleObject", "WaitForMultipleObjects", "CloseHandle")
 

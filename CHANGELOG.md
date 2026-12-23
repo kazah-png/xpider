@@ -49,6 +49,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Relative one-shot waitable timers join the cooperative wait table and
+  virtual-clock scheduler. Manual/auto reset, rearm, cancel, atomic waits
+  and idle jumps are supported, with checked signed 100 ns delays and all
+  six SetWaitableTimer ABI arguments. A lone guest waits without busy
+  looping; absolute times, periods, APCs and host timers are out of scope.
+
 - Resampling mode 2 uses an exact area average of held PCM when the source
   rate exceeds 48 kHz, with linear interpolation otherwise. It reads at
   most three source frames, including queued and partial-loop boundaries,

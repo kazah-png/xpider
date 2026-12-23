@@ -24,14 +24,14 @@ missing code that a title would execute immediately.
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks and immediate word/dword/qword/byte shifts; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 24% | 6.0 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views and fractional/trilinear sampling with independent mirrored texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets with uniform SCC control inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 20% | 0.6 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains and timed master-gain ramps, source-rate conversion with hold, linear and area-filtered downsampling and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
-| Kernel and OS services | 15% | 13% | 1.9 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits and abandoned-mutex recovery, typed handle closure, per-thread last-error for thread queries and checked semaphore operations, heap, read-only file lookup and bounded flat enumeration, and a deterministic clock |
+| Kernel and OS services | 15% | 14% | 2.1 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot waitable timers, typed handle closure, per-thread last-error for thread queries, checked semaphore operations and timer services, heap, read-only file lookup and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
 | Input and peripherals | 3% | 14% | 0.4 | scripted controllers with buttons, triggers and sticks, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 34.2% (no commercial title runs yet)
+Total estimated progress: 34.4% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -858,6 +858,27 @@ prefilter (rather than a new interpolation alias). The weighted
 estimate goes from 34.17% to 34.23% (both display as 34.2%).
 This is an elementary box filter, not a general band-limited
 resampler, and effects, codecs, hardware and XAudio2 remain absent.
+
+### Relative waitable timer review
+
+The cooperative wait table now has a distinct one-shot timer object.
+The virtual scheduler observes pending deadlines even when all live
+threads are blocked. The timer accepts a signed negative relative
+delay in 100 ns units, rounded up to a synthetic microsecond, with a
+checked six-argument Win64 call. The
+[timer tests](../tests/test_waitable_timer.py) exercise manual/auto-reset,
+fractional ticks, an active worker waking a blocked waiter, atomic
+wait-all, finite-timeout precedence, rearm/cancel, closed handles,
+unsupported arguments and overflow rejection. A synthetic PE rejects
+a non-null fifth argument, then arms a five-millisecond timer,
+first times out a one-millisecond wait and later acquires its signal
+through an infinite wait; it consumes the auto-reset signal only
+once. The idle clock advances without retiring waiting instructions.
+
+Kernel/OS services moves from 13% to 14% for the first clock-driven
+wait-object family. The weighted estimate goes from 34.23% to 34.38%
+(34.4% displayed). This is a relative one-shot model only: no UTC
+time, periodic timers, APCs, real-time scheduling or host integration.
 
 ## Related work: decomp.dev
 

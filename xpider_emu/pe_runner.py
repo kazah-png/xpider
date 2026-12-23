@@ -516,6 +516,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                                                 set_last_error=last_error_setter).items():
                 address = sync_addresses.get(key[1])
                 if address is not None:
+                    if key[1] == "SetWaitableTimer":
+                        callback = StackArgumentService(callback, 2)
                     cpu.replace_service(address, callback)
     if win32_tls:
         cpu.tls = TlsTable()

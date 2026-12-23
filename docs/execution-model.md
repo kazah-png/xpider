@@ -464,6 +464,33 @@ Python JIT and block engine support these ten forms.
   without spending instruction steps. Waits re-check object state when
   resumed, not in real-time signal order. An unknown handle in either wait
   API returns `WAIT_FAILED`.
+- [CreateWaitableTimerW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createwaitabletimerw)
+  creates a separate unnamed wait object with null security attributes,
+  initially nonsignaled. The low DWORD of manual-reset selects persistent
+  notification or auto-reset synchronization semantics. It shares the
+  existing bounded wait table but is not an event: SetEvent and ResetEvent
+  cannot change it. [SetWaitableTimer](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-setwaitabletimer)
+  consumes all six Win64 arguments, including the two stack slots at
+  callee RSP+0x28 and +0x30. The due-time pointer must supply a readable
+  signed little-endian LARGE_INTEGER. Only negative relative delays in
+  100 ns units and a zero low-DWORD period are supported: they are rounded
+  up to the next virtual microsecond and checked for deadline overflow.
+  Completion routine, its argument and the low DWORD of resume must be
+  zero. Rejecting invalid options leaves the timer unchanged.
+  Setting a timer cancels the previous deadline and clears its signal.
+  A one-shot expiration sets the signal and wakes registered waiters
+  even if no thread can currently run. The idle scheduler considers
+  both thread and timer deadlines, and checks due timers as virtual
+  instructions retire. A successful wait consumes an auto-reset signal
+  once; a manual-reset timer stays signaled until rearmed. Both wait
+  APIs retain their existing atomic acquisition and timeout precedence.
+  [CancelWaitableTimer](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-cancelwaitabletimer)
+  deactivates the deadline without altering a signal already delivered
+  or waking a pending unsignaled waiter. Closing an eligible timer
+  discards its pending deadline. With --win32-threads, invalid handles,
+  parameters and exhausted capacity report synthetic errors 6, 87 and 8;
+  successes preserve last error. Absolute UTC timers, periods, named
+  timers, inheritance, APC callbacks, hardware and host timers are absent.
 - `CreateThread` returns a distinct synthetic worker handle. With sync
   enabled it registers a thread-completion wait object, not an ordinary event.
   Only the scheduler can signal it, once the worker halts: both wait APIs can
@@ -500,7 +527,7 @@ Python JIT and block engine support these ten forms.
   modelled; an unfinished suspended guest with no runnable thread or wake
   deadline is a deadlock, not normal completion.
 - [`CloseHandle`](https://learn.microsoft.com/windows/win32/api/handleapi/nf-handleapi-closehandle)
-  closes a synthetic file, event, mutex, semaphore or issued worker handle
+  closes a synthetic file, event, mutex, semaphore, timer or issued worker handle
   when its service family is enabled. Files, ordinary wait objects and
   worker handles use disjoint numeric ranges; closing one cannot close a
   handle of another kind. Closing a worker handle cannot halt the worker,
@@ -544,7 +571,7 @@ Python JIT and block engine support these ten forms.
   and `GetProcessIdOfThread` set
   `ERROR_INVALID_HANDLE` (6); a null or unwritable exit-code pointer sets
   the synthetic `ERROR_INVALID_PARAMETER` (87). Successful queries leave
-  the error slot alone. Semaphore creation and release use that same slot
+  the error slot alone. Semaphore creation/release and waitable timer services use that same slot
   when both thread and wait-object services are enabled. Most other
   services remain outside this error path; the separate KernelX
   experiment and host error state are unchanged.
