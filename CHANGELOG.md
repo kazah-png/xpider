@@ -49,6 +49,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The synthetic textured rasterizer now accepts `SET_ALPHA_STATE`
+  with eight comparisons against an eight-bit reference. The default
+  greater-than-zero test retains the old transparency behavior; explicit
+  predicates can also admit zero-alpha samples. Rejection uses the
+  filtered and swizzled sample before any colour, stencil or depth write.
+
 - GetVoiceState exposes a checked 48-byte PCM voice snapshot: active,
   paused, looping and delayed flags, pending count, current buffer
   length, exact fractional cursor, rate, delay and resampling mode.

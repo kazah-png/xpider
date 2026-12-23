@@ -64,13 +64,14 @@ CMD_SET_TEXTURE_FORMAT_MIPS = 37
 CMD_SET_TEXTURE_SWIZZLE = 38
 CMD_SET_DEPTH_BIAS = 39
 CMD_SET_BORDER_COLOR = 40
+CMD_SET_ALPHA_STATE = 41
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
 CULL_FRONT = 2
 DEPTH_MAX = 0xFFFFFFFF
 DEPTH_LESS = 1
-_DEPTH_COMPARISONS = (
+_COMPARISONS = (
     lambda _incoming, _stored: False,
     operator.lt, operator.eq, operator.le, operator.gt, operator.ne, operator.ge,
     lambda _incoming, _stored: True,
@@ -134,6 +135,8 @@ class GpuDevice:
         self.texture_level = 0
         self.texture_lod_fraction = 0
         self.blend = BLEND_COPY
+        self.alpha_compare = operator.gt  # legacy nonzero-alpha rule
+        self.alpha_reference = 0
         self._color_bits = _PIXEL_MASK
         self.filter = FILTER_NEAREST
         self.wrap_u = self.wrap_v = WRAP_CLAMP
@@ -143,7 +146,7 @@ class GpuDevice:
         self.queues = [{"fence": 0, "buffers": 0}]
         self.scissor = (0, 0, FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT)
         self.cull = CULL_NONE
-        self.depth_compare = _DEPTH_COMPARISONS[DEPTH_LESS]
+        self.depth_compare = _COMPARISONS[DEPTH_LESS]
         self.depth_write = True
         self.depth_bias = (0, 0)  # signed depth units, signed factor / 256
         self._depth_stencil_attachments = {}
@@ -274,11 +277,23 @@ class GpuDevice:
         self.cull = mode
         return True
 
+    def set_alpha_state(self, comparison: int, reference: int) -> bool:
+        """Compare the final sampled alpha byte against an unorm8 reference."""
+        if (type(comparison) is not int or not 0 <= comparison < len(_COMPARISONS)
+                or type(reference) is not int or not 0 <= reference <= 255):
+            return False
+        self.alpha_compare = _COMPARISONS[comparison]
+        self.alpha_reference = reference
+        return True
+
+    def _alpha_passes(self, texel: int) -> bool:
+        return self.alpha_compare((texel >> 24) & 0xFF, self.alpha_reference)
+
     def set_depth_state(self, comparison: int, write: int) -> bool:
         """Select a depth comparison and whether passing draws store depth."""
-        if not 0 <= comparison < len(_DEPTH_COMPARISONS) or write not in (0, 1):
+        if not 0 <= comparison < len(_COMPARISONS) or write not in (0, 1):
             return False
-        self.depth_compare = _DEPTH_COMPARISONS[comparison]
+        self.depth_compare = _COMPARISONS[comparison]
         self.depth_write = bool(write)
         return True
 
@@ -359,14 +374,14 @@ class GpuDevice:
                           depth_fail: int, passed: int) -> bool:
         """Configure one stencil state for both triangle windings."""
         if (enabled not in (0, 1)
-                or not 0 <= comparison < len(_DEPTH_COMPARISONS)
+                or not 0 <= comparison < len(_COMPARISONS)
                 or any(not 0 <= v <= STENCIL_MAX
                        for v in (reference, read_mask, write_mask))
                 or any(not 0 <= op < len(_STENCIL_OPERATIONS)
                        for op in (fail, depth_fail, passed))):
             return False
         self.stencil_state = (
-            _DEPTH_COMPARISONS[comparison], reference, read_mask, write_mask,
+            _COMPARISONS[comparison], reference, read_mask, write_mask,
             _STENCIL_OPERATIONS[fail], _STENCIL_OPERATIONS[depth_fail],
             _STENCIL_OPERATIONS[passed],
         ) if enabled else None
@@ -788,7 +803,7 @@ class GpuDevice:
         return base, base + 1, coordinate & 0xFF
 
     def _blend_fragment(self, x: int, y: int, source: int) -> int:
-        """Combine a nontransparent filtered sample with the bound target."""
+        """Combine a filtered sample that passed the alpha test with the target."""
         if self.blend == BLEND_COPY:
             return source
         destination = self.pixel(x, y)
@@ -861,7 +876,7 @@ class GpuDevice:
     def draw_textured_quad(self, x: int, y: int, width: int, height: int) -> bool:
         """Draw the bound texture with the current filter and blend mode.
 
-        Texels with zero alpha leave the destination untouched. Copy mode
+        The default alpha test discards samples with zero alpha. Copy mode
         overwrites the destination; the remaining modes combine source
         and destination channels with integer rounding. Draws clip to the
         viewport.
@@ -887,8 +902,7 @@ class GpuDevice:
                     upper_u = self._sample_axis(dx - x, width, upper[1])
                     texel = self._mix_mip_samples(
                         texel, self._sample_texture(*upper, *upper_u, *upper_v))
-                alpha = (texel >> 24) & 0xFF
-                if alpha == 0:
+                if not self._alpha_passes(texel):
                     continue
                 self._write_pixel(dx, dy, self._blend_fragment(dx, dy, texel))
         return True
@@ -985,8 +999,7 @@ class GpuDevice:
                 iu, iv = uu >> 8, vv >> 8
                 texel = self._mix_mip_samples(texel, self._sample_texture(
                     *upper, iu, iu + 1, uu & 0xFF, iv, iv + 1, vv & 0xFF))
-            alpha = (texel >> 24) & 0xFF
-            if alpha == 0:
+            if not self._alpha_passes(texel):
                 return
             if self.stencil_state is not None and not self._fragment_passes(index, depth):
                 return
@@ -1162,6 +1175,7 @@ class GpuDevice:
         CMD_SET_TEXTURE_SWIZZLE: (5, "set_texture_swizzle", True),
         CMD_SET_DEPTH_BIAS: (3, "set_depth_bias", True),
         CMD_SET_BORDER_COLOR: (2, "set_border_color", True),
+        CMD_SET_ALPHA_STATE: (3, "set_alpha_state", True),
         CMD_FENCE: (2, None, False),
     }
 

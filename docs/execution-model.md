@@ -847,7 +847,7 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   `37` SET_TEXTURE_FORMAT_MIPS(offset, width, height, levels, format),
   `38` SET_TEXTURE_SWIZZLE(red, green, blue, alpha),
   `39` SET_DEPTH_BIAS(constant, slope factor),
-  `40` SET_BORDER_COLOR(rgba)
+  `40` SET_BORDER_COLOR(rgba), `41` SET_ALPHA_STATE(compare, reference)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -1070,7 +1070,8 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   row, including any padding between rows.
   Drawing samples them with the current filter: nearest-neighbour by default,
   or bilinear with integer 1/256 weights so the result is exact and
-  deterministic. A texel with zero alpha leaves the destination untouched.
+  deterministic. The default alpha test leaves the destination untouched
+  for samples with zero alpha.
 - `SET_TEXTURE_MIPS` binds a tightly packed RGBA8888 chain at an aligned
   VRAM offset. Level zero has the specified dimensions; each following level
   halves both dimensions by integer division, clamped to at least one.
@@ -1172,6 +1173,21 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   A valid nonoverlapping texture is still required even if every tap
   would use the border. Existing alpha discard, depth, stencil and
   blending rules apply to the filtered result.
+- `SET_ALPHA_STATE(compare, reference)` selects a fixed alpha test for
+  both textured paths. The comparison codes are 0 never, 1 less,
+  2 equal, 3 less-or-equal, 4 greater, 5 not-equal, 6 greater-or-equal,
+  7 always, comparing the final filtered alpha byte to the reference
+  byte (0 through 255). The initial state (4, 0) exactly preserves the
+  earlier nonzero-alpha rule. Explicit comparisons can keep a zero-alpha
+  sample; it then participates in the selected blend equation and, for
+  triangles, depth/stencil processing. Rejected samples cause no colour,
+  depth or stencil writes, including stencil fail/depth-fail operations.
+  The test follows format expansion, swizzle, within-level filtering and
+  fractional-mip interpolation, before any fragment writes or blending.
+  Like other sampling state it persists across binds, render targets and
+  level changes. Invalid values leave both settings unchanged. Solid
+  draws, clears and copies are unaffected; this is a synthetic fixed
+  predicate, not a programmable fragment shader or hardware encoding.
 - `SET_BLEND(mode)` selects one of four fixed equations for textured
   quads and triangles. Let S and D be corresponding source and destination
   bytes and a the source alpha divided by 255:
@@ -1180,10 +1196,11 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   - 2 (additive): RGB = S*a + D; alpha = source alpha + destination alpha.
   - 3 (premultiplied alpha-over): RGB = S + D*(1-a); alpha = source
     alpha + destination alpha*(1-a). The guest supplies premultiplied RGB.
-  Round each result to the nearest byte and saturate to 255. Zero-alpha
-  samples are discarded before colour, depth or stencil writes in either
-  textured path, even if their RGB is nonzero. Filtering (including mip
-  interpolation) happens before blending; colour masks apply afterwards.
+  Round each result to the nearest byte and saturate to 255. By default
+  zero-alpha samples are discarded even if their RGB is nonzero; an
+  explicit alpha test may admit them. Filtering (including mip
+  interpolation) and the alpha test happen before blending; colour masks
+  apply afterwards.
   Unsupported modes leave the previous state unchanged. These are synthetic
   fixed equations, not programmable hardware blend factors; there is no
   gamma correction or automatic conversion to premultiplied colour.
@@ -1262,7 +1279,7 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   Coverage uses the same edge functions as the other triangles; `u/w`, `v/w`
   and `1/w` are interpolated and divided per pixel, so the texture is
   perspective correct, and `z` is interpolated linearly and tested exactly as
-  in `DRAW_TRIANGLE_Z`. Pixels whose texel has zero alpha write neither colour
+  in `DRAW_TRIANGLE_Z`. Pixels rejected by the alpha test write neither colour
   nor depth or stencil. Culling, scissor and blending apply as they do elsewhere.
 - `scripts/render_gpu_sample.py` renders [gpu-sample.png](gpu-sample.png), the
   frame the documentation shows: a gradient, a tiled texture drawn as a quad
