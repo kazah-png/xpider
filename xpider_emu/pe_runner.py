@@ -495,12 +495,12 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     for address, callback in callbacks:
         cpu.register_service(address, callback)
     event_table = None
+    last_error_setter = None
     if win32_threads or win32_sync:
         scheduler = Scheduler(memory, cpu)
         cpu.scheduler = scheduler
         if win32_sync:
             event_table = EventTable(scheduler)
-        last_error_setter = None
         if win32_threads:
             if "CreateThread" in thread_addresses:
                 memory.map(THREAD_EXIT_ADDRESS, 1, "x", bytes([0xF4]))
@@ -565,11 +565,13 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
             address = memory_addresses.get(key[1])
             if address is not None:
                 cpu.replace_service(address, callback)
-    file_table = None
+    file_close = None
     if files is not None:
-        table = file_table = VirtualFiles(files)
+        table = VirtualFiles(files)
         cpu.files = table
-        for key, callback in file_services(table, memory).items():
+        file_callbacks = file_services(table, memory, set_last_error=last_error_setter)
+        file_close = file_callbacks[("kernel32.dll", "CloseHandle")]
+        for key, callback in file_callbacks.items():
             if key[1] == "CreateFileW":
                 callback = StackArgumentService(callback, 3)
             elif key[1] == "ReadFile":
@@ -585,7 +587,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                 return event_table.close(handle)
             if win32_threads and handle in cpu.scheduler.thread_handles:
                 return cpu.scheduler.close_thread_handle(handle, event_table)
-            return file_table.close(handle) if file_table is not None else 0
+            return file_close(handle) if file_close is not None else 0
 
         for address in close_addresses:
             cpu.replace_service(address, close_handle)

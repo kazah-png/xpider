@@ -621,8 +621,11 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   the synthetic `ERROR_INVALID_PARAMETER` (87). Successful queries leave
   the error slot alone. Event, mutex, semaphore, waitable timer and wait
   operations use that same slot on failure when both thread and wait-object
-  services are enabled (except handle closure). Most other
-  services remain outside this error path; the separate KernelX
+  services are enabled (except known wait-object handle closure).
+  Read-only virtual file services use it when the virtual-file option
+  joins the thread services, including invalid file-handle closure and
+  ambiguous successful seeks. Most other services remain outside
+  this error path; the separate KernelX
   experiment and host error state are unchanged.
 - There is no parallelism, priority or preemption inside an instruction. A
   thread that spins without yielding only makes progress at quantum
@@ -692,7 +695,7 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   Both output spans are validated before writing either or advancing the
   cursor. This synthetic subset deliberately leaves both outputs unchanged
   on rejection instead of Windows' general error-count convention; no
-  asynchronous I/O or VFS last-error is implemented.
+  asynchronous I/O is implemented.
   [`SetFilePointer`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfilepointer)
   supports begin/current/end using the low DWORD of the origin argument.
   With a null high-part pointer the distance is signed 32-bit and the
@@ -702,8 +705,10 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   returns its low DWORD. Both forms allow seeking past EOF without
   extending the file. Invalid pointers, negative positions, overflow and
   invalid handles/origins leave the cursor and output unchanged. In this
-  subset a successful low DWORD of 0xffffffff is indistinguishable from
-  failure by the return value alone (VFS last-error is not implemented).
+  subset a successful low DWORD of 0xffffffff has the same return value
+  as failure. With `--win32-threads` the guest can distinguish them:
+  successful ambiguous seeks explicitly clear last error, while failed
+  seeks report a nonzero error.
   `GetFileSize` returns the low DWORD and, if requested, writes a checked
   high DWORD; invalid output is rejected without a guest memory fault.
   Size and close operate on the virtual handle table.
@@ -735,10 +740,28 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   fields and no alternate name. Each search keeps an independent cursor.
   The first call returns a search handle or INVALID_HANDLE; the next
   call returns 1 for a match or 0 for exhaustion/rejection without writing
-  or advancing on rejection. No VFS last-error reporting is implemented.
+  or advancing on rejection. With `--win32-threads`, a valid exhausted
+  search reports ERROR_NO_MORE_FILES rather than an invalid-handle error.
   Up to 32 searches may be live, including exhausted searches until
   FindClose. FindClose, not CloseHandle, releases them; ordinary file
   operations reject search handles. No host paths or metadata are read.
+- With both the virtual files and `--win32-threads` enabled, file services
+  use the calling thread's TEB-backed last-error slot. The existing
+  synthetic return values, checked pointers and immutable data remain:
+  missing names or unmatched patterns report 2 (FILE_NOT_FOUND);
+  a full search table reports 4 (TOO_MANY_OPEN_FILES); metadata-only
+  reads/seeks report 5 (ACCESS_DENIED); unknown, closed or wrong-kind
+  handles report 6 (INVALID_HANDLE); exhaustion of the monotonic handle
+  namespace reports 8 (NOT_ENOUGH_MEMORY); an exhausted search reports
+  18 (NO_MORE_FILES); unsupported arguments, bad output spans or
+  unrepresentable cursor positions report 87 (INVALID_PARAMETER);
+  negative resulting positions report 131 (NEGATIVE_SEEK). Successful
+  calls, including a zero-byte EOF read, preserve last error except for
+  the explicitly ambiguous SetFilePointer result above. Closing a file
+  through the combined handle dispatcher also reports 6 if no matching
+  object exists. These are bounded synthetic errors, not a complete
+  Windows filesystem or security model. Other runtime configurations
+  retain the previous return-only behaviour.
 - Limits: 32 files, 16 MiB each and 64 MiB in total. There are no directories,
   no writes, no deletion and no sharing or locking semantics.
 

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from fnmatch import fnmatchcase
 
 from .memory import MemoryFault
+from .threads import ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER
 
 
 MAX_FILES = 32
@@ -31,6 +32,12 @@ INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
 MAX_SEARCHES = 32
 FIND_NAME_UNITS = 260
 FIND_DATA_SIZE = 592
+ERROR_FILE_NOT_FOUND = 2
+ERROR_TOO_MANY_OPEN_FILES = 4
+ERROR_ACCESS_DENIED = 5
+ERROR_NOT_ENOUGH_MEMORY = 8
+ERROR_NO_MORE_FILES = 18
+ERROR_NEGATIVE_SEEK = 131
 
 
 def normalize_name(name: str) -> str:
@@ -92,14 +99,20 @@ class VirtualFiles:
 
     def find_first(self, pattern: str) -> tuple[int, bytes | None]:
         """Start a bounded search of the flat mapped namespace."""
+        handle, record, _ = self.find_first_checked(pattern)
+        return handle, record
+
+    def find_first_checked(self, pattern: str) -> tuple[int, bytes | None, int]:
         pattern = normalize_name(pattern)
-        if not pattern or len(self._searches) >= MAX_SEARCHES:
-            return INVALID_HANDLE, None
+        if not pattern:
+            return INVALID_HANDLE, None, ERROR_INVALID_PARAMETER
+        if len(self._searches) >= MAX_SEARCHES:
+            return INVALID_HANDLE, None, ERROR_TOO_MANY_OPEN_FILES
         try:
             if len(pattern.encode("utf-16-le")) >= 2 * FIND_NAME_UNITS:
-                return INVALID_HANDLE, None
+                return INVALID_HANDLE, None, ERROR_INVALID_PARAMETER
         except UnicodeEncodeError:
-            return INVALID_HANDLE, None
+            return INVALID_HANDLE, None, ERROR_INVALID_PARAMETER
         # Unlike shell globs, brackets are ordinary filename characters.
         # The common Win32 all-files expression includes extensionless files.
         pattern = "*" if pattern == "*.*" else pattern.replace("[", "[[]")
@@ -120,20 +133,36 @@ class VirtualFiles:
                                  size >> 32, size & 0xFFFFFFFF, encoded)
             matches.append(record)
         if not matches:
-            return INVALID_HANDLE, None
+            return INVALID_HANDLE, None, ERROR_FILE_NOT_FOUND
         handle = self._allocate_handle()
         if handle == INVALID_HANDLE:
-            return handle, None
+            return handle, None, ERROR_NOT_ENOUGH_MEMORY
         first = matches.popleft()
         self._searches[handle] = matches
-        return handle, first
+        return handle, first, 0
 
     def find_next(self, handle: int) -> bytes | None:
+        record, _ = self.find_next_checked(handle)
+        return record
+
+    def find_next_checked(self, handle: int) -> tuple[bytes | None, int]:
         matches = self._searches.get(handle)
-        return matches.popleft() if matches else None
+        if matches is None:
+            return None, ERROR_INVALID_HANDLE
+        if not matches:
+            return None, ERROR_NO_MORE_FILES
+        return matches.popleft(), 0
 
     def find_close(self, handle: int) -> int:
         return int(self._searches.pop(handle, None) is not None)
+
+    def handle_error(self, handle: int, *, require_readable: bool = False) -> int:
+        entry = self._handles.get(handle)
+        if entry is None:
+            return ERROR_INVALID_HANDLE
+        if require_readable and not entry.readable:
+            return ERROR_ACCESS_DENIED
+        return 0
 
     def read(self, handle: int, size: int, *, advance: bool = True) -> bytes | None:
         """Return at most size bytes; optionally preview without moving the cursor."""
@@ -148,19 +177,30 @@ class VirtualFiles:
     def seek(self, handle: int, offset: int, method: int = 0,
              *, allow_past_end: bool = False,
              max_position: int = MAX_FILE_POSITION) -> int | None:
-        entry = self._handles.get(handle)
-        if entry is None or not entry.readable:
-            return None
+        position, _ = self.seek_checked(handle, offset, method,
+                                        allow_past_end=allow_past_end,
+                                        max_position=max_position)
+        return position
+
+    def seek_checked(self, handle: int, offset: int, method: int = 0,
+                     *, allow_past_end: bool = False,
+                     max_position: int = MAX_FILE_POSITION) -> tuple[int | None, int]:
+        error = self.handle_error(handle, require_readable=True)
+        if error:
+            return None, error
+        entry = self._handles[handle]
         base = {0: 0, 1: entry.position, 2: len(entry.data)}.get(method)
         if base is None:
-            return None
+            return None, ERROR_INVALID_PARAMETER
         new_position = base + offset
         limit = min(max_position,
                     MAX_FILE_POSITION if allow_past_end else len(entry.data))
-        if not 0 <= new_position <= limit:
-            return None
+        if new_position < 0:
+            return None, ERROR_NEGATIVE_SEEK
+        if new_position > limit:
+            return None, ERROR_INVALID_PARAMETER
         entry.position = new_position
-        return new_position
+        return new_position, 0
 
     def size(self, handle: int) -> int | None:
         entry = self._handles.get(handle)
@@ -181,7 +221,7 @@ def _read_utf16(memory, address: int, limit: int = MAX_PATH_CODE_UNITS) -> str |
     for offset in range(0, limit * 2, 2):
         try:
             chunk = memory.read(address + offset, 2)
-        except Exception:
+        except MemoryFault:
             return None
         if chunk == b"\0\0":
             break
@@ -194,8 +234,12 @@ def _read_utf16(memory, address: int, limit: int = MAX_PATH_CODE_UNITS) -> str |
         return None
 
 
-def file_services(table: VirtualFiles, memory):
-    """Return the ``(dll, symbol)`` mapping for the virtual file API."""
+def file_services(table: VirtualFiles, memory, *, set_last_error=None):
+    """Return virtual file services, with optional per-thread error reporting."""
+    def fail(code, result=0):
+        if set_last_error is not None:
+            set_last_error(code)
+        return result
     def create_file(name_pointer, access, share, security, disposition, flags, template):
         # Only the synchronous, existing-file, read-only subset is modelled.
         # DWORD arguments live in the low half of their ABI slots.
@@ -207,30 +251,36 @@ def file_services(table: VirtualFiles, memory):
                 or share & ~FILE_SHARE_MASK or security or template
                 or disposition != OPEN_EXISTING
                 or flags not in (0, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY)):
-            return INVALID_HANDLE
+            return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
         name = _read_utf16(memory, name_pointer)
-        return (INVALID_HANDLE if name is None
-                else table.open(name, readable=access == GENERIC_READ))
+        if name is None:
+            return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
+        if table.named_size(name) is None:
+            return fail(ERROR_FILE_NOT_FOUND, INVALID_HANDLE)
+        handle = table.open(name, readable=access == GENERIC_READ)
+        return (fail(ERROR_NOT_ENOUGH_MEMORY, INVALID_HANDLE)
+                if handle == INVALID_HANDLE else handle)
 
     def read_file(handle, buffer, size, read_pointer, overlapped):
         # The fifth Win64 argument is required to be NULL: only
         # synchronous reads from the immutable mapped asset are supported.
         size &= 0xFFFFFFFF
         if overlapped or not read_pointer or (size and not buffer):
-            return 0
+            return fail(ERROR_INVALID_PARAMETER)
+        error = table.handle_error(handle, require_readable=True)
+        if error:
+            return fail(error)
         data = table.read(handle, size, advance=False)
-        if data is None:
-            return 0
         # Both outputs must fit before either changes. Require disjoint
         # payload and count spans; zero-byte reads have no payload span.
         if data and buffer < read_pointer + 4 and read_pointer < buffer + len(data):
-            return 0
+            return fail(ERROR_INVALID_PARAMETER)
         try:
             memory.check_write(read_pointer, 4)
             if data:
                 memory.check_write(buffer, len(data))
         except MemoryFault:
-            return 0
+            return fail(ERROR_INVALID_PARAMETER)
         if data:
             memory.write(buffer, data)
         memory.write(read_pointer, len(data).to_bytes(4, "little"))
@@ -247,29 +297,32 @@ def file_services(table: VirtualFiles, memory):
                                       signed=True)
                 memory.check_write(high_pointer, 4)
             except MemoryFault:
-                return 0xFFFFFFFF
+                return fail(ERROR_INVALID_PARAMETER, 0xFFFFFFFF)
             distance = (high << 32) | low
             limit = MAX_FILE_POSITION
         else:
             distance = low if low < (1 << 31) else low - (1 << 32)
             limit = 0xFFFFFFFF
-        position = table.seek(handle, distance, method, allow_past_end=True,
-                              max_position=limit)
-        if position is None:
-            return 0xFFFFFFFF
+        position, error = table.seek_checked(handle, distance, method, allow_past_end=True,
+                                             max_position=limit)
+        if error:
+            return fail(error, 0xFFFFFFFF)
         if high_pointer:
             memory.write(high_pointer, (position >> 32).to_bytes(4, "little"))
-        return position & 0xFFFFFFFF
+        low_result = position & 0xFFFFFFFF
+        if low_result == 0xFFFFFFFF and set_last_error is not None:
+            set_last_error(0)  # The same low DWORD is also the failure sentinel.
+        return low_result
 
     def get_file_size(handle=0, high_pointer=0, *_rest):
         size = table.size(handle)
         if size is None:
-            return 0xFFFFFFFF
+            return fail(ERROR_INVALID_HANDLE, 0xFFFFFFFF)
         if high_pointer:
             try:
                 memory.write(high_pointer, (size >> 32).to_bytes(4, "little"))
             except MemoryFault:
-                return 0xFFFFFFFF
+                return fail(ERROR_INVALID_PARAMETER, 0xFFFFFFFF)
         return size & 0xFFFFFFFF
 
     def set_file_pointer_ex(handle=0, distance=0, output=0, method=0, *_rest):
@@ -282,40 +335,45 @@ def file_services(table: VirtualFiles, memory):
             try:
                 memory.check_write(output, 8)
             except MemoryFault:
-                return 0
-        position = table.seek(handle, distance, method, allow_past_end=True)
-        if position is None:
-            return 0
+                return fail(ERROR_INVALID_PARAMETER)
+        position, error = table.seek_checked(handle, distance, method, allow_past_end=True)
+        if error:
+            return fail(error)
         if output:
             memory.write(output, position.to_bytes(8, "little"))
         return 1
 
     def get_file_size_ex(handle=0, output=0, *_rest):
         size = table.size(handle)
-        if size is None or not output:
-            return 0
+        if size is None:
+            return fail(ERROR_INVALID_HANDLE)
+        if not output:
+            return fail(ERROR_INVALID_PARAMETER)
         try:
             memory.write(output, size.to_bytes(8, "little"))
         except MemoryFault:
-            return 0
+            return fail(ERROR_INVALID_PARAMETER)
         return 1
 
     def named_size(name_pointer):
         if not name_pointer:
-            return None
+            return None, ERROR_INVALID_PARAMETER
         name = _read_utf16(memory, name_pointer)
-        return table.named_size(name) if name is not None else None
+        if name is None:
+            return None, ERROR_INVALID_PARAMETER
+        size = table.named_size(name)
+        return (None, ERROR_FILE_NOT_FOUND) if size is None else (size, 0)
 
     def get_file_attributes(name_pointer=0, *_rest):
-        return (INVALID_FILE_ATTRIBUTES if named_size(name_pointer) is None
-                else FILE_ATTRIBUTE_READONLY)
+        _, error = named_size(name_pointer)
+        return fail(error, INVALID_FILE_ATTRIBUTES) if error else FILE_ATTRIBUTE_READONLY
 
     def get_file_attributes_ex(name_pointer=0, level=0, output=0, *_rest):
         if level & 0xFFFFFFFF or not output:
-            return 0
-        size = named_size(name_pointer)
-        if size is None:
-            return 0
+            return fail(ERROR_INVALID_PARAMETER)
+        size, error = named_size(name_pointer)
+        if error:
+            return fail(error)
         # WIN32_FILE_ATTRIBUTE_DATA: attributes, three absent FILETIMEs,
         # then the high and low DWORDs of the length.
         record = struct.pack("<I24xII", FILE_ATTRIBUTE_READONLY,
@@ -323,7 +381,7 @@ def file_services(table: VirtualFiles, memory):
         try:
             memory.write(output, record)
         except MemoryFault:
-            return 0
+            return fail(ERROR_INVALID_PARAMETER)
         return 1
 
     def writable_find_record(output):
@@ -337,30 +395,31 @@ def file_services(table: VirtualFiles, memory):
 
     def find_first_file(pattern_pointer=0, output=0, *_rest):
         if not pattern_pointer or not writable_find_record(output):
-            return INVALID_HANDLE
+            return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
         pattern = _read_utf16(memory, pattern_pointer)
         if pattern is None:
-            return INVALID_HANDLE
-        handle, record = table.find_first(pattern)
-        if record is not None:
-            memory.write(output, record)
+            return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
+        handle, record, error = table.find_first_checked(pattern)
+        if error:
+            return fail(error, INVALID_HANDLE)
+        memory.write(output, record)
         return handle
 
     def find_next_file(handle=0, output=0, *_rest):
         # Check the whole record before consuming a match.
         if not writable_find_record(output):
-            return 0
-        record = table.find_next(handle)
-        if record is None:
-            return 0
+            return fail(ERROR_INVALID_PARAMETER)
+        record, error = table.find_next_checked(handle)
+        if error:
+            return fail(error)
         memory.write(output, record)
         return 1
 
     def find_close(handle=0, *_rest):
-        return table.find_close(handle)
+        return 1 if table.find_close(handle) else fail(ERROR_INVALID_HANDLE)
 
     def close_handle(handle=0, *_rest):
-        return table.close(handle)
+        return 1 if table.close(handle) else fail(ERROR_INVALID_HANDLE)
 
     return {
         ("kernel32.dll", "CreateFileW"): create_file,

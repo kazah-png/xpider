@@ -24,14 +24,14 @@ missing code that a title would execute immediately.
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, immediate word/dword/qword/byte shifts and word/dword shuffles; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 24% | 6.0 | synthetic rasteriser with constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirrored texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets with uniform SCC control inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 20% | 0.6 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains, timed master-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
-| Kernel and OS services | 15% | 15% | 2.2 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, typed handle closure, per-thread last-error for thread queries and checked event, mutex, semaphore, timer and wait operations, heap, read-only file lookup and bounded flat enumeration, and a deterministic clock |
+| Kernel and OS services | 15% | 16% | 2.4 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, typed handle closure, per-thread last-error for thread queries and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
 | Input and peripherals | 3% | 14% | 0.4 | scripted controllers with buttons, triggers and sticks, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 34.5% (no commercial title runs yet)
+Total estimated progress: 34.7% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -1051,6 +1051,35 @@ the new implementation: the interpreter already supported these
 three instructions, and emitting them removes fallbacks within
 the existing SIMD subset, rather than adding a broad instruction
 family. The weighted estimate remains 34.53% (34.5% displayed).
+
+### Virtual file last-error review
+
+When the thread-service option is active, every virtual-file service
+now reports failures through the existing per-thread last-error slot.
+Missing names, search exhaustion, wrong-kind/closed handles, denied
+metadata-only access, invalid arguments and negative seeks have
+distinct codes; normal successes preserve the value. In particular
+a valid legacy seek with an all-ones low DWORD explicitly sets
+NO_ERROR, so it is distinguishable from failure. Size, cursor,
+search state and checked guest outputs retain their earlier rules.
+This follows the documented [SetFilePointer](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfilepointer)
+and [FindNextFileW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findnextfilew)
+distinctions within the synthetic API; no actual host files or
+access-control semantics are added.
+
+Seven [file-error tests](../tests/test_vfs_errors.py) distinguish
+these outcomes, including successful EOF and the ambiguous seek
+with or without the high pointer. They check atomic failure of
+guest output spans and search cursors, bounded handles, two
+cooperative threads reporting different values, and a self-authored
+PE observing its last-error slot after a successful ambiguous seek
+and a repeated CloseHandle through the combined dispatcher.
+
+Kernel/OS coverage moves from 15% to 16% because guest code can now
+recover and branch on file-service outcomes rather than receiving
+only an ambiguous sentinel. The weighted estimate goes from 34.53%
+to 34.68% (34.7% displayed). Storage remains 3%: the file namespace
+is still immutable, flat and explicitly supplied by the caller.
 
 ## Related work: decomp.dev
 

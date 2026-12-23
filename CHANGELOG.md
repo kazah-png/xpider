@@ -49,6 +49,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The read-only virtual file API now reports bounded Win32 last-error
+  codes into the calling thread's TEB when the thread services are
+  enabled. Missing names, exhausted searches, invalid handles, denied
+  reads/seeks, negative positions and invalid arguments are distinct.
+  A successful legacy seek whose low DWORD is all ones clears last
+  error so it can be distinguished from failure. Normal successes
+  preserve last error, and failed outputs/cursors retain prior state.
+
 - The three legacy SSE2 packed immediate shuffles now run in the native
   block engine. PSHUFHW/LW also run directly in C and the Python JIT.
   The native legacy and VEX paths share their lane permutation while
