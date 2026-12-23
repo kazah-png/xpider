@@ -21,7 +21,7 @@ missing code that a title would execute immediately.
 | Subsystem | Weight | Done | Points | Notes |
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
-| Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, unsigned-byte and signed-word extrema, rounded unsigned byte/word averages, low and high word products, grouped multiply-add, widened products and byte difference sums, immediate word/dword/qword/byte shifts and word/dword shuffles; wider SIMD and register allocation remain |
+| Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, unsigned-byte and signed-word extrema, rounded unsigned byte/word averages, low and high word products, grouped multiply-add, widened products and byte difference sums, signed/unsigned saturating narrowing packs, immediate word/dword/qword/byte shifts and word/dword shuffles; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 27% | 6.8 | synthetic rasteriser with 16/32-bit indexed triangle lists and strips with restart, clipped point and line lists with perspective-correct textured fragments, explicit filtered-alpha comparisons and constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, fixed additive and premultiplied blending plus separate configurable RGB/alpha equations, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets (including four explicit integral rounding modes) with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 22% | 0.7 | deterministic mixer with queued unsigned 8-bit and signed 16-bit mono/stereo PCM, bounded loop regions, independent per-channel gains, timed master and stereo channel-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling, coherent voice state with lifetime consumption/completion counters and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
 | Kernel and OS services | 15% | 19% | 2.9 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section and shared/exclusive SRW condition waits with notification/expiry and untimed mode-preserving reacquisition, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
@@ -1630,6 +1630,34 @@ protocol to both SRW modes rather than introducing a new independent
 subsystem. The weighted estimate after review remains 36.00%.
 Native thread scheduling, complete Win32 synchronization, spontaneous
 wakes and commercial-game execution are still outside this model.
+
+### Saturating narrowing pack review
+
+Legacy PACKSSWB, PACKUSWB and PACKSSDW now stay in the direct native
+decoder, Python JIT and emitted blocks. Both input halves are signed;
+saturation bounds depend on the result type. This corrects two VEX
+paths: opcode 67 in map 1 selects VPACKUSWB rather than a qword
+comparison, and negative inputs to VPACKUSWB/VPACKUSDW clamp at zero.
+The shared native helper takes a complete checked 16-byte legacy source
+before changing the destination, preserves flags and upper YMM halves,
+and computes into a separate result for register aliases. Its compiler
+can use aligned vector spills, which exposed the emitter's misaligned
+C-call stack. The frame now reserves 72 bytes after six register pushes
+to meet the x86-64 calling conventions.
+
+Nine [pack tests](../tests/test_sse_pack.py) exercise 2,448 boundary and
+seeded vector pairs across all three legacy operations in the four
+engines, high registers, distinct/memory/self forms, RIP-relative and
+scaled-index addresses, invalid prefixes, truncated spans and malformed
+emitter IR. GNU SSE2 assembly checks the same vectors on the host;
+GNU AVX2 assembly checks sixteen combinations of four VEX packs,
+two widths and two source forms. The host and Python oracle agree
+on signed-input saturation (see the [Intel ISA reference](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)).
+
+CPU remains 37% and recompiler 98% after review: this closes focused
+integer-vector correctness and compilation gaps rather than providing
+a new execution subsystem. Weighted estimate remains 36.00%;
+no commercial title execution has been demonstrated.
 
 ## Related work: decomp.dev
 

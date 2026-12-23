@@ -241,6 +241,13 @@ XPIDER_API int xpider_xmm_shift(xpider_cpu *cpu, uint64_t count,
 #define XPIDER_SHUFFLE_MEMORY 0x400u
 XPIDER_API int xpider_xmm_shuffle(xpider_cpu *cpu, uint64_t operand,
                                   unsigned reg, uint64_t mode);
+/* Narrowing pack: kind in bits 0..1, memory source in bit 2. */
+#define XPIDER_PACK_SSWB 0u
+#define XPIDER_PACK_USWB 1u
+#define XPIDER_PACK_SSDW 2u
+#define XPIDER_PACK_MEMORY 4u
+XPIDER_API int xpider_xmm_pack(xpider_cpu *cpu, uint64_t operand,
+                               unsigned reg, uint64_t mode);
 /* The three pieces of state an emitted block operates on. A block that ends in
  * a branch writes the next instruction's address here. */
 XPIDER_API uint64_t *xpider_register_file(xpider_cpu *cpu);

@@ -59,12 +59,10 @@
 #define HOST_OPERAND 1     /* RCX: second operand and argument */
 #define HOST_SCRATCH 2     /* RDX: flag translation and argument */
 
-/* The frame: the shadow space a call may write, plus one slot for a value an
- * accessor loaded. It has to be a multiple of sixteen: the pushes come to
- * forty-eight bytes and the saved flags to eight, so a frame of forty-eight
- * leaves the stack aligned for a call, which is what the callee needs.
- */
-#define FRAME_BYTES 64
+/* Both x86-64 ABIs enter with RSP == 8 modulo 16. The six saved
+ * registers use 48 bytes; reserve 72 to align RSP before each C call,
+ * including Windows shadow space and the private frame slots. */
+#define FRAME_BYTES 72
 #define FRAME_VALUE 32     /* [rsp + 32] holds the value an accessor loaded */
 #define FRAME_CALLER_FLAGS 40 /* [rsp + 40] holds the caller's RFLAGS */
 #define FRAME_RIP_POINTER 48  /* [rsp + 48] holds where the next address goes */
@@ -130,6 +128,8 @@
 #define OP_XMM_SHIFT 50u
 #define OP_XMM_SHUFFLE_REG 51u
 #define OP_XMM_SHUFFLE_MEM 52u
+#define OP_XMM_PACK_REG 53u
+#define OP_XMM_PACK_MEM 54u
 #define OP_NOP 24u
 #define OP_TEST_REG 25u
 #define OP_STORE_IMM 26u
@@ -592,8 +592,7 @@ static void emit_prologue(struct emitter *e) {
     emit_byte(e, 0x41); emit_byte(e, 0x55);          /* push r13 */
     emit_byte(e, 0x41); emit_byte(e, 0x56);          /* push r14 */
     emit_byte(e, 0x41); emit_byte(e, 0x57);          /* push r15 */
-    /* sub rsp, FRAME_BYTES: the shadow space a call may write plus one slot,
-     * and forty is the size that leaves the stack aligned for a call. */
+    /* sub rsp, FRAME_BYTES: align the stack for C calls and reserve slots. */
     emit_byte(e, 0x48); emit_byte(e, 0x83); emit_byte(e, 0xEC);
     emit_byte(e, FRAME_BYTES);
 #if defined(_WIN32)
@@ -924,6 +923,26 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         if (!flags_in_r15) emit_save_flags_for_call(e);
         emit_immediate_memory_arguments(e, dst, mode);
         emit_call(e, (const void *)&xpider_xmm_shuffle);
+        emit_access_check(e);
+        if (!add_patch(e, e->size)) return 0;
+        emit_u32(e, 0);
+        emit_count_one(e);
+        return 1;
+    }
+    if (id == OP_XMM_PACK_REG || id == OP_XMM_PACK_MEM) {
+        uint64_t mode = op[4] >> ADDR_KIND_SHIFT;
+        if (op[0] != id || op[1] >= 16 || mode > XPIDER_PACK_SSDW) return 0;
+        if (id == OP_XMM_PACK_REG) {
+            if (op[2] >= 16 || op[3] != 0 || (op[4] & 0xFFFFu)) return 0;
+            emit_mov_immediate(e, 1, HOST_ADDRESS, src);
+        } else {
+            if ((op[4] & 0xFFFFu) & ~UINT64_C(0x33F)) return 0;
+            if (op[2] >= 16 || !emit_address(e, op)) return 0;
+            mode |= XPIDER_PACK_MEMORY;
+        }
+        if (!flags_in_r15) emit_save_flags_for_call(e);
+        emit_immediate_memory_arguments(e, dst, mode);
+        emit_call(e, (const void *)&xpider_xmm_pack);
         emit_access_check(e);
         if (!add_patch(e, e->size)) return 0;
         emit_u32(e, 0);
@@ -1444,7 +1463,8 @@ long xpider_block_compile(xpider_block *block, const uint64_t *ops,
                      id == OP_LOAD_EXTEND || id == OP_CALL_REL || id == OP_RET_NEAR ||
                      id == OP_XMM_MOVE_REG || id == OP_XMM_LOAD || id == OP_XMM_STORE ||
                      id == OP_XMM_ALU_REG || id == OP_XMM_ALU_MEM || id == OP_XMM_SHIFT ||
-                     id == OP_XMM_SHUFFLE_REG || id == OP_XMM_SHUFFLE_MEM;
+                     id == OP_XMM_SHUFFLE_REG || id == OP_XMM_SHUFFLE_MEM ||
+                     id == OP_XMM_PACK_REG || id == OP_XMM_PACK_MEM;
         if (memory && !flags_in_r15) {
             emit_save_flags_for_call(&e);
             flags_in_r15 = 1;

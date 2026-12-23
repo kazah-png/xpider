@@ -564,6 +564,15 @@ stay in emitted blocks. They widen the even unsigned doublewords,
 sum adjacent signed word products modulo 2^32, or sum eight unsigned
 byte absolute differences per qword respectively. VEX PMADDWD shares
 the same product-sum wrap rule rather than signed saturation.
+The legacy SSE2 `PACKSSWB`, `PACKUSWB` and `PACKSSDW` forms narrow
+two signed input vectors with signed or unsigned saturation of the
+result. They use distinct pack operation IDs instead of extending
+the old ALU mode through its memory flag. The core shares its narrowing
+helper with VEX; negative inputs to unsigned packs now clamp to zero,
+and the map-1 opcode 67 is VPACKUSWB, not a qword comparison.
+The emitter reserves a 72-byte frame after six register pushes: its
+stack is 16-byte aligned at each C call on either x86-64 ABI, including
+helpers whose compiler uses aligned vector spills.
 The extended operation kinds keep the existing memory flag separate;
 unsupported kinds remain invalid.
 They share the core's vector arithmetic with the direct decoder; a memory

@@ -301,6 +301,12 @@ def _decode_one(reader):
             if kind is None or not operand.is_register:
                 raise DecoderError("invalid packed immediate shift")
             return codegen.xmm_shift(kind, operand.register, reader.byte())
+        if operand_size and not code_segment and second in codegen.XMM_PACK_KINDS:
+            operand, field = _modrm(reader, rex)
+            kind = codegen.XMM_PACK_KINDS[second]
+            if operand.is_register:
+                return codegen.xmm_pack(kind, field, src=operand.register)
+            return codegen.xmm_pack(kind, field, **_address_fields(operand, reader))
         packed = None
         if second in (0x54, 0x55, 0x56, 0x57):  # packed PS/PD logical forms
             packed = {0x54: codegen.XMM_AND, 0x55: codegen.XMM_ANDN,

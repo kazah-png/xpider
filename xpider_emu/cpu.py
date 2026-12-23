@@ -2000,9 +2000,9 @@ class CPU:
                 merged = (self.xmm[f"xmm{reg}"] & ~lane_mask) | (left ^ source)
                 self._write_vector(reg, merged, 128)
                 return
-            if prefix == 1 and opcode in (0x64, 0x65, 0x66, 0x67):
+            if prefix == 1 and opcode in (0x64, 0x65, 0x66):
                 # VPCMPGT compares signed lanes and produces all-ones masks.
-                lane_bits = {0x64: 8, 0x65: 16, 0x66: 32, 0x67: 64}[opcode]
+                lane_bits = {0x64: 8, 0x65: 16, 0x66: 32}[opcode]
                 _, reg, rm = self._modrm(rex)
                 source = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)

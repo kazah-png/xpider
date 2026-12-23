@@ -80,8 +80,11 @@ XMM_ALU_MEM = 49
 XMM_SHIFT = 50
 XMM_SHUFFLE_REG = 51
 XMM_SHUFFLE_MEM = 52
+XMM_PACK_REG = 53
+XMM_PACK_MEM = 54
+XMM_PACK_KINDS = {0x63: 0, 0x67: 1, 0x6B: 2}
 XMM_OPERATIONS = (XMM_MOVE_REG, XMM_LOAD, XMM_STORE, XMM_ALU_REG, XMM_ALU_MEM,
-                  XMM_SHIFT, XMM_SHUFFLE_REG, XMM_SHUFFLE_MEM)
+                  XMM_SHIFT, XMM_SHUFFLE_REG, XMM_SHUFFLE_MEM, XMM_PACK_REG, XMM_PACK_MEM)
 XMM_SHUFFLE_KINDS = {0x66: 0, 0xF3: 1, 0xF2: 2}
 XMM_SHIFT_KINDS = {
     (0x71, 2): 0, (0x71, 4): 1, (0x71, 6): 2,
@@ -304,6 +307,17 @@ def xmm_shuffle(kind, dst, count, src=None, **address):
     else:
         plain = operation(XMM_SHUFFLE_REG, dst, src)
     return (*plain[:4], plain[4] | (((kind << 8) | count) << ADDRESS_KIND_SHIFT))
+
+
+def xmm_pack(kind, dst, src=None, **address):
+    """Saturate signed words/dwords into a pair of narrow halves."""
+    if type(kind) is not int or kind not in XMM_PACK_KINDS.values():
+        raise ValueError("unknown packed XMM narrowing operation")
+    if src is None:
+        plain = memory_operation(XMM_PACK_MEM, dst, **address)
+    else:
+        plain = operation(XMM_PACK_REG, dst, src)
+    return (*plain[:4], plain[4] | (kind << ADDRESS_KIND_SHIFT))
 
 
 def add_memory_immediate(immediate, width=64, **address):

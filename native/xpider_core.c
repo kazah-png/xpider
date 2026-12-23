@@ -1241,6 +1241,15 @@ static int packed_xmm_kind(unsigned opcode) {
     }
 }
 
+static int packed_narrow_kind(unsigned opcode) {
+    switch (opcode) {
+        case 0x63: return XPIDER_PACK_SSWB;
+        case 0x67: return XPIDER_PACK_USWB;
+        case 0x6B: return XPIDER_PACK_SSDW;
+        default: return -1;
+    }
+}
+
 static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
                        unsigned mandatory) {
     struct operand op;
@@ -1259,7 +1268,8 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
     if (second == 0x5A || second == 0x5B || second == 0x2A || second == 0x2C)
         return run_conversion(cpu, rex, mandatory, second);
     if (second == 0x10 || second == 0x11 || second == 0x28 || second == 0x29
-            || packed_xmm_kind(second) >= 0 || second == 0x6F || second == 0x7F
+            || packed_xmm_kind(second) >= 0 || packed_narrow_kind(second) >= 0
+            || second == 0x6F || second == 0x7F
             || second == 0x6E || second == 0x7E || second == 0xD7
             || second == 0x70 || second == 0x71 || second == 0x72
             || second == 0x73 || second == 0x58 || second == 0x59
@@ -1592,6 +1602,34 @@ int xpider_xmm_shuffle(xpider_cpu *cpu, uint64_t operand,
     }
     shuffle_lane(low, high, kind, (unsigned)(mode & 0xFFu),
                  &cpu->xmm[reg][0], &cpu->xmm[reg][1]);
+    return 1;
+}
+
+static void pack_lane(const uint64_t *first, const uint64_t *second,
+                      unsigned source_bits, int is_signed, uint64_t *out);
+
+static void xmm_apply_pack(xpider_cpu *cpu, unsigned reg, unsigned kind,
+                           uint64_t low, uint64_t high) {
+    uint64_t source[2] = {low, high}, result[2];
+    pack_lane(cpu->xmm[reg], source, kind == XPIDER_PACK_SSDW ? 32 : 16,
+              kind != XPIDER_PACK_USWB, result);
+    cpu->xmm[reg][0] = result[0];
+    cpu->xmm[reg][1] = result[1];
+}
+
+int xpider_xmm_pack(xpider_cpu *cpu, uint64_t operand,
+                    unsigned reg, uint64_t mode) {
+    unsigned kind = (unsigned)(mode & 3u);
+    uint64_t low, high;
+    if (cpu == NULL || reg >= 16 || mode > 7 || kind > XPIDER_PACK_SSDW) return 0;
+    if (mode & XPIDER_PACK_MEMORY) {
+        if (!load16(cpu, operand, 0, &low, &high)) return 0;
+    } else {
+        if (operand >= 16) return 0;
+        low = cpu->xmm[operand][0];
+        high = cpu->xmm[operand][1];
+    }
+    xmm_apply_pack(cpu, reg, kind, low, high);
     return 1;
 }
 
@@ -1946,7 +1984,8 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
         if (mandatory != 0 && mandatory != 0x66) return -1;
     } else if (second == 0x70) {
         if (mandatory != 0x66 && mandatory != 0xF2 && mandatory != 0xF3) return -1;
-    } else if (packed_xmm_kind(second) >= 0 || (second >= 0x71 && second <= 0x73)) {
+    } else if (packed_xmm_kind(second) >= 0 || packed_narrow_kind(second) >= 0
+            || (second >= 0x71 && second <= 0x73)) {
         /* Only the SSE2 XMM forms, not unprefixed MMX encodings. */
         if (mandatory != 0x66) return -1;
     } else if (second == 0x6E || second == 0x7E || second == 0xD7) {
@@ -2062,6 +2101,11 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
                         | (result_bits << shift);
             }
         }
+        return 1;
+    }
+    if (packed_narrow_kind(second) >= 0) {
+        if (!read_vector(cpu, &op, next_rip, 0, &low, &high)) return 0;
+        xmm_apply_pack(cpu, (unsigned)reg, (unsigned)packed_narrow_kind(second), low, high);
         return 1;
     }
     if (packed_xmm_kind(second) >= 0) {
@@ -2389,8 +2433,8 @@ static uint64_t abs_lanes(uint64_t value, unsigned lane_bits) {
     return result;
 }
 
-/* VPACKSSWB/SSDW and VPACKUSWB saturate two 128-bit lanes into one, low half
- * from the first source and high half from the second. */
+/* Legacy and VEX packs narrow signed inputs, with signed or unsigned
+ * saturation of the result. Low half comes from first, high from second. */
 static void pack_lane(const uint64_t *first, const uint64_t *second,
                       unsigned source_bits, int is_signed, uint64_t *out) {
     unsigned target_bits = source_bits / 2;
@@ -2415,8 +2459,10 @@ static void pack_lane(const uint64_t *first, const uint64_t *second,
         uint64_t part = (group[local / (64 / source_bits)]
                          >> (source_bits * (local % (64 / source_bits))))
                         & source_mask;
-        int64_t value = is_signed && (part & sign)
-                        ? (int64_t)(part | ~source_mask) : (int64_t)part;
+        /* Even PACKUSWB/PACKUSDW take signed inputs. Only the target
+         * bounds change; negative words/dwords must become zero. */
+        int64_t value = (int64_t)part - ((part & sign) ?
+                        (int64_t)(UINT64_C(1) << source_bits) : 0);
         unsigned shift;
         if (value < low) value = low;
         if (value > high) value = high;
@@ -3780,12 +3826,12 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
     }
 
     if (vex.pp == 1 && (opcode == 0x64 || opcode == 0x65 || opcode == 0x66
-                        || opcode == 0x67 || opcode == 0x74 || opcode == 0x75
+                        || opcode == 0x74 || opcode == 0x75
                         || opcode == 0x76)) {
-        /* VPCMPGTB/W/D/Q and VPCMPEQB/W/D produce all-ones lane masks. */
+        /* VPCMPGTB/W/D and VPCMPEQB/W/D produce all-ones lane masks. */
         unsigned lane_bits = opcode == 0x64 || opcode == 0x74 ? 8
                              : (opcode == 0x65 || opcode == 0x75 ? 16
-                                : (opcode == 0x67 ? 64 : 32));
+                                : 32);
         int equal = opcode >= 0x74;
         uint64_t mask = width_mask(lane_bits);
         uint64_t sign = (uint64_t)1 << (lane_bits - 1);
