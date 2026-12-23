@@ -24,14 +24,14 @@ missing code that a title would execute immediately.
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, unsigned-byte and signed-word extrema, rounded unsigned byte/word averages, low and high word products, immediate word/dword/qword/byte shifts and word/dword shuffles; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 25% | 6.2 | synthetic rasteriser with 16/32-bit indexed triangle lists and strips with restart, explicit filtered-alpha comparisons and constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 22% | 0.7 | deterministic mixer with queued unsigned 8-bit and signed 16-bit mono/stereo PCM, bounded loop regions, independent per-channel gains, timed master-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling, coherent voice state with lifetime consumption/completion counters and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
-| Kernel and OS services | 15% | 17% | 2.5 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections with cooperative contention, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
+| Kernel and OS services | 15% | 18% | 2.7 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
 | Input and peripherals | 3% | 16% | 0.5 | scripted controllers with buttons, triggers, sticks and bounded guest-readable timestamped press/release FIFOs with overflow accounting, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 35.2% (no commercial title runs yet)
+Total estimated progress: 35.4% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -1395,6 +1395,38 @@ sample representation, proven through the same guest, mixer and
 capture path. The weighted estimate moves from 35.17% to 35.20%
 (35.2% displayed). This adds no codec, external device, multichannel
 speaker configuration or hardware audio engine.
+
+### Shared/exclusive lock review
+
+Synthetic Win64 SRW locks are distinct from recursive critical
+sections and waitable mutex handles. Explicit initialization and
+static zeroed eight-byte storage are supported. Each live record
+tracks independent shared readers or a single exclusive writer:
+a writer waits until the last reader releases, and readers cannot
+acquire during exclusive ownership. Try calls do not block, ownership
+and release mode are checked, and a pending retry keeps its record
+live after a wake or suspension. Idle records are reclaimed, with
+a separate 64-live-lock cap and no overlap with live critical
+sections. Invalid usage and owner termination give diagnostics;
+there is no abandoned acquisition, recursive conversion or fairness
+claim. The model follows the documented
+[SRW lock API](https://learn.microsoft.com/en-gb/windows/win32/sync/slim-reader-writer--srw--locks)
+for supported operations, not the native in-memory implementation.
+
+Eight [SRW tests](../tests/test_srw_locks.py) verify two simultaneous
+readers, exclusive acquisition after the final reader leaves, both
+nonblocking paths, matching releases, invalid/overlapping storage,
+live-record capacity and reuse, blocked and suspended retries,
+reader and writer termination, and import opt-in. A self-authored PE
+demonstrates the worker reading during a shared lock, blocking on
+exclusive acquisition, and writing only after the main reader
+releases. The existing recursive critical-section tests still pass.
+
+Kernel coverage moves from 17% to 18% for a separate, guest-visible
+shared/exclusive synchronization primitive proven across cooperative
+threads. The weighted estimate moves from 35.20% to 35.35%
+(35.4% displayed). This does not implement condition variables,
+native thread scheduling, an OS kernel or commercial titles.
 
 ## Related work: decomp.dev
 

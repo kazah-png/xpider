@@ -168,11 +168,16 @@ class CriticalSections:
         self.scheduler = scheduler
         self.memory = getattr(scheduler, "memory", None)
         self.objects: dict[int, CriticalSection] = {}
+        self.srw_locks = None
         scheduler.add_halt_observer(self.thread_halted)
 
     def valid_span(self, address: int) -> bool:
         if (self.memory is None or type(address) is not int
                 or address <= 0 or address % 8):
+            return False
+        if self.srw_locks is not None and any(
+                address <= lock < address + CRITICAL_SECTION_BYTES
+                for lock in self.srw_locks.objects):
             return False
         try:
             self.memory.read(address, CRITICAL_SECTION_BYTES)
@@ -292,6 +297,151 @@ def critical_section_services(table: CriticalSections, set_last_error=None):
         (initialize, initialize_spin, initialize_ex, enter, try_enter, leave, delete))}
 
 
+SRW_LOCK_BYTES = 8
+MAX_LIVE_SRW_LOCKS = 64
+SRW_LOCK_SYMBOLS = (
+    "InitializeSRWLock", "AcquireSRWLockShared", "AcquireSRWLockExclusive",
+    "TryAcquireSRWLockShared", "TryAcquireSRWLockExclusive",
+    "ReleaseSRWLockShared", "ReleaseSRWLockExclusive",
+)
+
+
+@dataclass
+class SRWLock:
+    """Only live ownership and pending retries need an address-keyed record."""
+
+    readers: set[int] = field(default_factory=set)
+    writer: int | None = None
+    waiters: set[int] = field(default_factory=set)
+    poisoned: bool = False
+
+    def owns(self, index: int) -> bool:
+        return index == self.writer or index in self.readers
+
+    @property
+    def idle(self) -> bool:
+        return self.writer is None and not self.readers and not self.waiters and not self.poisoned
+
+
+class SRWLocks:
+    """Opaque shared/exclusive locks; no host locks, recursion or fairness claim."""
+
+    def __init__(self, scheduler, sections: CriticalSections):
+        self.scheduler = scheduler
+        self.memory = getattr(scheduler, "memory", None)
+        self.sections = sections
+        self.objects: dict[int, SRWLock] = {}
+        scheduler.add_halt_observer(self.thread_halted)
+
+    def _storage(self, address: int) -> bytes:
+        if (self.memory is None or type(address) is not int
+                or address <= 0 or address % SRW_LOCK_BYTES
+                or any(other <= address < other + CRITICAL_SECTION_BYTES
+                       for other in self.sections.objects)):
+            raise ValueError("invalid SRW lock storage")
+        try:
+            raw = self.memory.read(address, SRW_LOCK_BYTES)
+            self.memory.check_write(address, SRW_LOCK_BYTES)
+        except MemoryFault as exc:
+            raise ValueError("invalid SRW lock storage") from exc
+        return raw
+
+    def initialize(self, address: int) -> None:
+        self._storage(address)
+        if address in self.objects:
+            raise ValueError("cannot initialize a live SRW lock")
+        self.memory.write(address, bytes(SRW_LOCK_BYTES))
+
+    def _checked(self, address: int) -> SRWLock | None:
+        if self._storage(address) != bytes(SRW_LOCK_BYTES):
+            raise ValueError("SRW lock not initialized")
+        obj = self.objects.get(address)
+        if obj is not None and obj.poisoned:
+            raise ValueError("SRW lock owner terminated")
+        return obj
+
+    def acquire(self, address: int, *, shared: bool, blocking: bool) -> int:
+        obj = self._checked(address)
+        if obj is None:
+            if len(self.objects) >= MAX_LIVE_SRW_LOCKS:
+                if not blocking:
+                    return 0
+                raise ValueError("live SRW lock limit")
+            obj = self.objects[address] = SRWLock()
+        index = self.scheduler.index
+        if obj.owns(index):
+            if not blocking:
+                return 0
+            raise ValueError("SRW lock recursion or conversion is unsupported")
+        if obj.writer is None and (shared or not obj.readers):
+            obj.waiters.discard(index)
+            if shared:
+                obj.readers.add(index)
+            else:
+                obj.writer = index
+            return 1
+        if not blocking:
+            return 0
+        # Registrations survive wakeups until successful retry, keeping
+        # the storage live. Woken readers/writers recheck ownership.
+        obj.waiters.add(index)
+        self.scheduler.block_current()
+        self.scheduler.switch()
+        raise Blocked()
+
+    def _wake(self, obj: SRWLock) -> None:
+        for index in sorted(obj.waiters):
+            self.scheduler.wake(index)
+
+    def release(self, address: int, *, shared: bool) -> None:
+        obj = self._checked(address)
+        index = self.scheduler.index
+        if obj is None or (index not in obj.readers if shared else obj.writer != index):
+            raise ValueError("SRW lock not owned in requested mode")
+        if shared:
+            obj.readers.remove(index)
+        else:
+            obj.writer = None
+        if obj.writer is None and not obj.readers:
+            self._wake(obj)
+        if obj.idle:
+            del self.objects[address]
+
+    def thread_halted(self, index: int) -> None:
+        for address, obj in list(self.objects.items()):
+            obj.waiters.discard(index)
+            if obj.owns(index):
+                # SRW locks have no abandoned-ownership result. Treat
+                # termination while owning one as invalid guest usage.
+                obj.poisoned = True
+                self._wake(obj)
+            if obj.idle:
+                del self.objects[address]
+
+
+def srw_lock_services(table: SRWLocks):
+    def initialize(address=0, *_args):
+        table.initialize(address)
+        return 0
+
+    def acquire(shared, blocking):
+        def service(address=0, *_args):
+            result = table.acquire(address, shared=shared, blocking=blocking)
+            return 0 if blocking else result
+        return service
+
+    def release(shared):
+        def service(address=0, *_args):
+            table.release(address, shared=shared)
+            return 0
+        return service
+
+    return {("kernel32.dll", name): callback for name, callback in zip(
+        SRW_LOCK_SYMBOLS,
+        (initialize, acquire(True, True), acquire(False, True),
+         acquire(True, False), acquire(False, False), release(True), release(False)))}
+
+
 class EventTable:
     """Handles for synthetic wait objects, one table per runtime."""
 
@@ -301,6 +451,8 @@ class EventTable:
         self._next_handle = 1
         self._clock_registered = False
         self.critical_sections = CriticalSections(scheduler)
+        self.srw_locks = SRWLocks(scheduler, self.critical_sections)
+        self.critical_sections.srw_locks = self.srw_locks
         scheduler.add_halt_observer(self.abandon_thread)
 
     def abandon_thread(self, index: int) -> None:
@@ -682,13 +834,14 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
         ("kernel32.dll", "WaitForMultipleObjects"): wait_for_multiple_objects,
         ("kernel32.dll", "CloseHandle"): lambda handle, *_args: table.close(handle),
         **critical_section_services(table.critical_sections, set_last_error),
+        **srw_lock_services(table.srw_locks),
     }
 
 
 SYNC_SYMBOLS = ("CreateEventW", "CreateMutexW", "CreateSemaphoreW",
                 "CreateWaitableTimerW", "SetWaitableTimer", "CancelWaitableTimer", "SetEvent",
                 "ResetEvent", "ReleaseMutex", "ReleaseSemaphore",
-                "WaitForSingleObject", "WaitForMultipleObjects", "CloseHandle") + CRITICAL_SECTION_SYMBOLS
+                "WaitForSingleObject", "WaitForMultipleObjects", "CloseHandle") + CRITICAL_SECTION_SYMBOLS + SRW_LOCK_SYMBOLS
 
 
 def sync_service_placeholders():

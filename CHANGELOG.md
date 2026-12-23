@@ -55,6 +55,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Synthetic Win64 SRW locks can be initialized explicitly or statically
+  with zero storage. Multiple readers share a lock; a writer waits
+  for the last reader, and readers wait for its release. Nonblocking
+  acquisition, ownership/mode checks, bounded live records and
+  deterministic termination diagnostics use the cooperative scheduler.
+
 - The synthetic audio endpoint accepts unsigned 8-bit mono and stereo
   PCM, normalizing each input snapshot to signed 16-bit stereo before
   queueing. Mixed-format queues, loops, gain and resampling use the

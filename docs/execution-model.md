@@ -490,6 +490,30 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   result. These are explicit synthetic rules for undefined guest usage,
   not Windows exception delivery. No real RTL_CRITICAL_SECTION fields,
   native lock, spinning or concurrent host threads are exposed.
+  The same option adds [SRW locks](https://learn.microsoft.com/en-gb/windows/win32/sync/slim-reader-writer--srw--locks)
+  in aligned readable/writable eight-byte storage, either initialized
+  by InitializeSRWLock or statically zeroed (SRWLOCK_INIT). Storage
+  stays opaque and zero in this synthetic ABI. Up to 64 live address
+  records hold a set of shared readers, one exclusive writer, or
+  pending retries; no overlapping live critical section is allowed.
+  AcquireSRWLockShared/Exclusive block cooperatively until the mode
+  permits acquisition; TryAcquireSRWLockShared/Exclusive return 1
+  on acquisition or 0 without registering a waiter on contention or
+  capacity. A shared lock admits another reader when no writer owns
+  it; exclusive acquisition requires no readers or writer. Release
+  must match the calling owner and mode. The final reader or writer
+  release wakes contenders to retry, without an ordering or fairness
+  guarantee. Idle records are immediately reclaimed, making the zero
+  storage reusable without a destroy call. A pending woken retry
+  keeps its record live, including while suspended.
+  Invalid or nonzero uninitialized storage, mismatched release,
+  initialization while live, blocking recursion/conversion and
+  blocking capacity exhaustion are terminal synthetic diagnostics;
+  TryAcquire by an existing owner returns 0. Termination while owning
+  a lock poisons it and wakes registered waiters to diagnose the
+  misuse, not to grant abandoned ownership. No last-error changes,
+  timed SRW calls, condition variables, native locks or host threads
+  are modeled.
   No real host mutex or thread is used. Semaphores count
   down on acquire and cannot exceed their maximum.
   [CreateSemaphoreW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createsemaphorew)
