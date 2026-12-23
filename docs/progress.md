@@ -22,7 +22,7 @@ missing code that a title would execute immediately.
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, unsigned-byte and signed-word extrema, rounded unsigned byte/word averages, low and high word products, immediate word/dword/qword/byte shifts and word/dword shuffles; wider SIMD and register allocation remain |
-| GPU (RDNA2 command processing and shaders) | 25% | 25% | 6.2 | synthetic rasteriser with 16/32-bit indexed triangle lists and strips with restart, explicit filtered-alpha comparisons and constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
+| GPU (RDNA2 command processing and shaders) | 25% | 25% | 6.2 | synthetic rasteriser with 16/32-bit indexed triangle lists and strips with restart, explicit filtered-alpha comparisons and constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets (including four explicit integral rounding modes) with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 22% | 0.7 | deterministic mixer with queued unsigned 8-bit and signed 16-bit mono/stereo PCM, bounded loop regions, independent per-channel gains, timed master-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling, coherent voice state with lifetime consumption/completion counters and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
 | Kernel and OS services | 15% | 18% | 2.7 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
@@ -1427,6 +1427,33 @@ shared/exclusive synchronization primitive proven across cooperative
 threads. The weighted estimate moves from 35.20% to 35.35%
 (35.4% displayed). This does not implement condition variables,
 native thread scheduling, an OS kernel or commercial titles.
+
+### Wave32 integral FP32 rounding review
+
+Four public RDNA 2 VOP1 operations now return integral-valued FP32
+results: V_TRUNC_F32 toward zero, V_CEIL_F32 upward, V_RNDNE_F32
+nearest with ties to even, and V_FLOOR_F32 downward. The existing
+fixed synthetic FP mode preserves subnormal inputs for the rounding
+decision and the input sign on zero results, passes infinities
+unchanged and canonicalizes NaNs. Active lanes alone update their
+destinations, with scalar/inline/literal sources and VCC preserved.
+The encodings follow the
+[AMD RDNA 2 ISA reference](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf)
+(section 12.8); LLVM gfx1030 disassembly confirms register, inline
+and literal forms for each operation. No hardware execution is implied.
+
+Six [rounding tests](../tests/test_rdna_round.py) compare 14,336 lane
+results (all 256 exponents, both signs, six mantissas and seeded
+words per operation) to an exact rational oracle decoded from the
+raw FP32 fields, plus signed zeros, ties and adjacent values, active
+masks, scalar and high-register sources, invalid encodings and literal
+boundaries. A self-authored PE draws a 32-pixel texture whose red,
+green and blue bytes encode floor, ceil and nearest-even respectively.
+
+GPU remains 25% after reassessment. These operations fill a narrow
+gap in the existing synthetic FP32 arithmetic rather than adding a
+new shader stage or hardware floating-point modes. The weighted
+estimate remains 35.35% (35.4% displayed).
 
 ## Related work: decomp.dev
 

@@ -963,7 +963,13 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   uses a fixed synthetic mode: nearest-even rounding, preserved subnormals,
   canonical quiet NaN and signed infinity on overflow. Integer conversions
   from FP32 truncate toward zero, saturate to the destination range and
-  map NaN to zero. EXEC still controls writes and VCC is unchanged.
+  map NaN to zero. The VOP1 `V_TRUNC_F32`, `V_CEIL_F32`,
+  `V_RNDNE_F32` and `V_FLOOR_F32` forms return integral FP32
+  values with toward-zero, toward-positive-infinity, nearest-even
+  or toward-negative-infinity rounding respectively. In this fixed
+  synthetic mode, a zero result retains the input sign, infinities
+  remain unchanged, and NaNs become 0x7fc00000. Subnormals are not
+  flushed before rounding. EXEC still controls writes and VCC is unchanged.
   The public encodings were checked with LLVM's gfx1030 disassembler;
   tests include a PE generating a float-scaled RGBA gradient. Hardware
   rounding-mode controls, FP exception flags and NaN payloads are not

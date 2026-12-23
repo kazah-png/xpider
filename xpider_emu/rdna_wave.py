@@ -79,6 +79,10 @@ V_CVT_F32_UBYTE0 = 17
 V_CVT_F32_UBYTE1 = 18
 V_CVT_F32_UBYTE2 = 19
 V_CVT_F32_UBYTE3 = 20
+V_TRUNC_F32 = 33
+V_CEIL_F32 = 34
+V_RNDNE_F32 = 35
+V_FLOOR_F32 = 36
 V_NOT_B32 = 55
 V_BFREV_B32 = 56
 V_FFBH_U32 = 57
@@ -136,6 +140,27 @@ def _float_to_int(bits: int, low: int, high: int) -> int:
     if math.isnan(value):
         return 0
     return int(min(high, max(low, value))) & MASK32
+
+
+def _round_float(bits: int, operation) -> int:
+    """Round one FP32 lane to an integral FP32 in the fixed synthetic mode."""
+    value = _float32(bits)
+    if not math.isfinite(value):
+        return _float_bits(value)
+    integral = operation(value)
+    # Python's integer rounding loses the sign of zero. Restore it
+    # explicitly; all nonzero integral FP32 results are exactly representable.
+    if integral == 0:
+        return bits & 0x80000000
+    return _float_bits(float(integral))
+
+
+FLOAT_ROUND = {
+    V_TRUNC_F32: math.trunc,
+    V_CEIL_F32: math.ceil,
+    V_RNDNE_F32: round,
+    V_FLOOR_F32: math.floor,
+}
 
 
 CONVERSIONS = {
@@ -338,6 +363,9 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             elif (word & VOP1_MASK == VOP1_ENCODING and dst < VGPR_COUNT
                   and src1 in CONVERSIONS):
                 kind, op = "convert", src1
+            elif (word & VOP1_MASK == VOP1_ENCODING and dst < VGPR_COUNT
+                  and src1 in FLOAT_ROUND):
+                kind, op = "float-round", src1
             elif (word & VOP1_MASK == VOP1_ENCODING and dst < VGPR_COUNT
                   and src1 in UNARY_BITS):
                 kind, op = "unary-bits", src1
@@ -556,6 +584,8 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
             values = left
         elif kind == "convert":
             values = tuple(CONVERSIONS[op](a) for a in left)
+        elif kind == "float-round":
+            values = tuple(_round_float(a, FLOAT_ROUND[op]) for a in left)
         elif kind == "unary-bits":
             values = tuple(UNARY_BITS[op](a) for a in left)
         elif op == V_CNDMASK_B32:

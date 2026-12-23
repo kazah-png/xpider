@@ -55,6 +55,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The bounded RDNA 2 wave32 subset now accepts V_TRUNC_F32,
+  V_CEIL_F32, V_RNDNE_F32 and V_FLOOR_F32. Integral FP32 results,
+  signed zeros, infinities and canonical NaNs use the fixed synthetic
+  floating-point mode; active lanes alone are written.
+
 - Synthetic Win64 SRW locks can be initialized explicitly or statically
   with zero storage. Multiple readers share a lock; a writer waits
   for the last reader, and readers wait for its release. Nonblocking
