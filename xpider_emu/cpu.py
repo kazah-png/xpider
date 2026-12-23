@@ -558,6 +558,9 @@ class CPU:
                 value = (left - right) & mask
             elif operation == "eq":
                 value = mask if left == right else 0
+            elif operation == "gt":
+                sign = 1 << (bits - 1)
+                value = mask if (left ^ sign) > (right ^ sign) else 0
             elif operation == "and":
                 value = left & right
             elif operation == "andn":
@@ -3432,7 +3435,8 @@ class CPU:
                                 0xf8: ("sub", 8), 0xf9: ("sub", 16),
                                 0xfa: ("sub", 32), 0xfb: ("sub", 64),
                                 0x74: ("eq", 8), 0x75: ("eq", 16),
-                                0x76: ("eq", 32)}
+                                0x76: ("eq", 32), 0x64: ("gt", 8),
+                                0x65: ("gt", 16), 0x66: ("gt", 32)}
                     if second in lane_ops:
                         _, reg, rm = self._modrm(rex)
                         operation, bits = lane_ops[second]

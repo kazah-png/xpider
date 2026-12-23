@@ -920,9 +920,9 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         return 1;
     }
     if (id == OP_XMM_ALU_REG || id == OP_XMM_ALU_MEM) {
-        unsigned kind = ((unsigned)op[4] >> ADDR_KIND_SHIFT) & 15u;
+        uint64_t kind = op[4] >> ADDR_KIND_SHIFT;
         uint64_t mode = kind;
-        if (dst >= 16 || kind > XPIDER_VEC_LAST) return 0;
+        if (dst >= 16 || !XPIDER_VEC_VALID(kind)) return 0;
         if (id == OP_XMM_ALU_REG) {
             if (src >= 16) return 0;
             emit_mov_immediate(e, 1, HOST_ADDRESS, src);

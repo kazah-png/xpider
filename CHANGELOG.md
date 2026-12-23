@@ -43,6 +43,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Legacy SSE2 `PCMPGTB/W/D` signed lane comparisons execute in the
+  interpreter, Python JIT, native core and block emitter. Register and
+  checked memory operands produce all-ones or zero lane masks without
+  changing flags or upper YMM halves; native SSE2 assembly verifies the
+  boundary cases and aliases.
+
 - The wave32 VOP1 subset supports bit negation/reversal, unsigned high/low
   bit scans, signed high bit scan and all four packed unsigned-byte to
   FP32 conversions. The guest texture fixture extracts and scales a packed

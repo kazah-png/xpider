@@ -21,7 +21,7 @@ missing code that a title would execute immediately.
 | Subsystem | Weight | Done | Points | Notes |
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
-| Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality masks and immediate word/dword/qword/byte shifts; wider SIMD and register allocation remain |
+| Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks and immediate word/dword/qword/byte shifts; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 22% | 5.5 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit texture mip generation and fractional/trilinear sampling with independent mirrored texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 18% | 0.5 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains and timed master-gain ramps, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
 | Kernel and OS services | 15% | 12% | 1.8 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, read-only file lookup and bounded flat enumeration, and a deterministic clock |
@@ -728,6 +728,26 @@ indices, and draws the exact 32 resulting texels.
 GPU remains 22%, weighted total 33.52% (33.5% displayed): these
 instructions expand an existing wave arithmetic subset rather than
 implementing a new shader stage, native surfaces or hardware scheduling.
+
+### Legacy SSE2 signed packed comparison review
+
+`PCMPGTB/W/D` now produce lane masks in all four engines for register
+and m128 operands. The signed order is distinct from unsigned order,
+equality is false, and both legacy YMM upper halves and scalar flags are
+preserved. The generated block path retains its existing checked load
+and memory-mode bit; extended operation kinds do not alias earlier
+kinds. The [comparison tests](../tests/test_sse_compare.py) exercise
+all pairs from nine signed boundary values in each of the three lane
+widths, registers above XMM7, self-comparison, short reads and reserved
+prefixes/kinds. The GNU assembly oracle runs the same 114 vector
+comparisons (including memory and self-aliasing) on actual x86-64 SSE2.
+See the [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
+for the instruction definitions.
+
+CPU execution stays at 37%, recompiler at 98%, so the weighted total
+stays at 33.52% (33.5% displayed): these three encodings improve
+the current packed integer subset without adding a wider ISA family.
+The existing relaxed alignment model for packed ALU reads is unchanged.
 
 ## Related work: decomp.dev
 

@@ -237,7 +237,7 @@ Python JIT and block engine support these ten forms.
   forms, MOV r/m8 with an immediate, INC/DEC and MOV immediate. Vector data
   movement (MOVUPS/MOVUPD, MOVAPS/MOVAPD, MOVDQA/MOVDQU, MOVSS/MOVSD, AND/ANDN/OR/XOR in the packed PS and
   PD forms) and the lanewise integer operations (PAND, PANDN, POR, PXOR,
-  PADDB/W/D/Q, PSUBB/W/D/Q, PCMPEQB/W/D, PSHUFD,
+  PADDB/W/D/Q, PSUBB/W/D/Q, PCMPEQB/W/D, PCMPGTB/W/D, PSHUFD,
   MOVD/MOVQ, PMOVMSKB) are supported too, with the interpreter's scalar merge,
   alignment and upper-lane rules, along with floating-point ADD/MUL/SUB/DIV,
   the COMI compares and the float conversions (CVTPS2PD, CVTSD2SS, CVTSS2SD,

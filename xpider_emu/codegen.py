@@ -87,6 +87,7 @@ XMM_SHIFT_KINDS = {
 (XMM_XOR, XMM_ADD32, XMM_EQ32, XMM_AND, XMM_ANDN, XMM_OR,
  XMM_SUB32, XMM_ADD64, XMM_SUB64, XMM_ADD8, XMM_ADD16,
  XMM_SUB8, XMM_SUB16, XMM_EQ8, XMM_EQ16) = range(15)
+XMM_GT8, XMM_GT16, XMM_GT32 = range(32, 35)
 
 # The source width of a widening load, as it travels in the address word.
 WIDTH_BITS = {8: 0, 16: 1, 32: 2, 64: 3}
@@ -264,7 +265,8 @@ def xmm_memory(register, store=False, aligned=False, **address):
 
 def xmm_alu(kind, dst, src=None, **address):
     """Combine two XMM operands with a bitwise or packed integer operation."""
-    if type(kind) is not int or not 0 <= kind <= XMM_EQ16:
+    if (type(kind) is not int
+            or not (0 <= kind <= XMM_EQ16 or XMM_GT8 <= kind <= XMM_GT32)):
         raise ValueError("unknown packed XMM operation")
     if src is None:
         plain = memory_operation(XMM_ALU_MEM, dst, **address)
