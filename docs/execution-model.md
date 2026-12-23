@@ -1677,6 +1677,23 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   u8 triggers, four s16 axes, two reserved bytes) and returns 1, and
   `GetControllerButtons(index)` returns the mask alone. An unknown or
   disconnected controller and unreadable guest memory return 0.
+- `SetControllerDeadZones(index, left, right, trigger)` configures an
+  optional calibrated view for one of the four slots: left/right stick
+  thresholds are 0..32766, and the shared trigger threshold is 0..254.
+  All three start at zero and the configuration persists across disconnects.
+  An invalid index or threshold returns 0 without changing configuration;
+  a valid configuration returns 1 even for a disconnected slot.
+  `GetControllerFilteredState(index, pointer)` writes a separate 16-byte
+  snapshot in the existing state layout, or returns 0 for a disconnected
+  slot or invalid index/output span. Values at or inside each threshold
+  become zero. Outside it, the remaining interval is linearly rescaled
+  to the full range, rounding magnitudes to the nearest integer (ties
+  upward). Stick axes are independent, not radial: negative magnitudes
+  use endpoint 32768 and positive magnitudes 32767; triggers use 255.
+  Zero thresholds reproduce raw state exactly. Button masks, raw
+  `GetControllerState` results, event queues and virtual motors are
+  unchanged. Invalid output validation does not advance the timeline.
+  These are synthetic endpoints, not hardware calibration or XInput.
 - `ReadControllerButtonEvent(index, pointer)` dequeues the oldest unread
   effective button transition into a checked writable 16-byte record
   (little-endian u64 guest tick, u32 newly pressed bits, u32 newly released

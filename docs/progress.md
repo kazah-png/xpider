@@ -1690,6 +1690,27 @@ in both textured paths. Weighted estimate 36.00% to 36.25%
 hardware surface descriptors, native depth sampling and a complete
 shader pipeline are still absent. No commercial title has run.
 
+### Optional controller dead-zone review
+
+A synthetic controller slot can now retain independent left-stick,
+right-stick and shared trigger thresholds across disconnection. The
+filtered snapshot is separate from the raw state and does not change
+the timeline, button transitions or motor capture. Axes are filtered
+independently, with linear rescaling and magnitude rounding; both
+asymmetric signed endpoints survive. Both new services remain opt-in.
+
+Six [dead-zone tests](../tests/test_input_deadzone.py) sweep all 65,536
+signed values at four thresholds and every trigger byte at five
+thresholds against an independent rational reference, verify monotonic
+output, separate controller configurations, disconnect/reconnect,
+invalid output and configuration atomicity, and run a self-authored PE
+which reads both calibrated and raw state.
+
+Input remains 16% after review: this refines the existing synthetic
+controller polling model without adding a separate hardware or guest
+input protocol. Weighted estimate remains 36.25% (36.2% displayed).
+No commercial titles or physical controllers have been tested.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

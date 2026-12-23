@@ -59,6 +59,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Synthetic controllers expose optional per-slot axial dead zones for
+  both sticks and the triggers. The filtered state rescales remaining
+  travel to the exact signed or unsigned endpoints, leaving scripted
+  raw state, button events and virtual motor commands unchanged.
+
 - Legacy PMULUDQ (even unsigned dwords widened to qwords), PMADDWD
   (paired signed word products) and PSADBW (byte difference sums per
   qword) execute in all four engines. Legacy flags and upper YMM

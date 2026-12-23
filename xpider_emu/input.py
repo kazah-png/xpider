@@ -73,6 +73,20 @@ class ControllerState:
                 + b"\x00\x00")
 
 
+def _dead_zone(value: int, threshold: int, limit: int) -> int:
+    magnitude = abs(value)
+    if magnitude <= threshold:
+        return 0
+    span = limit - threshold
+    scaled = ((magnitude - threshold) * limit + span // 2) // span
+    return -scaled if value < 0 else scaled
+
+
+def _stick_dead_zone(value: int, threshold: int) -> int:
+    # Preserve both asymmetric signed endpoints, including -32768.
+    return _dead_zone(value, threshold, -STICK_MIN if value < 0 else STICK_MAX)
+
+
 def parse_buttons(text: str) -> int:
     """Parse ``a+b``, ``0x1000`` or ``0`` into a button bitmask."""
     text = text.strip()
@@ -165,6 +179,7 @@ class InputDevice:
         self.vibration_dropped = 0
         self._button_events = [deque(maxlen=MAX_BUTTON_EVENTS) for _ in range(MAX_CONTROLLERS)]
         self._button_dropped = [0] * MAX_CONTROLLERS
+        self._dead_zones = [(0, 0, 0)] * MAX_CONTROLLERS
 
     def _set_connection(self, index: int, connected: bool, tick: int) -> None:
         self.connected[index] = connected
@@ -321,6 +336,35 @@ class InputDevice:
             return None
         return self.states[index]
 
+    def set_dead_zones(self, index: int, left: int, right: int, trigger: int) -> bool:
+        """Configure the optional axial filtered view for a controller slot."""
+        if (not self._valid_index(index)
+                or type(left) is not int or not 0 <= left < STICK_MAX
+                or type(right) is not int or not 0 <= right < STICK_MAX
+                or type(trigger) is not int or not 0 <= trigger < TRIGGER_MAX):
+            return False
+        # Configuration is independent of the raw timeline and connection.
+        self._dead_zones[index] = (left, right, trigger)
+        return True
+
+    def filtered_state(self, index: int) -> ControllerState | None:
+        """Return a separate calibrated snapshot without changing raw state."""
+        if not self._valid_index(index):
+            return None
+        state = self.state(index)
+        if state is None:
+            return None
+        left, right, trigger = self._dead_zones[index]
+        return ControllerState(
+            buttons=state.buttons,
+            left_trigger=_dead_zone(state.left_trigger, trigger, TRIGGER_MAX),
+            right_trigger=_dead_zone(state.right_trigger, trigger, TRIGGER_MAX),
+            left_x=_stick_dead_zone(state.left_x, left),
+            left_y=_stick_dead_zone(state.left_y, left),
+            right_x=_stick_dead_zone(state.right_x, right),
+            right_y=_stick_dead_zone(state.right_y, right),
+        )
+
     def packed(self, index: int):
         state = self.state(index)
         return None if state is None else state.packed()
@@ -329,7 +373,8 @@ class InputDevice:
 INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
                  "GetControllerButtons", "SetControllerVibration",
                  "GetControllerVibration", "ReadControllerButtonEvent",
-                 "GetControllerButtonEventStats")
+                 "GetControllerButtonEventStats", "SetControllerDeadZones",
+                 "GetControllerFilteredState")
 
 
 def input_services(device: InputDevice, memory):
@@ -368,6 +413,22 @@ def input_services(device: InputDevice, memory):
             return 0
         return 1
 
+    def set_controller_dead_zones(index=0, left=0, right=0, trigger=0, *_rest):
+        return int(device.set_dead_zones(index, left, right, trigger))
+
+    def get_controller_filtered_state(index=0, pointer=0, *_rest):
+        if not device._valid_index(index) or not pointer or memory is None:
+            return 0
+        try:
+            memory.check_write(pointer, STATE_BYTES)
+            state = device.filtered_state(index)
+            if state is None:
+                return 0
+            memory.write(pointer, state.packed())
+        except MemoryFault:
+            return 0
+        return 1
+
     def read_button_event(index=0, pointer=0, *_rest):
         if not device._valid_index(index) or not pointer or memory is None:
             return 0
@@ -390,6 +451,8 @@ def input_services(device: InputDevice, memory):
         return 1
 
     return {
+        ("input.dll", "SetControllerDeadZones"): set_controller_dead_zones,
+        ("input.dll", "GetControllerFilteredState"): get_controller_filtered_state,
         ("input.dll", "ReadControllerButtonEvent"): read_button_event,
         ("input.dll", "GetControllerButtonEventStats"): get_button_event_stats,
         ("input.dll", "GetControllerVibration"): get_controller_vibration,
