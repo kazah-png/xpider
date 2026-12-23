@@ -556,6 +556,9 @@ from the two operands, using unsigned byte order or signed word order.
 The legacy SSE2 `PAVGB` and `PAVGW` forms compute an unsigned byte or
 word average with an extended sum and upward rounding. Their original
 interpreter semantics also stay inside the Python JIT and native blocks.
+The legacy SSE2 `PMULLW`, `PMULHUW` and `PMULHW` forms independently
+multiply each pair of 16-bit lanes. They retain the low word, unsigned
+high word or signed high word of the full product, respectively.
 The extended operation kinds keep the existing memory flag separate;
 unsupported kinds remain invalid.
 They share the core's vector arithmetic with the direct decoder; a memory
@@ -575,10 +578,10 @@ for hardware semantics.
 
 The differential tests run each register and memory encoding, including
 high XMM registers, wraparound, masks, self-aliasing and a faulting read.
-The mixed-mode fixture uses a not-yet-emitted packed multiply to verify
-that fallback still carries XMM state in both directions. The operation
-kind occupies four bits of the internal native block descriptor; the
-separate source-memory bit is now bit 4 of the helper mode. Rebuild the
+The mixed-mode fixture uses a not-yet-emitted PSADBW to verify
+that fallback still carries XMM state in both directions. Extended
+operation kinds occupy bits 0–3 and 5 of the helper mode; bit 4
+remains the separate source-memory flag. Rebuild the
 core together with the Python decoder when changing this internal ABI. The integer GCC
 histogram remains at five interpreted instructions; these tests exercise
 additional vector work, not a new speed measurement.

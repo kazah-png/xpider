@@ -1231,6 +1231,9 @@ static int packed_xmm_kind(unsigned opcode) {
         case 0xEE: return XPIDER_VEC_MAXSW;
         case 0xE0: return XPIDER_VEC_AVG8;
         case 0xE3: return XPIDER_VEC_AVG16;
+        case 0xD5: return XPIDER_VEC_MULLO16;
+        case 0xE4: return XPIDER_VEC_MULHI_U16;
+        case 0xE5: return XPIDER_VEC_MULHI_S16;
         default: return -1;
     }
 }
@@ -1448,6 +1451,7 @@ static void xmm_apply_lanes(xpider_cpu *cpu, unsigned reg, unsigned kind,
             bits = 8; break;
         case XPIDER_VEC_ADD16: case XPIDER_VEC_SUB16: case XPIDER_VEC_EQ16: case XPIDER_VEC_GT16:
         case XPIDER_VEC_MINSW: case XPIDER_VEC_MAXSW: case XPIDER_VEC_AVG16:
+        case XPIDER_VEC_MULLO16: case XPIDER_VEC_MULHI_U16: case XPIDER_VEC_MULHI_S16:
             bits = 16; break;
         case XPIDER_VEC_ADD32: case XPIDER_VEC_SUB32: case XPIDER_VEC_EQ32: case XPIDER_VEC_GT32:
             bits = 32; break;
@@ -1484,6 +1488,16 @@ static void xmm_apply_lanes(xpider_cpu *cpu, unsigned reg, unsigned kind,
                              : maximum ? (left_greater ? left : right)
                              : average ? (left + right + 1) >> 1
                              : subtract ? left - right : left + right;
+            if (kind == XPIDER_VEC_MULLO16 || kind == XPIDER_VEC_MULHI_U16) {
+                value = left * right;
+                if (kind == XPIDER_VEC_MULHI_U16) value >>= 16;
+            } else if (kind == XPIDER_VEC_MULHI_S16) {
+                /* Sign extension by subtraction; product fits int64_t.
+                 * Convert to unsigned before extracting the high word. */
+                int64_t a = (int64_t)left - ((left & 0x8000u) ? 65536 : 0);
+                int64_t b = (int64_t)right - ((right & 0x8000u) ? 65536 : 0);
+                value = (uint64_t)(a * b) >> 16;
+            }
             result |= (value & mask) << shift;
         }
         cpu->xmm[reg][half_index] = result;

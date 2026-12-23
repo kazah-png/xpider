@@ -21,7 +21,7 @@ missing code that a title would execute immediately.
 | Subsystem | Weight | Done | Points | Notes |
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
-| Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, unsigned-byte and signed-word extrema, rounded unsigned byte/word averages, immediate word/dword/qword/byte shifts and word/dword shuffles; wider SIMD and register allocation remain |
+| Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, unsigned-byte and signed-word extrema, rounded unsigned byte/word averages, low and high word products, immediate word/dword/qword/byte shifts and word/dword shuffles; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 25% | 6.2 | synthetic rasteriser with 16/32-bit indexed triangle lists and strips with restart, explicit filtered-alpha comparisons and constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 21% | 0.6 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains, timed master-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling, coherent voice state with lifetime consumption/completion counters and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
 | Kernel and OS services | 15% | 17% | 2.5 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections with cooperative contention, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
@@ -1342,6 +1342,33 @@ receive asynchronous button transitions and detect lost records instead
 of relying solely on snapshots. The weighted estimate moves from
 35.11% to 35.17% (35.2% displayed). This still is not XInput, host
 controller access, wireless protocols or hardware output.
+
+### Legacy packed word multiplication review
+
+The native decoder, emitted blocks and Python JIT now keep the three
+legacy SSE2 word products in their fast paths: PMULLW retains the low
+16 bits, PMULHUW the high word of an unsigned product, and PMULHW the
+high word of a signed product. Each product fits in 32 bits; signed
+high-word extraction converts the full product to unsigned before
+shifting in the C core. The full checked 16-byte source is captured
+before any destination writes, with the existing relaxed alignment
+model. Scalar flags and upper YMM halves remain unchanged. The public
+[Intel instruction set reference](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
+defines these encodings and results.
+
+Six [multiply tests](../tests/test_sse_multiply.py) cover 4,240 word
+pairs per operation (all boundary combinations and 4,096 seeded pairs),
+register, memory and self-aliasing forms in all four engines, extended
+registers, RIP-relative and scaled-index operands, invalid prefixes
+and short memory reads. The independent oracle selects bytes of the
+full product, and GNU x86-64 SSE2 assembly checks the same inputs.
+All three fast paths previously fell back for these forms. The mixed
+fallback fixture now uses PSADBW to retain its original coverage.
+
+CPU remains 37% and recompiler 98% after reassessment. The reference
+interpreter already supported the operations; the fast paths close a
+specific SIMD gap rather than adding a broad new CPU capability.
+The weighted estimate stays 35.17% (35.2% displayed).
 
 ## Related work: decomp.dev
 

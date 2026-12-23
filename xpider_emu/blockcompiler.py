@@ -317,7 +317,9 @@ def _decode_one(reader):
                       0x65: codegen.XMM_GT16, 0x66: codegen.XMM_GT32,
                       0xDA: codegen.XMM_MINUB, 0xDE: codegen.XMM_MAXUB,
                       0xEA: codegen.XMM_MINSW, 0xEE: codegen.XMM_MAXSW,
-                      0xE0: codegen.XMM_AVG8, 0xE3: codegen.XMM_AVG16}.get(second)
+                      0xE0: codegen.XMM_AVG8, 0xE3: codegen.XMM_AVG16,
+                      0xD5: codegen.XMM_MULLO16, 0xE4: codegen.XMM_MULHI_U16,
+                      0xE5: codegen.XMM_MULHI_S16}.get(second)
         if packed is not None and not code_segment:
             operand, field = _modrm(reader, rex)
             if operand.is_register:

@@ -55,6 +55,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The legacy SSE2 PMULLW, PMULHUW and PMULHW word products execute in
+  the native decoder, emitted blocks and Python JIT. Each lane keeps
+  the low or appropriate high word of its 32-bit product; flags and
+  upper YMM halves stay unchanged. Register, memory and self-aliasing
+  forms agree with an independent oracle and real SSE2 hardware.
+
 - Synthetic controllers retain a bounded FIFO of timestamped pressed and
   released button bits with a guest-readable pending/loss record. Changes
   between polls and connection transitions remain observable, and invalid

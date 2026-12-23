@@ -1608,6 +1608,7 @@ _LANEWISE = {
     0xDA: ("min_u", 8), 0xDE: ("max_u", 8),
     0xEA: ("min_s", 16), 0xEE: ("max_s", 16),
     0xE0: ("avg", 8), 0xE3: ("avg", 16),
+    0xD5: ("mullo", 16), 0xE4: ("mulhi_u", 16), 0xE5: ("mulhi_s", 16),
 }
 
 
@@ -1778,6 +1779,9 @@ def _sse_lanewise(kind, reg, operand, next_rip):
                                          maximum=_k.startswith("max"))
         elif _k == "avg":
             result = cpu._xmm_average(cpu.xmm[register], source, _b)
+        elif _k in ("mullo", "mulhi_u", "mulhi_s"):
+            result = cpu._xmm_multiply_words(cpu.xmm[register], source,
+                                             high=_k != "mullo", signed=_k == "mulhi_s")
         else:
             result = cpu._xmm_lane_combine(cpu.xmm[register], source, _b, _k)
         cpu.xmm[register] = result

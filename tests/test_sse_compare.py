@@ -141,7 +141,7 @@ class SignedCompareTests(unittest.TestCase):
 
     @unittest.skipUnless(codegen.available(), "native block emitter unavailable")
     def test_reserved_and_out_of_range_kind_bits_remain_invalid(self):
-        for kind in (15, 16, 31, 41, 64, 64 + 32):
+        for kind in (15, 16, 31, 44, 64, 64 + 32):
             with self.assertRaises(ValueError):
                 codegen.xmm_alu(kind, 0, src=1)
             raw = codegen.operation(codegen.XMM_ALU_REG, dst=0, src=1)
