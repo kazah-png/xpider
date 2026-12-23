@@ -23,7 +23,7 @@ missing code that a title would execute immediately.
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, unsigned-byte and signed-word extrema, immediate word/dword/qword/byte shifts and word/dword shuffles; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 24% | 6.0 | synthetic rasteriser with constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
-| Audio | 3% | 20% | 0.6 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains, timed master-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
+| Audio | 3% | 21% | 0.6 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains, timed master-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling, coherent voice state with lifetime consumption/completion counters and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
 | Kernel and OS services | 15% | 17% | 2.5 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections with cooperative contention, typed handle closure, per-thread last-error for thread queries and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
@@ -31,7 +31,7 @@ missing code that a title would execute immediately.
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 34.8% (no commercial title runs yet)
+Total estimated progress: 34.9% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -1187,6 +1187,31 @@ GPU stays at 24% after reassessment. These operations enrich the
 existing uniform arithmetic/control subset but do not add another
 shader pipeline stage or hardware scheduling model. The weighted
 estimate remains 34.83% (34.8% displayed).
+
+### PCM voice-state review
+
+A new checked synthetic guest query exposes the current buffer, pending
+count, active/paused/looping/delayed flags, source rate, fractional
+cursor, delay and resampling mode in a fixed 48-byte record. Separate
+saturating 64-bit lifetime counters distinguish whole source-frame
+consumption from completed one-shot buffers. They retain their totals
+across replacements, count multiple short-buffer transitions in one
+output interval, and clip at the actual end instead of counting silent
+overrun. Loops count consumption without falsely reporting completion.
+The existing sample output and clock semantics are unchanged.
+
+Six [voice-state tests](../tests/test_audio_state.py) check exact
+queue crossings at twice the mixer rate, fractional paused and delayed
+loops, bulk and incremental clock jumps, end-of-queue clipping, saturating
+totals and rejection before synchronization/output writes. A self-authored
+PE queues two PCM buffers and checks its state after both have been
+consumed, with the exact five audible stereo frames also verified.
+
+Audio coverage moves from 20% to 21% because a guest can now manage
+streaming refill and distinguish queue exhaustion from cursor reset.
+The weighted estimate moves from 34.83% to 34.86% (34.9% displayed).
+This still does not implement XAudio API compatibility, host audio
+devices, codecs or a hardware mixer.
 
 ## Related work: decomp.dev
 

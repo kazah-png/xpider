@@ -12,6 +12,7 @@ program always renders the same samples.
 
 from collections import deque
 import struct
+from typing import NamedTuple
 
 from .memory import MemoryFault
 
@@ -33,6 +34,25 @@ MICROSECONDS_PER_SECOND = 1_000_000
 RESAMPLE_HOLD = 0
 RESAMPLE_LINEAR = 1
 RESAMPLE_BOX = 2
+VOICE_ACTIVE, VOICE_PAUSED, VOICE_LOOPING, VOICE_DELAYED = (1, 2, 4, 8)
+VOICE_STATE_LAYOUT = struct.Struct("<8I2Q")
+VOICE_STATE_BYTES = VOICE_STATE_LAYOUT.size
+COUNTER_MAX = (1 << 64) - 1
+
+
+class VoiceState(NamedTuple):
+    """Fixed synthetic snapshot; source position has denominator SAMPLE_RATE."""
+
+    flags: int
+    pending: int
+    buffer_frames: int
+    position: int
+    phase: int
+    source_rate: int
+    delay: int
+    resampling: int
+    consumed_frames: int
+    completed_buffers: int
 
 
 class AudioVoice:
@@ -41,7 +61,7 @@ class AudioVoice:
     __slots__ = ("handle", "pcm", "frames", "loop", "volume", "channel_volumes", "position",
                  "active", "paused", "pending", "source_rate", "phase",
                  "resampling_mode", "loop_start", "loop_end", "volume_ramp",
-                 "start_delay")
+                 "start_delay", "consumed_frames", "completed_buffers")
 
     def __init__(self, handle: int) -> None:
         self.handle = handle
@@ -60,6 +80,7 @@ class AudioVoice:
         self.source_rate = SAMPLE_RATE
         self.phase = 0
         self.resampling_mode = RESAMPLE_HOLD
+        self.consumed_frames = self.completed_buffers = 0
 
     def start(self, pcm: bytes, frames: int, loop: bool = False) -> None:
         self.pcm, self.frames, self.loop = pcm, frames, loop
@@ -348,6 +369,7 @@ class AudioDevice:
         frames, phase = divmod(voice.phase + output_frames * voice.source_rate,
                                SAMPLE_RATE)
         if voice.loop:
+            voice.consumed_frames = min(COUNTER_MAX, voice.consumed_frames + frames)
             voice.phase = phase
             position = voice.position + frames
             if position >= voice.loop_end:
@@ -359,6 +381,8 @@ class AudioDevice:
         remaining = voice.frames - voice.position
         while frames >= remaining:
             frames -= remaining
+            voice.consumed_frames = min(COUNTER_MAX, voice.consumed_frames + remaining)
+            voice.completed_buffers = min(COUNTER_MAX, voice.completed_buffers + 1)
             if not voice.pending:
                 voice.position = voice.frames
                 voice.active = False
@@ -366,6 +390,7 @@ class AudioDevice:
                 return
             voice.start(*voice.pending.popleft())
             remaining = voice.frames
+        voice.consumed_frames = min(COUNTER_MAX, voice.consumed_frames + frames)
         voice.position += frames
         voice.phase = phase
 
@@ -412,6 +437,21 @@ class AudioDevice:
         voice = self.voices.get(handle)
         return -1 if voice is None else voice.played
 
+    def state(self, handle: int) -> VoiceState | None:
+        """Synchronize once and observe the cursor, queue and lifetime totals."""
+        voice = self.voices.get(handle) if type(handle) is int else None
+        if voice is None:
+            return None
+        self.sync()
+        flags = ((VOICE_ACTIVE if voice.active else 0)
+                 | (VOICE_PAUSED if voice.paused else 0)
+                 | (VOICE_LOOPING if voice.loop else 0)
+                 | (VOICE_DELAYED if voice.start_delay else 0))
+        return VoiceState(flags, len(voice.pending), voice.frames, voice.played,
+                          voice.phase, voice.source_rate, voice.start_delay,
+                          voice.resampling_mode, voice.consumed_frames,
+                          voice.completed_buffers)
+
     def frames_rendered(self) -> int:
         self.sync()
         return self.rendered
@@ -425,7 +465,7 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "QueueBuffer", "SubmitMonoBuffer", "QueueMonoBuffer",
                  "SetVoiceVolume", "SetVoiceVolumeRamp", "SetVoiceChannelVolumes", "SetVoicePaused", "SetVoiceSampleRate",
                  "SetVoiceResamplingMode", "SetVoiceLoopRegion", "SetVoiceStartDelay", "VoicePosition",
-                 "FramesRendered")
+                 "FramesRendered", "GetVoiceState")
 
 
 def audio_services(device: AudioDevice, memory):
@@ -488,6 +528,22 @@ def audio_services(device: AudioDevice, memory):
     def voice_position(handle=0, *_rest):
         return device.position(handle) & 0xFFFFFFFF
 
+    def get_voice_state(handle=0, pointer=0, size=0, *_rest):
+        # Check all output bytes and the handle before rendering elapsed
+        # time. Invalid queries neither synchronize nor write partial state.
+        if (memory is None or not pointer or (size & 0xFFFFFFFF) != VOICE_STATE_BYTES
+                or handle not in device.voices):
+            return 0
+        try:
+            memory.check_write(pointer, VOICE_STATE_BYTES)
+        except MemoryFault:
+            return 0
+        state = device.state(handle)
+        if state is None:
+            return 0
+        memory.write(pointer, VOICE_STATE_LAYOUT.pack(*state))
+        return 1
+
     def frames_rendered(*_args):
         return device.frames_rendered() & 0xFFFFFFFF
 
@@ -508,6 +564,7 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "SetVoiceStartDelay"): set_voice_start_delay,
         ("audio.dll", "VoicePosition"): voice_position,
         ("audio.dll", "FramesRendered"): frames_rendered,
+        ("audio.dll", "GetVoiceState"): get_voice_state,
     }
 
 

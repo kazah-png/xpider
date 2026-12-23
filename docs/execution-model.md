@@ -1344,6 +1344,39 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   a silent frame between them. `VoicePosition` resets to zero when playback
   advances to the next buffer and stays at the final buffer's length after
   the queue is exhausted.
+- `GetVoiceState(handle, output, size)` supplies one coherent
+  snapshot after synchronizing to the current guest clock. The low
+  DWORD of size must equal 48; the output is a little-endian record
+  of eight DWORDs followed by two QWORDs:
+
+  | Offset | Field |
+  | ---: | --- |
+  | 0 | flags: active (1), paused (2), looping (4), delayed (8) |
+  | 4 | pending buffers, not counting the current buffer |
+  | 8 | current or most recently finished buffer length in source frames |
+  | 12 | whole source-frame position in that buffer |
+  | 16 | fractional phase with denominator 48000 |
+  | 20 | source rate in Hz |
+  | 24 | remaining start delay in output frames |
+  | 28 | resampling mode |
+  | 32 | lifetime source frames consumed (uint64) |
+  | 40 | lifetime one-shot buffers completed (uint64) |
+
+  A newly created voice has zero position, queue and counters. The
+  lifetime consumed count accumulates whole source-frame crossings
+  including loop wraps and skipped capture frames. It does not count
+  muted delay/pause time, interpolation lookahead, discarded buffers
+  or a loop-region position reset. One-shot playback clips consumption
+  at the actual queue end even if the output interval oversteps it;
+  every completed one-shot increments the second counter, even if a
+  single output frame consumed multiple short buffers. Loop wraps do
+  not complete a one-shot. Both uint64 totals saturate rather than
+  wrap, persist through buffer replacements and are reset by
+  releasing/recreating the voice. The legacy VoicePosition and
+  FramesRendered results are unchanged. Invalid handles, sizes and
+  unwritable full output spans return 0 without synchronizing or
+  modifying the record; success returns 1. This is a synthetic ABI,
+  not an XAudio voice-state structure.
 - `SubmitMonoBuffer(handle, address, frames, loop)` and
   `QueueMonoBuffer(handle, address, frames)` have the same behavior and
   limits as the stereo calls, but read exactly two little-endian bytes per

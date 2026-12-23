@@ -49,6 +49,16 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- GetVoiceState exposes a checked 48-byte PCM voice snapshot: active,
+  paused, looping and delayed flags, pending count, current buffer
+  length, exact fractional cursor, rate, delay and resampling mode.
+  Lifetime whole-source-frame and one-shot completion totals saturate
+  at uint64 and remain exact across queue transitions, loops, pauses
+  and capture-window skips. Invalid queries neither synchronize nor
+  write partial output. A synthetic PE checks the completed queue and
+  exact captured samples.
+
+
 - The scalar and wave32 RDNA 2 interpreters share ten additional
   public SOP2 arithmetic operations: unsigned subtraction with borrow,
   signed addition/subtraction with overflow, signed/unsigned extrema,
