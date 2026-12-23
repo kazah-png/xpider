@@ -5,7 +5,7 @@
 # Xpider: experimental x86-64 foundation
 
 [![Tests](https://github.com/kazah-png/xpider/actions/workflows/tests.yml/badge.svg)](https://github.com/kazah-png/xpider/actions/workflows/tests.yml)
-[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-35.9%25%20estimated-orange)](docs/progress.md)
+[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-36.0%25%20estimated-orange)](docs/progress.md)
 
 This project is an early research foundation for a future emulator. **It is not yet a functional Xbox One or Xbox Series X emulator and cannot run games for either console.** It runs synthetic programs and a minimal compiler-built test and can inspect certain 64-bit PE32+ files. Successfully inspecting a file does not mean it can be executed.
 
@@ -25,7 +25,7 @@ experiment, the GPU and the virtual file system stay separate.
 | `--experimental-kernelx` | `kernelx.dll!GetConsoleType` | one reference-derived experiment |
 | `--win32-tls` | `TlsAlloc`, `TlsFree`, `TlsSetValue`, `TlsGetValue` | 64 shared indexes, values private to each synthetic thread; last-error reporting with thread services |
 | `--win32-threads` | cooperative threads, identity/status and per-thread last-error | 8 threads, 2000-instruction quantum, no parallelism |
-| `--win32-sync` | events, mutexes, semaphores, relative one-shot/periodic timers, single/multiple waits, critical sections and SRW locks | 24 wait objects, 16 handles per wait, 64 opaque sections and 64 live SRW locks, synthetic finite timeouts |
+| `--win32-sync` | events, mutexes, semaphores, relative one-shot/periodic timers, single/multiple waits, critical sections, SRW locks and critical-section condition variables | 24 wait objects, 16 handles per wait, 64 opaque sections and 64 live SRW locks, synthetic finite timeouts |
 | `--win32-memory` | `VirtualAlloc`, `VirtualFree` | 16 MiB heap, 64 KiB granularity, always read/write |
 | `--win32-clock` | `GetTickCount`, `GetTickCount64`, `QueryPerformanceCounter`/`Frequency`, `Sleep` | derived from the instruction counter |
 | `--gpu` | video memory and the device API | synthetic 2D device with points, lines and triangles, not RDNA2 |
@@ -101,7 +101,7 @@ The synthetic GPU can also render a frame outside the guest:
 [docs/gpu-sample.png](docs/gpu-sample.png) with the same command encoding the
 guest uses.
 
-`--experimental-kernelx` opts into `kernelx.dll!GetConsoleType` for both `check-pe` and `run-pe`. `--win32-tls` likewise opts into synthetic `TlsAlloc`, `TlsFree`, `TlsSetValue` and `TlsGetValue` services, and `--win32-threads` enables cooperative synthetic threads behind `CreateThread`, with `--win32-sync` adding synthetic events, critical sections, SRW locks and blocking waits and `--gpu` mapping a synthetic 2D video device, while `--vfs-dir` exposes an explicitly chosen directory as read-only guest files and `--win32-memory` adds a bounded guest heap behind VirtualAlloc, while `--win32-clock` provides a deterministic timer built on the instruction counter; values, threads, video memory and files live in the runtime; neither flag is enabled by default and neither adds general Windows or Xbox API support. It follows the behavior of the [SlimEra reference](https://github.com/XWine1/SlimEra) and returns the Xbox One console-type constant. The Python service registry also supports an explicitly bound `GetCommandLineW` with synthetic guest data; it never exposes the host command line. These experiments do not implement the rest of KernelX or establish Xbox compatibility. The reference's license is included in `third_party/SlimEra.LICENSE`.
+`--experimental-kernelx` opts into `kernelx.dll!GetConsoleType` for both `check-pe` and `run-pe`. `--win32-tls` likewise opts into synthetic `TlsAlloc`, `TlsFree`, `TlsSetValue` and `TlsGetValue` services, and `--win32-threads` enables cooperative synthetic threads behind `CreateThread`, with `--win32-sync` adding synthetic events, critical sections, SRW locks, condition variables and blocking waits and `--gpu` mapping a synthetic 2D video device, while `--vfs-dir` exposes an explicitly chosen directory as read-only guest files and `--win32-memory` adds a bounded guest heap behind VirtualAlloc, while `--win32-clock` provides a deterministic timer built on the instruction counter; values, threads, video memory and files live in the runtime; neither flag is enabled by default and neither adds general Windows or Xbox API support. It follows the behavior of the [SlimEra reference](https://github.com/XWine1/SlimEra) and returns the Xbox One console-type constant. The Python service registry also supports an explicitly bound `GetCommandLineW` with synthetic guest data; it never exposes the host command line. These experiments do not implement the rest of KernelX or establish Xbox compatibility. The reference's license is included in `third_party/SlimEra.LICENSE`.
 
 To supply a synthetic command line to `GetCommandLineW`, create a `CommandLineW` binding and pass it as `kernelx_services(command_line=binding)` when creating the CPU. Before running the CPU, map the desired data with `map_startup_data(cpu.memory, address, command_line=...)` and call `binding.bind(startup, cpu.memory)` with the returned descriptor. The data is read-only and belongs to the guest; this does not create a Windows or Xbox process environment block.
 

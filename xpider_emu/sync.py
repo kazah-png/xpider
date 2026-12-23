@@ -25,6 +25,7 @@ MAX_SEMAPHORE_COUNT = 0x7FFFFFFF
 ERROR_NOT_ENOUGH_MEMORY = 8
 ERROR_NOT_OWNER = 288
 ERROR_TOO_MANY_POSTS = 298
+ERROR_TIMEOUT = 1460
 
 
 def _valid_semaphore_counts(initial: int, maximum: int) -> bool:
@@ -159,6 +160,7 @@ class CriticalSection(Mutex):
     """Address-keyed recursive lock, never an object in the handle table."""
 
     poisoned: bool = False
+    condition_waiters: set[int] = field(default_factory=set)
 
 
 class CriticalSections:
@@ -169,6 +171,7 @@ class CriticalSections:
         self.memory = getattr(scheduler, "memory", None)
         self.objects: dict[int, CriticalSection] = {}
         self.srw_locks = None
+        self.conditions = None
         scheduler.add_halt_observer(self.thread_halted)
 
     def valid_span(self, address: int) -> bool:
@@ -178,6 +181,8 @@ class CriticalSections:
         if self.srw_locks is not None and any(
                 address <= lock < address + CRITICAL_SECTION_BYTES
                 for lock in self.srw_locks.objects):
+            return False
+        if self.conditions is not None and self.conditions.overlaps(address, CRITICAL_SECTION_BYTES):
             return False
         try:
             self.memory.read(address, CRITICAL_SECTION_BYTES)
@@ -240,7 +245,7 @@ class CriticalSections:
 
     def delete(self, address: int) -> None:
         obj = self._checked(address)
-        if obj.owner is not None or obj.waiters:
+        if obj.owner is not None or obj.waiters or obj.condition_waiters:
             raise ValueError("critical section still owned or awaited")
         del self.objects[address]
         self.memory.write(address, bytes(CRITICAL_SECTION_BYTES))
@@ -248,6 +253,7 @@ class CriticalSections:
     def thread_halted(self, index: int) -> None:
         for obj in self.objects.values():
             obj.waiters.discard(index)
+            obj.condition_waiters.discard(index)
             if obj.owner == index:
                 # Unlike a waitable mutex, critical sections have no
                 # abandoned-acquisition result. Undefined guest usage
@@ -330,6 +336,7 @@ class SRWLocks:
         self.scheduler = scheduler
         self.memory = getattr(scheduler, "memory", None)
         self.sections = sections
+        self.conditions = None
         self.objects: dict[int, SRWLock] = {}
         scheduler.add_halt_observer(self.thread_halted)
 
@@ -337,7 +344,9 @@ class SRWLocks:
         if (self.memory is None or type(address) is not int
                 or address <= 0 or address % SRW_LOCK_BYTES
                 or any(other <= address < other + CRITICAL_SECTION_BYTES
-                       for other in self.sections.objects)):
+                       for other in self.sections.objects)
+                or (self.conditions is not None
+                    and self.conditions.overlaps(address, SRW_LOCK_BYTES))):
             raise ValueError("invalid SRW lock storage")
         try:
             raw = self.memory.read(address, SRW_LOCK_BYTES)
@@ -442,6 +451,157 @@ def srw_lock_services(table: SRWLocks):
          acquire(True, False), acquire(False, False), release(True), release(False)))}
 
 
+CONDITION_VARIABLE_BYTES = 8
+CONDITION_VARIABLE_SYMBOLS = (
+    "InitializeConditionVariable", "SleepConditionVariableCS",
+    "WakeConditionVariable", "WakeAllConditionVariable",
+)
+
+
+@dataclass
+class ConditionWait:
+    address: int
+    section: int
+    deadline: int | None
+    error: int | None = None  # None: waiting; zero: notified; ERROR_TIMEOUT: expired
+
+
+class ConditionVariables:
+    """One bounded condition wait per guest thread, with no sticky signal."""
+
+    def __init__(self, scheduler, sections: CriticalSections, srw_locks: SRWLocks):
+        self.scheduler = scheduler
+        self.memory = getattr(scheduler, "memory", None)
+        self.sections = sections
+        self.srw_locks = srw_locks
+        self.pending: dict[int, ConditionWait] = {}
+        scheduler.add_halt_observer(self.thread_halted)
+
+    def overlaps(self, address: int, size: int) -> bool:
+        return any(address < wait.address + CONDITION_VARIABLE_BYTES
+                   and wait.address < address + size for wait in self.pending.values())
+
+    def _storage(self, address: int) -> bytes:
+        if (self.memory is None or type(address) is not int
+                or address <= 0 or address % CONDITION_VARIABLE_BYTES
+                or address in self.srw_locks.objects
+                or any(other <= address < other + CRITICAL_SECTION_BYTES
+                       for other in self.sections.objects)):
+            raise ValueError("invalid condition variable storage")
+        try:
+            raw = self.memory.read(address, CONDITION_VARIABLE_BYTES)
+            self.memory.check_write(address, CONDITION_VARIABLE_BYTES)
+        except MemoryFault as exc:
+            raise ValueError("invalid condition variable storage") from exc
+        return raw
+
+    def initialize(self, address: int) -> None:
+        self._storage(address)
+        if self.overlaps(address, CONDITION_VARIABLE_BYTES):
+            raise ValueError("condition variable still awaited")
+        self.memory.write(address, bytes(CONDITION_VARIABLE_BYTES))
+
+    def _checked(self, address: int) -> None:
+        if self._storage(address) != bytes(CONDITION_VARIABLE_BYTES):
+            raise ValueError("condition variable not initialized")
+
+    def _finish_wait(self, index: int, wait: ConditionWait, error: int) -> None:
+        # A wake or expiry decides the result once. Lock reacquisition is
+        # a separate, untimed retry, not another condition wait.
+        wait.error = error
+        self.scheduler.threads[index].waiting_until = None
+        self.scheduler.wake(index)
+
+    def _expired(self, wait: ConditionWait) -> bool:
+        return wait.deadline is not None and self.scheduler.cpu.tsc >= wait.deadline
+
+    def wake(self, address: int, *, all_waiters: bool) -> None:
+        self._checked(address)
+        selected = False
+        for index, wait in sorted(self.pending.items()):
+            if wait.address != address or wait.error is not None:
+                continue
+            if self._expired(wait):
+                self._finish_wait(index, wait, ERROR_TIMEOUT)
+            elif all_waiters or not selected:
+                self._finish_wait(index, wait, 0)
+                selected = True
+
+    def sleep(self, address: int, section: int, timeout: int) -> int:
+        """Return a synthetic error code, after reacquiring the section."""
+        index = self.scheduler.index
+        wait = self.pending.get(index)
+        if wait is None:
+            try:
+                self._checked(address)
+                obj = self.sections._checked(section)
+            except ValueError:
+                return ERROR_INVALID_PARAMETER
+            if (obj.owner != index or obj.recursion != 1
+                    or type(timeout) is not int or not 0 <= timeout <= INFINITE):
+                return ERROR_INVALID_PARAMETER
+            if timeout == 0:
+                # A nonblocking poll releases and reacquires without a
+                # scheduling boundary, so the caller still owns it.
+                self.sections.leave(section)
+                self.sections.enter(section, blocking=True)
+                return ERROR_TIMEOUT
+            deadline = (None if timeout == INFINITE else
+                        self.scheduler.cpu.tsc + timeout * TICKS_PER_MILLISECOND)
+            wait = self.pending[index] = ConditionWait(address, section, deadline)
+            obj.condition_waiters.add(index)
+            # Register before releasing ownership; neither operation
+            # yields the interpreter. No notification can be lost between.
+            self.scheduler.threads[index].waiting_until = deadline
+            self.sections.leave(section)
+        else:
+            if (address, section) != (wait.address, wait.section):
+                raise ValueError("condition wait changed while pending")
+            self._checked(address)
+            obj = self.sections._checked(section)
+            if wait.error is None and self._expired(wait):
+                self._finish_wait(index, wait, ERROR_TIMEOUT)
+        if wait.error is None:
+            self.scheduler.block_current()
+            self.scheduler.switch()
+            raise Blocked()
+        self.sections.enter(section, blocking=True)
+        obj.condition_waiters.discard(index)
+        del self.pending[index]
+        return wait.error
+
+    def thread_halted(self, index: int) -> None:
+        self.pending.pop(index, None)
+        # CriticalSections observes termination first. Undefined owner
+        # death should diagnose even a condition sleeper with no deadline.
+        for waiting, wait in self.pending.items():
+            obj = self.sections.objects.get(wait.section)
+            if obj is not None and obj.poisoned:
+                self.scheduler.threads[waiting].waiting_until = None
+                self.scheduler.wake(waiting)
+
+
+def condition_variable_services(table: ConditionVariables, set_last_error=None):
+    def initialize(address=0, *_args):
+        table.initialize(address)
+        return 0
+
+    def sleep(address=0, section=0, timeout=0, *_args):
+        error = table.sleep(address, section, timeout & 0xFFFFFFFF)
+        if error and set_last_error is not None:
+            set_last_error(error)
+        return int(not error)
+
+    def wake(all_waiters):
+        def service(address=0, *_args):
+            table.wake(address, all_waiters=all_waiters)
+            return 0
+        return service
+
+    return {("kernel32.dll", name): callback for name, callback in zip(
+        CONDITION_VARIABLE_SYMBOLS, (initialize, sleep, wake(False), wake(True)))}
+
+
 class EventTable:
     """Handles for synthetic wait objects, one table per runtime."""
 
@@ -453,6 +613,8 @@ class EventTable:
         self.critical_sections = CriticalSections(scheduler)
         self.srw_locks = SRWLocks(scheduler, self.critical_sections)
         self.critical_sections.srw_locks = self.srw_locks
+        self.conditions = ConditionVariables(scheduler, self.critical_sections, self.srw_locks)
+        self.critical_sections.conditions = self.srw_locks.conditions = self.conditions
         scheduler.add_halt_observer(self.abandon_thread)
 
     def abandon_thread(self, index: int) -> None:
@@ -835,13 +997,14 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
         ("kernel32.dll", "CloseHandle"): lambda handle, *_args: table.close(handle),
         **critical_section_services(table.critical_sections, set_last_error),
         **srw_lock_services(table.srw_locks),
+        **condition_variable_services(table.conditions, set_last_error),
     }
 
 
 SYNC_SYMBOLS = ("CreateEventW", "CreateMutexW", "CreateSemaphoreW",
                 "CreateWaitableTimerW", "SetWaitableTimer", "CancelWaitableTimer", "SetEvent",
                 "ResetEvent", "ReleaseMutex", "ReleaseSemaphore",
-                "WaitForSingleObject", "WaitForMultipleObjects", "CloseHandle") + CRITICAL_SECTION_SYMBOLS + SRW_LOCK_SYMBOLS
+                "WaitForSingleObject", "WaitForMultipleObjects", "CloseHandle") + CRITICAL_SECTION_SYMBOLS + SRW_LOCK_SYMBOLS + CONDITION_VARIABLE_SYMBOLS
 
 
 def sync_service_placeholders():

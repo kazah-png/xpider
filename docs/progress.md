@@ -24,14 +24,14 @@ missing code that a title would execute immediately.
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, unsigned-byte and signed-word extrema, rounded unsigned byte/word averages, low and high word products, grouped multiply-add, widened products and byte difference sums, immediate word/dword/qword/byte shifts and word/dword shuffles; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 27% | 6.8 | synthetic rasteriser with 16/32-bit indexed triangle lists and strips with restart, clipped point and line lists with perspective-correct textured fragments, explicit filtered-alpha comparisons and constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, fixed additive and premultiplied blending plus separate configurable RGB/alpha equations, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets (including four explicit integral rounding modes) with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 22% | 0.7 | deterministic mixer with queued unsigned 8-bit and signed 16-bit mono/stereo PCM, bounded loop regions, independent per-channel gains, timed master and stereo channel-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling, coherent voice state with lifetime consumption/completion counters and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
-| Kernel and OS services | 15% | 18% | 2.7 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
+| Kernel and OS services | 15% | 19% | 2.9 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section condition waits with notification/expiry and untimed reacquisition, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
 | Input and peripherals | 3% | 16% | 0.5 | scripted controllers with buttons, triggers, sticks and bounded guest-readable timestamped press/release FIFOs with overflow accounting, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 35.9% (no commercial title runs yet)
+Total estimated progress: 36.0% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -1573,6 +1573,36 @@ indexed paths. The weighted estimate moves from 35.60% to 35.85%
 (35.9% displayed). This synthetic one-pixel rasterizer does not implement
 hardware line/point rules, multisampling, wide primitives or a real
 RDNA command processor; no commercial title has run.
+
+### Critical-section condition wait review
+
+The cooperative runtime now supports InitializeConditionVariable,
+SleepConditionVariableCS, WakeConditionVariable and WakeAllConditionVariable.
+A bounded per-thread record separates the condition sleep from section
+reacquisition. Registration and release occur in one scheduler step;
+a selected or expired waiter clears its condition deadline before
+retrying the original lock, so it cannot return unlocked or repeatedly
+expire during contention. Finite timeouts use the guest clock; the
+exact deadline wins over a simultaneous notification and a prior
+notification remains successful even across suspension. Wake-one and
+wake-all are not sticky and do not reach waiters on other addresses.
+Sections with sleepers cannot be deleted, active opaque storage
+cannot alias other locks, and an owning thread's termination yields
+the existing poison diagnostic.
+
+Eight [condition-variable tests](../tests/test_condition_variables.py)
+exercise static and explicit initialization, zero polls, contention on
+reacquisition, finite expiry, suspended notifications, wake-one/all,
+separate addresses, invalid aliases, and poison. A self-authored PE
+releases its owned section while sleeping, observes a worker's value
+42 after a notification, preserves last error 99, then re-enters and
+times out with 1460 after a three-millisecond virtual clock jump.
+The test's two matching Leave calls ensure ownership was regained.
+
+Kernel coverage rises from 18% to 19% for this first condition-variable
+protocol and its integrated lock reacquisition. Weighted estimate
+35.85% to 36.00% (36.0% displayed); no native concurrency, SRW condition
+waits, complete Windows sync or commercial title execution.
 
 ## Related work: decomp.dev
 
