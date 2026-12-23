@@ -82,9 +82,14 @@ XMM_SHUFFLE_REG = 51
 XMM_SHUFFLE_MEM = 52
 XMM_PACK_REG = 53
 XMM_PACK_MEM = 54
+XMM_UNPACK_REG = 55
+XMM_UNPACK_MEM = 56
+XMM_UNPACK_KINDS = {0x60: 0, 0x61: 1, 0x62: 2, 0x6C: 3,
+                    0x68: 4, 0x69: 5, 0x6A: 6, 0x6D: 7}
 XMM_PACK_KINDS = {0x63: 0, 0x67: 1, 0x6B: 2}
 XMM_OPERATIONS = (XMM_MOVE_REG, XMM_LOAD, XMM_STORE, XMM_ALU_REG, XMM_ALU_MEM,
-                  XMM_SHIFT, XMM_SHUFFLE_REG, XMM_SHUFFLE_MEM, XMM_PACK_REG, XMM_PACK_MEM)
+                  XMM_SHIFT, XMM_SHUFFLE_REG, XMM_SHUFFLE_MEM, XMM_PACK_REG, XMM_PACK_MEM,
+                  XMM_UNPACK_REG, XMM_UNPACK_MEM)
 XMM_SHUFFLE_KINDS = {0x66: 0, 0xF3: 1, 0xF2: 2}
 XMM_SHIFT_KINDS = {
     (0x71, 2): 0, (0x71, 4): 1, (0x71, 6): 2,
@@ -317,6 +322,17 @@ def xmm_pack(kind, dst, src=None, **address):
         plain = memory_operation(XMM_PACK_MEM, dst, **address)
     else:
         plain = operation(XMM_PACK_REG, dst, src)
+    return (*plain[:4], plain[4] | (kind << ADDRESS_KIND_SHIFT))
+
+
+def xmm_unpack(kind, dst, src=None, **address):
+    """Interleave matching low or high halves of two XMM sources."""
+    if type(kind) is not int or kind not in XMM_UNPACK_KINDS.values():
+        raise ValueError("unknown packed XMM interleave operation")
+    if src is None:
+        plain = memory_operation(XMM_UNPACK_MEM, dst, **address)
+    else:
+        plain = operation(XMM_UNPACK_REG, dst, src)
     return (*plain[:4], plain[4] | (kind << ADDRESS_KIND_SHIFT))
 
 

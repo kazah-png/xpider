@@ -130,6 +130,8 @@
 #define OP_XMM_SHUFFLE_MEM 52u
 #define OP_XMM_PACK_REG 53u
 #define OP_XMM_PACK_MEM 54u
+#define OP_XMM_UNPACK_REG 55u
+#define OP_XMM_UNPACK_MEM 56u
 #define OP_NOP 24u
 #define OP_TEST_REG 25u
 #define OP_STORE_IMM 26u
@@ -929,20 +931,22 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         emit_count_one(e);
         return 1;
     }
-    if (id == OP_XMM_PACK_REG || id == OP_XMM_PACK_MEM) {
+    if (id == OP_XMM_PACK_REG || id == OP_XMM_PACK_MEM ||
+            id == OP_XMM_UNPACK_REG || id == OP_XMM_UNPACK_MEM) {
+        int unpack = id == OP_XMM_UNPACK_REG || id == OP_XMM_UNPACK_MEM;
         uint64_t mode = op[4] >> ADDR_KIND_SHIFT;
-        if (op[0] != id || op[1] >= 16 || mode > XPIDER_PACK_SSDW) return 0;
-        if (id == OP_XMM_PACK_REG) {
+        if (op[0] != id || op[1] >= 16 || mode > (unpack ? XPIDER_UNPACK_LAST : XPIDER_PACK_SSDW)) return 0;
+        if (id == OP_XMM_PACK_REG || id == OP_XMM_UNPACK_REG) {
             if (op[2] >= 16 || op[3] != 0 || (op[4] & 0xFFFFu)) return 0;
             emit_mov_immediate(e, 1, HOST_ADDRESS, src);
         } else {
             if ((op[4] & 0xFFFFu) & ~UINT64_C(0x33F)) return 0;
             if (op[2] >= 16 || !emit_address(e, op)) return 0;
-            mode |= XPIDER_PACK_MEMORY;
+            mode |= unpack ? XPIDER_UNPACK_MEMORY : XPIDER_PACK_MEMORY;
         }
         if (!flags_in_r15) emit_save_flags_for_call(e);
         emit_immediate_memory_arguments(e, dst, mode);
-        emit_call(e, (const void *)&xpider_xmm_pack);
+        emit_call(e, unpack ? (const void *)&xpider_xmm_unpack : (const void *)&xpider_xmm_pack);
         emit_access_check(e);
         if (!add_patch(e, e->size)) return 0;
         emit_u32(e, 0);
@@ -1464,7 +1468,8 @@ long xpider_block_compile(xpider_block *block, const uint64_t *ops,
                      id == OP_XMM_MOVE_REG || id == OP_XMM_LOAD || id == OP_XMM_STORE ||
                      id == OP_XMM_ALU_REG || id == OP_XMM_ALU_MEM || id == OP_XMM_SHIFT ||
                      id == OP_XMM_SHUFFLE_REG || id == OP_XMM_SHUFFLE_MEM ||
-                     id == OP_XMM_PACK_REG || id == OP_XMM_PACK_MEM;
+                     id == OP_XMM_PACK_REG || id == OP_XMM_PACK_MEM ||
+                     id == OP_XMM_UNPACK_REG || id == OP_XMM_UNPACK_MEM;
         if (memory && !flags_in_r15) {
             emit_save_flags_for_call(&e);
             flags_in_r15 = 1;

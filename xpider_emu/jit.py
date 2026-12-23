@@ -1611,6 +1611,10 @@ _LANEWISE = {
     0xD5: ("mullo", 16), 0xE4: ("mulhi_u", 16), 0xE5: ("mulhi_s", 16),
     0xF4: ("muludq", 32), 0xF5: ("maddwd", 16), 0xF6: ("sadbw", 8),
     0x63: ("pack_s", 16), 0x67: ("pack_u", 16), 0x6B: ("pack_s", 32),
+    0x60: ("unpack_l", 8), 0x61: ("unpack_l", 16),
+    0x62: ("unpack_l", 32), 0x6C: ("unpack_l", 64),
+    0x68: ("unpack_h", 8), 0x69: ("unpack_h", 16),
+    0x6A: ("unpack_h", 32), 0x6D: ("unpack_h", 64),
 }
 
 
@@ -1784,6 +1788,8 @@ def _sse_lanewise(kind, reg, operand, next_rip):
         elif _k in ("mullo", "mulhi_u", "mulhi_s"):
             result = cpu._xmm_multiply_words(cpu.xmm[register], source,
                                              high=_k != "mullo", signed=_k == "mulhi_s")
+        elif _k in ("unpack_l", "unpack_h"):
+            result = cpu._xmm_unpack(cpu.xmm[register], source, _b, _k == "unpack_h")
         elif _k in ("pack_s", "pack_u"):
             result = cpu._xmm_pack(cpu.xmm[register], source, _b, _k == "pack_s")
         elif _k in ("muludq", "maddwd", "sadbw"):

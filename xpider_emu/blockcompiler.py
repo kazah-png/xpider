@@ -307,6 +307,12 @@ def _decode_one(reader):
             if operand.is_register:
                 return codegen.xmm_pack(kind, field, src=operand.register)
             return codegen.xmm_pack(kind, field, **_address_fields(operand, reader))
+        if operand_size and not code_segment and second in codegen.XMM_UNPACK_KINDS:
+            operand, field = _modrm(reader, rex)
+            kind = codegen.XMM_UNPACK_KINDS[second]
+            if operand.is_register:
+                return codegen.xmm_unpack(kind, field, src=operand.register)
+            return codegen.xmm_unpack(kind, field, **_address_fields(operand, reader))
         packed = None
         if second in (0x54, 0x55, 0x56, 0x57):  # packed PS/PD logical forms
             packed = {0x54: codegen.XMM_AND, 0x55: codegen.XMM_ANDN,

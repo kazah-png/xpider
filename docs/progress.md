@@ -1711,6 +1711,31 @@ controller polling model without adding a separate hardware or guest
 input protocol. Weighted estimate remains 36.25% (36.2% displayed).
 No commercial titles or physical controllers have been tested.
 
+### Legacy integer interleave review
+
+All eight SSE2 PUNPCKL/H register and memory forms now compile without
+falling back, in addition to the existing reference interpreter.
+Matching eight-byte halves are interleaved at byte, word, dword or
+qword width; the native helper shares the existing VEX lane routine
+and commits a separate result, preserving aliases, scalar flags and
+upper YMM halves. The existing model reads the complete memory source
+before writing any lane, without emulating the hardware alignment
+exception.
+
+Seven [unpack tests](../tests/test_sse_unpack.py) contrast 2,176
+boundary and seeded vector pairs (three operand forms each), using
+independent byte-slice and GNU SSE2 assembly oracles. They also exercise
+extended registers, RIP-relative and scaled-index operands, rejected
+prefixes, short memory spans and malformed emitter operations.
+The mixed-mode fixture now uses PINSRW to check fallback state transfer.
+See the [Intel instruction set reference](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
+for hardware semantics.
+
+CPU remains 37% and recompiler 98%: this completes a focused structural
+integer-vector group rather than adding a new execution subsystem.
+Weighted estimate remains 36.25% (36.2% displayed), without commercial
+title execution.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

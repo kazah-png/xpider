@@ -59,6 +59,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Eight legacy SSE2 PUNPCKL/H byte, word, dword and qword interleaves
+  execute in the Python JIT, direct native decoder and emitted blocks.
+  Source aliases, scalar flags and the upper YMM halves are preserved.
+
 - Synthetic controllers expose optional per-slot axial dead zones for
   both sticks and the triggers. The filtered state rescales remaining
   travel to the exact signed or unsigned endpoints, leaving scripted

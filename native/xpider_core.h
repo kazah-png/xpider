@@ -248,6 +248,13 @@ XPIDER_API int xpider_xmm_shuffle(xpider_cpu *cpu, uint64_t operand,
 #define XPIDER_PACK_MEMORY 4u
 XPIDER_API int xpider_xmm_pack(xpider_cpu *cpu, uint64_t operand,
                                unsigned reg, uint64_t mode);
+/* Interleave: low/high half in bit 2, log2(bytes per lane) in bits 0..1,
+ * memory source in bit 3. */
+#define XPIDER_UNPACK_HIGH 4u
+#define XPIDER_UNPACK_MEMORY 8u
+#define XPIDER_UNPACK_LAST 7u
+XPIDER_API int xpider_xmm_unpack(xpider_cpu *cpu, uint64_t operand,
+                                 unsigned reg, uint64_t mode);
 /* The three pieces of state an emitted block operates on. A block that ends in
  * a branch writes the next instruction's address here. */
 XPIDER_API uint64_t *xpider_register_file(xpider_cpu *cpu);

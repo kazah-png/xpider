@@ -573,6 +573,14 @@ and the map-1 opcode 67 is VPACKUSWB, not a qword comparison.
 The emitter reserves a 72-byte frame after six register pushes: its
 stack is 16-byte aligned at each C call on either x86-64 ABI, including
 helpers whose compiler uses aligned vector spills.
+Eight legacy SSE2 `PUNPCKL/H` forms interleave byte, word,
+dword and qword elements from matching halves of two XMM inputs.
+Separate interleave operation IDs encode lane width and half selection;
+the emitted helper uses the same lane routine as the VEX core, writing
+into a temporary result so source and destination may alias. Like the
+interpreter, both native paths check the full 16-byte source under the
+relaxed alignment model, rather than promising native memory-fetch or
+alignment-exception behavior.
 The extended operation kinds keep the existing memory flag separate;
 unsupported kinds remain invalid.
 They share the core's vector arithmetic with the direct decoder; a memory
@@ -592,7 +600,7 @@ for hardware semantics.
 
 The differential tests run each register and memory encoding, including
 high XMM registers, wraparound, masks, self-aliasing and a faulting read.
-The mixed-mode fixture uses a not-yet-emitted PUNPCKLBW to verify
+The mixed-mode fixture uses a not-yet-emitted PINSRW to verify
 that fallback still carries XMM state in both directions. Extended
 operation kinds occupy bits 0–3 and 5 of the helper mode; bit 4
 remains the separate source-memory flag. Rebuild the

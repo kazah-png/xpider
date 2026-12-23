@@ -1250,6 +1250,20 @@ static int packed_narrow_kind(unsigned opcode) {
     }
 }
 
+static int packed_unpack_kind(unsigned opcode) {
+    switch (opcode) {
+        case 0x60: return 0;
+        case 0x61: return 1;
+        case 0x62: return 2;
+        case 0x6C: return 3;
+        case 0x68: return 4;
+        case 0x69: return 5;
+        case 0x6A: return 6;
+        case 0x6D: return 7;
+        default: return -1;
+    }
+}
+
 static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
                        unsigned mandatory) {
     struct operand op;
@@ -1269,6 +1283,7 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
         return run_conversion(cpu, rex, mandatory, second);
     if (second == 0x10 || second == 0x11 || second == 0x28 || second == 0x29
             || packed_xmm_kind(second) >= 0 || packed_narrow_kind(second) >= 0
+            || packed_unpack_kind(second) >= 0
             || second == 0x6F || second == 0x7F
             || second == 0x6E || second == 0x7E || second == 0xD7
             || second == 0x70 || second == 0x71 || second == 0x72
@@ -1633,6 +1648,33 @@ int xpider_xmm_pack(xpider_cpu *cpu, uint64_t operand,
     return 1;
 }
 
+static void unpack_lane(const uint64_t *target, const uint64_t *source,
+                        unsigned bits, int high, uint64_t *out);
+
+static void xmm_apply_unpack(xpider_cpu *cpu, unsigned reg, unsigned kind,
+                             uint64_t low, uint64_t high) {
+    uint64_t source[2] = {low, high}, result[2];
+    unpack_lane(cpu->xmm[reg], source, 8u << (kind & 3u),
+                (kind & XPIDER_UNPACK_HIGH) != 0, result);
+    cpu->xmm[reg][0] = result[0];
+    cpu->xmm[reg][1] = result[1];
+}
+
+int xpider_xmm_unpack(xpider_cpu *cpu, uint64_t operand,
+                      unsigned reg, uint64_t mode) {
+    uint64_t low, high;
+    if (cpu == NULL || reg >= 16 || mode > 15u) return 0;
+    if (mode & XPIDER_UNPACK_MEMORY) {
+        if (!load16(cpu, operand, 0, &low, &high)) return 0;
+    } else {
+        if (operand >= 16) return 0;
+        low = cpu->xmm[operand][0];
+        high = cpu->xmm[operand][1];
+    }
+    xmm_apply_unpack(cpu, reg, (unsigned)(mode & XPIDER_UNPACK_LAST), low, high);
+    return 1;
+}
+
 static int read_vector(xpider_cpu *cpu, const struct operand *op,
                        uint64_t next_rip, int aligned, uint64_t *low,
                        uint64_t *high) {
@@ -1985,6 +2027,7 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
     } else if (second == 0x70) {
         if (mandatory != 0x66 && mandatory != 0xF2 && mandatory != 0xF3) return -1;
     } else if (packed_xmm_kind(second) >= 0 || packed_narrow_kind(second) >= 0
+            || packed_unpack_kind(second) >= 0
             || (second >= 0x71 && second <= 0x73)) {
         /* Only the SSE2 XMM forms, not unprefixed MMX encodings. */
         if (mandatory != 0x66) return -1;
@@ -2101,6 +2144,11 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
                         | (result_bits << shift);
             }
         }
+        return 1;
+    }
+    if (packed_unpack_kind(second) >= 0) {
+        if (!read_vector(cpu, &op, next_rip, 0, &low, &high)) return 0;
+        xmm_apply_unpack(cpu, (unsigned)reg, (unsigned)packed_unpack_kind(second), low, high);
         return 1;
     }
     if (packed_narrow_kind(second) >= 0) {
