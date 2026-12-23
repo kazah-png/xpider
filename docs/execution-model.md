@@ -575,8 +575,19 @@ Python JIT and block engine support these ten forms.
   options return `INVALID_HANDLE` without allocating a handle.
   Zero-access handles can query this synthetic size and close but cannot
   read or seek; there is no security descriptor or host permission model.
-  `ReadFile` reads from mapped contents, `SetFilePointer` supports
-  begin/current/end, and size/close operate on the virtual handle table.
+  [`ReadFile`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-readfile)
+  consumes all five Win64 arguments. Only a null OVERLAPPED pointer
+  is accepted, the requested length uses its low DWORD, and a writable
+  four-byte count pointer is required. The payload is bounded by the
+  remaining mapped file bytes; a positive request requires a nonnull buffer,
+  and only the actual nonempty payload span must be writable and disjoint
+  from the count. Zero-length or EOF reads succeed with a count of zero.
+  Both output spans are validated before writing either or advancing the
+  cursor. This synthetic subset deliberately leaves both outputs unchanged
+  on rejection instead of Windows' general error-count convention; no
+  asynchronous I/O or VFS last-error is implemented.
+  `SetFilePointer` supports begin/current/end, and size/close operate on
+  the virtual handle table.
 - `GetFileSizeEx` writes an eight-byte length without moving the file cursor.
   `SetFilePointerEx` takes a 64-bit distance and optionally writes the new
   cursor. This read-only model allows seeking past EOF up to the largest

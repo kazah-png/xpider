@@ -135,12 +135,14 @@ class VirtualFiles:
     def find_close(self, handle: int) -> int:
         return int(self._searches.pop(handle, None) is not None)
 
-    def read(self, handle: int, size: int) -> bytes | None:
+    def read(self, handle: int, size: int, *, advance: bool = True) -> bytes | None:
+        """Return at most size bytes; optionally preview without moving the cursor."""
         entry = self._handles.get(handle)
         if entry is None or not entry.readable or size < 0:
             return None
         chunk = entry.data[entry.position:entry.position + size]
-        entry.position += len(chunk)
+        if advance:
+            entry.position += len(chunk)
         return chunk
 
     def seek(self, handle: int, offset: int, method: int = 0,
@@ -208,13 +210,29 @@ def file_services(table: VirtualFiles, memory):
         return (INVALID_HANDLE if name is None
                 else table.open(name, readable=access == GENERIC_READ))
 
-    def read_file(handle=0, buffer=0, size=0, read_pointer=0, *_rest):
-        data = table.read(handle, size)
+    def read_file(handle, buffer, size, read_pointer, overlapped):
+        # The fifth Win64 argument is required to be NULL: only
+        # synchronous reads from the immutable mapped asset are supported.
+        size &= 0xFFFFFFFF
+        if overlapped or not read_pointer or (size and not buffer):
+            return 0
+        data = table.read(handle, size, advance=False)
         if data is None:
             return 0
-        memory.write(buffer, data)
-        if read_pointer:
-            memory.write(read_pointer, len(data).to_bytes(4, "little"))
+        # Both outputs must fit before either changes. Require disjoint
+        # payload and count spans; zero-byte reads have no payload span.
+        if data and buffer < read_pointer + 4 and read_pointer < buffer + len(data):
+            return 0
+        try:
+            memory.check_write(read_pointer, 4)
+            if data:
+                memory.check_write(buffer, len(data))
+        except MemoryFault:
+            return 0
+        if data:
+            memory.write(buffer, data)
+        memory.write(read_pointer, len(data).to_bytes(4, "little"))
+        table.seek(handle, len(data), 1, allow_past_end=True)
         return 1
 
     def set_file_pointer(handle=0, offset=0, _high=0, method=0, *_rest):

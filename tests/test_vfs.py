@@ -91,6 +91,59 @@ class VirtualFilesTests(unittest.TestCase):
         self.assertEqual(table.close(handle), 1)
         self.assertEqual(table.named_size("empty"), 0)
 
+    def test_read_file_rejects_bad_outputs_before_consuming(self):
+        memory = Memory()
+        memory.map(0x1000, 0x40, "rw", b"!" * 0x40)
+        memory.map(0x2000, 4, "r", b"rooo")
+        table = VirtualFiles({"a": b"abcdef"})
+        handle = table.open("a")
+        read = file_services(table, memory)[("kernel32.dll", "ReadFile")]
+        for buffer, size, count, overlapped in (
+                (0, 2, 0x1020, 0), (0x3000, 2, 0x1020, 0),
+                (0x103F, 2, 0x1020, 0), (0x2000, 2, 0x1020, 0),
+                (0x1000, 2, 0, 0), (0x1000, 2, 0x2000, 0),
+                (0x1000, 2, 0x103D, 0), (0x1000, 2, 0x3000, 0),
+                (0x1000, 2, 0x1001, 0), (0x1002, 2, 0x1000, 0),
+                (0x1000, 2, 0x1020, 1)):
+            with self.subTest(buffer=buffer, count=count, overlapped=overlapped):
+                self.assertEqual(read(handle, buffer, size, count, overlapped), 0)
+                self.assertEqual(memory.read(0x1000, 0x40), b"!" * 0x40)
+                self.assertEqual(table.seek(handle, 0, 1), 0)
+        self.assertEqual(read(INVALID_HANDLE, 0x1000, 2, 0x1020, 0), 0)
+        self.assertEqual(memory.read(0x1000, 0x40), b"!" * 0x40)
+        self.assertEqual(read(handle, 0x1000, 2, 0x1020, 0), 1)
+        self.assertEqual(memory.read(0x1000, 4), b"ab!!")
+        self.assertEqual(memory.read(0x1020, 5), b"\x02\0\0\0!")
+        self.assertEqual(table.seek(handle, 0, 1), 2)
+        self.assertEqual(table.read(handle, 4), b"cdef")
+
+    def test_read_file_handles_low_dword_short_reads_and_eof(self):
+        memory = Memory()
+        memory.map(0x1000, 4, "rw", b"!!!!")
+        memory.map(0x2000, 5, "rw", b"?????")
+        table = VirtualFiles({"a": b"abc", "empty": b""})
+        handle = table.open("a")
+        read = file_services(table, memory)[("kernel32.dll", "ReadFile")]
+        self.assertEqual(read(handle, 0, 0xDEADBEEF00000000, 0x2000, 0), 1)
+        self.assertEqual(memory.read(0x2000, 5), bytes(4) + b"?")
+        self.assertEqual(table.seek(handle, 0, 1), 0)
+        self.assertEqual(read(handle, 0x1000, 0xDEADBEEF00000002, 0x2000, 0), 1)
+        self.assertEqual(memory.read(0x1000, 4), b"ab!!")
+        self.assertEqual(memory.read(0x2000, 5), b"\x02\0\0\0?")
+        # Only the actual payload is checked, not the enormous request.
+        self.assertEqual(read(handle, 0x1003, 0xFFFFFFFF, 0x2000, 0), 1)
+        self.assertEqual(memory.read(0x1000, 4), b"ab!c")
+        self.assertEqual(memory.read(0x2000, 5), b"\x01\0\0\0?")
+        self.assertEqual(read(handle, 0x1000, 1, 0x2000, 0), 1)
+        self.assertEqual(memory.read(0x1000, 4), b"ab!c")
+        self.assertEqual(memory.read(0x2000, 5), bytes(4) + b"?")
+        self.assertEqual(table.seek(handle, 1 << 35, allow_past_end=True), 1 << 35)
+        self.assertEqual(read(handle, 0x1000, 1, 0x2000, 0), 1)
+        self.assertEqual(table.seek(handle, 0, 1, allow_past_end=True), 1 << 35)
+        empty = table.open("empty")
+        self.assertEqual(read(empty, 0x1000, 10, 0x2000, 0), 1)
+        self.assertEqual(memory.read(0x2000, 5), bytes(4) + b"?")
+
     def test_metadata_only_open_cannot_read_or_seek(self):
         memory = Memory()
         memory.map(0x1000, 0x100, "rw", bytes([0xCC]) * 0x100)
@@ -102,7 +155,7 @@ class VirtualFilesTests(unittest.TestCase):
         read = create(0x1000, 0x80000000, 7, 0, 3, 1, 0)
         self.assertNotEqual(metadata, INVALID_HANDLE)
         self.assertNotEqual(read, INVALID_HANDLE)
-        self.assertEqual(services[("kernel32.dll", "ReadFile")](metadata, 0x1040, 3, 0x1048), 0)
+        self.assertEqual(services[("kernel32.dll", "ReadFile")](metadata, 0x1040, 3, 0x1048, 0), 0)
         self.assertEqual(services[("kernel32.dll", "SetFilePointerEx")](metadata, 1, 0x1040), 0)
         self.assertEqual(table.seek(metadata, 0), None)
         self.assertEqual(memory.read(0x1040, 16), b"\xcc" * 16)
@@ -307,7 +360,7 @@ class VirtualFilesTests(unittest.TestCase):
 
 
 def assemble_entry(extended=False, *, open_only=False, access=0x80000000,
-                   disposition=3, flags=0x80, template=0):
+                   disposition=3, flags=0x80, template=0, retry_read=False):
     code = bytearray()
     patches = []
 
@@ -346,11 +399,19 @@ def assemble_entry(extended=False, *, open_only=False, access=0x80000000,
         address("49 b8", IMAGE_BASE + POSITION_RVA)
         emit("41 b9 02 00 00 00")               # FILE_END
         call("SetFilePointerEx")
-    emit("48 89 d9")                             # mov rcx, rbx
-    address("48 ba", IMAGE_BASE + BUFFER_RVA)    # mov rdx, buffer
-    emit("41 b8 10 00 00 00")                    # mov r8d, 16
-    address("49 b9", IMAGE_BASE + READ_PTR_RVA)  # mov r9, read count
-    call("ReadFile")
+    def read_call(overlapped):
+        emit("48 89 d9")                         # mov rcx, rbx
+        address("48 ba", IMAGE_BASE + BUFFER_RVA)
+        emit("41 b8 10 00 00 00")                # mov r8d, 16
+        address("49 b9", IMAGE_BASE + READ_PTR_RVA)
+        address("48 b8", overlapped)
+        emit("48 89 44 24 20")                   # fifth argument
+        call("ReadFile")
+
+    if retry_read:
+        read_call(1)
+        emit("89 c6")                           # esi = rejected result
+    read_call(0)
     emit("48 89 d9")                             # mov rcx, rbx
     call("CloseHandle")
     address("48 ba", IMAGE_BASE + BUFFER_RVA)
@@ -509,6 +570,16 @@ class VfsRunnerTests(unittest.TestCase):
                 if expected == INVALID_HANDLE:
                     self.assertEqual(cpu.files.open("data.txt"), FILE_HANDLE_BASE)
                 self.assertEqual(cpu.files.named_size("data.txt"), 5)
+
+    def test_guest_rejects_overlapped_read_then_reads_same_bytes(self):
+        cpu = create_pe_cpu(parse_pe(make_vfs_pe(retry_read=True)), return_from_entry=True,
+                            files={"data.txt": b"hello world"})
+        cpu.run(max_steps=500)
+        self.assertEqual(cpu.regs["rsi"], 0)
+        self.assertEqual(cpu.regs["rax"], int.from_bytes(b"hell", "little"))
+        self.assertEqual(cpu.memory.read(IMAGE_BASE + BUFFER_RVA, 16),
+                         b"hello world" + bytes(5))
+        self.assertEqual(cpu.memory.read(IMAGE_BASE + READ_PTR_RVA, 4), b"\x0b" + bytes(3))
 
     def test_guest_reads_a_file_from_the_virtual_file_system(self):
         cpu = create_pe_cpu(parse_pe(make_vfs_pe()), return_from_entry=True,

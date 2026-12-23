@@ -567,6 +567,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         for key, callback in file_services(table, memory).items():
             if key[1] == "CreateFileW":
                 callback = StackArgumentService(callback, 3)
+            elif key[1] == "ReadFile":
+                callback = StackArgumentService(callback, 1)
             address = file_addresses.get(key[1])
             if address is not None:
                 cpu.replace_service(address, callback)

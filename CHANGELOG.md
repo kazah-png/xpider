@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Virtual `ReadFile` consumes the fifth Win64 argument and rejects
+  overlapped requests. Low-DWORD lengths, short reads and EOF are handled
+  without partial writes: the actual payload and count spans are checked
+  before either changes or the cursor advances.
+
 - Virtual `CreateFileW` consumes all seven Win64 arguments rather than
   ignoring the requested disposition and access. Only synchronous reads
   of already mapped files and metadata-only opens are accepted; rejected

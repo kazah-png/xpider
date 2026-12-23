@@ -633,6 +633,24 @@ than another read of scripted state. The total is 33.46% (33.5% displayed).
 This is synthetic output; physical haptics, device drivers and actual
 XInput remain absent.
 
+### Synchronous virtual file read review
+
+ReadFile now uses the fifth Win64 stack argument and rejects non-null
+OVERLAPPED requests. The requested length uses its low DWORD; the actual
+payload is previewed from the mapped asset without moving the cursor.
+Both disjoint writable output spans are checked before either changes.
+Zero-length, short and EOF reads report the actual count. The
+[file tests](../tests/test_vfs.py) cover rejected pointers and aliased
+outputs, unchanged memory and cursor, large requests, low-DWORD
+truncation, empty files and seeks past EOF. A synthetic PE first submits
+an unsupported overlapped read, then retries synchronously and obtains
+the original bytes.
+
+Kernel/OS services stay at 12% and storage at 3%, so the weighted total
+stays at 33.46% (33.5% displayed). This corrects the synchronous ABI and
+makes failures atomic within the existing mapped-file endpoint; there is
+still no asynchronous I/O, host filesystem or VFS last-error.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:
