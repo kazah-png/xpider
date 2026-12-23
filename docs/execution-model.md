@@ -1526,6 +1526,28 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   u8 triggers, four s16 axes, two reserved bytes) and returns 1, and
   `GetControllerButtons(index)` returns the mask alone. An unknown or
   disconnected controller and unreadable guest memory return 0.
+- `ReadControllerButtonEvent(index, pointer)` dequeues the oldest unread
+  effective button transition into a checked writable 16-byte record
+  (little-endian u64 guest tick, u32 newly pressed bits, u32 newly released
+  bits). The initial visible mask is zero. Each script line or explicit
+  device update produces at most one transition, after merging its fields;
+  same-tick script lines retain file order. Releasing and pressing between
+  polls is not lost merely because the final state is unchanged. Duplicate
+  masks and analogue-only updates produce no record. While disconnected the
+  visible mask is zero: a disconnect releases held buttons and a reconnect
+  presses the currently latched buttons. The queue is still readable while
+  disconnected. Records use the low 64 bits of the original event tick.
+  Each of the four controllers retains up to 256 unread records. On overflow
+  the oldest is discarded; a per-controller lifetime counter saturates at
+  the largest u64. `GetControllerButtonEventStats(index, pointer)` writes
+  pending count (u32), zero reserved DWORD, and cumulative overflow loss
+  (u64), without consuming an event. Both calls return 1 on success,
+  0 for an invalid index or output span; an empty event read also returns
+  0. Failed output validation neither advances the timeline nor consumes
+  records, and an empty read leaves the output untouched. The Python
+  device can inspect unread records using `button_events(index)` and
+  overflow loss using `button_events_dropped(index)`. The queue is
+  synthetic and independent of virtual motor output.
 - `SetControllerVibration(index, left, right)` sets two virtual motor
   levels, each a full integer from 0 to 65535. `GetControllerVibration(index,
   pointer)` writes both levels as two consecutive little-endian u16

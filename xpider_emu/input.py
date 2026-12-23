@@ -11,6 +11,7 @@ runtime uses (one instruction per microsecond), a program that polls the device
 always observes the same states in the same order.
 """
 
+import struct
 from collections import deque
 from dataclasses import dataclass
 
@@ -22,6 +23,10 @@ STATE_BYTES = 16
 VIBRATION_BYTES = 4
 VIBRATION_MAX = 0xFFFF
 MAX_VIBRATION_EVENTS = 256
+BUTTON_EVENT_BYTES = 16
+BUTTON_EVENT_STATS_BYTES = 16
+MAX_BUTTON_EVENTS = 256
+_MAX_U64 = (1 << 64) - 1
 BUTTON_BITS = {
     "dpad_up": 0x0001,
     "dpad_down": 0x0002,
@@ -42,6 +47,7 @@ TRIGGER_MAX = 0xFF
 STICK_MIN = -0x8000
 STICK_MAX = 0x7FFF
 _AXES = ("lt", "rt", "lx", "ly", "rx", "ry")
+_CHANGE_KEYS = frozenset(("buttons", "connected", *_AXES))
 
 
 @dataclass
@@ -157,6 +163,8 @@ class InputDevice:
         self._vibration = [(0, 0) for _ in range(MAX_CONTROLLERS)]
         self._vibration_events = deque(maxlen=MAX_VIBRATION_EVENTS)
         self.vibration_dropped = 0
+        self._button_events = [deque(maxlen=MAX_BUTTON_EVENTS) for _ in range(MAX_CONTROLLERS)]
+        self._button_dropped = [0] * MAX_CONTROLLERS
 
     def _set_connection(self, index: int, connected: bool, tick: int) -> None:
         self.connected[index] = connected
@@ -169,7 +177,9 @@ class InputDevice:
             return False
         tick = int(self.now())
         self._sync_to(tick)
+        previous = self._visible_buttons(index)
         self._set_connection(index, bool(connected), tick)
+        self._record_buttons(index, previous, tick)
         return True
 
     def apply(self, index: int, changes) -> bool:
@@ -181,6 +191,9 @@ class InputDevice:
         return self._apply(index, changes, tick)
 
     def _apply(self, index: int, changes, tick: int) -> bool:
+        if any(key not in _CHANGE_KEYS for key in changes):
+            return False
+        previous = self._visible_buttons(index)
         state = self.states[index]
         for key, value in changes.items():
             if key == "connected":
@@ -199,8 +212,55 @@ class InputDevice:
                 state.right_x = value
             elif key == "ry":
                 state.right_y = value
-            else:
-                return False
+        # A change set is one observable transition, regardless of the
+        # order of connection and button fields within the scripted line.
+        self._record_buttons(index, previous, tick)
+        return True
+
+    def _visible_buttons(self, index: int) -> int:
+        return self.states[index].buttons & 0xFFFFFFFF if self.connected[index] else 0
+
+    def _record_buttons(self, index: int, previous: int, tick: int) -> None:
+        current = self._visible_buttons(index)
+        if current == previous:
+            return
+        queue = self._button_events[index]
+        if len(queue) == MAX_BUTTON_EVENTS:
+            self._button_dropped[index] = min(_MAX_U64, self._button_dropped[index] + 1)
+        queue.append((tick & _MAX_U64, current & ~previous, previous & ~current))
+
+    @staticmethod
+    def _valid_index(index: int) -> bool:
+        return type(index) is int and 0 <= index < MAX_CONTROLLERS
+
+    def button_events(self, index: int) -> tuple[tuple[int, int, int], ...] | None:
+        """Observe the unread (tick, pressed, released) records without draining."""
+        if not self._valid_index(index):
+            return None
+        self.sync()
+        return tuple(self._button_events[index])
+
+    def button_event_stats(self, index: int) -> tuple[int, int] | None:
+        """Return pending count and cumulative overflow loss for this controller."""
+        if not self._valid_index(index):
+            return None
+        self.sync()
+        return len(self._button_events[index]), self._button_dropped[index]
+
+    def button_events_dropped(self, index: int) -> int | None:
+        stats = self.button_event_stats(index)
+        return None if stats is None else stats[1]
+
+    def read_button_event(self, index: int, consumer) -> bool:
+        """Deliver the oldest record, consuming it only after the sink returns."""
+        if not self._valid_index(index):
+            return False
+        self.sync()
+        queue = self._button_events[index]
+        if not queue:
+            return False
+        consumer(queue[0])
+        queue.popleft()
         return True
 
     def sync(self) -> int:
@@ -268,7 +328,8 @@ class InputDevice:
 
 INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
                  "GetControllerButtons", "SetControllerVibration",
-                 "GetControllerVibration")
+                 "GetControllerVibration", "ReadControllerButtonEvent",
+                 "GetControllerButtonEventStats")
 
 
 def input_services(device: InputDevice, memory):
@@ -307,7 +368,30 @@ def input_services(device: InputDevice, memory):
             return 0
         return 1
 
+    def read_button_event(index=0, pointer=0, *_rest):
+        if not device._valid_index(index) or not pointer or memory is None:
+            return 0
+        try:
+            memory.check_write(pointer, BUTTON_EVENT_BYTES)
+            return int(device.read_button_event(
+                index, lambda event: memory.write(pointer, struct.pack("<QII", *event))))
+        except MemoryFault:
+            return 0
+
+    def get_button_event_stats(index=0, pointer=0, *_rest):
+        if not device._valid_index(index) or not pointer or memory is None:
+            return 0
+        try:
+            memory.check_write(pointer, BUTTON_EVENT_STATS_BYTES)
+            pending, dropped = device.button_event_stats(index)
+            memory.write(pointer, struct.pack("<IIQ", pending, 0, dropped))
+        except MemoryFault:
+            return 0
+        return 1
+
     return {
+        ("input.dll", "ReadControllerButtonEvent"): read_button_event,
+        ("input.dll", "GetControllerButtonEventStats"): get_button_event_stats,
         ("input.dll", "GetControllerVibration"): get_controller_vibration,
         ("input.dll", "SetControllerVibration"): set_controller_vibration,
         ("input.dll", "GetControllerCount"): get_controller_count,

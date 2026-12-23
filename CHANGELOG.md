@@ -55,6 +55,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Synthetic controllers retain a bounded FIFO of timestamped pressed and
+  released button bits with a guest-readable pending/loss record. Changes
+  between polls and connection transitions remain observable, and invalid
+  output spans do not consume records. Analogue-only changes and repeated
+  masks produce no event.
+
 - The synthetic GPU now assembles triangle strips as well as lists, with
   16- or 32-bit indices and optional strip restart at the all-ones index.
   Both indexed raster paths share checked batch decoding, alternating

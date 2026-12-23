@@ -27,11 +27,11 @@ missing code that a title would execute immediately.
 | Kernel and OS services | 15% | 17% | 2.5 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections with cooperative contention, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
-| Input and peripherals | 3% | 14% | 0.4 | scripted controllers with buttons, triggers and sticks, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
+| Input and peripherals | 3% | 16% | 0.5 | scripted controllers with buttons, triggers, sticks and bounded guest-readable timestamped press/release FIFOs with overflow accounting, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 35.1% (no commercial title runs yet)
+Total estimated progress: 35.2% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -1316,6 +1316,32 @@ index streams, rather than only fixed-width lists. The weighted estimate
 moves from 34.86% to 35.11% (35.1% displayed). This still is not an RDNA
 command processor, a programmable vertex stage or evidence of game
 compatibility.
+
+### Buffered controller button review
+
+A guest can now drain each synthetic controller's bounded FIFO of
+timestamped button presses and releases. Effective changes are recorded
+at their scripted time rather than the next poll. The set of visible
+buttons falls to zero on disconnect and returns to the latched mask on
+reconnect; each scripted line is one coherent update. Duplicate masks
+and analogue-only changes do not create button events. The guest can
+query pending records and cumulative saturating overflow loss. Checked
+output spans prevent rejected or empty reads from consuming records or
+overwriting the output. The original controller state and virtual motor
+semantics are unchanged.
+
+Seven [button-event tests](../tests/test_input_events.py) check same-tick
+ordering, delayed observation, simultaneous connection and button
+updates, per-channel FIFO overflow, exact timestamp and little-endian
+record layouts, invalid pointers and imports, and count saturation.
+A self-authored PE reads four complete changes at the same tick even
+though the current mask is zero, drains the FIFO and checks its stats.
+
+Input coverage moves from 14% to 16% because guest software can now
+receive asynchronous button transitions and detect lost records instead
+of relying solely on snapshots. The weighted estimate moves from
+35.11% to 35.17% (35.2% displayed). This still is not XInput, host
+controller access, wireless protocols or hardware output.
 
 ## Related work: decomp.dev
 
