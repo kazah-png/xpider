@@ -466,6 +466,30 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   Subsequent waits behave normally after acquisition until a new owner
   terminates while holding the mutex. The runtime cannot repair the protected
   guest state; the guest must decide whether it remains consistent.
+  Separate from the HANDLE namespace, the same option enables
+  [critical sections](https://learn.microsoft.com/en-us/windows/win32/sync/critical-section-objects)
+  in guest-provided, aligned, readable and writable 40-byte Win64
+  storage. InitializeCriticalSection, InitializeCriticalSectionAndSpinCount
+  and InitializeCriticalSectionEx establish at most 64 distinct,
+  nonoverlapping live sections. Their contents are opaque zeroed bytes;
+  the scheduler keeps owner and recursion state by address. The guest
+  must keep that storage mapped and not copy or modify it while live.
+  Spin counts are accepted but ignored in this single cooperative
+  interpreter; Ex accepts only zero low-DWORD flags. Enter blocks and
+  retries the same service when woken; TryEnter returns 0 immediately
+  on contention. Each successful recursive acquisition needs a matching
+  Leave; only the final release wakes contenders. A woken but pending
+  retry still prevents Delete. Acquisition is not guaranteed FIFO.
+  Delete accepts only unowned sections with no pending retry, clears
+  the opaque storage and makes the address reusable.
+  Invalid or duplicate initialization through BOOL variants returns
+  0 (87 invalid argument or 8 capacity with per-thread last error).
+  Invalid void operations, excessive recursion and reuse after deletion
+  give terminal service diagnostics; owner termination poisons rather
+  than releases the critical section, since it has no abandoned-wait
+  result. These are explicit synthetic rules for undefined guest usage,
+  not Windows exception delivery. No real RTL_CRITICAL_SECTION fields,
+  native lock, spinning or concurrent host threads are exposed.
   No real host mutex or thread is used. Semaphores count
   down on acquire and cannot exceed their maximum.
   [CreateSemaphoreW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createsemaphorew)

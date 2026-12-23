@@ -144,6 +144,154 @@ class Semaphore(WaitObject):
         self.count -= 1
 
 
+CRITICAL_SECTION_BYTES = 40
+MAX_CRITICAL_SECTIONS = 64
+MAX_CRITICAL_RECURSION = 0x7FFFFFFF
+CRITICAL_SECTION_SYMBOLS = (
+    "InitializeCriticalSection", "InitializeCriticalSectionAndSpinCount",
+    "InitializeCriticalSectionEx", "EnterCriticalSection",
+    "TryEnterCriticalSection", "LeaveCriticalSection", "DeleteCriticalSection",
+)
+
+
+@dataclass
+class CriticalSection(Mutex):
+    """Address-keyed recursive lock, never an object in the handle table."""
+
+    poisoned: bool = False
+
+
+class CriticalSections:
+    """Bounded opaque guest critical sections, with no host locks or spinning."""
+
+    def __init__(self, scheduler):
+        self.scheduler = scheduler
+        self.memory = getattr(scheduler, "memory", None)
+        self.objects: dict[int, CriticalSection] = {}
+        scheduler.add_halt_observer(self.thread_halted)
+
+    def valid_span(self, address: int) -> bool:
+        if (self.memory is None or type(address) is not int
+                or address <= 0 or address % 8):
+            return False
+        try:
+            self.memory.read(address, CRITICAL_SECTION_BYTES)
+            self.memory.check_write(address, CRITICAL_SECTION_BYTES)
+        except MemoryFault:
+            return False
+        return True
+
+    def initialize(self, address: int) -> int:
+        """Return a synthetic error code, or zero on successful initialization."""
+        if (not self.valid_span(address) or any(
+                address < other + CRITICAL_SECTION_BYTES
+                and other < address + CRITICAL_SECTION_BYTES
+                for other in self.objects)):
+            return ERROR_INVALID_PARAMETER
+        if len(self.objects) >= MAX_CRITICAL_SECTIONS:
+            return ERROR_NOT_ENOUGH_MEMORY
+        # The guest must treat the storage as opaque. The scheduler owns
+        # the live state, not the bytes at this address.
+        self.memory.write(address, bytes(CRITICAL_SECTION_BYTES))
+        self.objects[address] = CriticalSection()
+        return 0
+
+    def _checked(self, address: int) -> CriticalSection:
+        if not self.valid_span(address) or address not in self.objects:
+            raise ValueError("uninitialized or invalid critical section")
+        obj = self.objects[address]
+        if obj.poisoned:
+            raise ValueError("critical section owner terminated")
+        return obj
+
+    def enter(self, address: int, *, blocking: bool) -> int:
+        obj = self._checked(address)
+        index = self.scheduler.index
+        if obj.can_acquire(index):
+            if obj.recursion >= MAX_CRITICAL_RECURSION:
+                raise ValueError("critical section recursion limit")
+            obj.waiters.discard(index)
+            obj.acquire(index)
+            return 1
+        if not blocking:
+            return 0
+        # Keep the registration even after a wake: another thread may
+        # acquire first, and a pending retry must preclude deletion.
+        obj.waiters.add(index)
+        self.scheduler.block_current()
+        self.scheduler.switch()
+        raise Blocked()
+
+    def _wake(self, obj: CriticalSection) -> None:
+        for index in sorted(obj.waiters):
+            self.scheduler.wake(index)
+
+    def leave(self, address: int) -> None:
+        obj = self._checked(address)
+        if not obj.release(self.scheduler.index):
+            raise ValueError("critical section not owned by caller")
+        if obj.owner is None:
+            self._wake(obj)
+
+    def delete(self, address: int) -> None:
+        obj = self._checked(address)
+        if obj.owner is not None or obj.waiters:
+            raise ValueError("critical section still owned or awaited")
+        del self.objects[address]
+        self.memory.write(address, bytes(CRITICAL_SECTION_BYTES))
+
+    def thread_halted(self, index: int) -> None:
+        for obj in self.objects.values():
+            obj.waiters.discard(index)
+            if obj.owner == index:
+                # Unlike a waitable mutex, critical sections have no
+                # abandoned-acquisition result. Undefined guest usage
+                # becomes a deterministic diagnostic, not a successful lock.
+                obj.poisoned = True
+                self._wake(obj)
+
+
+def critical_section_services(table: CriticalSections, set_last_error=None):
+    """Win64 callbacks; invalid void operations fail visibly rather than return."""
+    def initialize(address=0, *_args):
+        error = table.initialize(address)
+        if error:
+            raise ValueError(f"critical section initialization failed ({error})")
+        return 0
+
+    def initialize_spin(address=0, _spin=0, *_args):
+        error = table.initialize(address)
+        if error and set_last_error is not None:
+            set_last_error(error)
+        return int(not error)
+
+    def initialize_ex(address=0, spin=0, flags=0, *_args):
+        if flags & 0xFFFFFFFF:
+            if set_last_error is not None:
+                set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        return initialize_spin(address, spin)
+
+    def enter(address=0, *_args):
+        table.enter(address, blocking=True)
+        return 0
+
+    def try_enter(address=0, *_args):
+        return table.enter(address, blocking=False)
+
+    def leave(address=0, *_args):
+        table.leave(address)
+        return 0
+
+    def delete(address=0, *_args):
+        table.delete(address)
+        return 0
+
+    return {("kernel32.dll", name): callback for name, callback in zip(
+        CRITICAL_SECTION_SYMBOLS,
+        (initialize, initialize_spin, initialize_ex, enter, try_enter, leave, delete))}
+
+
 class EventTable:
     """Handles for synthetic wait objects, one table per runtime."""
 
@@ -152,6 +300,7 @@ class EventTable:
         self._objects: dict[int, WaitObject] = {}
         self._next_handle = 1
         self._clock_registered = False
+        self.critical_sections = CriticalSections(scheduler)
         scheduler.add_halt_observer(self.abandon_thread)
 
     def abandon_thread(self, index: int) -> None:
@@ -532,13 +681,14 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
         ("kernel32.dll", "WaitForSingleObject"): wait_for_single_object,
         ("kernel32.dll", "WaitForMultipleObjects"): wait_for_multiple_objects,
         ("kernel32.dll", "CloseHandle"): lambda handle, *_args: table.close(handle),
+        **critical_section_services(table.critical_sections, set_last_error),
     }
 
 
 SYNC_SYMBOLS = ("CreateEventW", "CreateMutexW", "CreateSemaphoreW",
                 "CreateWaitableTimerW", "SetWaitableTimer", "CancelWaitableTimer", "SetEvent",
                 "ResetEvent", "ReleaseMutex", "ReleaseSemaphore",
-                "WaitForSingleObject", "WaitForMultipleObjects", "CloseHandle")
+                "WaitForSingleObject", "WaitForMultipleObjects", "CloseHandle") + CRITICAL_SECTION_SYMBOLS
 
 
 def sync_service_placeholders():

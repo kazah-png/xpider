@@ -49,6 +49,15 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The opt-in Win64 sync model now supports opaque address-keyed critical
+  sections with recursive ownership, nonblocking try-enter, cooperative
+  blocking enter and final-release wakes. Initialization and deletion
+  validate guest storage and lifetime, with a separate bounded table
+  and explicit diagnostics for invalid use or owner termination.
+  A synthetic two-thread PE verifies recursive contention and retry;
+  direct tests cover capacity, suspended contenders and failed operations.
+
+
 - Legacy SSE2 unsigned-byte and signed-word minima/maxima now execute
   directly in the native core, in emitted blocks and in the Python JIT.
   The four forms preserve flags and the upper YMM half, check the whole
