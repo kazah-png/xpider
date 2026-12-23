@@ -746,14 +746,24 @@ Python JIT and block engine support these ten forms.
   `V_MOV_B32`, `V_ADD_NC_U32`, `V_CNDMASK_B32`, `V_CMP_*` and `V_CMPX_*`
   predicates for U32, I32 and F32, scalar mask save/restore, and terminal
   `S_ENDPGM`. All 32 lanes start
-  active and VCC starts clear. Comparisons only count active lanes.
+  active; VCC and SCC start clear. Vector comparisons only count active lanes.
   `V_CMP` replaces VCC, whose bits select an operand in `V_CNDMASK_B32`;
   `V_CMPX` narrows EXEC without writing VCC. Inactive lanes keep their vector
   register values. `S_AND_SAVEEXEC_B32` and `S_XOR_SAVEEXEC_B32` save
   the old mask into an SGPR before combining EXEC with the source mask.
+  Both set SCC according to whether the new EXEC is nonzero.
   `S_MOV_B32` writes an SGPR or EXEC_LO from an SGPR, EXEC_LO, VCC_LO,
   inline integer or literal. The 32 SGPRs start zero; scalar operations
-  continue with empty EXEC. `V_READFIRSTLANE_B32` copies the value of the
+  continue with empty EXEC. The wave executes the standalone scalar
+  subset's nine SOP2 arithmetic/bitwise/select operations and twelve
+  signed/unsigned SOPC predicates against the same SGPR file.
+  SCC holds unsigned carry for ADD/ADDC, nonzero result for logical
+  operations and shifts, and the predicate result for SOPC. CSELECT
+  reads but does not change it. The two scalar sources may be SGPRs,
+  EXEC_LO, VCC_LO, inline values or at most one literal; SOP2 writes
+  only ordinary SGPRs. The existing scalar MOV and vector instructions
+  preserve SCC. No special-register arithmetic destination is added.
+  `V_READFIRSTLANE_B32` copies the value of the
   lowest active lane from a VGPR to an SGPR, or lane zero when EXEC is
   empty. Vector instructions with a general first source can broadcast an
   SGPR to all lanes; their second source, if any, is still a VGPR.
@@ -794,14 +804,17 @@ Python JIT and block engine support these ten forms.
   and not-equal differ on NaN. Both always-false and always-true predicates
   still honor EXEC. FP16/FP64 and class tests remain unsupported. A
   synthetic PE selects two colors using a fractional-coordinate threshold.
-  No instruction reads SCC in this subset.
   In this synthetic ABI `v0` starts with each lane's index and `v1` through
   `v31` start at zero. Successful completion writes all 32 final `v0`
   values to a separate aligned 128-byte VRAM span, lowest lane first.
-  `S_BRANCH` and `S_CBRANCH_EXECZ/EXECNZ` branch to decoded instruction
+  `S_BRANCH`, `S_CBRANCH_EXECZ/EXECNZ` and
+  `S_CBRANCH_SCC0/SCC1` branch to decoded instruction
   boundaries using a signed displacement in words from the next instruction.
   A 256-instruction budget also applies to wave32. A synthetic PE draws the
-  results of a loop whose lanes exit at different iterations.
+  results of a loop whose lanes exit at different iterations. A separate
+  guest renders a gradient advanced by a uniform scalar-controlled loop
+  while retaining all per-lane values. All encodings were checked with
+  LLVM gfx1030; this is still a bounded synthetic single wave.
 - The local data share (LDS) subset accepts public 64-bit encodings for
   `DS_WRITE_B8/B16/B32` and `DS_READ_U8/I8/U16/I16/B32`. The two instruction
   words count once against the instruction budget, and branch targets

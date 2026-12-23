@@ -60,6 +60,24 @@ BITWISE = {
 BINARY_OPS = frozenset((S_ADD_U32, S_ADDC_U32, S_CSELECT_B32, *BITWISE))
 
 
+def compare_scalar(op: int, a: int, b: int) -> int:
+    """Return SCC for a decoded signed or unsigned SOPC comparison."""
+    if op < len(COMPARE):
+        a, b = _signed32(a), _signed32(b)
+    return int(COMPARE[op % len(COMPARE)](a, b))
+
+
+def binary_scalar(op: int, a: int, b: int, scc: int) -> tuple[int, int]:
+    """Return the destination word and next SCC for a decoded SOP2."""
+    if op == S_CSELECT_B32:
+        return (a if scc else b), scc
+    if op in BITWISE:
+        result = BITWISE[op](a, b) & MASK32
+        return result, int(result != 0)
+    total = a + b + (scc if op == S_ADDC_U32 else 0)
+    return total & MASK32, total >> 32
+
+
 def _source(selector: int, registers: list[int], literal: int) -> int:
     if selector < SGPR_COUNT:
         return registers[selector]
@@ -149,16 +167,7 @@ def execute_scalar(code: bytes) -> int:
             continue
         a, b = operands
         if kind == "compare":
-            if op < len(COMPARE):
-                a, b = _signed32(a), _signed32(b)
-            scc = int(COMPARE[op % len(COMPARE)](a, b))
-        elif op == S_CSELECT_B32:
-            registers[dst] = a if scc else b
-        elif op in BITWISE:
-            registers[dst] = BITWISE[op](a, b) & MASK32
-            scc = int(registers[dst] != 0)
+            scc = compare_scalar(op, a, b)
         else:
-            total = a + b + (scc if op == S_ADDC_U32 else 0)
-            registers[dst] = total & MASK32
-            scc = total >> 32
+            registers[dst], scc = binary_scalar(op, a, b, scc)
     raise ScalarProgramError("scalar instruction budget exhausted")

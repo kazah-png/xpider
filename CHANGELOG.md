@@ -49,6 +49,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Wave32 now executes nine public scalar SOP2 operations and twelve SOPC
+  comparisons with shared scalar semantics, independent SCC, and SCC0/1
+  branches. Scalar work continues with empty EXEC; mask-save operations
+  set SCC from the new EXEC. Uniform loop control is verified in a
+  guest that adds three successive uniform values to each lane.
+
 - Two synthetic texture binding commands accept RGBA8, BGRA8, R8 and
   RG8, including pitched rows and packed mip chains. Each tap expands
   to RGBA before filtering and blending; feedback checks use the actual

@@ -12,9 +12,11 @@ import operator
 import struct
 from typing import NamedTuple
 
-from .rdna_scalar import (LITERAL, MASK32, MAX_PROGRAM_STEPS, MAX_PROGRAM_WORDS,
-                          S_BRANCH, S_ENDPGM, SGPR_COUNT, SOP1_ENCODING, SOP1_MASK,
-                          SOPP_MASK, S_MOV_B32)
+from .rdna_scalar import (BINARY_OPS, COMPARE, LITERAL, MASK32, MAX_PROGRAM_STEPS,
+                          MAX_PROGRAM_WORDS, S_BRANCH, S_CBRANCH_SCC0,
+                          S_CBRANCH_SCC1, S_ENDPGM, SGPR_COUNT, SOP1_ENCODING,
+                          SOP1_MASK, SOP2_ENCODING, SOP2_MASK, SOPC_ENCODING,
+                          SOPC_MASK, SOPP_MASK, S_MOV_B32, binary_scalar, compare_scalar)
 
 
 WAVE_LANES = 32
@@ -106,7 +108,8 @@ S_AND_SAVEEXEC_B32 = 60
 S_XOR_SAVEEXEC_B32 = 62
 S_CBRANCH_EXECZ = 0xBF880000
 S_CBRANCH_EXECNZ = 0xBF890000
-BRANCH_OPS = (S_BRANCH, S_CBRANCH_EXECZ, S_CBRANCH_EXECNZ)
+BRANCH_OPS = (S_BRANCH, S_CBRANCH_SCC0, S_CBRANCH_SCC1,
+              S_CBRANCH_EXECZ, S_CBRANCH_EXECNZ)
 
 
 def _signed32(value: int) -> int:
@@ -293,6 +296,32 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             else:
                 raise WaveProgramError(f"unsupported wave scalar word {word:#010x}")
             register_source = src0 < SGPR_COUNT or src0 in (EXEC_LO, VCC_LO)
+        elif word & SOPC_MASK == SOPC_ENCODING or word & SOP2_MASK == SOP2_ENCODING:
+            src0, src1 = word & 0xFF, (word >> 8) & 0xFF
+            if word & SOPC_MASK == SOPC_ENCODING:
+                kind, op, dst = "scalar-compare", (word >> 16) & 0x7F, 0
+                if op >= 2 * len(COMPARE):
+                    raise WaveProgramError("unsupported scalar comparison")
+            else:
+                kind = "scalar-binary"
+                op, dst = (word >> 23) & 0x7F, (word >> 16) & 0x7F
+                if op not in BINARY_OPS or dst >= SGPR_COUNT:
+                    raise WaveProgramError("unsupported scalar binary operation or destination")
+            selectors = (src0, src1)
+            if any(not (src < SGPR_COUNT or src in (EXEC_LO, VCC_LO, LITERAL)
+                        or 128 <= src <= 208 or src in FLOAT_INLINE)
+                   for src in selectors):
+                raise WaveProgramError("unsupported scalar source")
+            literal = 0
+            if LITERAL in selectors:
+                if selectors.count(LITERAL) != 1:
+                    raise WaveProgramError("two literal sources are not supported")
+                if index == len(words):
+                    raise WaveProgramError("missing wave literal")
+                literal = words[index]
+                index += 1
+            result[pc] = _Instruction(kind, op, dst, src0, src1, literal, index)
+            continue
         else:
             dst, src0, src1 = (word >> 17) & 0xFF, word & 0x1FF, (word >> 9) & 0xFF
             vop2 = word >> 25
@@ -378,6 +407,7 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
     lds = bytearray(LDS_BYTES)
     index = 0
     vcc = 0
+    scc = 0
     exec_mask = MASK32
 
     def scalar_source(selector: int, literal: int) -> int:
@@ -473,8 +503,10 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
                 registers[dst] = tuple(values)
             continue
         if kind == "branch":
-            if op == S_BRANCH or (op == S_CBRANCH_EXECZ and not exec_mask) or (
-                    op == S_CBRANCH_EXECNZ and exec_mask):
+            if (op == S_BRANCH or (op == S_CBRANCH_EXECZ and not exec_mask)
+                    or (op == S_CBRANCH_EXECNZ and exec_mask)
+                    or (op == S_CBRANCH_SCC0 and not scc)
+                    or (op == S_CBRANCH_SCC1 and scc)):
                 index = dst
             continue
         if kind == "scalar-move":
@@ -488,6 +520,15 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
             value = scalar_source(src0, literal)  # Read before saving, even if src == dst.
             scalar_registers[dst] = exec_mask
             exec_mask = (exec_mask & value) if op == S_AND_SAVEEXEC_B32 else (exec_mask ^ value)
+            scc = int(exec_mask != 0)
+            continue
+        if kind in ("scalar-binary", "scalar-compare"):
+            # Scalar instructions execute once even when no vector lane is active.
+            a, b = scalar_source(src0, literal), scalar_source(src1, literal)
+            if kind == "scalar-compare":
+                scc = compare_scalar(op, a, b)
+            else:
+                scalar_registers[dst], scc = binary_scalar(op, a, b, scc)
             continue
         if kind == "read-first-lane":
             # READFIRSTLANE ignores the mask for the access itself. When EXEC
