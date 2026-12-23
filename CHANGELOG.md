@@ -43,6 +43,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Two synthetic texture binding commands accept RGBA8, BGRA8, R8 and
+  RG8, including pitched rows and packed mip chains. Each tap expands
+  to RGBA before filtering and blending; feedback checks use the actual
+  encoded span. Old binds still select RGBA8 and mip generation remains
+  RGBA8-only. Tested through both raster paths, split ring packets and
+  exact guest-generated framebuffer bytes.
+
 - Owned synthetic mutexes are abandoned when their thread terminates.
   The scheduler clears all recursion and wakes waiters independently of
   the worker completion handle. Single and multi-waits return the

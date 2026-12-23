@@ -703,7 +703,9 @@ Python JIT and block engine support these ten forms.
   sx, sy, dx, dy, width, height), `32` READ_DEPTH_STENCIL(output offset),
   `33` GENERATE_TEXTURE_MIPS(offset, width, height, levels),
   `34` SET_TEXTURE_LOD(lod in 1/256 level units),
-  `35` SET_WRAP_AXES(u mode, v mode)
+  `35` SET_WRAP_AXES(u mode, v mode),
+  `36` SET_TEXTURE_FORMAT(offset, width, height, pitch, format),
+  `37` SET_TEXTURE_FORMAT_MIPS(offset, width, height, levels, format)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -894,7 +896,8 @@ Python JIT and block engine support these ten forms.
   default. Disabled bytes retain their destination values even after blending.
   A zero mask disables colour writes without disabling depth or stencil
   updates. The mask persists across target changes; `CLEAR` ignores it.
-- Textures are RGBA8888 pixel arrays inside video memory, at most 256x256.
+- Textures are pixel arrays inside video memory, at most 256x256.
+  The legacy texture commands bind RGBA8888.
   `SET_TEXTURE` uses tightly packed rows. With `SET_TEXTURE_PITCH`, the byte
   distance between row starts must be a multiple of four and at least
   `width * 4`. Filtering and wrapping still use the visible dimensions, not
@@ -917,6 +920,23 @@ Python JIT and block engine support these ten forms.
   selected level; triangles express their UVs in 1/256 of its texels.
   The existing filter, wrap and target-overlap checks apply to that level
   alone. An integer selection clears the fractional LOD weight.
+- `SET_TEXTURE_FORMAT` binds a pitched single level, and
+  `SET_TEXTURE_FORMAT_MIPS` binds a packed chain with the same level
+  dimensions as the older command. Both accept synthetic format IDs:
+  0 RGBA8 (R,G,B,A), 1 BGRA8 (B,G,R,A), 2 R8 (R), and
+  3 RG8 (R,G), with 4, 4, 1 and 2 bytes per texel respectively.
+  The offset and pitch must be multiples of the texel size; each
+  visible row occupies width times that size. The complete pitched
+  span (including inter-row padding but not trailing padding) or packed
+  chain must be readable. Each tap is decoded to RGBA before filtering:
+  BGRA exchanges red and blue, R8 supplies zero green and blue and
+  opaque alpha, RG8 supplies zero blue and opaque alpha. This works
+  with both raster paths, all address modes, fractional levels and
+  blend modes. Feedback checks use the actual encoded byte sizes.
+  Invalid packets leave format, levels and fractional selection intact;
+  an older texture bind restores RGBA8. Render targets and
+  GENERATE_TEXTURE_MIPS remain RGBA8, with no sRGB, compression,
+  hardware layouts or native surface descriptors.
 - `SET_TEXTURE_LOD(lod)` selects an explicit fractional level with eight
   fractional bits, from 0 through (levels - 1) * 256 inclusive. The
   integer part is the first level; a nonzero fraction samples the next
@@ -937,7 +957,7 @@ Python JIT and block engine support these ten forms.
   SET_TEXTURE_LEVEL clears the fraction; mip generation preserves it.
   No automatic derivatives, anisotropy or RDNA hardware texture
   descriptors are implemented.
-- `GENERATE_TEXTURE_MIPS(offset, width, height, levels)` uses that same
+- `GENERATE_TEXTURE_MIPS(offset, width, height, levels)` uses the RGBA8
   packed layout with at least two levels. Each lower level is produced
   from the previous one with an exact area-weighted box filter, including
   fractional coverage where a destination boundary cuts a source texel,

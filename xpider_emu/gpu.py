@@ -59,6 +59,8 @@ CMD_READ_DEPTH_STENCIL = 32
 CMD_GENERATE_TEXTURE_MIPS = 33
 CMD_SET_TEXTURE_LOD = 34
 CMD_SET_WRAP_AXES = 35
+CMD_SET_TEXTURE_FORMAT = 36
+CMD_SET_TEXTURE_FORMAT_MIPS = 37
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -87,6 +89,11 @@ BLEND_COPY = 0
 BLEND_ALPHA = 1
 BLEND_ADDITIVE = 2
 BLEND_PREMULTIPLIED = 3
+TEXTURE_RGBA8 = 0
+TEXTURE_BGRA8 = 1
+TEXTURE_R8 = 2
+TEXTURE_RG8 = 3
+_TEXTURE_BYTES = (4, 4, 1, 2)
 FILTER_NEAREST = 0
 FILTER_BILINEAR = 1
 WRAP_CLAMP = 0
@@ -115,6 +122,7 @@ class GpuDevice:
         self.viewport = (0, 0, FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT)
         self.texture = None          # (offset from VRAM_BASE, width, height, pitch)
         self.texture_levels = ()
+        self.texture_format = TEXTURE_RGBA8
         self.texture_level = 0
         self.texture_lod_fraction = 0
         self.blend = BLEND_COPY
@@ -490,20 +498,44 @@ class GpuDevice:
         if not 0 <= offset <= VRAM_SIZE - size:
             return False
         self.texture_levels = ((offset, width, height, pitch),)
+        self.texture_format = TEXTURE_RGBA8
+        return self.set_texture_level(0)
+
+    def set_texture_format(self, offset: int, width: int, height: int,
+                           pitch: int, format_id: int) -> bool:
+        """Bind a pitched texture with an explicit unorm byte layout."""
+        if (not all(type(v) is int for v in (offset, width, height, pitch, format_id))
+                or not 0 <= format_id < len(_TEXTURE_BYTES)
+                or not (0 < width <= MAX_TEXTURE_SIZE and 0 < height <= MAX_TEXTURE_SIZE)):
+            return False
+        bpp = _TEXTURE_BYTES[format_id]
+        row_bytes = width * bpp
+        if offset % bpp or pitch % bpp or not row_bytes <= pitch <= VRAM_SIZE:
+            return False
+        size = (height - 1) * pitch + row_bytes
+        if not 0 <= offset <= VRAM_SIZE - size:
+            return False
+        try:
+            self.memory.read(VRAM_BASE + offset, size)
+        except MemoryFault:
+            return False
+        self.texture_levels = ((offset, width, height, pitch),)
+        self.texture_format = format_id
         return self.set_texture_level(0)
 
     @staticmethod
-    def _texture_mip_chain(offset: int, width: int, height: int, levels: int):
+    def _texture_mip_chain(offset: int, width: int, height: int, levels: int,
+                           bpp: int = PIXEL_BYTES):
         """Return the packed layout or None, without touching video memory."""
         if not (all(type(value) is int for value in (offset, width, height, levels))
-                and 0 <= offset < VRAM_SIZE and offset % PIXEL_BYTES == 0
+                and 0 <= offset < VRAM_SIZE and offset % bpp == 0
                 and 0 < width <= MAX_TEXTURE_SIZE and 0 < height <= MAX_TEXTURE_SIZE
                 and 1 <= levels <= max(width, height).bit_length()):
             return None
         chain = []
         end = offset
         for _ in range(levels):
-            pitch = width * PIXEL_BYTES
+            pitch = width * bpp
             chain.append((end, width, height, pitch))
             end += pitch * height
             width, height = max(1, width // 2), max(1, height // 2)
@@ -511,7 +543,15 @@ class GpuDevice:
 
     def set_texture_mips(self, offset: int, width: int, height: int, levels: int) -> bool:
         """Bind consecutive tightly packed RGBA8888 mip levels, starting at zero."""
-        chain = self._texture_mip_chain(offset, width, height, levels)
+        return self.set_texture_format_mips(offset, width, height, levels, TEXTURE_RGBA8)
+
+    def set_texture_format_mips(self, offset: int, width: int, height: int,
+                                levels: int, format_id: int) -> bool:
+        """Bind consecutive levels in a single explicit byte layout."""
+        if type(format_id) is not int or not 0 <= format_id < len(_TEXTURE_BYTES):
+            return False
+        chain = self._texture_mip_chain(offset, width, height, levels,
+                                        _TEXTURE_BYTES[format_id])
         if chain is None:
             return False
         last, _, rows, pitch = chain[-1]
@@ -520,6 +560,7 @@ class GpuDevice:
         except MemoryFault:
             return False
         self.texture_levels = chain
+        self.texture_format = format_id
         return self.set_texture_level(0)
 
     @staticmethod
@@ -650,8 +691,15 @@ class GpuDevice:
         return 0 if value < 0 else (size - 1 if value >= size else value)
 
     def _texel(self, offset: int, pitch: int, u: int, v: int) -> int:
-        address = VRAM_BASE + offset + v * pitch + u * PIXEL_BYTES
-        return int.from_bytes(self.memory.read(address, PIXEL_BYTES), "little")
+        bpp = _TEXTURE_BYTES[self.texture_format]
+        address = VRAM_BASE + offset + v * pitch + u * bpp
+        data = self.memory.read(address, bpp)
+        if self.texture_format == TEXTURE_BGRA8:
+            b, g, r, a = data
+            return r | (g << 8) | (b << 16) | (a << 24)
+        if self.texture_format in (TEXTURE_R8, TEXTURE_RG8):
+            return 0xFF000000 | int.from_bytes(data, "little")
+        return int.from_bytes(data, "little")
 
     @staticmethod
     def _sample_axis(position: int, destination: int, texture: int):
@@ -731,7 +779,7 @@ class GpuDevice:
         if self.texture_lod_fraction:
             levels += (self.texture_levels[self.texture_level + 1],)
         for offset, width, height, pitch in levels:
-            end = offset + (height - 1) * pitch + width * PIXEL_BYTES
+            end = offset + (height - 1) * pitch + width * _TEXTURE_BYTES[self.texture_format]
             if end > self.target_offset and self.target_offset + FRAMEBUFFER_BYTES > offset:
                 return False
         return True
@@ -1034,6 +1082,8 @@ class GpuDevice:
         CMD_GENERATE_TEXTURE_MIPS: (5, "generate_texture_mips", True),
         CMD_SET_TEXTURE_LOD: (2, "set_texture_lod", True),
         CMD_SET_WRAP_AXES: (3, "set_wrap_axes", True),
+        CMD_SET_TEXTURE_FORMAT: (6, "set_texture_format", True),
+        CMD_SET_TEXTURE_FORMAT_MIPS: (6, "set_texture_format_mips", True),
         CMD_FENCE: (2, None, False),
     }
 
