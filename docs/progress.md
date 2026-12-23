@@ -22,7 +22,7 @@ missing code that a title would execute immediately.
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, immediate word/dword/qword/byte shifts and word/dword shuffles; wider SIMD and register allocation remain |
-| GPU (RDNA2 command processing and shaders) | 25% | 24% | 6.0 | synthetic rasteriser with constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirrored texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets with uniform SCC control inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
+| GPU (RDNA2 command processing and shaders) | 25% | 24% | 6.0 | synthetic rasteriser with constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets with uniform SCC control inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 20% | 0.6 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains, timed master-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
 | Kernel and OS services | 15% | 16% | 2.4 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, typed handle closure, per-thread last-error for thread queries and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
@@ -1080,6 +1080,31 @@ recover and branch on file-service outcomes rather than receiving
 only an ambiguous sentinel. The weighted estimate goes from 34.53%
 to 34.68% (34.7% displayed). Storage remains 3%: the file namespace
 is still immutable, flat and explicitly supplied by the caller.
+
+### Texture border addressing review
+
+The synthetic sampler now accepts a fourth independent address mode.
+A tap outside a border-addressed axis resolves to a configurable
+decoded RGBA8 colour, rather than a clamped, repeated or mirrored
+texel. That colour participates in the existing component swizzle,
+nearest/bilinear filtering and the explicit fractional mip selection.
+In-bounds texels still use the original format and pitch decoding;
+the valid nonoverlapping source requirement remains in force.
+
+Six [border tests](../tests/test_gpu_border.py) compare 20,736
+individual samples with an independently specified tap oracle across
+the four supported formats, pitched rows, small and single-texel
+dimensions, both filters, all 16 axis-mode pairs and signed coordinates.
+They also verify fractional mip results in quads and perspective-correct
+triangles, transparent border discard before depth/stencil writes,
+persistent and invalid state, split ring packets, and exact pixels from
+a self-authored PE.
+
+GPU coverage remains 24% after reassessment: configurable border
+addressing completes another part of the existing synthetic
+sampler, but does not add a new hardware rendering stage or real
+surface descriptor support. The weighted estimate stays 34.68%
+(34.7% displayed); no evidence of commercial-title compatibility.
 
 ## Related work: decomp.dev
 

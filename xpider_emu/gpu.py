@@ -63,6 +63,7 @@ CMD_SET_TEXTURE_FORMAT = 36
 CMD_SET_TEXTURE_FORMAT_MIPS = 37
 CMD_SET_TEXTURE_SWIZZLE = 38
 CMD_SET_DEPTH_BIAS = 39
+CMD_SET_BORDER_COLOR = 40
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -104,6 +105,7 @@ FILTER_BILINEAR = 1
 WRAP_CLAMP = 0
 WRAP_REPEAT = 1
 WRAP_MIRROR = 2
+WRAP_BORDER = 3
 MAX_COMMAND_WORDS = 4096
 MAX_VERTICES = 4096
 MAX_INDICES = 4096
@@ -135,6 +137,7 @@ class GpuDevice:
         self._color_bits = _PIXEL_MASK
         self.filter = FILTER_NEAREST
         self.wrap_u = self.wrap_v = WRAP_CLAMP
+        self.border_color = 0  # decoded RGBA, before swizzle
         # One default queue plus up to MAX_QUEUES - 1 created ones, each with
         # its own fence; submissions run in order within a queue.
         self.queues = [{"fence": 0, "buffers": 0}]
@@ -720,17 +723,26 @@ class GpuDevice:
         return self.set_wrap_axes(mode, mode)
 
     def set_wrap_axes(self, u_mode: int, v_mode: int) -> bool:
-        """Select independent clamped, repeating or mirrored texture axes."""
-        modes = (WRAP_CLAMP, WRAP_REPEAT, WRAP_MIRROR)
+        """Select independent clamp, repeat, mirror or border addressing."""
+        modes = (WRAP_CLAMP, WRAP_REPEAT, WRAP_MIRROR, WRAP_BORDER)
         if (type(u_mode) is not int or type(v_mode) is not int
                 or u_mode not in modes or v_mode not in modes):
             return False
         self.wrap_u, self.wrap_v = u_mode, v_mode
         return True
 
+    def set_border_color(self, rgba: int) -> bool:
+        """Specify the decoded RGBA colour used by out-of-range taps."""
+        if type(rgba) is not int or not 0 <= rgba <= _PIXEL_MASK:
+            return False
+        self.border_color = rgba
+        return True
+
     @staticmethod
-    def _wrap(value: int, size: int, mode: int) -> int:
+    def _wrap(value: int, size: int, mode: int) -> int | None:
         """Resolve one texel index, including negative mirrored periods."""
+        if mode == WRAP_BORDER:
+            return value if 0 <= value < size else None
         if mode == WRAP_REPEAT:
             return value % size
         if mode == WRAP_MIRROR:
@@ -738,7 +750,9 @@ class GpuDevice:
             return period if period < size else 2 * size - 1 - period
         return 0 if value < 0 else (size - 1 if value >= size else value)
 
-    def _texel(self, offset: int, pitch: int, u: int, v: int) -> int:
+    def _texel(self, offset: int, pitch: int, u: int | None, v: int | None) -> int:
+        if u is None or v is None:
+            return self._swizzle(self.border_color)
         bpp = _TEXTURE_BYTES[self.texture_format]
         address = VRAM_BASE + offset + v * pitch + u * bpp
         data = self.memory.read(address, bpp)
@@ -752,6 +766,9 @@ class GpuDevice:
         # Always read the encoded texel, even if all four selectors are
         # constants. The selection applies to decoded components, not to
         # storage byte order, and it precedes filtering and alpha discard.
+        return self._swizzle(rgba)
+
+    def _swizzle(self, rgba: int) -> int:
         if self.texture_swizzle == _SWIZZLE_IDENTITY:
             return rgba
         channels = tuple((rgba >> (8 * i)) & 0xFF for i in range(4)) + (0, 255)
@@ -1144,6 +1161,7 @@ class GpuDevice:
         CMD_SET_TEXTURE_FORMAT_MIPS: (6, "set_texture_format_mips", True),
         CMD_SET_TEXTURE_SWIZZLE: (5, "set_texture_swizzle", True),
         CMD_SET_DEPTH_BIAS: (3, "set_depth_bias", True),
+        CMD_SET_BORDER_COLOR: (2, "set_border_color", True),
         CMD_FENCE: (2, None, False),
     }
 

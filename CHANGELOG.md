@@ -49,6 +49,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Independent texture axes now accept border addressing with an explicit
+  decoded RGBA8 border colour, transparent black by default. Each
+  filtered tap and mip resolves the border independently before channel
+  swizzle, filtering and the existing fragment operations. Pitched
+  textures, all four formats, mixed addressing, transparent fragments
+  and a guest command buffer are covered.
+
+
 - The read-only virtual file API now reports bounded Win32 last-error
   codes into the calling thread's TEB when the thread services are
   enabled. Missing names, exhausted searches, invalid handles, denied

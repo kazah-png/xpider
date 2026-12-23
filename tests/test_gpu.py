@@ -1655,7 +1655,7 @@ class GpuDeviceTests(unittest.TestCase):
         self.assertEqual(device.pixel(8, 0), 0xFF00410A)
         # Bad mode changes neither axis; rebinding and level selection retain
         # sampler state, while the legacy command resets both axes together.
-        for pair in ((0, 3), (3, 0), (-1, 1), (True, 1), (0, 1.0)):
+        for pair in ((0, 4), (4, 0), (-1, 1), (True, 1), (0, 1.0)):
             self.assertFalse(device.set_wrap_axes(*pair))
             self.assertEqual((device.wrap_u, device.wrap_v), (2, WRAP_REPEAT))
         self.assertTrue(device.set_texture_level(1))

@@ -822,7 +822,8 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   `36` SET_TEXTURE_FORMAT(offset, width, height, pitch, format),
   `37` SET_TEXTURE_FORMAT_MIPS(offset, width, height, levels, format),
   `38` SET_TEXTURE_SWIZZLE(red, green, blue, alpha),
-  `39` SET_DEPTH_BIAS(constant, slope factor)
+  `39` SET_DEPTH_BIAS(constant, slope factor),
+  `40` SET_BORDER_COLOR(rgba)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -1117,8 +1118,9 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   bilinear samples blend across the seam. Clamping is the default and applies
   to both quads and triangles. The legacy command sets both axes at once.
   `SET_WRAP_AXES(u_mode, v_mode)` independently selects clamp (0), repeat
-  (1) or [mirrored repeat (2)](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ne-d3d11-d3d11_texture_address_mode)
-  on each axis. These are synthetic command values, not Direct3D enums.
+  (1), [mirrored repeat (2)](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ne-d3d11-d3d11_texture_address_mode)
+  or border (3) on each axis. These are synthetic command values, not
+  Direct3D enums.
   For an axis of length n, the mirrored integer indices follow
   0, 1, ..., n-1, n-1, ..., 1, 0 and repeat with period 2n, including
   negative indices. Each fetched tap is separately addressed within its
@@ -1126,7 +1128,18 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   seam rather than blending across to the opposite edge. The state applies
   to nearest, bilinear and explicit fractional LOD in quads and triangles.
   Invalid modes leave both axes unchanged; binding or selecting a texture
-  level retains them. Border colours and other addressing modes are absent.
+  level retains them. Border mode substitutes the current border colour
+  when either border-addressed axis is outside the level. It does not read
+  or alias an out-of-range texel. `SET_BORDER_COLOR(rgba)` sets the packed
+  little-endian RGBA8 colour (default transparent black); the other wrap
+  modes ignore it. The colour is already decoded, independent of the
+  texture's storage format, and is swizzled like a decoded texel before
+  filtering. Each bilinear tap and each mip independently chooses texel
+  or border, so edges can blend smoothly into the border. Rebinding and
+  level changes retain the colour, as does the legacy SET_WRAP command.
+  A valid nonoverlapping texture is still required even if every tap
+  would use the border. Existing alpha discard, depth, stencil and
+  blending rules apply to the filtered result.
 - `SET_BLEND(mode)` selects one of four fixed equations for textured
   quads and triangles. Let S and D be corresponding source and destination
   bytes and a the source alpha divided by 255:
