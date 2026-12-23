@@ -22,7 +22,7 @@ missing code that a title would execute immediately.
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, unsigned-byte and signed-word extrema, rounded unsigned byte/word averages, immediate word/dword/qword/byte shifts and word/dword shuffles; wider SIMD and register allocation remain |
-| GPU (RDNA2 command processing and shaders) | 25% | 24% | 6.0 | synthetic rasteriser with explicit filtered-alpha comparisons and constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
+| GPU (RDNA2 command processing and shaders) | 25% | 25% | 6.2 | synthetic rasteriser with 16/32-bit indexed triangle lists and strips with restart, explicit filtered-alpha comparisons and constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 21% | 0.6 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains, timed master-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling, coherent voice state with lifetime consumption/completion counters and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
 | Kernel and OS services | 15% | 17% | 2.5 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections with cooperative contention, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
@@ -31,7 +31,7 @@ missing code that a title would execute immediately.
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 34.9% (no commercial title runs yet)
+Total estimated progress: 35.1% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -1288,6 +1288,34 @@ interpreter already supported these operations; the fast paths no
 longer need to leave their blocks for them, but wider SIMD and register
 allocation remain incomplete. The weighted estimate stays 34.86%
 (34.9% displayed).
+
+### Indexed geometry assembly review
+
+The solid and textured indexed draw paths now share a bounded primitive
+assembler. The guest selects two- or four-byte indices, triangle lists
+or triangle strips and optional restart for strips using the all-ones
+index of the selected width. Odd strip triangles reverse their first
+two vertices, including parity advancement on degenerate triangles;
+each restart resets parity. The legacy 32-bit list stays the default.
+Whole index/vertex spans and the original vertex bounds are checked before
+any draw; the zero-length and invalid-offset cases cannot read beyond VRAM.
+
+Seven [geometry tests](../tests/test_gpu_geometry.py) check exact front-
+and back-culled rectangles with degenerate prefixes, consecutive cuts,
+short segments and shared edges, both index widths and raster paths.
+They exercise the highest valid vertex and a 16-bit index buffer ending
+exactly at VRAM's boundary, invalid late indices, invalid textured
+vertices, state rejection and partial ring commands. Ninety-six seeded
+strip batches are compared with explicit triangle list assembly, including
+depth and stencil. A self-authored PE draws one solid and one textured
+rectangle using the new strip path and checks every pixel.
+
+GPU coverage moves from 24% to 25%: the synthetic geometry stage now
+supports a second primitive topology with restart as well as compact
+index streams, rather than only fixed-width lists. The weighted estimate
+moves from 34.86% to 35.11% (35.1% displayed). This still is not an RDNA
+command processor, a programmable vertex stage or evidence of game
+compatibility.
 
 ## Related work: decomp.dev
 

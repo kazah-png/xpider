@@ -859,7 +859,8 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   `37` SET_TEXTURE_FORMAT_MIPS(offset, width, height, levels, format),
   `38` SET_TEXTURE_SWIZZLE(red, green, blue, alpha),
   `39` SET_DEPTH_BIAS(constant, slope factor),
-  `40` SET_BORDER_COLOR(rgba), `41` SET_ALPHA_STATE(compare, reference)
+  `40` SET_BORDER_COLOR(rgba), `41` SET_ALPHA_STATE(compare, reference),
+  `42` SET_INDEX_FORMAT(bytes), `43` SET_PRIMITIVE_TOPOLOGY(mode, restart)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -1218,10 +1219,25 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   gamma correction or automatic conversion to premultiplied colour.
 - Indexed draws read vertex and index buffers from video memory using offsets
   from `VRAM_BASE` (so one command word carries each address). Vertices are
-  pairs of little-endian int32 and indices are uint32; the index count must be
-  a positive multiple of three, at most 4096, and every index must address a
-  vertex below 4096. A bad count, an out-of-range index or an unreadable buffer
-  rejects the whole batch and drops the submission.
+  pairs of little-endian int32. `SET_INDEX_FORMAT(bytes)` selects unsigned
+  little-endian indices of either two or four bytes (default four).
+  `SET_PRIMITIVE_TOPOLOGY(mode, restart)` sets topology 0 for triangle lists
+  (default), or 1 for triangle strips. Restart must be 0 or 1 and is only
+  valid with strip mode; in a strip with restart enabled, the all-ones
+  index (0xffff or 0xffffffff depending on width) cuts the strip. Each
+  subsequent segment begins with fresh winding parity. The assembler
+  reverses the first two vertices of every odd-numbered triangle, including
+  advancement on degenerates, so culling sees consistent winding.
+  Segments shorter than three indices produce no triangles; a list still
+  requires a count divisible by three. All draws require a positive count
+  of at most 4096, and all non-restart indices must be below 4096 even
+  in an incomplete segment. Both byte spans must fit and be readable
+  inside VRAM; unaligned offsets are permitted in the synthetic model.
+  The entire index and vertex span is snapshotted and validated before
+  drawing any triangles. Rejected state commands preserve the previous
+  state, which persists across draws, binds and render targets. Both
+  indexed paths use the same assembler. Nonindexed draws ignore it.
+  The command values are synthetic, not a hardware input-assembly API.
 - CLEAR covers the whole target, as a D3D clear does; every other draw clips to
   the framebuffer intersected with the viewport and with the scissor rectangle
   set by `SET_SCISSOR`, and a viewport or scissor that lands entirely outside
@@ -1285,8 +1301,10 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   buffer is rejected without side effects, and a successful submission can
   signal an event so a waiter wakes.
 - `DRAW_TEXTURED_TRIANGLES` reads vertices and indices from video memory
-  like an indexed draw, with six int32 words per vertex: `x`, `y`, `z`, `u`,
-  `v` and `w`. `u` and `v` are texture coordinates in 1/256 texel units and
+  like an indexed draw, including the selected index width, topology
+  and restart state, with six 32-bit words per vertex: `x`, `y`, `z`,
+  `u`, `v` and `w`. The coordinates x, y, u and v are signed; z and w
+  are unsigned. `u` and `v` are texture coordinates in 1/256 texel units and
   `w` is a homogeneous distance in 1/256 units that must be positive.
   Coverage uses the same edge functions as the other triangles; `u/w`, `v/w`
   and `1/w` are interpolated and divided per pixel, so the texture is

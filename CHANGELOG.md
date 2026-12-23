@@ -55,6 +55,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The synthetic GPU now assembles triangle strips as well as lists, with
+  16- or 32-bit indices and optional strip restart at the all-ones index.
+  Both indexed raster paths share checked batch decoding, alternating
+  winding (including degenerates) and segment restart. Legacy 32-bit lists
+  remain the default; malformed batches write no fragments.
+
 - Legacy SSE2 PAVGB/PAVGW now execute in the native core, emitted blocks
   and Python JIT rather than falling back to the interpreter. Both unsigned
   lane widths use an extended sum and round up without cross-lane carry.

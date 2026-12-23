@@ -65,6 +65,8 @@ CMD_SET_TEXTURE_SWIZZLE = 38
 CMD_SET_DEPTH_BIAS = 39
 CMD_SET_BORDER_COLOR = 40
 CMD_SET_ALPHA_STATE = 41
+CMD_SET_INDEX_FORMAT = 42
+CMD_SET_PRIMITIVE_TOPOLOGY = 43
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -110,6 +112,8 @@ WRAP_BORDER = 3
 MAX_COMMAND_WORDS = 4096
 MAX_VERTICES = 4096
 MAX_INDICES = 4096
+TOPOLOGY_TRIANGLES = 0
+TOPOLOGY_STRIP = 1
 MAX_TEXTURE_SIZE = 256
 TEXTURED_VERTEX_WORDS = 6              # x, y, z, u, v, w
 TEXTURED_VERTEX_BYTES = TEXTURED_VERTEX_WORDS * 4
@@ -146,6 +150,9 @@ class GpuDevice:
         self.queues = [{"fence": 0, "buffers": 0}]
         self.scissor = (0, 0, FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT)
         self.cull = CULL_NONE
+        self.index_width = 4
+        self.primitive_topology = TOPOLOGY_TRIANGLES
+        self.primitive_restart = False
         self.depth_compare = _COMPARISONS[DEPTH_LESS]
         self.depth_write = True
         self.depth_bias = (0, 0)  # signed depth units, signed factor / 256
@@ -907,42 +914,80 @@ class GpuDevice:
                 self._write_pixel(dx, dy, self._blend_fragment(dx, dy, texel))
         return True
 
+    def set_index_format(self, width: int) -> bool:
+        """Choose the byte width of little-endian unsigned vertex indices."""
+        if type(width) is not int or width not in (2, 4):
+            return False
+        self.index_width = width
+        return True
+
+    def set_primitive_topology(self, mode: int, restart: int) -> bool:
+        """Choose triangle lists or strips, optionally cutting strips."""
+        if (type(mode) is not int or mode not in (TOPOLOGY_TRIANGLES, TOPOLOGY_STRIP)
+                or type(restart) is not int or restart not in (0, 1)
+                or (mode == TOPOLOGY_TRIANGLES and restart)):
+            return False
+        self.primitive_topology = mode
+        self.primitive_restart = bool(restart)
+        return True
+
+    def _indexed_geometry(self, vertex_offset: int, index_offset: int,
+                          index_count: int, stride: int):
+        """Snapshot and validate the entire batch before returning triangles."""
+        if (not all(type(v) is int for v in (vertex_offset, index_offset, index_count))
+                or not 1 <= index_count <= MAX_INDICES
+                or (self.primitive_topology == TOPOLOGY_TRIANGLES and index_count % 3)
+                or not 0 <= vertex_offset < VRAM_SIZE
+                or not 0 <= index_offset <= VRAM_SIZE - index_count * self.index_width):
+            return None
+        width = self.index_width
+        try:
+            raw = self.memory.read(VRAM_BASE + index_offset, index_count * width)
+        except MemoryFault:
+            return None
+        indices = [int.from_bytes(raw[at:at + width], "little")
+                   for at in range(0, len(raw), width)]
+        cut = (1 << (width * 8)) - 1 if self.primitive_restart else None
+        highest = max((i for i in indices if i != cut), default=-1)
+        if highest >= MAX_VERTICES:
+            return None
+        size = (highest + 1) * stride
+        if vertex_offset + size > VRAM_SIZE:
+            return None
+        try:
+            vertices = self.memory.read(VRAM_BASE + vertex_offset, size) if size else b""
+        except MemoryFault:
+            return None
+
+        if self.primitive_topology == TOPOLOGY_TRIANGLES:
+            triangles = [tuple(indices[at:at + 3]) for at in range(0, len(indices), 3)]
+        else:
+            triangles = []
+            count = 0
+            first = second = 0
+            for index in indices:
+                if index == cut:
+                    count = 0
+                    continue
+                if count >= 2:
+                    # Odd-numbered triangles exchange the first two
+                    # vertices to keep consistent face orientation. Even a
+                    # degenerate triangle advances the parity; cuts reset it.
+                    triangles.append((second, first, index) if count & 1
+                                     else (first, second, index))
+                first, second = second, index
+                count += 1
+        return vertices, triangles
+
     def draw_indexed(self, vertex_offset: int, index_offset: int,
                      index_count: int, color: int) -> bool:
-        """Draw triangles from vertex and index buffers inside video memory.
-
-        Offsets are relative to `VRAM_BASE` so a command word carries them.
-        Vertices are two little-endian int32s and indices one uint32. The
-        buffers are read once, out-of-range indices or unreadable memory reject
-        the whole batch, and every triangle goes through the rasteriser.
-        Returns False when the batch is invalid so the caller can drop it.
-        """
-        if not 0 < index_count <= MAX_INDICES or index_count % 3:
+        """Draw indexed solid triangles with the current geometry state."""
+        geometry = self._indexed_geometry(vertex_offset, index_offset, index_count, 8)
+        if geometry is None:
             return False
-        if not (0 <= vertex_offset < VRAM_SIZE and 0 <= index_offset < VRAM_SIZE):
-            return False
-        vertex_address = VRAM_BASE + vertex_offset
-        index_address = VRAM_BASE + index_offset
-        try:
-            raw_indices = self.memory.read(index_address, index_count * 4)
-        except MemoryFault:
-            return False
-        indices = [int.from_bytes(raw_indices[offset:offset + 4], "little")
-                   for offset in range(0, len(raw_indices), 4)]
-        highest = max(indices)
-        if highest >= MAX_VERTICES:
-            return False
-        try:
-            raw_vertices = self.memory.read(vertex_address, (highest + 1) * 8)
-        except MemoryFault:
-            return False
-        vertices = [(int.from_bytes(raw_vertices[offset:offset + 4], "little",
-                                    signed=True),
-                     int.from_bytes(raw_vertices[offset + 4:offset + 8], "little",
-                                    signed=True))
-                    for offset in range(0, len(raw_vertices), 8)]
-        for position in range(0, index_count, 3):
-            first, second, third = indices[position:position + 3]
+        raw_vertices, triangles = geometry
+        vertices = list(struct.iter_unpack("<ii", raw_vertices))
+        for first, second, third in triangles:
             self.draw_triangle(*vertices[first], *vertices[second],
                                *vertices[third], color)
         return True
@@ -1012,36 +1057,18 @@ class GpuDevice:
 
     def draw_textured_triangles(self, vertex_offset: int, index_offset: int,
                                 index_count: int) -> bool:
-        """Draw textured triangles from vertex and index buffers in VRAM.
+        """Draw indexed textured triangles with the current geometry state.
 
-        Vertices are six little-endian int32 words (x, y, z, u, v, w) and
-        indices one uint32, both addressed from `VRAM_BASE`. The buffers are
-        read once; a missing texture, a bad count, an out-of-range index, a
-        homogeneous ``w`` that is not positive or an unreadable buffer rejects
-        the whole batch so the caller can drop it.
+        Vertices are six little-endian 32-bit words (x, y, z, u, v, w);
+        nonpositive w and invalid geometry reject the whole batch.
         """
         if not self._can_sample_texture():
             return False
-        if not 0 < index_count <= MAX_INDICES or index_count % 3:
+        geometry = self._indexed_geometry(vertex_offset, index_offset, index_count,
+                                          TEXTURED_VERTEX_BYTES)
+        if geometry is None:
             return False
-        if not (0 <= vertex_offset < VRAM_SIZE and 0 <= index_offset < VRAM_SIZE):
-            return False
-        try:
-            raw_indices = self.memory.read(VRAM_BASE + index_offset, index_count * 4)
-        except MemoryFault:
-            return False
-        indices = [int.from_bytes(raw_indices[at:at + 4], "little")
-                   for at in range(0, len(raw_indices), 4)]
-        highest = max(indices)
-        if highest >= MAX_VERTICES:
-            return False
-        size = (highest + 1) * TEXTURED_VERTEX_BYTES
-        if vertex_offset + size > VRAM_SIZE:
-            return False
-        try:
-            raw_vertices = self.memory.read(VRAM_BASE + vertex_offset, size)
-        except MemoryFault:
-            return False
+        raw_vertices, triangles = geometry
         vertices = []
         for at in range(0, len(raw_vertices), TEXTURED_VERTEX_BYTES):
             words = [int.from_bytes(raw_vertices[at + index * 4:at + index * 4 + 4],
@@ -1050,9 +1077,8 @@ class GpuDevice:
             if words[5] <= 0:
                 return False
             vertices.append(tuple(words))
-        for position in range(0, index_count, 3):
-            self._draw_textured_triangle([vertices[index]
-                                          for index in indices[position:position + 3]])
+        for triangle in triangles:
+            self._draw_textured_triangle([vertices[index] for index in triangle])
         return True
 
     def _run_program(self, code_offset: int, word_count: int, output_offset: int,
@@ -1176,6 +1202,8 @@ class GpuDevice:
         CMD_SET_DEPTH_BIAS: (3, "set_depth_bias", True),
         CMD_SET_BORDER_COLOR: (2, "set_border_color", True),
         CMD_SET_ALPHA_STATE: (3, "set_alpha_state", True),
+        CMD_SET_INDEX_FORMAT: (2, "set_index_format", True),
+        CMD_SET_PRIMITIVE_TOPOLOGY: (3, "set_primitive_topology", True),
         CMD_FENCE: (2, None, False),
     }
 
