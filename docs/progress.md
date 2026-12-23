@@ -22,7 +22,7 @@ missing code that a title would execute immediately.
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, unsigned-byte and signed-word extrema, rounded unsigned byte/word averages, low and high word products, immediate word/dword/qword/byte shifts and word/dword shuffles; wider SIMD and register allocation remain |
-| GPU (RDNA2 command processing and shaders) | 25% | 25% | 6.2 | synthetic rasteriser with 16/32-bit indexed triangle lists and strips with restart, explicit filtered-alpha comparisons and constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets (including four explicit integral rounding modes) with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
+| GPU (RDNA2 command processing and shaders) | 25% | 26% | 6.5 | synthetic rasteriser with 16/32-bit indexed triangle lists and strips with restart, explicit filtered-alpha comparisons and constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, fixed additive and premultiplied blending plus separate configurable RGB/alpha equations, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets (including four explicit integral rounding modes) with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 22% | 0.7 | deterministic mixer with queued unsigned 8-bit and signed 16-bit mono/stereo PCM, bounded loop regions, independent per-channel gains, timed master-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling, coherent voice state with lifetime consumption/completion counters and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
 | Kernel and OS services | 15% | 18% | 2.7 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
@@ -31,7 +31,7 @@ missing code that a title would execute immediately.
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 35.4% (no commercial title runs yet)
+Total estimated progress: 35.6% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -1454,6 +1454,36 @@ GPU remains 25% after reassessment. These operations fill a narrow
 gap in the existing synthetic FP32 arithmetic rather than adding a
 new shader stage or hardware floating-point modes. The weighted
 estimate remains 35.35% (35.4% displayed).
+
+### Independent colour and alpha blend review
+
+The synthetic textured fragment path can now select separate RGB
+and alpha equations rather than only four fixed blend modes. Each
+equation chooses add, subtract, reverse subtract, minimum or maximum,
+with zero/one, source/destination component and alpha factors and
+their inverses. The two weighted terms are combined before rounding
+once and saturating to the byte range; minimum/maximum ignore the
+factors. The same filtered texture sample and pre-write destination
+feed both equations. Alpha test, triangle depth/stencil and final
+colour masking keep their existing ordering; legacy mode selection
+restores the original fixed equations, and solid draws/clears/copies
+remain unchanged.
+
+Six [blend-equation tests](../tests/test_gpu_blend_equation.py) cover
+all 500 operation/factor combinations for both independent equations
+with four source/destination samples, including zero/full alpha,
+for 4,000 draws across the quad and triangle paths with a rational
+oracle. They also check invalid-state atomicity, rebind persistence,
+legacy reset, filtering and alpha/depth/stencil/mask order, split
+ring commands, and two self-authored PE fixtures producing exact
+pixels for all five operations.
+
+GPU coverage moves from 25% to 26% because guest software can now
+express independent colour and alpha compositing equations beyond
+the small set of legacy presets. The weighted estimate moves from
+35.35% to 35.60% (35.6% displayed). This still is not programmable
+hardware blend state, sRGB conversion, a complete RDNA pipeline or
+evidence of game compatibility.
 
 ## Related work: decomp.dev
 

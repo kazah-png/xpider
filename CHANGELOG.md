@@ -55,6 +55,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Textured draws can select independent RGB/alpha blend equations with
+  add, subtract, reverse subtract, min/max and ten source/destination
+  factors. Results use one rounded, saturated byte calculation;
+  existing fixed blend modes remain unchanged and restore their own state.
+
 - The bounded RDNA 2 wave32 subset now accepts V_TRUNC_F32,
   V_CEIL_F32, V_RNDNE_F32 and V_FLOOR_F32. Integral FP32 results,
   signed zeros, infinities and canonical NaNs use the fixed synthetic

@@ -67,6 +67,7 @@ CMD_SET_BORDER_COLOR = 40
 CMD_SET_ALPHA_STATE = 41
 CMD_SET_INDEX_FORMAT = 42
 CMD_SET_PRIMITIVE_TOPOLOGY = 43
+CMD_SET_BLEND_EQUATION = 44
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -95,6 +96,11 @@ BLEND_COPY = 0
 BLEND_ALPHA = 1
 BLEND_ADDITIVE = 2
 BLEND_PREMULTIPLIED = 3
+BLEND_CUSTOM = 4
+BLEND_ADD, BLEND_SUBTRACT, BLEND_REVERSE_SUBTRACT, BLEND_MIN, BLEND_MAX = range(5)
+(BLEND_ZERO, BLEND_ONE, BLEND_SRC_COLOR, BLEND_INV_SRC_COLOR,
+ BLEND_DST_COLOR, BLEND_INV_DST_COLOR, BLEND_SRC_ALPHA, BLEND_INV_SRC_ALPHA,
+ BLEND_DST_ALPHA, BLEND_INV_DST_ALPHA) = range(10)
 TEXTURE_RGBA8 = 0
 TEXTURE_BGRA8 = 1
 TEXTURE_R8 = 2
@@ -139,6 +145,7 @@ class GpuDevice:
         self.texture_level = 0
         self.texture_lod_fraction = 0
         self.blend = BLEND_COPY
+        self.blend_equation = None
         self.alpha_compare = operator.gt  # legacy nonzero-alpha rule
         self.alpha_reference = 0
         self._color_bits = _PIXEL_MASK
@@ -720,6 +727,20 @@ class GpuDevice:
                                 BLEND_PREMULTIPLIED)):
             return False
         self.blend = mode
+        self.blend_equation = None
+        return True
+
+    def set_blend_equation(self, rgb_op: int, rgb_source: int, rgb_dest: int,
+                           alpha_op: int, alpha_source: int, alpha_dest: int) -> bool:
+        """Set independent RGB and alpha operations/factors for textured draws."""
+        ops = (rgb_op, alpha_op)
+        factors = (rgb_source, rgb_dest, alpha_source, alpha_dest)
+        if (not all(type(op) is int and BLEND_ADD <= op <= BLEND_MAX for op in ops)
+                or not all(type(f) is int and BLEND_ZERO <= f <= BLEND_INV_DST_ALPHA
+                           for f in factors)):
+            return False
+        self.blend_equation = (rgb_op, rgb_source, rgb_dest, alpha_op, alpha_source, alpha_dest)
+        self.blend = BLEND_CUSTOM
         return True
 
     def set_texture_swizzle(self, red: int, green: int, blue: int, alpha: int) -> bool:
@@ -809,11 +830,35 @@ class GpuDevice:
         base = coordinate >> 8
         return base, base + 1, coordinate & 0xFF
 
+    def _custom_blend(self, source: int, destination: int) -> int:
+        src_alpha, dst_alpha = (source >> 24) & 255, (destination >> 24) & 255
+        result = 0
+        for shift in range(0, 32, 8):
+            src, dst = (source >> shift) & 255, (destination >> shift) & 255
+            op, sf, df = self.blend_equation[3:] if shift == 24 else self.blend_equation[:3]
+            if op == BLEND_MIN:
+                value = min(src, dst)
+            elif op == BLEND_MAX:
+                value = max(src, dst)
+            else:
+                factors = (0, 255, src, 255-src, dst, 255-dst,
+                           src_alpha, 255-src_alpha, dst_alpha, 255-dst_alpha)
+                a, b = src * factors[sf], dst * factors[df]
+                total = (a + b if op == BLEND_ADD else
+                         a - b if op == BLEND_SUBTRACT else b - a)
+                # One nearest rounding after combining the signed terms.
+                # Negative results saturate to zero, not an unsigned wrap.
+                value = min(255, max(0, (total + 127) // 255))
+            result |= value << shift
+        return result
+
     def _blend_fragment(self, x: int, y: int, source: int) -> int:
         """Combine a filtered sample that passed the alpha test with the target."""
         if self.blend == BLEND_COPY:
             return source
         destination = self.pixel(x, y)
+        if self.blend == BLEND_CUSTOM:
+            return self._custom_blend(source, destination)
         alpha = (source >> 24) & 0xFF
         dest_alpha = destination >> 24
         if self.blend == BLEND_ALPHA:
@@ -1204,6 +1249,7 @@ class GpuDevice:
         CMD_SET_ALPHA_STATE: (3, "set_alpha_state", True),
         CMD_SET_INDEX_FORMAT: (2, "set_index_format", True),
         CMD_SET_PRIMITIVE_TOPOLOGY: (3, "set_primitive_topology", True),
+        CMD_SET_BLEND_EQUATION: (7, "set_blend_equation", True),
         CMD_FENCE: (2, None, False),
     }
 

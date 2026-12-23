@@ -884,7 +884,8 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   `38` SET_TEXTURE_SWIZZLE(red, green, blue, alpha),
   `39` SET_DEPTH_BIAS(constant, slope factor),
   `40` SET_BORDER_COLOR(rgba), `41` SET_ALPHA_STATE(compare, reference),
-  `42` SET_INDEX_FORMAT(bytes), `43` SET_PRIMITIVE_TOPOLOGY(mode, restart)
+  `42` SET_INDEX_FORMAT(bytes), `43` SET_PRIMITIVE_TOPOLOGY(mode, restart),
+  `44` SET_BLEND_EQUATION(rgb op, rgb source, rgb dest, alpha op, alpha source, alpha dest)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -1244,9 +1245,30 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   explicit alpha test may admit them. Filtering (including mip
   interpolation) and the alpha test happen before blending; colour masks
   apply afterwards.
-  Unsupported modes leave the previous state unchanged. These are synthetic
-  fixed equations, not programmable hardware blend factors; there is no
-  gamma correction or automatic conversion to premultiplied colour.
+  Unsupported modes leave the previous state unchanged.
+- `SET_BLEND_EQUATION(rgb op, rgb source, rgb dest, alpha op,
+  alpha source, alpha dest)` instead selects independent equations
+  for RGB and alpha. Operations are 0 add, 1 source minus destination,
+  2 destination minus source, 3 component minimum, 4 component maximum.
+  Each equation takes two factor selectors: 0 zero, 1 one, 2 source
+  component, 3 inverse source component, 4 destination component,
+  5 inverse destination component, 6 source alpha, 7 inverse source
+  alpha, 8 destination alpha, 9 inverse destination alpha. Component
+  factors use the current component (including alpha for the alpha
+  equation); inverse factors are 255 minus the byte. Divide factor
+  bytes by 255, multiply the corresponding source/destination values,
+  combine the signed terms, then round the sum once to the nearest
+  integer and clamp to 0..255. Minimum and maximum ignore factors
+  and select the unscaled corresponding byte. Invalid op/factor
+  selectors reject the entire command without changing state.
+  A valid legacy SET_BLEND restores its fixed equation and clears
+  custom state; mode 4 is still invalid for SET_BLEND. Custom state
+  persists across rebinds. Filtering, alpha discard, and triangle
+  depth/stencil tests still precede blending; the colour mask applies
+  after it. Solid draws, clears and copies retain their previous
+  semantics. These are synthetic byte equations, not hardware blend
+  registers; there is no gamma correction or automatic conversion
+  to premultiplied colour.
 - Indexed draws read vertex and index buffers from video memory using offsets
   from `VRAM_BASE` (so one command word carries each address). Vertices are
   pairs of little-endian int32. `SET_INDEX_FORMAT(bytes)` selects unsigned
