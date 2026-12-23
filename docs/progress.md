@@ -24,7 +24,7 @@ missing code that a title would execute immediately.
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks and immediate word/dword/qword/byte shifts; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 23% | 5.8 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views and fractional/trilinear sampling with independent mirrored texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 18% | 0.5 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains and timed master-gain ramps, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
-| Kernel and OS services | 15% | 13% | 1.9 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits and abandoned-mutex recovery, typed handle closure, per-thread last-error for thread queries, heap, read-only file lookup and bounded flat enumeration, and a deterministic clock |
+| Kernel and OS services | 15% | 13% | 1.9 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits and abandoned-mutex recovery, typed handle closure, per-thread last-error for thread queries and checked semaphore operations, heap, read-only file lookup and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
 | Input and peripherals | 3% | 14% | 0.4 | scripted controllers with buttons, triggers and sticks, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
@@ -793,6 +793,27 @@ displayed). These are synthetic unorm byte views only; generated
 mips and colour targets remain RGBA8, and native surface descriptors,
 compressed formats, hardware resource scheduling and commercial
 titles remain unsupported.
+
+### Semaphore ABI and failed-post review
+
+The unnamed semaphore path now validates signed LONG count bounds,
+accepts the low DWORD irrespective of high register bits, and checks
+the optional previous-count output before posting or waking a waiter.
+The [semaphore tests](../tests/test_semaphore_abi.py) cover maximum
+counts, wrong kinds and closed handles, table exhaustion, exact
+four-byte writes, read-only and short outputs, and preservation of
+finite deadlines and registrations after failures. A synthetic PE
+previously failed to create a semaphore when its upper register
+halves were nonzero. It now creates the object, rejects an invalid
+post pointer without making a permit available, returns the earlier
+count on a successful post, rejects an excessive post and consumes
+exactly two permits. The guest observes the synthetic last-error
+codes on failed posts and preservation on success.
+
+Kernel/OS services remains 13%; total 33.92% (33.9% visible).
+This repairs an existing semaphore model and connects its error
+reporting, not a new wait-object family or native kernel scheduling.
+Named objects and security attributes remain unsupported.
 
 ## Related work: decomp.dev
 

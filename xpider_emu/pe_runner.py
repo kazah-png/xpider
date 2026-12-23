@@ -500,17 +500,20 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         cpu.scheduler = scheduler
         if win32_sync:
             event_table = EventTable(scheduler)
+        last_error_setter = None
         if win32_threads:
             if "CreateThread" in thread_addresses:
                 memory.map(THREAD_EXIT_ADDRESS, 1, "x", bytes([0xF4]))
-            for key, callback in thread_services(scheduler, PEB_BASE, THREAD_EXIT_ADDRESS,
-                                                 event_table).items():
+            thread_callbacks = thread_services(scheduler, PEB_BASE, THREAD_EXIT_ADDRESS, event_table)
+            last_error_setter = thread_callbacks[("kernel32.dll", "SetLastError")]
+            for key, callback in thread_callbacks.items():
                 if key[1] == "CreateThread":
                     callback = StackArgumentService(callback, 2)
                 for address in thread_addresses.get(key[1], ()):
                     cpu.replace_service(address, callback)
         if win32_sync:
-            for key, callback in event_services(event_table, memory).items():
+            for key, callback in event_services(event_table, memory,
+                                                set_last_error=last_error_setter).items():
                 address = sync_addresses.get(key[1])
                 if address is not None:
                     cpu.replace_service(address, callback)

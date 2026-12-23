@@ -9,7 +9,9 @@ clock deadline across every retry. Zero polls, INFINITE has no deadline.
 
 from dataclasses import dataclass, field
 
-from .threads import THREAD_HANDLE_BASE, TICKS_PER_MILLISECOND
+from .memory import MemoryFault
+from .threads import (THREAD_HANDLE_BASE, TICKS_PER_MILLISECOND,
+                      ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER)
 
 
 WAIT_OBJECT_0 = 0
@@ -19,6 +21,19 @@ WAIT_FAILED = 0xFFFFFFFF
 INFINITE = 0xFFFFFFFF
 MAX_OBJECTS = 24
 MAX_HANDLES_PER_WAIT = 16
+MAX_SEMAPHORE_COUNT = 0x7FFFFFFF
+ERROR_NOT_ENOUGH_MEMORY = 8
+ERROR_TOO_MANY_POSTS = 298
+
+
+def _valid_semaphore_counts(initial: int, maximum: int) -> bool:
+    return (type(initial) is int and type(maximum) is int
+            and 0 <= initial <= maximum <= MAX_SEMAPHORE_COUNT and maximum > 0)
+
+
+def _signed_long(value: int) -> int:
+    value &= 0xFFFFFFFF
+    return value - (1 << 32) if value & (1 << 31) else value
 
 
 class Blocked(Exception):
@@ -176,7 +191,7 @@ class EventTable:
         return self._add(mutex)
 
     def create_semaphore(self, initial: int = 0, maximum: int = 1) -> int:
-        if not 0 <= initial <= maximum:
+        if not _valid_semaphore_counts(initial, maximum):
             return 0
         return self._add(Semaphore(count=initial, maximum=maximum))
 
@@ -214,7 +229,8 @@ class EventTable:
 
     def release_semaphore(self, handle: int, count: int) -> int | None:
         obj = self._objects.get(handle)
-        if not isinstance(obj, Semaphore) or count < 0:
+        if (not isinstance(obj, Semaphore) or type(count) is not int
+                or not 0 < count <= MAX_SEMAPHORE_COUNT):
             return None
         if obj.count + count > obj.maximum:
             return None
@@ -295,7 +311,7 @@ class EventTable:
         return WAIT_TIMEOUT
 
 
-def event_services(table: EventTable, memory=None):
+def event_services(table: EventTable, memory=None, *, set_last_error=None):
     """Return the ``(dll, symbol)`` mapping for the synthetic wait API."""
     def create_event(_attributes=0, manual_reset=0, initial_state=0, _name=0, *_rest):
         return table.create(bool(manual_reset), bool(initial_state))
@@ -303,8 +319,18 @@ def event_services(table: EventTable, memory=None):
     def create_mutex(_attributes=0, initial_owner=0, _name=0, *_rest):
         return table.create_mutex(bool(initial_owner))
 
-    def create_semaphore(_attributes=0, initial=0, maximum=0, _name=0, *_rest):
-        return table.create_semaphore(initial, maximum)
+    def fail(code):
+        if set_last_error is not None:
+            set_last_error(code)
+        return 0
+
+    def create_semaphore(attributes=0, initial=0, maximum=0, name=0, *_rest):
+        initial, maximum = _signed_long(initial), _signed_long(maximum)
+        # Named objects and security attributes are not modeled.
+        if attributes or name or not _valid_semaphore_counts(initial, maximum):
+            return fail(ERROR_INVALID_PARAMETER)
+        handle = table.create_semaphore(initial, maximum)
+        return handle or fail(ERROR_NOT_ENOUGH_MEMORY)
 
     def set_event(handle=0, *_rest):
         return table.set(handle)
@@ -316,10 +342,24 @@ def event_services(table: EventTable, memory=None):
         return table.release_mutex(handle)
 
     def release_semaphore(handle=0, count=0, previous_pointer=0, *_rest):
+        obj = table.get(handle)
+        if not isinstance(obj, Semaphore):
+            return fail(ERROR_INVALID_HANDLE)
+        count = _signed_long(count)
+        if count <= 0:
+            return fail(ERROR_INVALID_PARAMETER)
+        if count > obj.maximum - obj.count:
+            return fail(ERROR_TOO_MANY_POSTS)
+        # A bad optional output must not post a permit or wake a waiter.
+        if previous_pointer:
+            if memory is None:
+                return fail(ERROR_INVALID_PARAMETER)
+            try:
+                memory.check_write(previous_pointer, 4)
+            except MemoryFault:
+                return fail(ERROR_INVALID_PARAMETER)
         previous = table.release_semaphore(handle, count)
-        if previous is None:
-            return 0
-        if memory is not None and previous_pointer:
+        if previous_pointer:
             memory.write(previous_pointer, previous.to_bytes(4, "little"))
         return 1
 

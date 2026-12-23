@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Semaphore creation and release now consume signed low-DWORD LONG counts.
+  Invalid or zero maxima, nonpositive releases, overflow, unsupported
+  creation arguments and unwritable previous-count pointers fail before
+  changing permits or registrations. The thread-enabled path records
+  synthetic last-error codes; successful posts preserve last error.
+
 - Legacy virtual `SetFilePointer` now sign-extends a lone LONG or combines
   the checked high and low DWORDs as a signed 64-bit distance. The new
   position is bounded and returned in the correct halves, including

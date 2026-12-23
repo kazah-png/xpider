@@ -429,7 +429,22 @@ Python JIT and block engine support these ten forms.
   terminates while holding the mutex. The runtime cannot repair the protected
   guest state; the guest must decide whether it remains consistent.
   No real host mutex or thread is used. Semaphores count
-  down on acquire and cannot exceed their maximum. Multi-waits accept up to 16
+  down on acquire and cannot exceed their maximum.
+  [CreateSemaphoreW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createsemaphorew)
+  accepts only unnamed objects with null security attributes. Initial and
+  maximum counts are signed low-DWORD LONGs, with
+  0 <= initial <= maximum <= 0x7fffffff and maximum > 0.
+  [ReleaseSemaphore](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-releasesemaphore)
+  consumes a signed low-DWORD positive count and optionally writes the
+  previous count as a four-byte LONG. Full writable-span validation comes
+  before incrementing the count or waking waiters. Zero, negative and
+  excessive posts, wrong object kinds, closed handles and bad output
+  pointers leave count, registrations and output unchanged. With
+  --win32-threads, failures update the calling thread's synthetic last
+  error (87 invalid parameter, 6 invalid handle, 298 excess posts, or
+  8 exhausted table); successes leave it unchanged. These are bounded
+  synthetic error choices, not a complete Windows error model.
+  Multi-waits accept up to 16
   distinct handles with "any" or "all" semantics. The array uses eight-byte
   HANDLE entries in the x64 ABI. "Any" returns the first satisfied index;
   "all" acquires nothing until every object is available. Duplicate or
@@ -529,9 +544,10 @@ Python JIT and block engine support these ten forms.
   and `GetProcessIdOfThread` set
   `ERROR_INVALID_HANDLE` (6); a null or unwritable exit-code pointer sets
   the synthetic `ERROR_INVALID_PARAMETER` (87). Successful queries leave
-  the error slot alone. Other services have not been integrated into this
-  error path; the separate KernelX experiment and host error state are
-  unchanged.
+  the error slot alone. Semaphore creation and release use that same slot
+  when both thread and wait-object services are enabled. Most other
+  services remain outside this error path; the separate KernelX
+  experiment and host error state are unchanged.
 - There is no parallelism, priority or preemption inside an instruction. A
   thread that spins without yielding only makes progress at quantum
   boundaries; if every unfinished thread is blocked and no deadlines remain,
