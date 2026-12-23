@@ -37,6 +37,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Textured quads and triangles share the same fixed blend equations.
+  `SET_BLEND` now supports saturated additive and premultiplied alpha-over
+  in addition to the existing copy and opaque-output straight alpha-over.
+  Filtering, zero-alpha discard, depth/stencil and colour masks retain
+  their ordering; alpha is accumulated by the two new modes.
+
 - The synthetic controller endpoint supports independent virtual vibration
   motor levels and a bounded guest-time transition capture. Disconnects
   stop both motors at the scheduled tick, readback writes two checked u16

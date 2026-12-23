@@ -925,10 +925,21 @@ Python JIT and block engine support these ten forms.
   to nearest, bilinear and explicit fractional LOD in quads and triangles.
   Invalid modes leave both axes unchanged; binding or selecting a texture
   level retains them. Border colours and other addressing modes are absent.
-- Blending is copy by default or alpha-over after `SET_BLEND(1)`: straight
-  (non-premultiplied) channels are mixed with integer rounding and the
-  destination alpha is forced opaque. There is no other blend mode, no
-  clamping beyond 8 bits and no gamma correction.
+- `SET_BLEND(mode)` selects one of four fixed equations for textured
+  quads and triangles. Let S and D be corresponding source and destination
+  bytes and a the source alpha divided by 255:
+  - 0 (copy, default): copy the source RGBA.
+  - 1 (legacy straight alpha-over): RGB = S*a + D*(1-a); alpha = 255.
+  - 2 (additive): RGB = S*a + D; alpha = source alpha + destination alpha.
+  - 3 (premultiplied alpha-over): RGB = S + D*(1-a); alpha = source
+    alpha + destination alpha*(1-a). The guest supplies premultiplied RGB.
+  Round each result to the nearest byte and saturate to 255. Zero-alpha
+  samples are discarded before colour, depth or stencil writes in either
+  textured path, even if their RGB is nonzero. Filtering (including mip
+  interpolation) happens before blending; colour masks apply afterwards.
+  Unsupported modes leave the previous state unchanged. These are synthetic
+  fixed equations, not programmable hardware blend factors; there is no
+  gamma correction or automatic conversion to premultiplied colour.
 - Indexed draws read vertex and index buffers from video memory using offsets
   from `VRAM_BASE` (so one command word carries each address). Vertices are
   pairs of little-endian int32 and indices are uint32; the index count must be

@@ -85,6 +85,8 @@ COLOR_MASK_ALL = 0xF
 _PIXEL_MASK = (1 << (8 * PIXEL_BYTES)) - 1
 BLEND_COPY = 0
 BLEND_ALPHA = 1
+BLEND_ADDITIVE = 2
+BLEND_PREMULTIPLIED = 3
 FILTER_NEAREST = 0
 FILTER_BILINEAR = 1
 WRAP_CLAMP = 0
@@ -607,8 +609,10 @@ class GpuDevice:
         return True
 
     def set_blend(self, mode: int) -> bool:
-        """Select copy or alpha-over blending for textured draws."""
-        if mode not in (BLEND_COPY, BLEND_ALPHA):
+        """Select a fixed blend equation for textured draws."""
+        if (type(mode) is not int
+                or mode not in (BLEND_COPY, BLEND_ALPHA, BLEND_ADDITIVE,
+                                BLEND_PREMULTIPLIED)):
             return False
         self.blend = mode
         return True
@@ -661,9 +665,31 @@ class GpuDevice:
         base = coordinate >> 8
         return base, base + 1, coordinate & 0xFF
 
-    @staticmethod
-    def _blend_channel(source: int, destination: int, alpha: int) -> int:
-        return (source * alpha + destination * (255 - alpha) + 127) // 255
+    def _blend_fragment(self, x: int, y: int, source: int) -> int:
+        """Combine a nontransparent filtered sample with the bound target."""
+        if self.blend == BLEND_COPY:
+            return source
+        destination = self.pixel(x, y)
+        alpha = (source >> 24) & 0xFF
+        dest_alpha = destination >> 24
+        if self.blend == BLEND_ALPHA:
+            out_alpha = 255                 # legacy straight-alpha mode
+        elif self.blend == BLEND_ADDITIVE:
+            out_alpha = min(255, alpha + dest_alpha)
+        else:
+            out_alpha = alpha + (dest_alpha * (255 - alpha) + 127) // 255
+        result = out_alpha << 24
+        for shift in (0, 8, 16):
+            src = (source >> shift) & 0xFF
+            dst = (destination >> shift) & 0xFF
+            if self.blend == BLEND_ALPHA:
+                value = (src * alpha + dst * (255 - alpha) + 127) // 255
+            elif self.blend == BLEND_ADDITIVE:
+                value = dst + (src * alpha + 127) // 255
+            else:
+                value = src + (dst * (255 - alpha) + 127) // 255
+            result |= min(255, value) << shift
+        return result
 
     def _sample_texture(self, offset: int, width: int, height: int, pitch: int,
                         u0: int, u1: int, fu: int,
@@ -714,8 +740,8 @@ class GpuDevice:
         """Draw the bound texture with the current filter and blend mode.
 
         Texels with zero alpha leave the destination untouched. Copy mode
-        overwrites the destination; alpha-over mixes straight
-        (non-premultiplied) channels with integer rounding. Draws clip to the
+        overwrites the destination; the remaining modes combine source
+        and destination channels with integer rounding. Draws clip to the
         viewport.
         """
         if not self._can_sample_texture() or width <= 0 or height <= 0:
@@ -742,18 +768,7 @@ class GpuDevice:
                 alpha = (texel >> 24) & 0xFF
                 if alpha == 0:
                     continue
-                if self.blend == BLEND_COPY:
-                    self._write_pixel(dx, dy, texel)
-                    continue
-                destination = self.pixel(dx, dy)
-                result = 0
-                for index in range(PIXEL_BYTES):
-                    shift = index * 8
-                    channel = self._blend_channel((texel >> shift) & 0xFF,
-                                                  (destination >> shift) & 0xFF,
-                                                  alpha)
-                    result |= channel << shift
-                self._write_pixel(dx, dy, result | (0xFF << 24))
+                self._write_pixel(dx, dy, self._blend_fragment(dx, dy, texel))
         return True
 
     def draw_indexed(self, vertex_offset: int, index_offset: int,
@@ -852,15 +867,7 @@ class GpuDevice:
                 return
             if self.stencil_state is not None and not self._fragment_passes(index, depth):
                 return
-            if self.blend == BLEND_COPY:
-                result = texel
-            else:
-                destination = self.pixel(x, y)
-                result = 0xFF << 24
-                for shift in (0, 8, 16):
-                    result |= self._blend_channel((texel >> shift) & 0xFF,
-                                                  (destination >> shift) & 0xFF,
-                                                  alpha) << shift
+            result = self._blend_fragment(x, y, texel)
             if self.depth_write:
                 self.depth[index] = depth
             self._write_pixel(x, y, result)

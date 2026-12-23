@@ -22,7 +22,7 @@ missing code that a title would execute immediately.
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality masks and immediate word/dword/qword/byte shifts; wider SIMD and register allocation remain |
-| GPU (RDNA2 command processing and shaders) | 25% | 22% | 5.5 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit texture mip generation and fractional/trilinear sampling with independent mirrored texture axes, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
+| GPU (RDNA2 command processing and shaders) | 25% | 22% | 5.5 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit texture mip generation and fractional/trilinear sampling with independent mirrored texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 16% | 0.5 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains, basic source-rate conversion (hold or linear) and WAV capture; no codecs, anti-aliasing filter, hardware or XAudio2 |
 | Kernel and OS services | 15% | 12% | 1.8 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, typed handle closure, per-thread last-error for thread queries, heap, read-only file lookup and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
@@ -650,6 +650,25 @@ Kernel/OS services stay at 12% and storage at 3%, so the weighted total
 stays at 33.46% (33.5% displayed). This corrects the synchronous ABI and
 makes failures atomic within the existing mapped-file endpoint; there is
 still no asynchronous I/O, host filesystem or VFS last-error.
+
+### Fixed textured blend equations review
+
+The synthetic rasterizer now shares a fragment blend path between
+quads and triangles. Additive mode scales source RGB by its own alpha,
+adds to the destination and saturates; premultiplied alpha-over uses
+the guest-provided premultiplied RGB and preserves the composed alpha.
+The original copy and opaque-output alpha-over equations are unchanged.
+The [blend tests](../tests/test_gpu_blend.py) compare both raster paths
+against an independent rational oracle over 2,048 source/destination
+and mode combinations (4,096 draws), including all 256 alpha values.
+Filtered samples, masked bytes, depth/stencil, rejected zero-alpha
+fragments, split ring commands and a synthetic PE exercise the actual
+command path.
+
+GPU stays at 22%, leaving the weighted total at 33.46% (33.5% displayed).
+These are two useful fixed equations in the existing synthetic
+rasterizer, not programmable blend factors, hardware formats or a
+complete hardware graphics pipeline.
 
 ## Related work: decomp.dev
 
