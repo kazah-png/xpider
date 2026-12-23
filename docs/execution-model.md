@@ -1578,6 +1578,29 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   unwritable full output spans return 0 without synchronizing or
   modifying the record; success returns 1. This is a synthetic ABI,
   not an XAudio voice-state structure.
+- `SubmitTaggedBuffer(handle, address, frames, tag)` and
+  `QueueTaggedBuffer(handle, address, frames, tag)` use the existing
+  stereo s16 one-shot submission and queue semantics, with an opaque
+  unsigned 64-bit tag. Legacy submissions have tag zero. A voice now
+  retains up to 256 unread one-shot completion records, in order;
+  overflow discards the oldest and increments a saturating loss count.
+  `ReadVoiceCompletion(handle, output)` reads and dequeues the oldest
+  into four little-endian QWORDs: one-based lifetime completion ordinal,
+  tag, absolute 48 kHz output-frame boundary (number of rendered frames
+  when consumption reaches the end), and lifetime whole source frames
+  consumed at that completion. The ordinal, boundary and consumed
+  count saturate at the maximum uint64. Multiple short buffers can
+  finish on the same boundary. A bulk clock jump computes the exact
+  earlier boundary rather than reporting the later polling time.
+  Paused/delayed frames, interpolation lookahead, loop wraps and
+  discarded buffers create no completion. Unread records and loss
+  survive replacement and reset on releasing/recreating the voice.
+  `GetVoiceCompletionStats(handle, output)` writes pending count (u32),
+  zero reserved DWORD, and cumulative overflow loss (u64).
+  Both calls return 1 on success, 0 on invalid handle or output span;
+  invalid outputs do not synchronize audio or drain records, and an
+  empty read returns 0 without modifying output. This is a pollable
+  synthetic FIFO, not a native callback or asynchronous audio device.
 - `SubmitMonoBuffer(handle, address, frames, loop)` and
   `QueueMonoBuffer(handle, address, frames)` have the same behavior and
   limits as the stereo calls, but read exactly two little-endian bytes per

@@ -59,6 +59,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Synthetic audio voices now expose bounded one-shot completion queues,
+  optional opaque 64-bit tags on stereo s16 submissions, and exact
+  output-frame completion boundaries even across bulk clock jumps.
+  Polling retains records between calls and reports overflow loss.
+
 - The solid and textured indexed draw paths accept bounded instancing
   with signed screen-space translations. One validated geometry
   snapshot is reused in instance order, with the current topology and

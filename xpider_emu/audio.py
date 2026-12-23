@@ -38,6 +38,9 @@ VOICE_ACTIVE, VOICE_PAUSED, VOICE_LOOPING, VOICE_DELAYED = (1, 2, 4, 8)
 VOICE_STATE_LAYOUT = struct.Struct("<8I2Q")
 VOICE_STATE_BYTES = VOICE_STATE_LAYOUT.size
 COUNTER_MAX = (1 << 64) - 1
+MAX_COMPLETIONS = 256
+COMPLETION_LAYOUT = struct.Struct("<4Q")
+COMPLETION_STATS_LAYOUT = struct.Struct("<IIQ")
 
 
 class VoiceState(NamedTuple):
@@ -61,7 +64,8 @@ class AudioVoice:
     __slots__ = ("handle", "pcm", "frames", "loop", "volume", "channel_volumes", "position",
                  "active", "paused", "pending", "source_rate", "phase",
                  "resampling_mode", "loop_start", "loop_end", "volume_ramp",
-                 "channel_volume_ramp", "start_delay", "consumed_frames", "completed_buffers")
+                 "channel_volume_ramp", "start_delay", "consumed_frames", "completed_buffers",
+                 "tag", "completions", "completion_dropped")
 
     def __init__(self, handle: int) -> None:
         self.handle = handle
@@ -82,9 +86,13 @@ class AudioVoice:
         self.phase = 0
         self.resampling_mode = RESAMPLE_HOLD
         self.consumed_frames = self.completed_buffers = 0
+        self.tag = 0
+        self.completions = deque(maxlen=MAX_COMPLETIONS)
+        self.completion_dropped = 0
 
-    def start(self, pcm: bytes, frames: int, loop: bool = False) -> None:
+    def start(self, pcm: bytes, frames: int, loop: bool = False, *, tag: int = 0) -> None:
         self.pcm, self.frames, self.loop = pcm, frames, loop
+        self.tag = tag
         self.loop_start, self.loop_end = 0, frames
         self.position = 0
         self.phase = 0
@@ -140,7 +148,7 @@ def _source_frame(voice: AudioVoice, delta: int = 0) -> tuple[int, int]:
     elif position >= frames:
         # Only the selected lookahead crosses a buffer; a one-frame buffer
         # can be followed by another one-frame buffer.
-        for following, length in voice.pending:
+        for following, length, _tag in voice.pending:
             position -= frames
             pcm, frames = following, length
             if position < frames:
@@ -340,24 +348,24 @@ class AudioDevice:
         return True
 
     def submit(self, handle: int, pcm: bytes, frames: int, loop: bool = False,
-               *, channels: int = CHANNELS, sample_bytes: int = 2) -> bool:
+               *, channels: int = CHANNELS, sample_bytes: int = 2, tag: int = 0) -> bool:
         """Start a voice on a mono or interleaved stereo u8/s16 buffer."""
         voice = self.voices.get(handle)
-        if voice is None:
+        if voice is None or type(tag) is not int or not 0 <= tag <= COUNTER_MAX:
             return False
         stereo = _stereo_pcm(pcm, frames, channels, sample_bytes)
         if stereo is None:
             return False
         self.sync()
         voice.pending.clear()
-        voice.start(stereo, frames, bool(loop))
+        voice.start(stereo, frames, bool(loop), tag=tag)
         return True
 
     def queue(self, handle: int, pcm: bytes, frames: int,
-              *, channels: int = CHANNELS, sample_bytes: int = 2) -> bool:
+              *, channels: int = CHANNELS, sample_bytes: int = 2, tag: int = 0) -> bool:
         """Append a mono or stereo u8/s16 buffer, starting immediately if idle."""
         voice = self.voices.get(handle)
-        if voice is None:
+        if voice is None or type(tag) is not int or not 0 <= tag <= COUNTER_MAX:
             return False
         stereo = _stereo_pcm(pcm, frames, channels, sample_bytes)
         if stereo is None:
@@ -366,9 +374,9 @@ class AudioDevice:
         if voice.loop or len(voice.pending) >= MAX_PENDING_BUFFERS:
             return False
         if voice.active:
-            voice.pending.append((stereo, frames))
+            voice.pending.append((stereo, frames, tag))
         else:
-            voice.start(stereo, frames)
+            voice.start(stereo, frames, tag=tag)
         return True
 
     @staticmethod
@@ -408,7 +416,8 @@ class AudioDevice:
             return
         # A rational source cursor with denominator SAMPLE_RATE makes
         # repeated one-frame advances and a bulk clock jump identical.
-        frames, phase = divmod(voice.phase + output_frames * voice.source_rate,
+        initial_phase = voice.phase
+        frames, phase = divmod(initial_phase + output_frames * voice.source_rate,
                                SAMPLE_RATE)
         if voice.loop:
             voice.consumed_frames = min(COUNTER_MAX, voice.consumed_frames + frames)
@@ -421,16 +430,28 @@ class AudioDevice:
         # Both mixed frames and jumps across the capture window use this path.
         # Each iteration finishes a buffer, so work is bounded by the queue.
         remaining = voice.frames - voice.position
+        crossed = 0
         while frames >= remaining:
             frames -= remaining
+            crossed += remaining
             voice.consumed_frames = min(COUNTER_MAX, voice.consumed_frames + remaining)
             voice.completed_buffers = min(COUNTER_MAX, voice.completed_buffers + 1)
+            # Locate the earliest output-frame boundary that consumed this
+            # many whole source frames, even inside a bulk capture skip.
+            elapsed = (crossed * SAMPLE_RATE - initial_phase
+                       + voice.source_rate - 1) // voice.source_rate
+            boundary = min(COUNTER_MAX, self.rendered + delayed + elapsed)
+            if len(voice.completions) == MAX_COMPLETIONS:
+                voice.completion_dropped = min(COUNTER_MAX, voice.completion_dropped + 1)
+            voice.completions.append((voice.completed_buffers, voice.tag, boundary,
+                                      voice.consumed_frames))
             if not voice.pending:
                 voice.position = voice.frames
                 voice.active = False
                 voice.phase = 0
                 return
-            voice.start(*voice.pending.popleft())
+            pcm, length, tag = voice.pending.popleft()
+            voice.start(pcm, length, tag=tag)
             remaining = voice.frames
         voice.consumed_frames = min(COUNTER_MAX, voice.consumed_frames + frames)
         voice.position += frames
@@ -494,6 +515,37 @@ class AudioDevice:
                           voice.resampling_mode, voice.consumed_frames,
                           voice.completed_buffers)
 
+    def _completion_voice(self, handle: int):
+        return self.voices.get(handle) if type(handle) is int else None
+
+    def completions(self, handle: int):
+        """Observe unread completion records without consuming them."""
+        voice = self._completion_voice(handle)
+        if voice is None:
+            return None
+        self.sync()
+        return tuple(voice.completions)
+
+    def completion_stats(self, handle: int) -> tuple[int, int] | None:
+        """Return unread count and cumulative overflow loss."""
+        voice = self._completion_voice(handle)
+        if voice is None:
+            return None
+        self.sync()
+        return len(voice.completions), voice.completion_dropped
+
+    def read_completion(self, handle: int, consumer) -> bool:
+        """Deliver the oldest record, consuming it only after the sink returns."""
+        voice = self._completion_voice(handle)
+        if voice is None:
+            return False
+        self.sync()
+        if not voice.completions:
+            return False
+        consumer(voice.completions[0])
+        voice.completions.popleft()
+        return True
+
     def frames_rendered(self) -> int:
         self.sync()
         return self.rendered
@@ -509,7 +561,8 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "SetVoiceVolume", "SetVoiceVolumeRamp", "SetVoiceChannelVolumes",
                  "SetVoiceChannelVolumeRamp", "SetVoicePaused", "SetVoiceSampleRate",
                  "SetVoiceResamplingMode", "SetVoiceLoopRegion", "SetVoiceStartDelay", "VoicePosition",
-                 "FramesRendered", "GetVoiceState")
+                 "FramesRendered", "GetVoiceState", "SubmitTaggedBuffer", "QueueTaggedBuffer",
+                 "ReadVoiceCompletion", "GetVoiceCompletionStats")
 
 
 def audio_services(device: AudioDevice, memory):
@@ -535,6 +588,14 @@ def audio_services(device: AudioDevice, memory):
     def queue_buffer(handle=0, address=0, frames=0, *_rest):
         pcm = read_pcm(address, frames)
         return int(pcm is not None and device.queue(handle, pcm, frames))
+
+    def submit_tagged_buffer(handle=0, address=0, frames=0, tag=0, *_rest):
+        pcm = read_pcm(address, frames)
+        return int(pcm is not None and device.submit(handle, pcm, frames, tag=tag))
+
+    def queue_tagged_buffer(handle=0, address=0, frames=0, tag=0, *_rest):
+        pcm = read_pcm(address, frames)
+        return int(pcm is not None and device.queue(handle, pcm, frames, tag=tag))
 
     def submit_mono_buffer(handle=0, address=0, frames=0, loop=0, *_rest):
         pcm = read_pcm(address, frames, 1)
@@ -605,6 +666,27 @@ def audio_services(device: AudioDevice, memory):
         memory.write(pointer, VOICE_STATE_LAYOUT.pack(*state))
         return 1
 
+    def read_voice_completion(handle=0, pointer=0, *_rest):
+        if device._completion_voice(handle) is None or not pointer or memory is None:
+            return 0
+        try:
+            memory.check_write(pointer, COMPLETION_LAYOUT.size)
+            return int(device.read_completion(
+                handle, lambda record: memory.write(pointer, COMPLETION_LAYOUT.pack(*record))))
+        except MemoryFault:
+            return 0
+
+    def get_voice_completion_stats(handle=0, pointer=0, *_rest):
+        if device._completion_voice(handle) is None or not pointer or memory is None:
+            return 0
+        try:
+            memory.check_write(pointer, COMPLETION_STATS_LAYOUT.size)
+            pending, dropped = device.completion_stats(handle)
+            memory.write(pointer, COMPLETION_STATS_LAYOUT.pack(pending, 0, dropped))
+        except MemoryFault:
+            return 0
+        return 1
+
     def frames_rendered(*_args):
         return device.frames_rendered() & 0xFFFFFFFF
 
@@ -613,6 +695,10 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "ReleaseVoice"): release_voice,
         ("audio.dll", "SubmitBuffer"): submit_buffer,
         ("audio.dll", "QueueBuffer"): queue_buffer,
+        ("audio.dll", "SubmitTaggedBuffer"): submit_tagged_buffer,
+        ("audio.dll", "QueueTaggedBuffer"): queue_tagged_buffer,
+        ("audio.dll", "ReadVoiceCompletion"): read_voice_completion,
+        ("audio.dll", "GetVoiceCompletionStats"): get_voice_completion_stats,
         ("audio.dll", "SubmitMonoBuffer"): submit_mono_buffer,
         ("audio.dll", "QueueMonoBuffer"): queue_mono_buffer,
         ("audio.dll", "SubmitU8Buffer"): submit_u8(CHANNELS),
