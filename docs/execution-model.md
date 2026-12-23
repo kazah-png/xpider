@@ -783,7 +783,8 @@ Python JIT and block engine support these ten forms.
   `35` SET_WRAP_AXES(u mode, v mode),
   `36` SET_TEXTURE_FORMAT(offset, width, height, pitch, format),
   `37` SET_TEXTURE_FORMAT_MIPS(offset, width, height, levels, format),
-  `38` SET_TEXTURE_SWIZZLE(red, green, blue, alpha)
+  `38` SET_TEXTURE_SWIZZLE(red, green, blue, alpha),
+  `39` SET_DEPTH_BIAS(constant, slope factor)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -1132,10 +1133,27 @@ Python JIT and block engine support these ten forms.
   The incoming depth is the left operand. Write `0` retains the stored depth
   even on a passing fragment; write `1` stores the new depth. Other values
   reject the command without changing depth state. The default is `(1, 1)`.
+- `SET_DEPTH_BIAS(constant, slope factor)` offsets incoming depth for
+  both solid depth-tested and textured triangles. Both words are signed
+  two's-complement 32-bit integers. The constant is in D32 depth units;
+  the multiplier is in units of 1/256. For each nondegenerate triangle,
+  compute the maximum of the absolute screen-space depth gradients
+  `|dz/dx|` and `|dz/dy|` from the three vertices. Multiply by the
+  signed factor divided by 256, round to nearest with ties away from
+  zero, and add the constant. Then add this per-triangle bias to each
+  rounded interpolated depth and saturate to 0..0xFFFFFFFF, before depth
+  comparison or storage. The calculation uses exact integer ratios
+  and is independent of winding and clipping. A comparison failure
+  takes the usual stencil depth-fail path; disabling depth writes
+  retains the stored depth. The default `(0, 0)` is unchanged legacy
+  behaviour; clear, non-depth draws, coverage, texture coordinates and
+  transparent-fragment discard are unaffected. The bias persists
+  across target/attachment binds and depth-state changes. This is a
+  synthetic D32 model, not an RDNA 2 register or floating-depth bias.
 - `CLEAR_DEPTH(value)` always fills the whole 64x64 depth buffer, regardless
   of the current comparison and write setting. Its default far plane is
-  `0xFFFFFFFF`. The buffer is not part of video memory and the guest cannot
-  read it back.
+  `0xFFFFFFFF`. The live buffer is not part of video memory;
+  READ_DEPTH_STENCIL can copy the bound depth/stencil pair into VRAM.
 - The 64x64 8-bit stencil buffer starts at zero and is disabled by default.
   `CLEAR_STENCIL(value)` fills it with a byte regardless of the current
   masks. `SET_STENCIL_STATE` enables or disables it with `1` or `0`.

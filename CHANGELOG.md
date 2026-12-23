@@ -49,6 +49,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Solid depth-tested and textured triangles accept a deterministic
+  constant plus slope-scaled bias. The signed depth offset is calculated
+  once from the screen-space depth plane, rounds symmetrically and
+  saturates before the existing depth/stencil tests. Coplanar passes,
+  both windings, clipping, transparent fragments and exact guest pixels
+  are covered.
+
 - Synthetic PCM voices can defer their next consumption with
   `SetVoiceStartDelay`, a bounded output-frame gate independent of
   pause, source rate and gain ramps. Separate submissions can start

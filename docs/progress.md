@@ -22,7 +22,7 @@ missing code that a title would execute immediately.
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks and immediate word/dword/qword/byte shifts; wider SIMD and register allocation remain |
-| GPU (RDNA2 command processing and shaders) | 25% | 24% | 6.0 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirrored texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets with uniform SCC control inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
+| GPU (RDNA2 command processing and shaders) | 25% | 24% | 6.0 | synthetic rasteriser with constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views with explicit component swizzles and fractional/trilinear sampling with independent mirrored texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets with uniform SCC control inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 20% | 0.6 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains, timed master-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
 | Kernel and OS services | 15% | 15% | 2.2 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, typed handle closure, per-thread last-error for thread queries and checked event, mutex, semaphore, timer and wait operations, heap, read-only file lookup and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
@@ -996,6 +996,32 @@ Audio coverage remains 20% after review: the gate adds scheduling
 within the existing synthetic PCM mixer, not a new codec, audio
 library or device implementation. The weighted estimate remains
 34.53% (34.5% displayed), not a commercial-title compatibility rate.
+
+### Constant and slope-scaled depth bias review
+
+Depth-tested solid and textured triangles can apply a signed constant
+offset plus a fixed-point multiplier of the maximum absolute depth
+gradient. The offset is computed once from the triangle plane
+using integer ratios, independent of vertex order and clipping.
+Rounded interpolated depth is offset and saturated before the
+usual comparison and optional write; stencil, transparency, clear,
+non-depth draws and coverage retain their prior rules.
+
+Six [depth-bias tests](../tests/test_gpu_depth_bias.py) compare 216
+combinations of affine depth planes, vertex permutations, bias
+and both drawing paths against a separately evaluated rational
+plane (12,960 covered depth values), with an independent screen
+coverage predicate. They exercise coplanar ordering, stencil
+fail/pass, write-disable, signed extremes, saturation, clipping,
+attachment state, split rings and degenerate and transparent
+triangles. A self-authored PE draws three coplanar coloured
+triangles; the closer biased pass wins, the farther one fails, and
+the display surface and depth match the expected values.
+
+GPU coverage remains 24% after review: this extends depth-state
+control within the same synthetic rasterizer, not a new hardware
+pipeline or graphics API. The weighted estimate remains 34.53%
+(34.5% displayed), not a commercial-title compatibility rate.
 
 ## Related work: decomp.dev
 

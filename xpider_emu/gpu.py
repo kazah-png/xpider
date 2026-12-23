@@ -62,6 +62,7 @@ CMD_SET_WRAP_AXES = 35
 CMD_SET_TEXTURE_FORMAT = 36
 CMD_SET_TEXTURE_FORMAT_MIPS = 37
 CMD_SET_TEXTURE_SWIZZLE = 38
+CMD_SET_DEPTH_BIAS = 39
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -141,6 +142,7 @@ class GpuDevice:
         self.cull = CULL_NONE
         self.depth_compare = _DEPTH_COMPARISONS[DEPTH_LESS]
         self.depth_write = True
+        self.depth_bias = (0, 0)  # signed depth units, signed factor / 256
         self._depth_stencil_attachments = {}
         self.set_depth_stencil_attachment(0)
         self.stencil_state = None
@@ -276,6 +278,36 @@ class GpuDevice:
         self.depth_compare = _DEPTH_COMPARISONS[comparison]
         self.depth_write = bool(write)
         return True
+
+    def set_depth_bias(self, constant: int, slope_factor: int) -> bool:
+        """Decode signed DWORD constant and 1/256 slope multiplier."""
+        if not all(type(value) is int and 0 <= value <= DEPTH_MAX
+                   for value in (constant, slope_factor)):
+            return False
+        self.depth_bias = tuple(value - (1 << 32) if value & (1 << 31) else value
+                                for value in (constant, slope_factor))
+        return True
+
+    def _triangle_depth_bias(self, x0, y0, z0, x1, y1, z1, x2, y2, z2) -> int:
+        """Compute the signed bias from the screen-space depth plane once."""
+        constant, factor = self.depth_bias
+        if not factor:
+            return constant
+        dx1, dy1, dz1 = x1 - x0, y1 - y0, z1 - z0
+        dx2, dy2, dz2 = x2 - x0, y2 - y0, z2 - z0
+        area = abs(dx1 * dy2 - dy1 * dx2)
+        if not area:
+            return constant  # The rasterizer will discard the degenerate triangle.
+        # The depth gradient is these two numerators divided by the signed
+        # area. Their absolute maximum is independent of winding.
+        slope = max(abs(dz1 * dy2 - dz2 * dy1), abs(dx1 * dz2 - dx2 * dz1))
+        divisor = area * 256
+        magnitude = (2 * abs(factor) * slope + divisor) // (2 * divisor)
+        return constant + (-magnitude if factor < 0 else magnitude)
+
+    @staticmethod
+    def _biased_depth(depth: int, bias: int) -> int:
+        return min(DEPTH_MAX, max(0, depth + bias))
 
     def set_depth_stencil_attachment(self, slot: int) -> bool:
         """Bind one bounded persistent depth/stencil pair independently of colour."""
@@ -439,6 +471,8 @@ class GpuDevice:
         and winding-independent.
         """
         depths = [z0 & DEPTH_MAX, z1 & DEPTH_MAX, z2 & DEPTH_MAX]
+        bias = self._triangle_depth_bias(x0, y0, depths[0], x1, y1, depths[1],
+                                         x2, y2, depths[2])
         # The rasteriser swaps two vertices to force a positive area, so the
         # depths have to follow that swap or the interpolation is mirrored.
         if (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) < 0:
@@ -448,7 +482,7 @@ class GpuDevice:
             scale = 4 * area
             # w0 weights the vertex opposite edge a->b, which is vertex c.
             total = depths[2] * w0 + depths[0] * w1 + depths[1] * w2
-            depth = (total + scale // 2) // scale
+            depth = self._biased_depth((total + scale // 2) // scale, bias)
             index = self._depth_index(x, y)
             if not self._fragment_passes(index, depth):
                 return
@@ -897,6 +931,7 @@ class GpuDevice:
         (ax, ay, az, au, av, aw) = vertices[0]
         (bx, by, bz, bu, bv, bw) = vertices[1]
         (cx, cy, cz, cu, cv, cw) = vertices[2]
+        bias = self._triangle_depth_bias(ax, ay, az, bx, by, bz, cx, cy, cz)
         # The rasteriser keeps the edge maths positive by swapping the second
         # and third vertices *after* its culling test, so only the attributes
         # follow that swap here and the coordinates reach it untouched.
@@ -907,7 +942,7 @@ class GpuDevice:
         def shade(x: int, y: int, w0: int, w1: int, w2: int, area: int) -> None:
             scale = 4 * area
             depth = (w0 * cz + w1 * az + w2 * bz + scale // 2) // scale
-            depth = 0 if depth < 0 else min(DEPTH_MAX, depth)
+            depth = self._biased_depth(depth, bias)
             index = self._depth_index(x, y)
             if self.stencil_state is None and not self._fragment_passes(index, depth):
                 return
@@ -1108,6 +1143,7 @@ class GpuDevice:
         CMD_SET_TEXTURE_FORMAT: (6, "set_texture_format", True),
         CMD_SET_TEXTURE_FORMAT_MIPS: (6, "set_texture_format_mips", True),
         CMD_SET_TEXTURE_SWIZZLE: (5, "set_texture_swizzle", True),
+        CMD_SET_DEPTH_BIAS: (3, "set_depth_bias", True),
         CMD_FENCE: (2, None, False),
     }
 
