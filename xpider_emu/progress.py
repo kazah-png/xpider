@@ -37,7 +37,7 @@ TRACKS = (
     Track("Audio", 3, 20,
           "deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains and timed master-gain ramps, source-rate conversion with hold, linear and area-filtered downsampling and WAV capture; no codecs, band-limited resampler, hardware or XAudio2"),
     Track("Kernel and OS services", 15, 14,
-          "KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot waitable timers, typed handle closure, per-thread last-error for thread queries, checked semaphore operations and timer services, heap, read-only file lookup and bounded flat enumeration, and a deterministic clock"),
+          "KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot waitable timers, typed handle closure, per-thread last-error for thread queries and checked event, mutex, semaphore, timer and wait operations, heap, read-only file lookup and bounded flat enumeration, and a deterministic clock"),
     Track("Loader, PE runtime metadata and process model", 6, 63,
           "PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters"),
     Track("Storage and content formats", 6, 3,

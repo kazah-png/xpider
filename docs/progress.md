@@ -24,7 +24,7 @@ missing code that a title would execute immediately.
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks and immediate word/dword/qword/byte shifts; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 24% | 6.0 | synthetic rasteriser, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 texture views and fractional/trilinear sampling with independent mirrored texture axes, additive and premultiplied blending, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets with uniform SCC control inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 20% | 0.6 | deterministic mixer with queued mono/stereo PCM, bounded loop regions, independent per-channel gains and timed master-gain ramps, source-rate conversion with hold, linear and area-filtered downsampling and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
-| Kernel and OS services | 15% | 14% | 2.1 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot waitable timers, typed handle closure, per-thread last-error for thread queries, checked semaphore operations and timer services, heap, read-only file lookup and bounded flat enumeration, and a deterministic clock |
+| Kernel and OS services | 15% | 14% | 2.1 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot waitable timers, typed handle closure, per-thread last-error for thread queries and checked event, mutex, semaphore, timer and wait operations, heap, read-only file lookup and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
 | Input and peripherals | 3% | 14% | 0.4 | scripted controllers with buttons, triggers and sticks, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
@@ -879,6 +879,25 @@ Kernel/OS services moves from 13% to 14% for the first clock-driven
 wait-object family. The weighted estimate goes from 34.23% to 34.38%
 (34.4% displayed). This is a relative one-shot model only: no UTC
 time, periodic timers, APCs, real-time scheduling or host integration.
+
+### Wait-object ABI and failure review
+
+Event and mutex creation now reject non-null name/security pointers and
+interpret BOOLs as low DWORDs. Failure codes cover those constructors,
+typed event operations, non-owner mutex release and invalid waits.
+Five [ABI tests](../tests/test_sync_abi.py) exercise full-width handle
+and pointer checks, object capacity, low-DWORD arguments, unchanged
+semaphore count on invalid wait-any/all inputs, and cleanup when a
+blocked wait retries with invalid arguments. A self-authored PE creates
+an event with nonzero upper register bits, observes two polls and one
+successful acquisition, checks that a successful timeout preserves
+the previous last error, then checks invalid-handle and non-owner
+errors through GetLastError.
+
+Kernel/OS services was reviewed and remains at 14%, giving the
+same weighted estimate of 34.38% (34.4% displayed). This is an ABI and
+error-path correction within already counted wait-object families,
+not a new kernel subsystem, naming/security model or title compatibility.
 
 ## Related work: decomp.dev
 

@@ -412,7 +412,23 @@ Python JIT and block engine support these ten forms.
 - With `--win32-sync`, `kernel32!CreateEventW`, `CreateMutexW`,
   `CreateSemaphoreW`, `SetEvent`, `ResetEvent`, `ReleaseMutex`,
   `ReleaseSemaphore`, `WaitForSingleObject` and `WaitForMultipleObjects` model
-  kernel wait objects. Mutexes are owned and recursive: a second thread blocks
+  kernel wait objects.
+  [CreateEventW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createeventw)
+  and [CreateMutexW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createmutexw)
+  accept only null security attributes and null names. BOOL arguments use
+  the low DWORD, not stray high register bits. With the per-thread error
+  slot enabled, unsupported creation arguments set 87 and a full table
+  sets 8; neither allocates a handle. SetEvent and ResetEvent reject
+  non-event handles with 6, and
+  [ReleaseMutex](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-releasemutex)
+  distinguishes invalid or wrong-kind handles (6) from a non-owner (288).
+  Failed single and multiple waits return WAIT_FAILED and set 6 for an
+  unknown handle or 87 for a bad array, count or repeated handle. The
+  array is checked before any acquisition; a failed retry clears the
+  original wait registration and deadline. Satisfied, abandoned and
+  timed-out waits preserve the previous error. These are synthetic
+  error choices; named objects, security attributes and host handles
+  remain unsupported. Mutexes are owned and recursive: a second thread blocks
   until the owner releases, and a non-owner release fails. When a synthetic
   thread terminates (normal return, HLT or ExitThread), all mutexes it
   still owns become available and abandoned, with recursion reset to zero.
@@ -571,8 +587,9 @@ Python JIT and block engine support these ten forms.
   and `GetProcessIdOfThread` set
   `ERROR_INVALID_HANDLE` (6); a null or unwritable exit-code pointer sets
   the synthetic `ERROR_INVALID_PARAMETER` (87). Successful queries leave
-  the error slot alone. Semaphore creation/release and waitable timer services use that same slot
-  when both thread and wait-object services are enabled. Most other
+  the error slot alone. Event, mutex, semaphore, waitable timer and wait
+  operations use that same slot on failure when both thread and wait-object
+  services are enabled (except handle closure). Most other
   services remain outside this error path; the separate KernelX
   experiment and host error state are unchanged.
 - There is no parallelism, priority or preemption inside an instruction. A

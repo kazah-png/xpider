@@ -23,6 +23,7 @@ MAX_OBJECTS = 24
 MAX_HANDLES_PER_WAIT = 16
 MAX_SEMAPHORE_COUNT = 0x7FFFFFFF
 ERROR_NOT_ENOUGH_MEMORY = 8
+ERROR_NOT_OWNER = 288
 ERROR_TOO_MANY_POSTS = 298
 
 
@@ -380,16 +381,23 @@ class EventTable:
 
 def event_services(table: EventTable, memory=None, *, set_last_error=None):
     """Return the ``(dll, symbol)`` mapping for the synthetic wait API."""
-    def create_event(_attributes=0, manual_reset=0, initial_state=0, _name=0, *_rest):
-        return table.create(bool(manual_reset), bool(initial_state))
-
-    def create_mutex(_attributes=0, initial_owner=0, _name=0, *_rest):
-        return table.create_mutex(bool(initial_owner))
-
-    def fail(code):
+    def fail(code, result=0):
         if set_last_error is not None:
             set_last_error(code)
-        return 0
+        return result
+
+    def create_event(attributes=0, manual_reset=0, initial_state=0, name=0, *_rest):
+        if attributes or name:
+            return fail(ERROR_INVALID_PARAMETER)
+        handle = table.create(bool(manual_reset & 0xFFFFFFFF),
+                              bool(initial_state & 0xFFFFFFFF))
+        return handle or fail(ERROR_NOT_ENOUGH_MEMORY)
+
+    def create_mutex(attributes=0, initial_owner=0, name=0, *_rest):
+        if attributes or name:
+            return fail(ERROR_INVALID_PARAMETER)
+        handle = table.create_mutex(bool(initial_owner & 0xFFFFFFFF))
+        return handle or fail(ERROR_NOT_ENOUGH_MEMORY)
 
     def create_semaphore(attributes=0, initial=0, maximum=0, name=0, *_rest):
         initial, maximum = _signed_long(initial), _signed_long(maximum)
@@ -420,13 +428,15 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
         return table.cancel_timer(handle) or fail(ERROR_INVALID_HANDLE)
 
     def set_event(handle=0, *_rest):
-        return table.set(handle)
+        return table.set(handle) or fail(ERROR_INVALID_HANDLE)
 
     def reset_event(handle=0, *_rest):
-        return table.reset(handle)
+        return table.reset(handle) or fail(ERROR_INVALID_HANDLE)
 
     def release_mutex(handle=0, *_rest):
-        return table.release_mutex(handle)
+        if not isinstance(table.get(handle), Mutex):
+            return fail(ERROR_INVALID_HANDLE)
+        return table.release_mutex(handle) or fail(ERROR_NOT_OWNER)
 
     def release_semaphore(handle=0, count=0, previous_pointer=0, *_rest):
         obj = table.get(handle)
@@ -451,22 +461,31 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
         return 1
 
     def wait_for_single_object(handle=0, timeout=0, *_rest):
-        return table.wait(handle, timeout & 0xFFFFFFFF)
+        result = table.wait(handle, timeout & 0xFFFFFFFF)
+        return fail(ERROR_INVALID_HANDLE, result) if result == WAIT_FAILED else result
+
+    def invalid_wait():
+        # A failed retry must still clear the original wait registration
+        # and deadline. The empty wait never consumes an object.
+        return fail(ERROR_INVALID_PARAMETER, table.wait_multiple(()))
 
     def wait_for_multiple_objects(count=0, handles_pointer=0, wait_all=0,
                                   timeout=0, *_rest):
         count &= 0xFFFFFFFF
         if memory is None or not handles_pointer or not 0 < count <= MAX_HANDLES_PER_WAIT:
-            return table.wait_multiple(())
+            return invalid_wait()
         try:
             raw = memory.read(handles_pointer, count * 8)
-        except Exception:
-            return table.wait_multiple(())
+        except MemoryFault:
+            return invalid_wait()
         # HANDLE is pointer-sized in the guest's Windows x64 ABI.
         handles = [int.from_bytes(raw[index:index + 8], "little")
                    for index in range(0, len(raw), 8)]
-        return table.wait_multiple(handles, bool(wait_all & 0xFFFFFFFF),
-                                   timeout & 0xFFFFFFFF)
+        if len(set(handles)) != len(handles):
+            return invalid_wait()
+        result = table.wait_multiple(handles, bool(wait_all & 0xFFFFFFFF),
+                                     timeout & 0xFFFFFFFF)
+        return fail(ERROR_INVALID_HANDLE, result) if result == WAIT_FAILED else result
 
     return {
         ("kernel32.dll", "CreateEventW"): create_event,
