@@ -49,7 +49,8 @@ def encode_utf16(text: str, label: str,
 
 
 def map_startup_data(memory: Memory, address: int, command_line: str = "",
-                     environment: Mapping[str, str] | None = None) -> StartupData:
+                     environment: Mapping[str, str] | None = None, *,
+                     max_payload_bytes: int | None = None) -> StartupData:
     """Map explicit, read-only UTF-16LE buffers and return guest addresses.
 
     The command line is NUL-terminated. The environment is a deterministic,
@@ -84,6 +85,8 @@ def map_startup_data(memory: Memory, address: int, command_line: str = "",
     # An empty environment consists of two NUL code units too.
     env = b"".join(encoded for _, encoded in entries) + (b"\0\0" if entries else b"\0\0\0\0")
     payload = command + env
+    if max_payload_bytes is not None and len(payload) > max_payload_bytes:
+        raise ValueError("startup data exceeds reserved process strings size")
     if address + len(payload) > 1 << 64:
         raise ValueError("startup data exceeds 64-bit address space")
     memory.map(address, len(payload), permissions="r", data=payload)

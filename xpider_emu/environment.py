@@ -1,0 +1,142 @@
+"""Opt-in read-only environment queries over explicit synthetic startup data."""
+from collections.abc import Mapping
+import re
+
+from .memory import MemoryFault
+from .startup_data import MAX_ENVIRONMENT_BYTES, MAX_ENVIRONMENT_ENTRIES, encode_utf16
+
+
+ENVIRONMENT_SYMBOLS = ("GetCommandLineW", "GetEnvironmentVariableW",
+                       "ExpandEnvironmentStringsW")
+MAX_STRING_BYTES = MAX_ENVIRONMENT_BYTES
+ERROR_INVALID_PARAMETER = 87
+ERROR_ENVVAR_NOT_FOUND = 203
+ERROR_NOT_ENOUGH_MEMORY = 8
+
+
+def explicit_environment(environment):
+    """Take a bounded copy, rejecting ambiguous case-folded names."""
+    if environment is None:
+        return {}
+    if not isinstance(environment, Mapping):
+        raise ValueError("environment must be a mapping of strings to strings")
+    result = {}
+    folded = set()
+    size = 2
+    for name, value in environment.items():
+        if len(result) >= MAX_ENVIRONMENT_ENTRIES:
+            raise ValueError("too many environment entries")
+        if not isinstance(name, str) or not name or "=" in name:
+            raise ValueError("invalid environment name")
+        if not isinstance(value, str):
+            raise ValueError("invalid environment value")
+        name_bytes = encode_utf16(name, "environment name", MAX_ENVIRONMENT_BYTES)
+        value_bytes = encode_utf16(value, "environment value", MAX_ENVIRONMENT_BYTES)
+        size += len(name_bytes) + len(value_bytes) + 4
+        if size > MAX_ENVIRONMENT_BYTES:
+            raise ValueError("environment exceeds size limit")
+        key = name.casefold()
+        if key in folded:
+            raise ValueError("duplicate case-insensitive environment name")
+        folded.add(key)
+        result[name] = value
+    return result
+
+
+def _read_wide(memory, pointer):
+    if type(pointer) is not int or pointer <= 0:
+        raise ValueError("invalid input pointer")
+    raw = bytearray()
+    for offset in range(0, MAX_STRING_BYTES, 2):
+        chunk = memory.read(pointer + offset, 2)
+        if chunk == b"\0\0":
+            return raw.decode("utf-16-le"), len(raw) + 2
+        raw += chunk
+    raise ValueError("unterminated input string")
+
+
+def _expand(text, values):
+    """Expand once, with an explicit bounded output size."""
+    out = bytearray()
+
+    def append(part):
+        if len(part) > MAX_STRING_BYTES - 2 - len(out):
+            raise OverflowError("expanded environment string exceeds limit")
+        out.extend(part)
+
+    at = 0
+    for match in re.finditer(r"%([^%]*)%", text):
+        append(text[at:match.start()].encode("utf-16-le"))
+        name = match.group(1).casefold()
+        append(values[name] if name in values else match.group().encode("utf-16-le"))
+        at = match.end()
+    append(text[at:].encode("utf-16-le"))
+    return bytes(out) + bytes(2)
+
+
+def environment_services(memory, startup, environment, *, set_last_error=None):
+    """Use only the supplied startup data, never the host environment."""
+    values = {name.casefold(): value.encode("utf-16-le")
+              for name, value in explicit_environment(environment).items()}
+
+    def fail(code):
+        if set_last_error is not None:
+            set_last_error(code)
+        return 0
+
+    def get_command_line(*_args):
+        return startup.command_line_address
+
+    def store(pointer, capacity, payload, *, include_nul, source=None):
+        if type(capacity) is not int:
+            return fail(ERROR_INVALID_PARAMETER)
+        # Win64 DWORD size is the low half of the ABI argument slot.
+        capacity &= 0xffffffff
+        required = len(payload) // 2
+        if capacity < required:
+            return required
+        if type(pointer) is not int or pointer <= 0:
+            return fail(ERROR_INVALID_PARAMETER)
+        if source is not None:
+            address, length = source
+            if pointer < address + length and address < pointer + len(payload):
+                return fail(ERROR_INVALID_PARAMETER)
+        try:
+            memory.check_write(pointer, len(payload))
+            memory.write(pointer, payload)
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        result = required if include_nul else required - 1
+        if result == 0 and set_last_error is not None:
+            # Empty values are distinct from a missing variable.
+            set_last_error(0)
+        return result
+
+    def get_variable(name_pointer, output, capacity, *_args):
+        try:
+            name, _ = _read_wide(memory, name_pointer)
+        except (MemoryFault, ValueError):
+            return fail(ERROR_INVALID_PARAMETER)
+        if not name or "=" in name:
+            return fail(ERROR_INVALID_PARAMETER)
+        key = name.casefold()
+        if key not in values:
+            return fail(ERROR_ENVVAR_NOT_FOUND)
+        return store(output, capacity, values[key] + bytes(2), include_nul=False)
+
+    def expand_variables(source, output, capacity, *_args):
+        try:
+            text, size = _read_wide(memory, source)
+            payload = _expand(text, values)
+        except (MemoryFault, ValueError):
+            return fail(ERROR_INVALID_PARAMETER)
+        except OverflowError:
+            return fail(ERROR_NOT_ENOUGH_MEMORY)
+        return store(output, capacity, payload, include_nul=True, source=(source, size))
+
+    return {("kernel32.dll", symbol): callback for symbol, callback in zip(
+        ENVIRONMENT_SYMBOLS, (get_command_line, get_variable, expand_variables))}
+
+
+def environment_service_placeholders():
+    return {("kernel32.dll", symbol): (lambda *_args: 0) for symbol in ENVIRONMENT_SYMBOLS}

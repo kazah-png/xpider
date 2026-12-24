@@ -24,14 +24,14 @@ missing code that a title would execute immediately.
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves and checked qword half transfers and three SSE3 duplicate moves, word insert/extract, byte/dword/qword sign masks and packed PS/PD interleaves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, unsigned-byte and signed-word extrema, rounded unsigned byte/word averages, low and high word products, grouped multiply-add, widened products and byte difference sums, signed/unsigned saturating narrowing packs, immediate word/dword/qword/byte shifts, full-qword register/memory-count lane shifts and packed PS/PD and word/dword shuffles; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 35% | 8.8 | synthetic rasteriser with 16/32-bit indexed triangle lists, strips and fans with restart and signed base vertex, clipped point and line lists and line strips with perspective-correct textured fragments, indexed affine RGBA/depth primitives and perspective-correct vertex-colour modulation of filtered textures with shared fragment tests and blending, bounded indexed instancing with checked screen-space translations and consecutive vertex ranges for all four solid/textured and shaded layouts, explicit filtered-alpha comparisons and constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots and independent front/back stencil fragment state, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 and D32/S8 snapshot texture views with exact per-tap depth comparisons, explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, fixed additive and premultiplied blending plus separate configurable RGB/alpha equations and sixteen bitwise colour logic tables, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets (including four explicit integral rounding modes and seventeen unmodified three-source VOP3A integer operations including four unsigned difference accumulators, with shared literal decoding) with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS with contiguous 64/96/128-bit records and dword/qword paired transfers at independent scaled offsets and deterministic single-wave dword atomic updates (fourteen operations with returning and nonreturning forms plus returning exchange) and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 25% | 0.8 | deterministic mixer with queued unsigned 8-bit, signed 16/24/32-bit and finite binary32 mono/stereo PCM normalized to s16, bounded loop regions with finite wrap counts, final tail and pending-buffer continuation, independent per-channel gains, timed master and stereo channel-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling, coherent voice state with lifetime consumption/completion counters, bounded tagged completion records with exact output-frame boundaries, explicit pending-only flush and current/queue cancellation and exact rational cursor seeks without false completions, and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
-| Kernel and OS services | 15% | 25% | 3.8 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries and per-thread and aggregate process timing accounting independent of virtual idle time, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section and shared/exclusive SRW condition waits with notification/expiry and untimed mode-preserving reacquisition, value-based address waits with FIFO single/all notification and fixed virtual deadlines, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion, ambiguous seek results, fixed-time metadata queries and stable canonical file identity with legacy and extended handle metadata), heap, bounded flat enumeration and read-only virtual file mapping with independent view lifetime, and a deterministic relative clock with fixed-epoch UTC FILETIME and Gregorian calendar snapshots with checked bidirectional guest-record conversion |
+| Kernel and OS services | 15% | 26% | 3.9 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries and per-thread and aggregate process timing accounting independent of virtual idle time, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section and shared/exclusive SRW condition waits with notification/expiry and untimed mode-preserving reacquisition, value-based address waits with FIFO single/all notification and fixed virtual deadlines, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion, ambiguous seek results, fixed-time metadata queries and stable canonical file identity with legacy and extended handle metadata), heap, bounded flat enumeration and read-only virtual file mapping with independent view lifetime, and a deterministic relative clock with fixed-epoch UTC FILETIME and Gregorian calendar snapshots with checked bidirectional guest-record conversion, and explicit read-only process environment lookup and percent expansion with UTF-16 sizing and no host inheritance |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
 | Input and peripherals | 3% | 18% | 0.5 | scripted controllers with buttons, triggers, sticks, coherent independently revision-tagged raw and calibrated connection snapshots and bounded guest-readable raw/filtered full-packet and timestamped press/release FIFOs with checked single and batch reads and overflow accounting, virtual dual-motor output with independent bounded host capture and guest-readable transition FIFO; no host hooks or physical force feedback |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 39.0% (no commercial title runs yet)
+Total estimated progress: 39.2% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -2784,6 +2784,29 @@ four new commands with exact colour and depth checks.
 GPU remains 35% and the weighted estimate remains 39.05%
 (39.0% displayed). This expands combinations of already modeled
 synthetic primitives, not the underlying shader or hardware pipeline.
+
+### Explicit process environment review
+
+Three opt-in kernel32 services now expose the synthetic command-line
+pointer, lookup of explicit UTF-16 environment entries, and bounded
+single-pass percent expansion. The caller supplies the initial variables
+through the PE runtime or CLI; the PEB buffer and service view agree and
+never inherit the host environment. Checked size queries, empty/missing
+distinction, case-insensitive lookup, exact output spans and optional
+thread last-error reporting support guest initialization paths.
+
+Eight [process environment tests](../tests/test_process_environment.py)
+cover 1,024 seeded expansions against a token ledger, UTF-16 surrogate
+pairs and size limits, nonrecursive replacement, unknown tokens,
+overlapping and malformed spans, duplicate names, the reserved startup
+string budget and the opt-in self-authored PE across all four backend
+selections. Preflight recognizes the new set without executing the guest.
+
+Kernel and OS services rise from 25% to 26%: explicit process environment
+queries and expansion provide a new initialization service family.
+Weighted progress rises from 39.05% to 39.20% (39.2% displayed).
+The environment remains read-only and synthetic; no native Windows
+environment or commercial-game compatibility is established.
 
 ## Related work: decomp.dev
 

@@ -14,6 +14,7 @@ from .progress import main as progress_main
 from .tracing import MAX_TRACE_STEPS, run_with_trace
 from .tls import describe_tls, parse_tls
 from .clock import clock_service_placeholders
+from .environment import environment_service_placeholders, explicit_environment
 from .audio import (BYTES_PER_FRAME, CHANNELS, SAMPLE_RATE,
                     audio_service_placeholders)
 from .gpu import FRAMEBUFFER_HEIGHT, FRAMEBUFFER_WIDTH, gpu_service_placeholders
@@ -130,10 +131,10 @@ def check_pe(path: Path, load_base: int | None = None, *,
              win32_sync: bool = False, gpu: bool = False,
              vfs_dir: Path | None = None, win32_memory: bool = False,
              win32_clock: bool = False, audio: bool = False,
-             input_device: bool = False) -> int:
+             input_device: bool = False, win32_environment: bool = False) -> int:
     services = resolve_services(experimental_kernelx, win32_tls, win32_threads,
                                 win32_sync, gpu, vfs_dir is not None, win32_memory,
-                                win32_clock, audio, input_device)
+                                win32_clock, audio, input_device, win32_environment)
     image = read_pe(path)
     report = preflight(image, services, load_base=load_base,
                        return_from_entry=return_from_entry,
@@ -161,6 +162,7 @@ def expand_win32(args) -> None:
         args.win32_sync = True
         args.win32_memory = True
         args.win32_clock = True
+        args.win32_environment = True
 
 
 def validate_run_limit(max_steps: int, trace: bool) -> None:
@@ -180,7 +182,7 @@ def resolve_services(experimental_kernelx: bool, win32_tls: bool,
                      win32_sync: bool = False, gpu: bool = False,
                      files: bool = False, win32_memory: bool = False,
                      win32_clock: bool = False, audio: bool = False,
-                     input_device: bool = False):
+                     input_device: bool = False, win32_environment: bool = False):
     """Merge the explicitly requested synthetic service sets."""
     services = {}
     if experimental_kernelx:
@@ -203,6 +205,8 @@ def resolve_services(experimental_kernelx: bool, win32_tls: bool,
         services.update(audio_service_placeholders())
     if input_device:
         services.update(input_service_placeholders())
+    if win32_environment:
+        services.update(environment_service_placeholders())
     return services or None
 
 
@@ -217,7 +221,8 @@ def run_pe(path: Path, max_steps: int, load_base: int | None = None,
            audio: bool = False, framebuffer: Path | None = None,
            audio_wav: Path | None = None, input_device: bool = False,
            input_script: Path | None = None, jit: bool = False,
-           jit_stats: bool = False, backend: str = "interpreter") -> int:
+           jit_stats: bool = False, backend: str = "interpreter",
+           win32_environment: bool = False, environment=None) -> int:
     validate_run_limit(max_steps, trace)
     if framebuffer is not None and not gpu:
         raise ValueError("--framebuffer requires --gpu")
@@ -230,7 +235,7 @@ def run_pe(path: Path, max_steps: int, load_base: int | None = None,
     files = load_directory(vfs_dir) if vfs_dir is not None else None
     services = resolve_services(experimental_kernelx, False, win32_threads,
                                 win32_sync, gpu, files is not None, win32_memory,
-                                win32_clock, audio, input_device)
+                                win32_clock, audio, input_device, win32_environment)
     image = read_pe(path)
     cpu = create_pe_cpu(image, services, load_base=load_base,
                         return_from_entry=return_from_entry,
@@ -239,6 +244,7 @@ def run_pe(path: Path, max_steps: int, load_base: int | None = None,
                         win32_threads=win32_threads,
                         win32_sync=win32_sync, gpu=gpu, files=files,
                         win32_memory=win32_memory, win32_clock=win32_clock,
+                        win32_environment=win32_environment, environment=environment,
                         audio=audio, input_device=input_device,
                         input_script=input_events, jit=jit,
                         backend=backend)
@@ -354,6 +360,8 @@ def main(argv: list[str] | None = None) -> int:
                        help="enable synthetic wait objects and critical sections")
     check.add_argument("--win32-clock", action="store_true",
                        help="enable deterministic GetTickCount/GetTickCount64/QPC/Sleep")
+    check.add_argument("--win32-environment", action="store_true",
+                       help="enable explicit read-only process environment and GetCommandLineW")
     check.add_argument("--win32-memory", action="store_true",
                        help="enable a synthetic VirtualAlloc/VirtualFree guest heap")
     check.add_argument("--vfs-dir", type=Path, metavar="DIR",
@@ -385,6 +393,8 @@ def main(argv: list[str] | None = None) -> int:
                      help="enable synthetic wait objects and critical sections")
     run.add_argument("--win32-clock", action="store_true",
                        help="enable deterministic GetTickCount/GetTickCount64/QPC/Sleep")
+    run.add_argument("--win32-environment", action="store_true",
+                       help="enable explicit read-only process environment and GetCommandLineW")
     run.add_argument("--win32-memory", action="store_true",
                        help="enable a synthetic VirtualAlloc/VirtualFree guest heap")
     run.add_argument("--vfs-dir", type=Path, metavar="DIR",
@@ -415,6 +425,8 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--ignore-exception-directory", action="store_true", help="ignore exception metadata for controlled tests")
     run.add_argument("--command-line", metavar="TEXT", default=None,
                      help="synthetic command line exposed through PEB.ProcessParameters")
+    run.add_argument("--env", action="append", default=[], metavar="NAME=VALUE",
+                     help="explicit guest environment entry; never inherited from host")
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -428,11 +440,20 @@ def main(argv: list[str] | None = None) -> int:
             max_steps = args.max_steps
             if max_steps is None:
                 max_steps = MAX_TRACE_STEPS if args.trace else DEFAULT_MAX_STEPS
+            supplied = {}
+            names = set()
+            for entry in args.env:
+                name, separator, value = entry.partition("=")
+                if not separator or name.casefold() in names:
+                    raise ValueError("--env requires unique NAME=VALUE entries")
+                names.add(name.casefold())
+                supplied[name] = value
+            supplied = explicit_environment(supplied)
             return run_pe(args.path, max_steps, args.load_base, args.trace,
                           return_from_entry=args.return_from_entry,
                           experimental_kernelx=args.experimental_kernelx,
                           ignore_exception_directory=args.ignore_exception_directory,
-                          command_line=args.command_line,
+                          command_line=args.command_line, environment=supplied,
                           win32_tls=args.win32_tls,
                           win32_threads=args.win32_threads,
                           win32_sync=args.win32_sync,
@@ -440,6 +461,7 @@ def main(argv: list[str] | None = None) -> int:
                           vfs_dir=args.vfs_dir,
                           win32_memory=args.win32_memory,
                           win32_clock=args.win32_clock,
+                          win32_environment=args.win32_environment,
                           audio=args.audio,
                           framebuffer=args.framebuffer,
                           audio_wav=args.audio_wav,
@@ -459,6 +481,7 @@ def main(argv: list[str] | None = None) -> int:
                             vfs_dir=args.vfs_dir,
                             win32_memory=args.win32_memory,
                           win32_clock=args.win32_clock,
+                          win32_environment=args.win32_environment,
                           audio=args.audio,
                           input_device=args.input)
         return inspect_pe(args.path, args.imports, args.unwind, args.exports)

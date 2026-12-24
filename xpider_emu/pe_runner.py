@@ -3,6 +3,8 @@
 from pe_loader import PEFormatError, PEImage
 from .audio import AUDIO_SYMBOLS, AudioDevice, audio_services
 from .clock import (CLOCK_SYMBOLS, clock_service_placeholders, clock_services)
+from .environment import (ENVIRONMENT_SYMBOLS, explicit_environment,
+                          environment_service_placeholders, environment_services)
 from .gpu import (GPU_SYMBOLS, VRAM_BASE, VRAM_SIZE, GpuDevice,
                    ring_services,
                   gpu_service_placeholders, gpu_services)
@@ -115,14 +117,15 @@ def _install_loader_list(memory: Memory, image: PEImage,
     put(PEB_BASE + 0x18, LDR_BASE)                     # PEB.Ldr
 
 
-def _install_process_parameters(memory: Memory, command_line: str) -> None:
+def _install_process_parameters(memory: Memory, command_line: str, environment):
     """Publish RTL_USER_PROCESS_PARAMETERS with the synthetic command line.
 
     Only the fields test code reads are filled in: the command line, the image
     path, the current directory and the environment block, all as UTF-16LE
     buffers. Handles are zero and no console exists.
     """
-    data = map_startup_data(memory, PROCESS_STRINGS_BASE, command_line)
+    data = map_startup_data(memory, PROCESS_STRINGS_BASE, command_line, environment,
+                            max_payload_bytes=PROCESS_STRINGS_SIZE)
     image_path = encode_utf16("Xpider\\fixture.exe", "image path") + bytes(2)
     current_directory = encode_utf16("C:\\Xpider", "current directory") + bytes(2)
     memory.map(PROCESS_EXTRA_BASE, PROCESS_EXTRA_SIZE, "rw")
@@ -149,6 +152,7 @@ def _install_process_parameters(memory: Memory, command_line: str) -> None:
                    data.command_line_size - 2)    # CommandLine
     put(PROCESS_PARAMS_BASE + 0x80, data.environment_address)  # Environment
     put(PEB_BASE + 0x20, PROCESS_PARAMS_BASE)
+    return data
 
 
 def _install_tls(memory: Memory, image: PEImage, load_base: int,
@@ -215,6 +219,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                   gpu: bool = False,
                   win32_memory: bool = False,
                   win32_clock: bool = False,
+                  win32_environment: bool = False,
+                  environment=None,
                   audio: bool = False,
                   input_device: bool = False,
                   input_script=None,
@@ -240,7 +246,9 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     synthetic per-thread block published through the TEB; TLS callbacks run
     through generated loader stubs. ``command_line`` fills a synthetic
     RTL_USER_PROCESS_PARAMETERS block reachable from PEB.ProcessParameters; it
-    defaults to the module name and is never read from the host.
+    defaults to the module name and is never read from the host. An optional
+    explicit environment mapping populates the same startup block. Opt-in
+    win32_environment resolves read-only command-line and environment services.
     With ``win32_tls`` enabled, dynamic TLS indexes belong to the runtime
     and stored values are selected by the currently scheduled thread.
     """
@@ -258,6 +266,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         raise ValueError("command_line cannot contain NUL")
     # Reject oversized input before mapping anything.
     encode_utf16(command_line, "command line")
+    environment = explicit_environment(environment)
     if load_base is None:
         load_base = image.image_base
     if not isinstance(load_base, int) or isinstance(load_base, bool) or load_base < 0 or load_base + image.size_of_image > 1 << 64:
@@ -319,6 +328,9 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     if win32_clock:
         for key, callback in clock_service_placeholders().items():
             registry.setdefault(key, callback)
+    if win32_environment:
+        for key, callback in environment_service_placeholders().items():
+            registry.setdefault(key, callback)
     patches = {}
     callbacks = []
     occupied = set()
@@ -332,6 +344,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     file_addresses = {}
     memory_addresses = {}
     clock_addresses = {}
+    environment_addresses = {}
     for module in imports:
         for symbol in module.symbols:
             key = (module.name.casefold(), symbol.name if symbol.name is not None else symbol.ordinal)
@@ -375,6 +388,9 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
             if (module.name.casefold() == "kernel32.dll"
                     and symbol.name in CLOCK_SYMBOLS):
                 clock_addresses[symbol.name] = address
+            if (module.name.casefold() == "kernel32.dll"
+                    and symbol.name in ENVIRONMENT_SYMBOLS):
+                environment_addresses.setdefault(symbol.name, []).append(address)
     if callbacks and load_base < SERVICE_BASE + SERVICE_SIZE and SERVICE_BASE < load_base + image.size_of_image:
         raise PEExecutionError("service region overlaps the image")
 
@@ -417,7 +433,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
             "experimental stack or process block overlaps the image") from exc
     _install_thread_environment(memory, load_base)
     _install_loader_list(memory, image, load_base)
-    _install_process_parameters(memory, command_line)
+    startup = _install_process_parameters(memory, command_line, environment)
     start = load_base + image.entry_point_rva
     detach_address = None
     if tls is not None:
@@ -560,6 +576,11 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                                             memory, set_last_error=last_error_setter).items():
             address = clock_addresses.get(key[1])
             if address is not None:
+                cpu.replace_service(address, callback)
+    if win32_environment:
+        for key, callback in environment_services(memory, startup, environment,
+                                                  set_last_error=last_error_setter).items():
+            for address in environment_addresses.get(key[1], ()):
                 cpu.replace_service(address, callback)
     if win32_memory:
         heap = GuestHeap(memory)

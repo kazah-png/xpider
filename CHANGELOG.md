@@ -64,6 +64,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Opt-in command-line and read-only environment queries and expansion
+  from explicitly supplied guest variables, with UTF-16 size conventions,
+  bounded expansion, checked spans and optional thread last error.
+  Eight tests include 1,024 seeded expansions and the authored PE ABI
+  across four backends; the host environment is never inherited.
+
 - Consecutive and indexed-instanced draws for both shaded vertex
   layouts, sharing existing affine colour/depth and perspective
   texture-modulation paths. Eight tests compare 288 seeded ranges and

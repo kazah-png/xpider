@@ -5,7 +5,7 @@
 # Xpider: experimental x86-64 foundation
 
 [![Tests](https://github.com/kazah-png/xpider/actions/workflows/tests.yml/badge.svg)](https://github.com/kazah-png/xpider/actions/workflows/tests.yml)
-[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-39.0%25%20estimated-orange)](docs/progress.md)
+[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-39.2%25%20estimated-orange)](docs/progress.md)
 
 This project is an early research foundation for a future emulator. **It is not yet a functional Xbox One or Xbox Series X emulator and cannot run games for either console.** It runs synthetic programs and a minimal compiler-built test and can inspect certain 64-bit PE32+ files. Successfully inspecting a file does not mean it can be executed.
 
@@ -17,7 +17,7 @@ The badge shows a weighted planning estimate, not a compatibility measure. See [
 
 Nothing below is enabled by default: a flag only makes the runtime resolve the
 imports a fixture actually uses, and every service keeps its own limits.
-`--win32-all` turns on the five `--win32-*` sets together; the KernelX
+`--win32-all` turns on the six `--win32-*` sets together; the KernelX
 experiment, the GPU and the virtual file system stay separate.
 
 | Flag | Enables | Limits |
@@ -28,6 +28,8 @@ experiment, the GPU and the virtual file system stay separate.
 | `--win32-sync` | events, mutexes, semaphores, relative one-shot/periodic timers, single/multiple waits, critical sections, SRW locks and condition variables (critical-section and SRW modes) | 24 wait objects, 16 handles per wait, 64 opaque sections and 64 live SRW locks, synthetic finite timeouts |
 | `--win32-memory` | `VirtualAlloc`, `VirtualFree` | 16 MiB heap, 64 KiB granularity, always read/write |
 | `--win32-clock` | `GetTickCount`, `GetTickCount64`, `QueryPerformanceCounter`/`Frequency`, `GetSystemTime[AsFileTime/PreciseAsFileTime]`, `Sleep` | fixed-epoch UTC and relative time derived from the instruction counter |
+| `--win32-environment` | `GetCommandLineW`, `GetEnvironmentVariableW`, `ExpandEnvironmentStringsW` | explicit read-only guest data; no host environment |
+| `--env NAME=VALUE` | initial guest environment entry (repeatable) | combined startup strings fit 4 KiB; no inheritance |
 | `--gpu` | video memory and the device API | synthetic 2D device with points, lines and triangles, not RDNA2 |
 | `--framebuffer PNG` | the rendered frame as an RGBA PNG file | needs `--gpu`; 64x64, no window |
 | `--audio` | voices, a saturating mixer and a capture buffer | 8 voices, unsigned 8-bit, signed 16/24/32-bit or finite binary32 mono/stereo PCM at 8–96 kHz source / 48 kHz stereo capture, hold, linear or area-filtered sampling, frame-clock gain ramps and start delays, no hardware |
@@ -94,7 +96,7 @@ end to end.
 
 The exception directory (`.pdata`/`UNWIND_INFO`) is parsed and validated by default: images whose unwind metadata is well formed run normally, and `inspect-pe` and `check-pe` report a summary. When a step faults, `run-pe` also prints an approximate call stack derived from those records. Malformed metadata is reported as an error. `--ignore-exception-directory` skips that validation for controlled fixtures. Neither path implements exception dispatch or stack unwinding.
 
-`run-pe` is intended for test programs that end with `HLT` and use only implemented instructions. Guest traps are offered to the image's structured exception handlers, which can resume from a CONTEXT they edit. It maps the image at its preferred base, respects section permissions, creates a stack, installs a synthetic TEB/PEB reachable through the GS base (stack limits, client IDs, the image base, a one-entry `PEB.Ldr` module list and `ProcessParameters` with the command line, which `--command-line` overrides; no real thread or process exists) and limits the number of instructions. `--return-from-entry` sets up a synthetic caller and stops on return from the entry point; it is not real process startup or exit. `--load-base` requests a different base for an image with a supported relocation table; only AMD64 `DIR64` fixups and `ABSOLUTE` padding are supported. Debug-directory metadata is ignored. Imports must be explicitly resolved; the default command-line mode registers no services and cannot run general-purpose applications.
+`run-pe` is intended for test programs that end with `HLT` and use only implemented instructions. Guest traps are offered to the image's structured exception handlers, which can resume from a CONTEXT they edit. It maps the image at its preferred base, respects section permissions, creates a stack, installs a synthetic TEB/PEB reachable through the GS base (stack limits, client IDs, the image base, a one-entry `PEB.Ldr` module list and `ProcessParameters` with the command line, which `--command-line` overrides, and initial environment from repeated `--env NAME=VALUE`; no real thread or process exists) and limits the number of instructions. `--return-from-entry` sets up a synthetic caller and stops on return from the entry point; it is not real process startup or exit. `--load-base` requests a different base for an image with a supported relocation table; only AMD64 `DIR64` fixups and `ABSOLUTE` padding are supported. Debug-directory metadata is ignored. Imports must be explicitly resolved; the default command-line mode registers no services and cannot run general-purpose applications.
 
 The synthetic GPU can also render a frame outside the guest:
 `python scripts/render_gpu_sample.py` writes the deterministic sample frame in
@@ -103,7 +105,7 @@ guest uses.
 
 `--experimental-kernelx` opts into `kernelx.dll!GetConsoleType` for both `check-pe` and `run-pe`. `--win32-tls` likewise opts into synthetic `TlsAlloc`, `TlsFree`, `TlsSetValue` and `TlsGetValue` services, and `--win32-threads` enables cooperative synthetic threads behind `CreateThread`, with `--win32-sync` adding synthetic events, critical sections, SRW locks, condition variables and blocking waits and `--gpu` mapping a synthetic 2D video device, while `--vfs-dir` exposes an explicitly chosen directory as read-only guest files and `--win32-memory` adds a bounded guest heap behind VirtualAlloc, while `--win32-clock` provides a deterministic timer built on the instruction counter; values, threads, video memory and files live in the runtime; neither flag is enabled by default and neither adds general Windows or Xbox API support. It follows the behavior of the [SlimEra reference](https://github.com/XWine1/SlimEra) and returns the Xbox One console-type constant. The Python service registry also supports an explicitly bound `GetCommandLineW` with synthetic guest data; it never exposes the host command line. These experiments do not implement the rest of KernelX or establish Xbox compatibility. The reference's license is included in `third_party/SlimEra.LICENSE`.
 
-To supply a synthetic command line to `GetCommandLineW`, create a `CommandLineW` binding and pass it as `kernelx_services(command_line=binding)` when creating the CPU. Before running the CPU, map the desired data with `map_startup_data(cpu.memory, address, command_line=...)` and call `binding.bind(startup, cpu.memory)` with the returned descriptor. The data is read-only and belongs to the guest; this does not create a Windows or Xbox process environment block.
+With `--win32-environment` the guest can read the command line and query or expand explicitly supplied environment entries (for example `--env MODE=test`). No variables are inherited. For a manually registered standalone service instead, create a `CommandLineW` binding and pass it as `kernelx_services(command_line=binding)` when creating the CPU. Before running the CPU, map the desired data with `map_startup_data(cpu.memory, address, command_line=...)` and call `binding.bind(startup, cpu.memory)` with the returned descriptor. The data is read-only and belongs to the guest; this does not create a Windows or Xbox process environment block.
 
 For tests of `GetLastError` and `SetLastError`, pass an explicit `LastError` context as `kernelx_services(last_error=context)`. Each context represents one simulated thread and starts at a synthetic zero. There is no thread or TEB implementation, and other services do not update this value.
 
@@ -126,6 +128,7 @@ A trusted callback can raise `GuestExit(code)` from the same module to halt a te
 - `xpider_emu/unwind.py`: bounded parsing and validation of `.pdata` RUNTIME_FUNCTION and UNWIND_INFO records. It describes metadata only; exceptions are never delivered.
 - `xpider_emu/win32_tls.py`: opt-in synthetic `TlsAlloc`/`TlsFree`/`TlsSetValue`/`TlsGetValue` services with runtime-side allocation and independent per-thread values.
 - `xpider_emu/tls.py`: bounded parsing and validation of the TLS directory. The runner installs the template as a synthetic per-thread block and runs the callbacks through generated loader stubs, before the entry point and again on process detach.
+- `xpider_emu/environment.py`: opt-in bounded read-only command-line and environment services.
 - `xpider_emu/startup_data.py`: explicitly supplied synthetic command-line and environment buffers, not a Windows or Xbox process structure.
 - `xpider_emu/experimental_kernelx.py`: one opt-in, reference-derived Xbox ERA service experiment.
 - `pe_loader.py`: basic parsing and mapping of AMD64 PE32+ headers and sections, limited import parsing, and `DIR64` base relocation support.

@@ -398,7 +398,8 @@ See [Intel SDM, SSE3 duplicate moves](https://www.intel.com/content/www/us/en/de
   the way the Windows ABI expects (`Length` excludes the terminator,
   `MaximumLength` includes room for it). The command line defaults to the
   module name and can be set with `create_pe_cpu(command_line=...)` or
-  `run-pe --command-line`. The environment block is empty, handles are zero
+  `run-pe --command-line`. The environment block is empty unless supplied through repeatable
+  `--env NAME=VALUE` or the explicit Python mapping. Handles are zero
   and the host command line is never read.
 
 ## Export directory
@@ -823,6 +824,33 @@ See [Intel SDM, SSE3 duplicate moves](https://www.intel.com/content/www/us/en/de
 
 ## Synthetic clock
 
+- With `--win32-environment`, `GetCommandLineW()` returns the same
+  read-only UTF-16LE address exposed through ProcessParameters. Initial
+  variables are explicit, copied at setup and sorted in the existing
+  double-NUL-terminated PEB buffer. Command line and environment together
+  must fit the reserved 4 KiB process-string region. Duplicate names under
+  Unicode case folding are rejected (a deterministic synthetic comparison,
+  not a claim about Windows ordinal collation); the host is never consulted.
+  `GetEnvironmentVariableW(name, output, capacity)` looks up a valid
+  nonempty variable name and writes a terminated value, returning the
+  number of UTF-16 code units excluding NUL. Empty values return 0 and
+  clear optional thread last error; absent names return 0 with error 203.
+  A short capacity, including zero, returns the required units including
+  NUL without writing. `ExpandEnvironmentStringsW(source, output, capacity)`
+  substitutes percent-delimited names once, with the same case folding;
+  unknown names, empty percent pairs and unmatched percent signs remain
+  literal. Values are not recursively expanded and no shell syntax runs.
+  It returns units including NUL, both for success and size queries.
+  Input and expanded output are each bounded to 64 KiB including NUL.
+  DWORD capacities use the low half of the ABI argument. Both services
+  snapshot valid UTF-16 input and check the whole actual output before
+  writing; expansion rejects overlapping source/output spans, and invalid
+  pointers or names return 0/error 87. Over-limit expansion returns
+  0/error 8. Other successful results preserve optional thread last error.
+  The public [query](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-getenvironmentvariablew)
+  and [expansion](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-expandenvironmentstringsw)
+  APIs inform the bounded ABI; no environment mutation, ANSI variant,
+  host variable access or general Windows process environment is modeled.
 - With `--win32-clock`, time advances one microsecond per executed
   instruction plus any idle jumps to pending scheduler deadlines.
   `GetTickCount64` returns whole milliseconds
