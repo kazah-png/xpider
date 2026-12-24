@@ -1663,6 +1663,24 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   a silent frame between them. `VoicePosition` resets to zero when playback
   advances to the next buffer and stays at the final buffer's length after
   the queue is exhausted.
+- `FlushVoiceQueue(handle)` synchronizes to the current guest clock, then
+  discards only buffers still pending behind the current one. It returns the
+  number discarded (0–4); an invalid handle returns `0xffffffff` without
+  synchronizing. A pending buffer that became current during synchronization
+  is not discarded. Removing pending data also removes future interpolation
+  and area-filter lookahead into it, without changing samples already
+  rendered. The current rational cursor, loop and playback controls remain.
+- `StopVoice(handle)` synchronizes first and cancels both current and
+  pending PCM, including a loop. The voice remains allocated and inactive;
+  it retains the last buffer length and rational cursor for state queries,
+  but releases the PCM bytes and clears the loop flag. Gains, gain ramps,
+  rate, resampling, pause and start delay retain their existing settings
+  and clock behavior. A subsequent queue or submit starts a fresh buffer.
+  The call returns 1 for a valid handle (including an already idle voice),
+  or 0 without synchronization for an invalid handle. Neither cancellation
+  invents completions or adds unconsumed source frames to counters; existing
+  unread completions, overflow counts and elapsed playback remain intact.
+  Both calls are synthetic opt-in imports, not native audio APIs.
 - `GetVoiceState(handle, output, size)` supplies one coherent
   snapshot after synchronizing to the current guest clock. The low
   DWORD of size must equal 48; the output is a little-endian record
@@ -1672,7 +1690,7 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   | ---: | --- |
   | 0 | flags: active (1), paused (2), looping (4), delayed (8) |
   | 4 | pending buffers, not counting the current buffer |
-  | 8 | current or most recently finished buffer length in source frames |
+  | 8 | current or most recently finished/stopped buffer length in source frames |
   | 12 | whole source-frame position in that buffer |
   | 16 | fractional phase with denominator 48000 |
   | 20 | source rate in Hz |
