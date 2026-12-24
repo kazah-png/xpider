@@ -64,6 +64,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Decode and execute public RDNA 2 contiguous `DS_READ/WRITE_B64/B96/B128`
+  in the bounded wave32 scratchpad. Check whole register groups, dword
+  alignment, all active spans and overlapping store intervals; preserve
+  inactive lanes and publish load groups together. Seven tests compare
+  wide and narrow results and render a self-authored 32-texel PE fixture.
+
 - Legacy MOVLPS/MOVHPS, MOVLPD/MOVHPD memory forms and
   MOVHLPS/MOVLHPS register forms now execute in all four engines.
   Exact eight-byte spans, opposite-half register copies, preserved

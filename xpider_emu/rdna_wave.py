@@ -33,9 +33,10 @@ DS_READ_I8 = 57
 DS_READ_U8 = 58
 DS_READ_I16 = 59
 DS_READ_U16 = 60
-LDS_WRITES = {DS_WRITE_B32: 4, DS_WRITE_B8: 1, DS_WRITE_B16: 2}
+LDS_WRITES = {DS_WRITE_B32: 4, DS_WRITE_B8: 1, DS_WRITE_B16: 2,
+              77: 8, 222: 12, 223: 16}
 LDS_READS = {DS_READ_B32: 4, DS_READ_I8: 1, DS_READ_U8: 1,
-             DS_READ_I16: 2, DS_READ_U16: 2}
+             DS_READ_I16: 2, DS_READ_U16: 2, 118: 8, 254: 12, 255: 16}
 LDS_SIGNED = frozenset((DS_READ_I8, DS_READ_I16))
 # Two separately scaled unsigned 8-bit offsets, one element per
 # address. A 64-bit element occupies two consecutive VGPRs.
@@ -413,8 +414,10 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                                           word & 0xFFFF, index, unused)
                 continue
             if (addr >= VGPR_COUNT or unused
-                    or (op in LDS_WRITES and (data >= VGPR_COUNT or dst))
-                    or (op in LDS_READS and (dst >= VGPR_COUNT or data))
+                    or (op in LDS_WRITES and
+                        (data + max(1, LDS_WRITES[op] // 4) > VGPR_COUNT or dst))
+                    or (op in LDS_READS and
+                        (dst + max(1, LDS_READS[op] // 4) > VGPR_COUNT or data))
                     or (op in LDS_ATOMICS and (data >= VGPR_COUNT or
                         (dst >= VGPR_COUNT if op in LDS_ATOMIC_RETURN else dst != 0)))):
                 raise WaveProgramError("unsupported data share operand")
@@ -696,12 +699,16 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
             write = op in LDS_WRITES
             atomic = op in LDS_ATOMICS
             width = 4 if atomic else (LDS_WRITES if write else LDS_READS)[op]
+            # Contiguous wide records require dword alignment in this
+            # bounded model, not alignment to the entire record length.
+            element_width = min(width, 4)
+            count = max(1, width // 4)
             addresses = []
             for lane, base in enumerate(registers[src0]):
                 if not exec_mask & (1 << lane):
                     continue
                 address = base + literal
-                if address % width or address + width > LDS_BYTES:
+                if address % element_width or address + width > LDS_BYTES:
                     raise WaveProgramError("unaligned or out-of-range LDS address")
                 addresses.append((lane, address))
             if atomic:
@@ -721,21 +728,27 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
                 if returned is not None:
                     registers[dst] = tuple(returned)
             elif write:
-                # Natural alignment and one width per instruction mean
-                # that overlapping lane ranges have the same start address.
-                if len({address for _, address in addresses}) != len(addresses):
+                # Wide records can overlap without sharing a start.
+                ordered = sorted(address for _, address in addresses)
+                if any(b < a + width for a, b in zip(ordered, ordered[1:])):
                     raise WaveProgramError("conflicting LDS lane writes")
-                mask = (1 << (width * 8)) - 1
+                mask = (1 << (element_width * 8)) - 1
                 for lane, address in addresses:
-                    value = registers[src1][lane] & mask
-                    lds[address:address + width] = value.to_bytes(width, "little")
+                    record = b"".join((registers[src1 + i][lane] & mask).to_bytes(
+                        element_width, "little") for i in range(count))
+                    lds[address:address + width] = record
             else:
-                values = list(registers[dst])
+                # Read every lane and component before publishing, so a
+                # destination group may also contain the address VGPR.
+                values = [list(registers[dst + i]) for i in range(count)]
                 for lane, address in addresses:
-                    value = int.from_bytes(lds[address:address + width],
-                                           "little", signed=op in LDS_SIGNED)
-                    values[lane] = value & MASK32
-                registers[dst] = tuple(values)
+                    for i, vector in enumerate(values):
+                        start = address + i * element_width
+                        vector[lane] = int.from_bytes(
+                            lds[start:start + element_width], "little",
+                            signed=op in LDS_SIGNED) & MASK32
+                for i, vector in enumerate(values):
+                    registers[dst + i] = tuple(vector)
             continue
         if kind == "branch":
             if (op == S_BRANCH or (op == S_CBRANCH_EXECZ and not exec_mask)

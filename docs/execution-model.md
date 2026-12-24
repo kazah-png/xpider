@@ -1237,6 +1237,19 @@ See [Intel SDM, MOVLPS/MOVHPS/MOVLPD/MOVHPD/MOVHLPS/MOVLHPS](https://www.intel.c
   mixes byte, halfword and dword stores to assemble RGBA texels. This is
   local communication only: no GDS, multiple waves, asynchronous
   counters or hardware scheduling.
+- Six contiguous wide LDS encodings, `DS_WRITE_B64/B96/B128`
+  and `DS_READ_B64/B96/B128`, transfer two, three or four adjacent
+  dwords between the same scratch bytes and consecutive VGPRs,
+  low dword first. The unsigned 16-bit offset is in bytes.
+  The bounded model requires dword alignment for these records
+  and checks the entire record of every active lane before access.
+  Stores reject any overlapping byte ranges, including different
+  starts; overlapping reads are allowed. Destination groups publish
+  only after all reads, so address aliases and inactive lanes are safe.
+  GDS, reserved and unused fields must be clear and all register
+  groups fit within 32 VGPRs. The six encodings were checked with
+  LLVM gfx1030; a synthetic PE reads the final dword of a 128-bit
+  record into a 32-texel texture. There is no hardware timing claim.
 - Eight public LDS pair encodings, `DS_READ2_B32/B64`,
   `DS_WRITE2_B32/B64` and their `READ2ST64`/`WRITE2ST64` variants,
   split the offset field into two unsigned bytes. For each of the
