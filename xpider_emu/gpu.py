@@ -121,7 +121,9 @@ TEXTURE_BGRA8 = 1
 TEXTURE_R8 = 2
 TEXTURE_RG8 = 3
 TEXTURE_D32S8 = 4  # READ_DEPTH_STENCIL snapshot record
-_TEXTURE_BYTES = (4, 4, 1, 2, 8)
+TEXTURE_BC1 = 5
+# (square block edge in logical texels, bytes per stored block, alignment).
+_TEXTURE_LAYOUTS = ((1, 4, 4), (1, 4, 4), (1, 1, 1), (1, 2, 2), (1, 8, 4), (4, 8, 8))
 SWIZZLE_R, SWIZZLE_G, SWIZZLE_B, SWIZZLE_A = range(4)
 SWIZZLE_ZERO, SWIZZLE_ONE = 4, 5
 _SWIZZLE_IDENTITY = (SWIZZLE_R, SWIZZLE_G, SWIZZLE_B, SWIZZLE_A)
@@ -628,19 +630,24 @@ class GpuDevice:
         self.texture_format = TEXTURE_RGBA8
         return self.set_texture_level(0)
 
+    @staticmethod
+    def _texture_storage(format_id: int, width: int, height: int):
+        """Return the encoded row bytes, stored rows and required alignment."""
+        edge, size, alignment = _TEXTURE_LAYOUTS[format_id]
+        return ((width + edge - 1) // edge * size,
+                (height + edge - 1) // edge, alignment)
+
     def set_texture_format(self, offset: int, width: int, height: int,
                            pitch: int, format_id: int) -> bool:
-        """Bind a pitched texture with an explicit unorm byte layout."""
+        """Bind a pitched texture with an explicit byte or block layout."""
         if (not all(type(v) is int for v in (offset, width, height, pitch, format_id))
-                or not 0 <= format_id < len(_TEXTURE_BYTES)
+                or not 0 <= format_id < len(_TEXTURE_LAYOUTS)
                 or not (0 < width <= MAX_TEXTURE_SIZE and 0 < height <= MAX_TEXTURE_SIZE)):
             return False
-        bpp = _TEXTURE_BYTES[format_id]
-        row_bytes = width * bpp
-        alignment = min(bpp, 4)  # D32/S8 records are two DWORDs
+        row_bytes, rows, alignment = self._texture_storage(format_id, width, height)
         if offset % alignment or pitch % alignment or not row_bytes <= pitch <= VRAM_SIZE:
             return False
-        size = (height - 1) * pitch + row_bytes
+        size = (rows - 1) * pitch + row_bytes
         if not 0 <= offset <= VRAM_SIZE - size:
             return False
         try:
@@ -651,21 +658,21 @@ class GpuDevice:
         self.texture_format = format_id
         return self.set_texture_level(0)
 
-    @staticmethod
-    def _texture_mip_chain(offset: int, width: int, height: int, levels: int,
-                           bpp: int = PIXEL_BYTES):
+    @classmethod
+    def _texture_mip_chain(cls, offset: int, width: int, height: int, levels: int,
+                           format_id: int = TEXTURE_RGBA8):
         """Return the packed layout or None, without touching video memory."""
         if not (all(type(value) is int for value in (offset, width, height, levels))
-                and 0 <= offset < VRAM_SIZE and offset % min(bpp, 4) == 0
+                and 0 <= offset < VRAM_SIZE and offset % _TEXTURE_LAYOUTS[format_id][2] == 0
                 and 0 < width <= MAX_TEXTURE_SIZE and 0 < height <= MAX_TEXTURE_SIZE
                 and 1 <= levels <= max(width, height).bit_length()):
             return None
         chain = []
         end = offset
         for _ in range(levels):
-            pitch = width * bpp
+            pitch, rows, _ = cls._texture_storage(format_id, width, height)
             chain.append((end, width, height, pitch))
-            end += pitch * height
+            end += pitch * rows
             width, height = max(1, width // 2), max(1, height // 2)
         return tuple(chain) if end <= VRAM_SIZE else None
 
@@ -676,13 +683,14 @@ class GpuDevice:
     def set_texture_format_mips(self, offset: int, width: int, height: int,
                                 levels: int, format_id: int) -> bool:
         """Bind consecutive levels in a single explicit byte layout."""
-        if type(format_id) is not int or not 0 <= format_id < len(_TEXTURE_BYTES):
+        if type(format_id) is not int or not 0 <= format_id < len(_TEXTURE_LAYOUTS):
             return False
         chain = self._texture_mip_chain(offset, width, height, levels,
-                                        _TEXTURE_BYTES[format_id])
+                                        format_id)
         if chain is None:
             return False
-        last, _, rows, pitch = chain[-1]
+        last, w, h, pitch = chain[-1]
+        _, rows, _ = self._texture_storage(format_id, w, h)
         try:
             self.memory.read(VRAM_BASE + offset, last + rows * pitch - offset)
         except MemoryFault:
@@ -881,15 +889,41 @@ class GpuDevice:
             return period if period < size else 2 * size - 1 - period
         return 0 if value < 0 else (size - 1 if value >= size else value)
 
+    @staticmethod
+    def _bc1_texel(data: bytes, x: int, y: int) -> int:
+        """Decode one logical texel from a complete little-endian BC1 block."""
+        c0, c1, selectors = struct.unpack("<HHI", data)
+
+        def rgb565(value):
+            r, g, b = value >> 11, (value >> 5) & 63, value & 31
+            return ((r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2), 255)
+
+        a, b = rgb565(c0), rgb565(c1)
+        index = (selectors >> (2 * (4 * y + x))) & 3
+        if index < 2:
+            color = (a, b)[index]
+        elif c0 > c1:
+            wa = 4 - index
+            # Four-color mode: floor interpolation after endpoint expansion.
+            color = tuple((wa * left + (3 - wa) * right) // 3
+                          for left, right in zip(a, b))
+        elif index == 2:
+            color = tuple((left + right) // 2 for left, right in zip(a, b))
+        else:
+            color = (0, 0, 0, 0)
+        return int.from_bytes(bytes(color), "little")
+
     def _texel(self, offset: int, pitch: int, u: int | None, v: int | None) -> int:
         if u is None or v is None:
             rgba = (self._depth_texel(self.depth_texture_compare[3])
                     if self.texture_format == TEXTURE_D32S8 else self.border_color)
             return self._swizzle(rgba)
-        bpp = _TEXTURE_BYTES[self.texture_format]
-        address = VRAM_BASE + offset + v * pitch + u * bpp
+        edge, bpp, _ = _TEXTURE_LAYOUTS[self.texture_format]
+        address = VRAM_BASE + offset + (v // edge) * pitch + (u // edge) * bpp
         data = self.memory.read(address, bpp)
-        if self.texture_format == TEXTURE_BGRA8:
+        if self.texture_format == TEXTURE_BC1:
+            rgba = self._bc1_texel(data, u % edge, v % edge)
+        elif self.texture_format == TEXTURE_BGRA8:
             b, g, r, a = data
             rgba = r | (g << 8) | (b << 16) | (a << 24)
         elif self.texture_format in (TEXTURE_R8, TEXTURE_RG8):
@@ -1026,7 +1060,8 @@ class GpuDevice:
         if self.texture_lod_fraction:
             levels += (self.texture_levels[self.texture_level + 1],)
         for offset, width, height, pitch in levels:
-            end = offset + (height - 1) * pitch + width * _TEXTURE_BYTES[self.texture_format]
+            row_bytes, rows, _ = self._texture_storage(self.texture_format, width, height)
+            end = offset + (rows - 1) * pitch + row_bytes
             if end > self.target_offset and self.target_offset + FRAMEBUFFER_BYTES > offset:
                 return False
         return True

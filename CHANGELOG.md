@@ -64,6 +64,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- First block-compressed texture view: BC1 decodes complete RGB565 blocks
+  with opaque or transparent palettes, logical texel addressing, checked
+  block-row pitches and packed mip extents. Eight tests cover independent
+  palettes, filtering, swizzling, feedback, alpha and a self-authored PE.
+
 - Six legacy SSSE3 horizontal packed integer operations now execute in
   the Python JIT, direct native core and block emitter. The shared native
   ALU also covers all six VEX horizontal forms in both vector widths.

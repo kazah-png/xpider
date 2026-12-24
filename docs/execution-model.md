@@ -1584,12 +1584,13 @@ MMX forms remain unsupported; CPUID does not advertise SSSE3. See
   `SET_TEXTURE_FORMAT_MIPS` binds a packed chain with the same level
   dimensions as the older command. Both accept synthetic format IDs:
   0 RGBA8 (R,G,B,A), 1 BGRA8 (B,G,R,A), 2 R8 (R), and
-  3 RG8 (R,G), and 4 D32/S8 (a READ_DEPTH_STENCIL snapshot record),
-  with 4, 4, 1, 2 and 8 bytes per texel respectively.
+  3 RG8 (R,G), 4 D32/S8 (a READ_DEPTH_STENCIL snapshot record),
+  with 4, 4, 1, 2 and 8 bytes per texel respectively, and 5 BC1
+  (eight bytes per 4x4 color block).
   Colour offsets and pitches must be multiples of the texel size;
   D32/S8 offsets and pitches require DWORD alignment (the snapshot
-  command uses this alignment). Each visible row occupies width
-  times the encoded texel size. The complete pitched
+  command uses this alignment). For uncompressed formats, each visible row
+  occupies width times the encoded texel size. The complete pitched
   span (including inter-row padding but not trailing padding) or packed
   chain must be readable. Each tap is decoded to RGBA before filtering:
   BGRA exchanges red and blue, R8 supplies zero green and blue and
@@ -1598,8 +1599,28 @@ MMX forms remain unsupported; CPUID does not advertise SSSE3. See
   blend modes. Feedback checks use the actual encoded byte sizes.
   Invalid packets leave format, levels and fractional selection intact;
   an older texture bind restores RGBA8. Render targets and
-  GENERATE_TEXTURE_MIPS remain RGBA8, with no sRGB, compression,
-  hardware layouts or native surface descriptors.
+  GENERATE_TEXTURE_MIPS remain RGBA8, with no sRGB, compressed render
+  targets, compressed mip generation, hardware layouts or native surface
+  descriptors.
+- BC1 stores an eight-byte little-endian block per 4x4 logical texels:
+  two RGB565 endpoints followed by sixteen two-bit selectors, low bits
+  first in row-major order. Expand endpoints by repeating the high bits
+  to fill eight bits. If the first endpoint is numerically greater, the
+  remaining colors use 2:1 and 1:2 integer interpolation (floor per channel)
+  with opaque alpha. Otherwise the third color is the floor midpoint and
+  the fourth is transparent black, including equal endpoints. This is a
+  deterministic byte-palette model informed by the public
+  [BC1 format description](https://learn.microsoft.com/en-us/windows/uwp/graphics-concepts/opaque-and-1-bit-alpha-textures),
+  not a claim about physical GPU interpolation precision. Each addressed
+  logical texel reads its entire compressed block before swizzling, filtering,
+  alpha testing or blending. Odd logical dimensions and lower mips use
+  ceil(width/4) blocks per row and ceil(height/4) stored rows, at least one
+  block for a 1x1 level. Offset and block-row pitch are eight-byte aligned.
+  The pitched extent ends at the last encoded block (no trailing padding);
+  packed mips advance by their stored block rows. Wrap addresses in logical
+  texels, not padding texels. Feedback checks use the complete encoded span
+  of each selected level. No DDS/container parser, BC1 encoder or real
+  hardware texture descriptor is provided.
 - A D32/S8 texture reads the full eight-byte little-endian record and uses
   its first DWORD as an unsigned normalized depth; the stencil DWORD
   is ignored. The default unfiltered tap quantizes depth to the nearest
