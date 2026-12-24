@@ -993,7 +993,8 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   `48` DRAW_VERTICES(vertex offset, first vertex, vertex count, color),
   `49` DRAW_TEXTURED_VERTICES(vertex offset, first vertex, vertex count),
   `50` DRAW_INDEXED_SHADED(vertex offset, index offset, index count),
-  `51` SET_BASE_VERTEX(signed DWORD offset)
+  `51` SET_BASE_VERTEX(signed DWORD offset),
+  `52` DRAW_TEXTURED_SHADED(vertex offset, index offset, index count)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -1443,8 +1444,8 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   prefix through the highest effective index are snapshotted and validated
   before drawing any primitives. Rejected state commands preserve the
   previous state, which persists across draws, binds and render targets.
-  Solid, textured, shaded and both instanced indexed paths use the same
-  rebasing and assembler. Consecutive nonindexed draws ignore base vertex.
+  Solid, textured, both shaded and both instanced indexed paths use the
+  same rebasing and assembler. Consecutive nonindexed draws ignore base vertex.
   The command values are synthetic, not a hardware input-assembly API.
 - CLEAR covers the whole target, as a D3D clear does; every other draw clips to
   the framebuffer intersected with the viewport and with the scissor rectangle
@@ -1548,6 +1549,21 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   mask, using the same fragment writer as textured geometry. A bound texture
   is not sampled and cannot cause texture feedback rejection. Existing
   solid and standalone shaded commands retain their previous semantics.
+- DRAW_TEXTURED_SHADED adds one packed RGBA8 word to the six existing
+  textured vertex words (28 bytes per record). It uses the same checked
+  indexed vertex-prefix snapshot, base vertex, topology, raster clipping,
+  positive homogeneous distance and texture feedback rules. The four
+  vertex colour channels follow the same perspective-correct weights as
+  texture coordinates (including winding swaps and the original unclipped
+  line weights), each rounded to the nearest byte, ties upward; depth
+  remains affine. Each swizzled and fully filtered sample channel is
+  multiplied by the corresponding interpolated colour byte and divided by
+  255, rounded to nearest, including alpha. Modulation occurs after
+  filtering and mip blending, before the alpha test and fragment writes.
+  White RGBA8 is an identity; zero interpolated alpha uses the selected
+  alpha predicate. Depth/stencil, blend equations and colour write masks
+  retain the existing order. The new command is synthetic and leaves
+  the six-word textured layout, untextured shading and instancing unchanged.
 - The two consecutive-vertex draws use the same solid and textured layouts
   and all four topologies without an index buffer. First vertex and count are
   unsigned; count must be positive and first + count at most 4096.

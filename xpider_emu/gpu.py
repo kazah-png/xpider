@@ -75,6 +75,7 @@ CMD_DRAW_VERTICES = 48
 CMD_DRAW_TEXTURED_VERTICES = 49
 CMD_DRAW_INDEXED_SHADED = 50
 CMD_SET_BASE_VERTEX = 51
+CMD_DRAW_TEXTURED_SHADED = 52
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -135,6 +136,7 @@ TOPOLOGY_LINES = 3
 MAX_TEXTURE_SIZE = 256
 TEXTURED_VERTEX_WORDS = 6              # x, y, z, u, v, w
 TEXTURED_VERTEX_BYTES = TEXTURED_VERTEX_WORDS * 4
+TEXTURED_SHADED_VERTEX_BYTES = TEXTURED_VERTEX_BYTES + 4
 MAX_QUEUES = 4
 MAX_DEPTH_STENCIL_ATTACHMENTS = 4
 DEPTH_STENCIL_RECORD_BYTES = 8
@@ -1280,7 +1282,7 @@ class GpuDevice:
         self._write_pixel(x, y, result)
 
     def _shade_textured_fragment(self, x: int, y: int, depth: int,
-                                 u: int, v: int, texture, upper) -> None:
+                                 u: int, v: int, texture, upper, tint=None) -> None:
         """Apply the shared texture, depth/stencil, blend and colour state."""
         index = self._depth_index(x, y)
         if self.stencil_state is None and not self._fragment_passes(index, depth):
@@ -1299,13 +1301,19 @@ class GpuDevice:
             iu, iv = uu >> 8, vv >> 8
             texel = self._mix_mip_samples(texel, self._sample_texture(
                 *upper, iu, iu + 1, uu & 0xFF, iv, iv + 1, vv & 0xFF))
+        if tint is not None:
+            # Swizzled, filtered texel times the interpolated UNORM8
+            # colour, including alpha, with one rounding per channel.
+            texel = sum(((((texel >> shift) & 255) * ((tint >> shift) & 255) + 127)
+                         // 255) << shift for shift in (0, 8, 16, 24))
         self._shade_color_fragment(x, y, depth, texel,
                                    depth_checked=self.stencil_state is None)
 
     def _draw_textured_line(self, first, second) -> None:
         """Draw an indexed point or line using original segment weights."""
-        ax, ay, az, au, av, aw = first
-        bx, by, bz, bu, bv, bw = second
+        ax, ay, az, au, av, aw = first[:6]
+        bx, by, bz, bu, bv, bw = second[:6]
+        colors = (first[6], second[6]) if len(first) == 7 else None
         texture = self.texture
         upper = (self.texture_levels[self.texture_level + 1]
                  if self.texture_lod_fraction else None)
@@ -1319,7 +1327,9 @@ class GpuDevice:
             denominator = wa + wb
             u = (wa * au + wb * bu + denominator // 2) // denominator
             v = (wa * av + wb * bv + denominator // 2) // denominator
-            self._shade_textured_fragment(x, y, depth, u, v, texture, upper)
+            tint = (self._interpolate_color(colors, (wa, wb), denominator)
+                    if colors is not None else None)
+            self._shade_textured_fragment(x, y, depth, u, v, texture, upper, tint)
 
         self._rasterize_line(ax, ay, bx, by, shade)
 
@@ -1330,14 +1340,16 @@ class GpuDevice:
         units and ``w`` in 1/256 units. Coverage comes from the usual integer
         edge functions; ``u/w``, ``v/w`` and ``1/w`` are interpolated linearly
         and divided per pixel, so the texture stays correct under perspective.
+        An optional seventh RGBA8 word uses the same perspective weights.
         Depth is interpolated linearly and tested as in the solid triangle.
         """
         texture = self.texture
         upper = (self.texture_levels[self.texture_level + 1]
                  if self.texture_lod_fraction else None)
-        (ax, ay, az, au, av, aw) = vertices[0]
-        (bx, by, bz, bu, bv, bw) = vertices[1]
-        (cx, cy, cz, cu, cv, cw) = vertices[2]
+        (ax, ay, az, au, av, aw) = vertices[0][:6]
+        (bx, by, bz, bu, bv, bw) = vertices[1][:6]
+        (cx, cy, cz, cu, cv, cw) = vertices[2][:6]
+        colors = tuple(vertex[6] for vertex in vertices) if len(vertices[0]) == 7 else None
         bias = self._triangle_depth_bias(ax, ay, az, bx, by, bz, cx, cy, cz)
         # The rasteriser keeps the edge maths positive by swapping the second
         # and third vertices *after* its culling test, so only the attributes
@@ -1345,6 +1357,8 @@ class GpuDevice:
         if (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) < 0:
             (bz, bu, bv, bw), (cz, cu, cv, cw) = ((cz, cu, cv, cw),
                                                   (bz, bu, bv, bw))
+            if colors is not None:
+                colors = (colors[0], colors[2], colors[1])
 
         def shade(x: int, y: int, w0: int, w1: int, w2: int, area: int) -> None:
             scale = 4 * area
@@ -1352,14 +1366,15 @@ class GpuDevice:
             depth = self._biased_depth(depth, bias)
             # w1 weights the first vertex, w2 the second and w0 the third, so
             # every term is scaled by the other two homogeneous weights.
-            denominator = w0 * aw * bw + w1 * cw * bw + w2 * aw * cw
+            wa, wb, wc = w1 * cw * bw, w2 * aw * cw, w0 * aw * bw
+            denominator = wa + wb + wc
             if denominator <= 0:
                 return
-            u = (w0 * cu * aw * bw + w1 * au * cw * bw + w2 * bu * aw * cw
-                 + denominator // 2) // denominator
-            v = (w0 * cv * aw * bw + w1 * av * cw * bw + w2 * bv * aw * cw
-                 + denominator // 2) // denominator
-            self._shade_textured_fragment(x, y, depth, u, v, texture, upper)
+            u = (wa * au + wb * bu + wc * cu + denominator // 2) // denominator
+            v = (wa * av + wb * bv + wc * cv + denominator // 2) // denominator
+            tint = (self._interpolate_color(colors, (wa, wb, wc), denominator)
+                    if colors is not None else None)
+            self._shade_textured_fragment(x, y, depth, u, v, texture, upper, tint)
 
         self._rasterize(ax, ay, bx, by, cx, cy, shade)
 
@@ -1378,6 +1393,22 @@ class GpuDevice:
             return False
         raw_vertices, primitives = geometry
         vertices = self._decode_textured_vertices(raw_vertices)
+        if vertices is None:
+            return False
+        self._draw_textured_geometry(vertices, primitives)
+        return True
+
+    def draw_textured_shaded(self, vertex_offset: int, index_offset: int,
+                             index_count: int) -> bool:
+        """Draw indexed textured primitives with an additional RGBA8 attribute."""
+        if not self._can_sample_texture():
+            return False
+        geometry = self._indexed_geometry(vertex_offset, index_offset, index_count,
+                                          TEXTURED_SHADED_VERTEX_BYTES)
+        if geometry is None:
+            return False
+        raw_vertices, primitives = geometry
+        vertices = self._decode_textured_vertices(raw_vertices, shaded=True)
         if vertices is None:
             return False
         self._draw_textured_geometry(vertices, primitives)
@@ -1419,12 +1450,13 @@ class GpuDevice:
         return True
 
     @staticmethod
-    def _decode_textured_vertices(raw_vertices):
+    def _decode_textured_vertices(raw_vertices, *, shaded=False):
         vertices = []
-        for at in range(0, len(raw_vertices), TEXTURED_VERTEX_BYTES):
+        stride = TEXTURED_SHADED_VERTEX_BYTES if shaded else TEXTURED_VERTEX_BYTES
+        for at in range(0, len(raw_vertices), stride):
             words = [int.from_bytes(raw_vertices[at + index * 4:at + index * 4 + 4],
                                     "little", signed=index in (0, 1, 3, 4))
-                     for index in range(TEXTURED_VERTEX_WORDS)]
+                     for index in range(stride // 4)]
             if words[5] <= 0:
                 return None
             vertices.append(tuple(words))
@@ -1568,6 +1600,7 @@ class GpuDevice:
         CMD_DRAW_TEXTURED_VERTICES: (4, "draw_textured_vertices", True),
         CMD_DRAW_INDEXED_SHADED: (4, "draw_indexed_shaded", True),
         CMD_SET_BASE_VERTEX: (2, "set_base_vertex", True),
+        CMD_DRAW_TEXTURED_SHADED: (4, "draw_textured_shaded", True),
         CMD_FENCE: (2, None, False),
     }
 
