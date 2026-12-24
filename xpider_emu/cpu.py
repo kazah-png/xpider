@@ -2267,9 +2267,10 @@ class CPU:
                         lambda dest, src: self._shuffle_ps(dest, src, immediate),
                         left, source, bits)
                 else:
-                    result = self._lane128_binary(
-                        lambda dest, src: self._shuffle_pd(dest, src, immediate),
-                        left, source, bits)
+                    result = self._shuffle_pd(left, source, immediate)
+                    if bits == 256:
+                        result |= self._shuffle_pd(left >> 128, source >> 128,
+                                                   immediate >> 2) << 128
                 self._write_vector(reg, result, bits)
                 return
             unpack_ops = {0x60: (8, False), 0x61: (16, False),

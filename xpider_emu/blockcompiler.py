@@ -293,6 +293,13 @@ def _decode_one(reader):
                 return codegen.operation(codegen.XMM_MOVE_REG, dst=dst, src=src)
             return codegen.xmm_memory(field, store=store, aligned=second in (0x28, 0x29),
                                       **_address_fields(operand, reader))
+        if not code_segment and second == 0xC6:
+            operand, field = _modrm(reader, rex)
+            count = reader.byte()
+            bits = 64 if operand_size else 32
+            if operand.is_register:
+                return codegen.xmm_fp_shuffle(bits, field, count, src=operand.register)
+            return codegen.xmm_fp_shuffle(bits, field, count, **_address_fields(operand, reader))
         if operand_size and not code_segment and second == 0x70:
             return _decode_xmm_shuffle(reader, rex, 0x66)
         if operand_size and not code_segment and second in (0x71, 0x72, 0x73):

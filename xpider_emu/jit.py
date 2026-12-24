@@ -719,7 +719,7 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
                                 address + length)
         return length, handler, False
     if second in (0x10, 0x11, 0x28, 0x29, 0x57, 0x6F, 0x7F, 0x6E, 0x7E,
-                  0xD7, 0xC4, 0xC5, 0x14, 0x15, 0x50, 0xEF, 0xFE, 0x76, 0x70, 0x71, 0x72, 0x73, 0x58, 0x59, 0x5C, 0x5E,
+                  0xD7, 0xC4, 0xC5, 0xC6, 0x14, 0x15, 0x50, 0xEF, 0xFE, 0x76, 0x70, 0x71, 0x72, 0x73, 0x58, 0x59, 0x5C, 0x5E,
                   0x2E, 0x2F, 0x5A, 0x5B, 0x2A, 0x2C, 0x2D) or second in _LANEWISE:
         return _decode_sse(window, address, length, rex, width, mandatory, second)
     if 0x40 <= second <= 0x4F or 0x90 <= second <= 0x9F or second == 0xAF:
@@ -1679,6 +1679,27 @@ def _decode_sse(window, address, length, rex, width, mandatory, second):
             return False
 
         return length + 1, word_lane, False
+    if second == 0xC6:
+        if mandatory not in (0, 0x66):
+            return None
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        if length >= len(window):
+            return None
+        immediate = window[length]
+        next_rip = address + length + 1
+
+        def fp_shuffle(cpu):
+            cpu.rip = next_rip
+            name = f"xmm{reg}"
+            source = _vector_read(cpu, operand, next_rip, False)
+            shuffle = cpu._shuffle_pd if mandatory == 0x66 else cpu._shuffle_ps
+            cpu.xmm[name] = shuffle(cpu.xmm[name], source, immediate)
+            return False
+
+        return length + 1, fp_shuffle, False
     if second in (0x14, 0x15, 0x50):
         if mandatory not in (0, 0x66):
             return None

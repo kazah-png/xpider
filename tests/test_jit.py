@@ -349,7 +349,7 @@ class JitEquivalenceTests(unittest.TestCase):
         move_at("440f1005", address + 1)     # MOVUPS XMM8,[unaligned]
         program.extend(bytes.fromhex("450f28c8"))  # MOVAPS XMM9,XMM8
         move_at("440f290d", address + 0x20)  # MOVAPS [aligned],XMM9
-        program.extend(bytes.fromhex("450fc6c944"))  # SHUFPS XMM9,XMM9,0x44; fallback
+        program.extend(bytes.fromhex("450f16c9"))  # MOVLHPS XMM9,XMM9; fallback
         move_at("66440f110d", address + 0x41)  # MOVUPD [unaligned],XMM9
         move_at("66440f2815", address + 0x20)  # MOVAPD XMM10,[aligned]
         program.extend(bytes.fromhex("66450f29d3f4"))  # MOVAPD XMM11,XMM10; HLT

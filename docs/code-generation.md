@@ -614,7 +614,7 @@ for hardware semantics.
 
 The differential tests run each register and memory encoding, including
 high XMM registers, wraparound, masks, self-aliasing and a faulting read.
-The mixed-mode fixture uses a not-yet-emitted SHUFPS to verify
+The mixed-mode fixture uses a not-yet-emitted MOVLHPS to verify
 that fallback still carries XMM state in both directions. Extended
 operation kinds occupy bits 0–3 and 5 of the helper mode; bit 4
 remains the separate source-memory flag. Rebuild the
@@ -643,6 +643,18 @@ payloads, signed zero, and all other source bits are preserved.
 The same complete m128 check, relaxed packed alignment model,
 flag preservation and upper YMM preservation apply. The actual
 CPU oracle uses aligned memory for the legacy instructions.
+
+Two additional dedicated operation IDs (63–64) cover SHUFPS and
+SHUFPD register and memory forms. The packed mode retains the full
+imm8 and a single qword/dword selection bit. Address flags remain
+separate and the native helper receives a memory-source bit only
+from the emitter. Both operations preserve old destination/source
+bits until the full source read succeeds, preserve scalar flags
+and leave the upper YMM half untouched. Invalid extra mode bits,
+unrelated address flags and out-of-range register indices are
+rejected. All controls, register aliases and m128 forms agree with
+an actual SSE2 oracle; VEX shuffles use the corrected shared
+selection logic but still follow the existing VEX execution path.
 
 ## What to build next
 

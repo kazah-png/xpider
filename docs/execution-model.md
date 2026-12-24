@@ -139,6 +139,18 @@ fallback behaviour. The direct and VEX native paths share the pure
 128-bit permutation but retain their different upper-lane write rules.
 See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/821612/248966-Optimization-Reference-Manual-V1-050.pdf#page=238).
 
+Legacy SHUFPS (0F C6) and SHUFPD (66 0F C6) now run in all four
+engines. SHUFPS selects two dwords from the old destination and two
+from the source using successive pairs of control bits. SHUFPD selects
+one qword from each using bits 0 and 1; the other bits are ignored.
+These operations copy arbitrary bit patterns without FP arithmetic,
+preserve flags and upper YMM halves, and read the complete register
+or checked 16-byte memory source before changing the destination.
+REX.W is ignored, F2/F3 forms are not accepted, and RIP-relative
+addresses use the end of the instruction including the immediate.
+The synthetic packed alignment model remains relaxed.
+See the [Intel SDM, SHUFPD/SHUFPS instruction entries](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+
 ## AVX / VEX arithmetic
 
 - XMM registers hold the low 128 bits and the upper YMM halves are stored
@@ -155,6 +167,12 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   concatenates two 16-byte source blocks independently in each 128-bit
   lane, then shifts by the full unsigned immediate byte count. Counts
   of 32 or more produce zero; a memory source is still read in full.
+  VSHUFPS repeats the same four two-bit selectors for each 128-bit
+  lane. VSHUFPD instead uses one bit per destination qword: bits 0/1
+  for the low lane and bits 2/3 for the high lane of a 256-bit result.
+  Both forms read their full memory source, including RIP-relative
+  addressing from the end of the immediate. All 256 controls have
+  been contrasted against actual SSE2/AVX execution.
   VPSHUFD permutes four dwords per 128-bit lane, while VPSHUFHW and
   VPSHUFLW select among the four 16-bit words in the high or low qword and
   retain the other qword. All three support register and unaligned memory
@@ -268,7 +286,7 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   forms, MOV r/m8 with an immediate, INC/DEC and MOV immediate. Vector data
   movement (MOVUPS/MOVUPD, MOVAPS/MOVAPD, MOVDQA/MOVDQU, MOVSS/MOVSD, AND/ANDN/OR/XOR in the packed PS and
   PD forms) and the lanewise integer operations (PAND, PANDN, POR, PXOR,
-  PADDB/W/D/Q, PSUBB/W/D/Q, PCMPEQB/W/D, PCMPGTB/W/D, PSHUFD/HW/LW,
+  PADDB/W/D/Q, PSUBB/W/D/Q, PCMPEQB/W/D, PCMPGTB/W/D, PSHUFD/HW/LW, SHUFPS/PD,
   MOVD/MOVQ, PINSRW, PEXTRW, PMOVMSKB, MOVMSKPS/PD, UNPCKLPS/UNPCKHPS,
   UNPCKLPD/UNPCKHPD) are supported too, with the interpreter's scalar merge,
   alignment and upper-lane rules, along with floating-point ADD/MUL/SUB/DIV,

@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- VSHUFPD now uses one immediate bit per output qword, including
+  the two independent high-lane selectors at 256 bits. Native
+  VSHUFPS/PD RIP-relative reads now include the trailing imm8 when
+  resolving their memory address.
+
 - VEX VPMADDWD wraps the unique positive overflow case (both pairs
   of signed words equal to -32768) to 0x80000000 rather than saturating.
   Register and memory forms now agree in both vector widths.
@@ -58,6 +63,10 @@ All notable changes to Xpider are documented here.
   roles.
 
 ### Added
+
+- Legacy SHUFPS and SHUFPD run in all four engines, preserving
+  arbitrary source bits, flags and upper YMM halves. Both support
+  checked register or complete m128 sources and every imm8.
 
 - The wave32 LDS subset supports twelve unsigned/signed arithmetic
   and bitwise dword atomic updates, with or without returning the

@@ -246,6 +246,11 @@ XPIDER_API int xpider_xmm_shift(xpider_cpu *cpu, uint64_t count,
 #define XPIDER_SHUFFLE_MEMORY 0x400u
 XPIDER_API int xpider_xmm_shuffle(xpider_cpu *cpu, uint64_t operand,
                                   unsigned reg, uint64_t mode);
+/* Packed FP shuffle: imm8, double lanes in bit 8, memory in bit 9. */
+#define XPIDER_FP_SHUFFLE_PD 0x100u
+#define XPIDER_FP_SHUFFLE_MEMORY 0x200u
+XPIDER_API int xpider_xmm_fp_shuffle(xpider_cpu *cpu, uint64_t operand,
+                                     unsigned reg, uint64_t mode);
 /* Narrowing pack: kind in bits 0..1, memory source in bit 2. */
 #define XPIDER_PACK_SSWB 0u
 #define XPIDER_PACK_USWB 1u

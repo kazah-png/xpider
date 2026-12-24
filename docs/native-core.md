@@ -57,7 +57,12 @@ masks zero-extend the entire scalar result. The four legacy PS/PD
 low/high unpacks share the packed integer interleave helper, reading
 the original source bits before writing the destination. They support
 registers or a complete checked m128 in the relaxed alignment model,
-with no floating-point arithmetic.
+with no floating-point arithmetic. Legacy SHUFPS/SHUFPD now share
+the same source-selection helper as VSHUFPS/VSHUFPD; the old XMM
+value is the first source, and the complete m128 is read before
+writing. VEX double shuffles use one control bit per qword, including
+bits 2–3 for the upper lane, and RIP-relative sources include the
+imm8 in the next instruction address.
 They are bit-exact and flag-free, and they are what a vectorised integer loop is made
 of. Immediate `PSRLW/D/Q`, `PSRAW/D`, `PSLLW/D/Q` and
 `PSRLDQ/PSLLDQ` also run directly and inside emitted blocks.

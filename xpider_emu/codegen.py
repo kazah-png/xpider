@@ -90,13 +90,16 @@ XMM_EXTRACT_WORD = 59
 XMM_BYTE_MASK = 60
 XMM_DWORD_MASK = 61
 XMM_QWORD_MASK = 62
+XMM_FP_SHUFFLE_REG = 63
+XMM_FP_SHUFFLE_MEM = 64
 XMM_UNPACK_KINDS = {0x60: 0, 0x61: 1, 0x62: 2, 0x6C: 3,
                     0x68: 4, 0x69: 5, 0x6A: 6, 0x6D: 7}
 XMM_PACK_KINDS = {0x63: 0, 0x67: 1, 0x6B: 2}
 XMM_OPERATIONS = (XMM_MOVE_REG, XMM_LOAD, XMM_STORE, XMM_ALU_REG, XMM_ALU_MEM,
                   XMM_SHIFT, XMM_SHUFFLE_REG, XMM_SHUFFLE_MEM, XMM_PACK_REG, XMM_PACK_MEM,
                   XMM_UNPACK_REG, XMM_UNPACK_MEM, XMM_INSERT_WORD_REG, XMM_INSERT_WORD_MEM,
-                  XMM_EXTRACT_WORD, XMM_BYTE_MASK, XMM_DWORD_MASK, XMM_QWORD_MASK)
+                  XMM_EXTRACT_WORD, XMM_BYTE_MASK, XMM_DWORD_MASK, XMM_QWORD_MASK,
+                  XMM_FP_SHUFFLE_REG, XMM_FP_SHUFFLE_MEM)
 XMM_SHUFFLE_KINDS = {0x66: 0, 0xF3: 1, 0xF2: 2}
 XMM_SHIFT_KINDS = {
     (0x71, 2): 0, (0x71, 4): 1, (0x71, 6): 2,
@@ -326,6 +329,20 @@ def xmm_shuffle(kind, dst, count, src=None, **address):
     else:
         plain = operation(XMM_SHUFFLE_REG, dst, src)
     return (*plain[:4], plain[4] | (((kind << 8) | count) << ADDRESS_KIND_SHIFT))
+
+
+def xmm_fp_shuffle(bits, dst, count, src=None, **address):
+    """Select low lanes from the old destination, high lanes from source."""
+    if type(bits) is not int or bits not in (32, 64):
+        raise ValueError("packed FP shuffle requires 32- or 64-bit lanes")
+    if type(count) is not int or not 0 <= count <= 255:
+        raise ValueError("packed FP shuffle requires an imm8")
+    if src is None:
+        plain = memory_operation(XMM_FP_SHUFFLE_MEM, dst, **address)
+    else:
+        plain = operation(XMM_FP_SHUFFLE_REG, dst, src)
+    mode = count | (0x100 if bits == 64 else 0)
+    return (*plain[:4], plain[4] | (mode << ADDRESS_KIND_SHIFT))
 
 
 def xmm_pack(kind, dst, src=None, **address):
