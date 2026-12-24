@@ -64,6 +64,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Synthetic line strips and triangle fans use the existing bounded
+  geometry assembler, including raw restart cuts, signed base vertex
+  and checked indexed/instanced/consecutive draws. Fans preserve the
+  anchor and winding, while line strips retain inclusive endpoints.
+  Eight tests compare expanded lists, reject incomplete invalid spans,
+  and render both modes from a self-authored PE.
+
 - Opt-in Win64 WaitOnAddress and WakeByAddressSingle/All compare
   full 1/2/4/8-byte values and register cooperative waits without
   handles or locks. FIFO single wakes, exact address matching,

@@ -211,7 +211,7 @@ class PointLineTests(unittest.TestCase):
             for topology in (POINTS,LINES):
                 self.assertTrue(gpu.set_primitive_topology(topology,0))
                 self.assertFalse(gpu.set_primitive_topology(topology,1))
-                self.assertFalse(gpu.set_primitive_topology(4,0))
+                self.assertFalse(gpu.set_primitive_topology(6,0))
                 self.assertEqual(gpu.primitive_topology,topology)
                 for indices in ((0,1,2,4096),(0,1,2,0xFFFF)):
                     put_index_buffer(memory,2,indices)

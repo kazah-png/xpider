@@ -134,6 +134,9 @@ TOPOLOGY_TRIANGLES = 0
 TOPOLOGY_STRIP = 1
 TOPOLOGY_POINTS = 2
 TOPOLOGY_LINES = 3
+TOPOLOGY_LINE_STRIP = 4
+TOPOLOGY_FAN = 5
+_CONNECTED_TOPOLOGIES = (TOPOLOGY_STRIP, TOPOLOGY_LINE_STRIP, TOPOLOGY_FAN)
 MAX_TEXTURE_SIZE = 256
 TEXTURED_VERTEX_WORDS = 6              # x, y, z, u, v, w
 TEXTURED_VERTEX_BYTES = TEXTURED_VERTEX_WORDS * 4
@@ -1048,11 +1051,12 @@ class GpuDevice:
         return True
 
     def set_primitive_topology(self, mode: int, restart: int) -> bool:
-        """Choose indexed triangles, strips, points or lines; restart is strip-only."""
+        """Choose list or connected topologies; cuts are only for connected streams."""
         if (type(mode) is not int or mode not in (TOPOLOGY_TRIANGLES, TOPOLOGY_STRIP,
-                                                 TOPOLOGY_POINTS, TOPOLOGY_LINES)
+                                                 TOPOLOGY_POINTS, TOPOLOGY_LINES,
+                                                 TOPOLOGY_LINE_STRIP, TOPOLOGY_FAN)
                 or type(restart) is not int or restart not in (0, 1)
-                or (mode != TOPOLOGY_STRIP and restart)):
+                or (mode not in _CONNECTED_TOPOLOGIES and restart)):
             return False
         self.primitive_topology = mode
         self.primitive_restart = bool(restart)
@@ -1116,9 +1120,9 @@ class GpuDevice:
         return vertices, self._assemble_primitives(range(count), None)
 
     def _assemble_primitives(self, indices, cut):
-        if self.primitive_topology != TOPOLOGY_STRIP:
-            arity = {TOPOLOGY_TRIANGLES: 3, TOPOLOGY_POINTS: 1, TOPOLOGY_LINES: 2}[
-                self.primitive_topology]
+        topology = self.primitive_topology
+        if topology not in _CONNECTED_TOPOLOGIES:
+            arity = {TOPOLOGY_TRIANGLES: 3, TOPOLOGY_POINTS: 1, TOPOLOGY_LINES: 2}[topology]
             primitives = [tuple(indices[at:at + arity])
                           for at in range(0, len(indices), arity)]
         else:
@@ -1129,13 +1133,24 @@ class GpuDevice:
                 if index == cut:
                     count = 0
                     continue
-                if count >= 2:
-                    # Odd-numbered triangles exchange the first two
-                    # vertices to keep consistent face orientation. Even a
-                    # degenerate triangle advances the parity; cuts reset it.
-                    primitives.append((second, first, index) if count & 1
-                                      else (first, second, index))
-                first, second = second, index
+                if topology == TOPOLOGY_LINE_STRIP:
+                    if count:
+                        primitives.append((second, index))
+                elif count >= 2:
+                    if topology == TOPOLOGY_FAN:
+                        primitives.append((first, second, index))
+                    else:
+                        # Alternating strip vertices preserve face
+                        # orientation; even a degenerate advances parity.
+                        primitives.append((second, first, index) if count & 1
+                                          else (first, second, index))
+                # Fans retain their anchor until a cut. Other connected
+                # topologies keep the two most recent vertices.
+                if topology != TOPOLOGY_FAN:
+                    first = second
+                elif count == 0:
+                    first = index
+                second = index
                 count += 1
         return primitives
 

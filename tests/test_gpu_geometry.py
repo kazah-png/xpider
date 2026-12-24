@@ -151,7 +151,7 @@ class GeometryTests(unittest.TestCase):
             self.assertTrue(gpu.set_primitive_topology(1, 1))
             for v in (0, 1, 3, 8, True, 2.0):
                 self.assertFalse(gpu.set_index_format(v))
-            for mode, restart in ((0, 1), (4, 0), (1, 2), (-1, 0),
+            for mode, restart in ((0, 1), (6, 0), (1, 2), (-1, 0),
                                   (True, 1), (1, True), (1.0, 0)):
                 self.assertFalse(gpu.set_primitive_topology(mode, restart))
             for indices in ((0,), (0, 1), (0xFFFF, 0xFFFF, 0xFFFF),

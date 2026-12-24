@@ -1602,14 +1602,22 @@ See [Intel SDM, MOVLPS/MOVHPS/MOVLPD/MOVHPD/MOVHLPS/MOVLHPS](https://www.intel.c
   pairs of little-endian int32. `SET_INDEX_FORMAT(bytes)` selects unsigned
   little-endian indices of either two or four bytes (default four).
   `SET_PRIMITIVE_TOPOLOGY(mode, restart)` sets topology 0 for triangle lists
-  (default), 1 for triangle strips, 2 for point lists or 3 for line lists.
-  Restart must be 0 or 1 and is only valid with strip mode; in a strip with restart enabled, the all-ones
-  index (0xffff or 0xffffffff depending on width) cuts the strip. Each
-  subsequent segment begins with fresh winding parity. The assembler
-  reverses the first two vertices of every odd-numbered triangle, including
-  advancement on degenerates, so culling sees consistent winding.
-  Segments shorter than three indices produce no triangles. Triangle
-  lists require a count divisible by three, line lists require pairs,
+  (default), 1 for triangle strips, 2 for point lists, 3 for line lists,
+  4 for line strips or 5 for triangle fans. Restart must be 0 or 1
+  and is valid only for the three connected modes (1, 4 and 5).
+  With restart enabled, the all-ones index (0xffff or 0xffffffff by
+  width) ends the current group, discarding incomplete prefixes.
+  Triangle strips reverse the first two vertices of every odd-numbered
+  triangle, including advancement on degenerates, so culling sees
+  consistent winding. A fan retains its first vertex as the anchor
+  and emits (anchor, previous, next) without parity swapping.
+  A line strip emits (previous, next), with the same inclusive
+  endpoints as independent lines: shared endpoints are rasterized
+  twice and fragment state observes both invocations. Each cut
+  restarts the anchor, adjacency and strip parity, even for empty
+  groups. Triangle groups shorter than three indices and line strips
+  shorter than two emit nothing. Triangle lists require a count
+  divisible by three, line lists require pairs,
   and point lists consume one index per point. All draws require a positive count
   of at most 4096. `SET_BASE_VERTEX(offset)` interprets one command word
   as a signed 32-bit offset (initially zero) and adds it to each unsigned
@@ -1723,7 +1731,7 @@ See [Intel SDM, MOVLPS/MOVHPS/MOVLPD/MOVHPD/MOVHLPS/MOVLHPS](https://www.intel.c
   `u`, `v` and `w`. The coordinates x, y, u and v are signed; z and w
   are unsigned. `u` and `v` are texture coordinates in 1/256 texel units and
   `w` is a homogeneous distance in 1/256 units that must be positive.
-  Despite the legacy command name, point and line lists use the same
+  Despite the legacy command name, all six topologies use the same
   vertex records. Triangle coverage uses the edge functions above,
   while lines use the original major-axis weights and points use their
   vertex attributes directly. `u/w`, `v/w` and `1/w` are interpolated and divided
@@ -1759,13 +1767,13 @@ See [Intel SDM, MOVLPS/MOVHPS/MOVLPD/MOVHPD/MOVHLPS/MOVLHPS](https://www.intel.c
   retain the existing order. The new command is synthetic and leaves
   the six-word textured layout, untextured shading and instancing unchanged.
 - The two consecutive-vertex draws use the same solid and textured layouts
-  and all four topologies without an index buffer. First vertex and count are
+  and all six topologies without an index buffer. First vertex and count are
   unsigned; count must be positive and first + count at most 4096.
   Triangle lists require a count divisible by three, line lists by two.
   Only the selected contiguous complete range is read and snapshotted from
   VRAM; an unmapped or invalid unused prefix does not invalidate the draw.
-  Strips start with fresh parity and ignore the index width and restart flag;
-  a short strip reads its selected records but emits no primitives.
+  Connected draws start a fresh group and ignore the index width and restart flag;
+  a short group reads its selected records but emits no primitives.
   The entire selected range is checked before any drawing, including
   positive homogeneous distances for textured vertices. All existing
   raster state and texture feedback rules apply.
@@ -1773,7 +1781,7 @@ See [Intel SDM, MOVLPS/MOVHPS/MOVLPD/MOVHPD/MOVHLPS/MOVLHPS](https://www.intel.c
   topology (including restart), rendering it once for each translation
   record in order. Each record is two signed little-endian DWORDs
   (screen-space dx and dy), with 1..64 records and at most 4096 total
-  index invocations, including strip cuts. Vertices, indices and the
+  index invocations, including restart cuts. Vertices, indices and the
   complete instance table are snapshotted from checked VRAM spans
   before any drawing. The translated x/y of every loaded vertex must
   remain representable as signed DWORDs for every instance; overflow
