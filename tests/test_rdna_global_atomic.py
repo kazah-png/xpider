@@ -157,7 +157,7 @@ class GlobalAtomicTests(unittest.TestCase):
                 if not returning:
                     with self.assertRaises(WaveProgramError):
                         execute_wave32_mutable(words(first,second|0x01000000,END),global_data=bytes(4))
-        for unsupported in (0xDCC48000,0xDCF08000,0xDCD08000,0xDCF88000,0xDD408000):
+        for unsupported in (0xDCC48000,0xDCF08000,0xDCD08000,0xDCF88000,0xDD448000):
             with self.assertRaises(WaveProgramError):
                 execute_wave32_mutable(words(unsupported,0x007D0406,END),global_data=bytes(4))
 

@@ -71,19 +71,29 @@ GLOBAL_STORE_DWORDX4 = 0xDC788000
 GLOBAL_STORE_WIDTHS = {GLOBAL_STORE_BYTE: 1, GLOBAL_STORE_SHORT: 2,
                        GLOBAL_STORE_DWORD: 4, GLOBAL_STORE_DWORDX2: 8,
                        GLOBAL_STORE_DWORDX3: 12, GLOBAL_STORE_DWORDX4: 16}
-# Public gfx1030 dword global atomics, no scalar base or cache modifiers.
-# Map to the existing integer LDS ALU (exchange uses its returning form).
+# Public gfx1030 dword and qword global atomics, no scalar base or cache
+# modifiers. Map to the shared integer atomic ALU (exchange uses op 45).
 GLOBAL_ATOMIC_ALU = {
-    0xDCC08000: 45,  # SWAP
-    0xDCC88000: 0,   # ADD
-    0xDCCC8000: 1,   # SUB
-    0xDCD48000: 5,   # SMIN
-    0xDCD88000: 7,   # UMIN
-    0xDCDC8000: 6,   # SMAX
-    0xDCE08000: 8,   # UMAX
-    0xDCE48000: 9,   # AND
-    0xDCE88000: 10,  # OR
-    0xDCEC8000: 11,  # XOR
+    0xDCC08000: (4, 45),  # SWAP
+    0xDCC88000: (4, 0),  # ADD
+    0xDCCC8000: (4, 1),  # SUB
+    0xDCD48000: (4, 5),  # SMIN
+    0xDCD88000: (4, 7),  # UMIN
+    0xDCDC8000: (4, 6),  # SMAX
+    0xDCE08000: (4, 8),  # UMAX
+    0xDCE48000: (4, 9),  # AND
+    0xDCE88000: (4, 10),  # OR
+    0xDCEC8000: (4, 11),  # XOR
+    0xDD408000: (8, 45),  # SWAP_X2
+    0xDD488000: (8, 0),  # ADD_X2
+    0xDD4C8000: (8, 1),  # SUB_X2
+    0xDD548000: (8, 5),  # SMIN_X2
+    0xDD588000: (8, 7),  # UMIN_X2
+    0xDD5C8000: (8, 6),  # SMAX_X2
+    0xDD608000: (8, 8),  # UMAX_X2
+    0xDD648000: (8, 9),  # AND_X2
+    0xDD688000: (8, 10),  # OR_X2
+    0xDD6C8000: (8, 11),  # XOR_X2
 }
 GLOBAL_ATOMIC_GLC = 0x10000
 GLOBAL_LOAD_MASK = 0xFFFFF000
@@ -166,24 +176,26 @@ def _signed32(value: int) -> int:
     return (value ^ 0x80000000) - 0x80000000
 
 
-def _lds_atomic(op: int, old: int, data: int, data2: int) -> int:
-    """Calculate a single dword's next value; returning forms share the ALU."""
+def _atomic_alu(op: int, old: int, data: int, data2: int, *, bits: int = 32) -> int:
+    """Calculate the next integer word; only the common ALU subset uses 64 bits."""
+    mask = (1 << bits) - 1
+    sign = 1 << (bits - 1)
     if op in LDS_ATOMIC_RETURN:
         op -= 32
     if op == 0:
-        return (old + data) & MASK32
+        return (old + data) & mask
     if op == 1:
-        return (old - data) & MASK32
+        return (old - data) & mask
     if op == 2:
-        return (data - old) & MASK32
+        return (data - old) & mask
     if op == 3:
         return 0 if old >= data else old + 1
     if op == 4:
         return data if old == 0 or old > data else old - 1
     if op == 5:
-        return old if _signed32(old) <= _signed32(data) else data
+        return old if (old ^ sign) - sign <= (data ^ sign) - sign else data
     if op == 6:
-        return old if _signed32(old) >= _signed32(data) else data
+        return old if (old ^ sign) - sign >= (data ^ sign) - sign else data
     if op == 7:
         return min(old, data)
     if op == 8:
@@ -200,7 +212,7 @@ def _lds_atomic(op: int, old: int, data: int, data2: int) -> int:
         return data
     if op == 16:
         return data2 if old == data else old
-    raise AssertionError("unvalidated LDS atomic")
+    raise AssertionError("unvalidated integer atomic")
 
 
 def _float32(bits: int) -> float:
@@ -402,8 +414,11 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             addr, data, saddr, dst = ((operands >> shift) & 0xFF
                                       for shift in (0, 8, 16, 24))
             returning = bool(global_op & GLOBAL_ATOMIC_GLC)
-            if (addr + 1 >= VGPR_COUNT or data >= VGPR_COUNT or saddr != GLOBAL_SADDR_OFF
-                    or (dst >= VGPR_COUNT if returning else dst != 0)):
+            width, _ = GLOBAL_ATOMIC_ALU[global_op & ~GLOBAL_ATOMIC_GLC]
+            count = width // 4
+            if (addr + 1 >= VGPR_COUNT or data + count > VGPR_COUNT
+                    or saddr != GLOBAL_SADDR_OFF
+                    or (dst + count > VGPR_COUNT if returning else dst != 0)):
                 raise WaveProgramError("unsupported global atomic operand")
             displacement = ((word & 0xFFF) ^ 0x800) - 0x800
             result[pc] = _Instruction("global-atomic", global_op, dst, addr, data,
@@ -649,29 +664,34 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
             # Local and global loads retire synchronously; no pending counters.
             continue
         if kind == "global-atomic":
-            # Validate every active dword before the first read/modify/write.
-            # Unlike ordinary stores, overlapping lane addresses are legal.
+            width, alu = GLOBAL_ATOMIC_ALU[op & ~GLOBAL_ATOMIC_GLC]
+            count = width // 4
+            # Validate every active complete word before the first RMW.
+            # Unlike ordinary stores, identical lane addresses are legal.
             addresses = []
             for lane, (low, high) in enumerate(zip(registers[src0], registers[src0 + 1])):
                 if not exec_mask & (1 << lane):
                     continue
                 address = (low | (high << 32)) + literal
-                if address % 4 or not 0 <= address <= len(global_data) - 4:
+                if address % width or not 0 <= address <= len(global_data) - width:
                     raise WaveProgramError("unaligned or out-of-range global atomic address")
                 addresses.append((lane, address))
-            alu = GLOBAL_ATOMIC_ALU[op & ~GLOBAL_ATOMIC_GLC]
-            source = registers[src1]
-            returned = list(registers[dst]) if op & GLOBAL_ATOMIC_GLC else None
+            sources = registers[src1:src1 + count]
+            returned = ([list(registers[dst + i]) for i in range(count)]
+                        if op & GLOBAL_ATOMIC_GLC else None)
             # Explicit deterministic single-wave ordering; no hardware
             # arbitration or cross-wave coherency is modeled.
             for lane, address in addresses:
-                old = int.from_bytes(global_data[address:address + 4], "little")
-                new = _lds_atomic(alu, old, source[lane], 0)
-                global_data[address:address + 4] = new.to_bytes(4, "little")
+                data = sum(source[lane] << (32*i) for i, source in enumerate(sources))
+                old = int.from_bytes(global_data[address:address + width], "little")
+                new = _atomic_alu(alu, old, data, 0, bits=8*width)
+                global_data[address:address + width] = new.to_bytes(width, "little")
                 if returned is not None:
-                    returned[lane] = old
+                    for i in range(count):
+                        returned[i][lane] = (old >> (32*i)) & MASK32
             if returned is not None:
-                registers[dst] = tuple(returned)
+                for i, values in enumerate(returned):
+                    registers[dst + i] = tuple(values)
             continue
         if kind == "global-store":
             # All active records must be aligned, in range and disjoint.
@@ -785,7 +805,7 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
                 returned = list(registers[dst]) if op in LDS_ATOMIC_RETURN else None
                 for lane, address in addresses:
                     old = int.from_bytes(lds[address:address + 4], "little")
-                    new = _lds_atomic(op, old, source[lane], second[lane] if second is not None else 0)
+                    new = _atomic_alu(op, old, source[lane], second[lane] if second is not None else 0)
                     lds[address:address + 4] = new.to_bytes(4, "little")
                     if returned is not None:
                         returned[lane] = old

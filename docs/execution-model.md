@@ -1446,27 +1446,31 @@ See [Intel SDM, SSE3 duplicate moves](https://www.intel.com/content/www/us/en/de
   and a third renders 64 pixels from two-dword stores, two texels per lane.
   Ring tests cover partial commands. There is still no hardware address
   translation, coherency, multiple waves or hardware scheduling.
-- The mutable dispatch additionally supports ten public gfx1030 dword
-  global atomic operations: SWAP, ADD, SUB, SMIN, UMIN, SMAX, UMAX,
-  AND, OR and XOR. The returning form sets GLC and writes the immediately
-  preceding memory value to VDST; the nonreturning form requires zero
-  in that unused field. Both use a two-VGPR 64-bit window-relative
-  address and signed 12-bit offset, one data VGPR and SADDR=off.
-  Other cache flags, scalar addressing and all unsupported opcodes
-  are rejected during decoding, including unreachable instructions.
-  All active dword spans must be aligned and in range before any
+- The mutable dispatch additionally supports ten public gfx1030 integer
+  global atomic operations in both dword and qword (`_X2`) widths:
+  SWAP, ADD, SUB, SMIN, UMIN, SMAX, UMAX, AND, OR and XOR. The returning
+  form sets GLC and writes the immediately preceding memory value to VDST;
+  the nonreturning form requires zero in that unused field. Both use a
+  two-VGPR 64-bit window-relative address and signed 12-bit offset with
+  SADDR=off. The dword form uses one data VGPR and the qword form uses two
+  consecutive VGPRs, low word first, for both data and optional return.
+  Complete register groups are checked. Other cache flags, scalar addressing
+  and all unsupported opcodes are rejected during decoding, including
+  unreachable instructions. All active complete word spans must be in range
+  and naturally aligned (4 or 8 bytes in this synthetic model) before any
   update. Unlike ordinary stores, repeated addresses are legal;
   as with the private LDS model, lane updates occur in ascending active
-  lane order. Returns are collected before publishing the destination,
-  including register aliases. Integer arithmetic wraps to 32 bits and
-  signed extrema compare two's-complement values. Inactive lanes,
-  EXEC, VCC and SCC retain their state. The updated dword shares bytes
-  with ordinary global reads and stores; a later failure still discards
-  the whole mutable snapshot. A self-authored PE constructs a texture
-  from the preceding values of a shared incremented dword.
+  lane order. Returns are collected before publishing either destination
+  word, including register aliases. Integer arithmetic wraps to 32 or 64
+  bits and signed extrema compare whole two's-complement values. Inactive
+  lanes, EXEC, VCC and SCC retain their state. The updated word shares bytes
+  with ordinary global reads and stores and other supported atomic widths;
+  a later failure still discards the whole mutable snapshot. Self-authored
+  PEs construct textures from the preceding values of a shared incremented
+  dword and qword (both returned halves).
   The encodings follow [RDNA 2 ISA §9](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf)
   and have been checked with LLVM gfx1030 disassembly, not executed on
-  a physical GPU. No cross-wave arbitration, cache coherence, 64-bit,
+  a physical GPU. No cross-wave arbitration, cache coherence,
   compare/swap, conditional subtract, bounded increment/decrement or
   floating-point atomic family is claimed.
 - `SET_RENDER_TARGET(offset)` binds the display at zero or a disjoint 64x64

@@ -64,6 +64,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Ten public gfx1030 qword global atomic operations (`_X2`) extend
+  the same bounded mutable wave. Checked consecutive data and return
+  pairs, exact aligned eight-byte spans and full-width integer arithmetic
+  preserve active-lane ordering, alias semantics and snapshot rollback.
+  Eight tests cover both widths sharing bytes and a guest-built texture.
+
 - The explicit environment services now return independently owned,
   read-only UTF-16 environment blocks through `GetEnvironmentStringsW` and
   release exact copy bases through `FreeEnvironmentStringsW`. The bounded
