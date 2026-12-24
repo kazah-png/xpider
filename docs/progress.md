@@ -24,14 +24,14 @@ missing code that a title would execute immediately.
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, word insert/extract and byte sign masks, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, unsigned-byte and signed-word extrema, rounded unsigned byte/word averages, low and high word products, grouped multiply-add, widened products and byte difference sums, signed/unsigned saturating narrowing packs, immediate word/dword/qword/byte shifts, full-qword register/memory-count lane shifts and word/dword shuffles; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 32% | 8.0 | synthetic rasteriser with 16/32-bit indexed triangle lists and strips with restart and signed base vertex, clipped point and line lists with perspective-correct textured fragments, indexed affine RGBA/depth primitives and perspective-correct vertex-colour modulation of filtered textures with shared fragment tests and blending, bounded indexed instancing with checked screen-space translations, explicit filtered-alpha comparisons and constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 and D32/S8 snapshot texture views with exact per-tap depth comparisons, explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, fixed additive and premultiplied blending plus separate configurable RGB/alpha equations, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets (including four explicit integral rounding modes and thirteen unmodified three-source VOP3A integer operations with shared literal decoding) with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 24% | 0.7 | deterministic mixer with queued unsigned 8-bit and signed 16/24/32-bit mono/stereo PCM normalized to s16, bounded loop regions, independent per-channel gains, timed master and stereo channel-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling, coherent voice state with lifetime consumption/completion counters, bounded tagged completion records with exact output-frame boundaries, explicit pending-only flush and current/queue cancellation without false completions, and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
-| Kernel and OS services | 15% | 21% | 3.1 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries and per-thread and aggregate process timing accounting independent of virtual idle time, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section and shared/exclusive SRW condition waits with notification/expiry and untimed mode-preserving reacquisition, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap, bounded flat enumeration and read-only virtual file mapping with independent view lifetime, and a deterministic clock |
+| Kernel and OS services | 15% | 22% | 3.3 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries and per-thread and aggregate process timing accounting independent of virtual idle time, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section and shared/exclusive SRW condition waits with notification/expiry and untimed mode-preserving reacquisition, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap, bounded flat enumeration and read-only virtual file mapping with independent view lifetime, and a deterministic relative clock with fixed-epoch UTC FILETIME and Gregorian calendar snapshots |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
 | Input and peripherals | 3% | 17% | 0.5 | scripted controllers with buttons, triggers, sticks, coherent revision-tagged connection/raw snapshots and independent bounded guest-readable full-packet and timestamped press/release FIFOs with overflow accounting, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 37.6% (no commercial title runs yet)
+Total estimated progress: 37.8% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -2146,6 +2146,32 @@ bidirectional XMM synchronization using UNPCKLPD.
 CPU remains 37% and recompiler 98%: these complete fast-path coverage
 for existing transfer semantics, not a new register class or wider
 SIMD architecture. Weighted estimate stays 37.64% (37.6% displayed).
+
+### Synthetic absolute UTC clock review
+
+Three opt-in clock imports expose the deterministic microsecond clock
+as a UTC time-of-day snapshot, sharing the 1970 epoch and FILETIME
+saturation used by thread and process accounting. The regular and
+precise FILETIME forms have identical synthetic resolution.
+GetSystemTime writes the eight-WORD calendar representation of the
+same timestamp, including Gregorian leap/century days, weekday and
+whole milliseconds. A 400-year cycle reduction handles saturation
+without overflowing Python's date type. Invalid output spans fault
+without partial writes; no host time, timezone or adjustable RTC is
+introduced.
+
+Six [system clock tests](../tests/test_system_clock.py) check the fixed
+epoch, microsecond precision, uint64 saturation, 4,105 dates against
+an independent calendar reference, extended years, exact output spans,
+and the relationship to the existing idle clock. A self-authored PE
+observes two FILETIMEs, a next-day UTC calendar and QPC across all
+four engines, with and without the cooperative scheduler.
+
+Kernel coverage moves from 21% to 22% for the first guest-visible
+absolute UTC calendar/time-of-day service family consistent with the
+relative clock and process accounting. Weighted estimate moves from
+37.64% to 37.79% (37.8% displayed). This does not model a physical RTC,
+host time or demonstrate commercial title execution.
 
 ## Related work: decomp.dev
 

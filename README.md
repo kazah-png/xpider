@@ -5,7 +5,7 @@
 # Xpider: experimental x86-64 foundation
 
 [![Tests](https://github.com/kazah-png/xpider/actions/workflows/tests.yml/badge.svg)](https://github.com/kazah-png/xpider/actions/workflows/tests.yml)
-[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-37.6%25%20estimated-orange)](docs/progress.md)
+[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-37.8%25%20estimated-orange)](docs/progress.md)
 
 This project is an early research foundation for a future emulator. **It is not yet a functional Xbox One or Xbox Series X emulator and cannot run games for either console.** It runs synthetic programs and a minimal compiler-built test and can inspect certain 64-bit PE32+ files. Successfully inspecting a file does not mean it can be executed.
 
@@ -27,7 +27,7 @@ experiment, the GPU and the virtual file system stay separate.
 | `--win32-threads` | cooperative threads, identity/status and per-thread last-error | 8 threads, 2000-instruction quantum, no parallelism |
 | `--win32-sync` | events, mutexes, semaphores, relative one-shot/periodic timers, single/multiple waits, critical sections, SRW locks and condition variables (critical-section and SRW modes) | 24 wait objects, 16 handles per wait, 64 opaque sections and 64 live SRW locks, synthetic finite timeouts |
 | `--win32-memory` | `VirtualAlloc`, `VirtualFree` | 16 MiB heap, 64 KiB granularity, always read/write |
-| `--win32-clock` | `GetTickCount`, `GetTickCount64`, `QueryPerformanceCounter`/`Frequency`, `Sleep` | derived from the instruction counter |
+| `--win32-clock` | `GetTickCount`, `GetTickCount64`, `QueryPerformanceCounter`/`Frequency`, `GetSystemTime[AsFileTime/PreciseAsFileTime]`, `Sleep` | fixed-epoch UTC and relative time derived from the instruction counter |
 | `--gpu` | video memory and the device API | synthetic 2D device with points, lines and triangles, not RDNA2 |
 | `--framebuffer PNG` | the rendered frame as an RGBA PNG file | needs `--gpu`; 64x64, no window |
 | `--audio` | voices, a saturating mixer and a capture buffer | 8 voices, unsigned 8-bit or signed 16-bit mono/stereo PCM at 8–96 kHz source / 48 kHz stereo capture, hold, linear or area-filtered sampling, frame-clock gain ramps and start delays, no hardware |

@@ -762,6 +762,23 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   returns the low 32 bits of that value and wraps after `2^32` guest milliseconds.
   `QueryPerformanceCounter` writes `tsc` and `QueryPerformanceFrequency`
   reports 1 MHz, so every timestamp is reproducible.
+- [`GetSystemTimeAsFileTime`](https://learn.microsoft.com/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemtimeasfiletime)
+  and [`GetSystemTimePreciseAsFileTime`](https://learn.microsoft.com/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemtimepreciseasfiletime)
+  write one little-endian 64-bit UTC FILETIME: `116444736000000000 + 10*tsc`
+  (100 ns units, fixed 1970-01-01 UTC origin), saturated to uint64. Both
+  use the same synthetic microsecond resolution, not the host clock.
+  [`GetSystemTime`](https://learn.microsoft.com/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemtime)
+  converts that same value into the 16-byte `SYSTEMTIME` layout of eight
+  little-endian WORDs: year, month, weekday (Sunday = 0), day, hour,
+  minute, second, millisecond. Sub-millisecond time is truncated;
+  calendar days follow Gregorian leap-year rules. A 400-year cycle
+  reduction handles extreme synthetic FILETIME values without the
+  Python date range overflowing (far-future years are an extension of
+  this synthetic model, not a claim of Windows calendar conversion).
+  All three functions write the complete checked guest span and have
+  void semantics (the service ABI returns zero); null or invalid output
+  is a terminal synthetic diagnostic, not a partial write or BOOL
+  result. Neither timezone, clock adjustment nor physical RTC is modeled.
 - [`Sleep(n)`](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-sleep)
   uses the low DWORD milliseconds. A finite positive sleep suspends a
   scheduled thread until its deadline; if no runnable thread remains,
@@ -773,8 +790,8 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   Both complete the host-call return before switching registers.
   `Sleep(INFINITE)` has no deadline and reports deadlock if no thread can run.
 - Nothing reads the host clock, and virtual time depends on how much work the
-  other threads do, not on wall time. It is a scheduling model, not a
-  real-time clock.
+  other threads do, not on wall time. The fixed UTC calendar is a view
+  of this scheduling model, not a real-time clock.
 
 ## Guest heap
 

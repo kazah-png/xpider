@@ -11,14 +11,38 @@ depends on the host's speed would make every differential test flaky, and the
 thing being tested here is behaviour, not throughput.
 """
 
+from datetime import date, timedelta
+import struct
+
 from .cpu import CPUError
 from .sync import Blocked, INFINITE
-from .threads import TICKS_PER_MILLISECOND
+from .threads import (FILETIME_EPOCH, FILETIME_MAX, FILETIME_PER_TICK,
+                      TICKS_PER_MILLISECOND)
 
 
 QUERY_FREQUENCY = 1_000_000
 MASK32 = (1 << 32) - 1
 MASK64 = (1 << 64) - 1
+FILETIME_PER_MILLISECOND = 10_000
+MILLISECONDS_PER_DAY = 86_400_000
+GREGORIAN_CYCLE_DAYS = 146_097
+
+
+def _systemtime(filetime: int) -> bytes:
+    """Encode the UTC calendar of a nonnegative, bounded FILETIME."""
+    days, milliseconds = divmod(filetime // FILETIME_PER_MILLISECOND,
+                                MILLISECONDS_PER_DAY)
+    # A 400-year Gregorian cycle has a whole number of weeks. Reduce
+    # very large synthetic timestamps before using Python's date type,
+    # whose year range ends at 9999.
+    cycles, days = divmod(days, GREGORIAN_CYCLE_DAYS)
+    day = date(1601, 1, 1) + timedelta(days=days)
+    hour, rest = divmod(milliseconds, 3_600_000)
+    minute, rest = divmod(rest, 60_000)
+    second, millis = divmod(rest, 1000)
+    return struct.pack("<8H", day.year + 400 * cycles, day.month,
+                       (day.weekday() + 1) % 7, day.day,
+                       hour, minute, second, millis)
 
 
 def clock_services(cpu, scheduler=None, memory=None):
@@ -40,6 +64,25 @@ def clock_services(cpu, scheduler=None, memory=None):
             return 0
         memory.write(pointer, QUERY_FREQUENCY.to_bytes(8, "little"))
         return 1
+
+    def absolute_time():
+        # Use the same fixed UTC origin and unsigned saturation as the
+        # thread/process accounting services. Idle jumps contribute too.
+        return min(FILETIME_MAX, FILETIME_EPOCH + cpu.tsc * FILETIME_PER_TICK)
+
+    def write_time(pointer, data):
+        # The real functions return VOID. Diagnose malformed synthetic
+        # guest pointers rather than inventing a BOOL or partial output.
+        if memory is None or type(pointer) is not int or pointer <= 0:
+            raise ValueError("invalid system time output pointer")
+        memory.write(pointer, data)
+        return 0
+
+    def get_system_time_as_filetime(pointer=0, *_args):
+        return write_time(pointer, absolute_time().to_bytes(8, "little"))
+
+    def get_system_time(pointer=0, *_args):
+        return write_time(pointer, _systemtime(absolute_time()))
 
     def switch_to_thread(*_args):
         return int(scheduler is not None and scheduler.request_yield())
@@ -71,6 +114,9 @@ def clock_services(cpu, scheduler=None, memory=None):
         ("kernel32.dll", "GetTickCount64"): get_tick_count64,
         ("kernel32.dll", "QueryPerformanceCounter"): query_performance_counter,
         ("kernel32.dll", "QueryPerformanceFrequency"): query_performance_frequency,
+        ("kernel32.dll", "GetSystemTimeAsFileTime"): get_system_time_as_filetime,
+        ("kernel32.dll", "GetSystemTimePreciseAsFileTime"): get_system_time_as_filetime,
+        ("kernel32.dll", "GetSystemTime"): get_system_time,
         ("kernel32.dll", "Sleep"): sleep,
         ("kernel32.dll", "SwitchToThread"): switch_to_thread,
     }
@@ -78,7 +124,8 @@ def clock_services(cpu, scheduler=None, memory=None):
 
 CLOCK_SYMBOLS = ("GetTickCount", "GetTickCount64",
                  "QueryPerformanceCounter", "QueryPerformanceFrequency", "Sleep",
-                 "SwitchToThread")
+                 "SwitchToThread", "GetSystemTimeAsFileTime",
+                 "GetSystemTimePreciseAsFileTime", "GetSystemTime")
 
 
 def clock_service_placeholders():
