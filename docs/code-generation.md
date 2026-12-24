@@ -667,6 +667,15 @@ halves remain untouched. Stores into executable segments leave the
 emitted path before writing, so subsequent decoded bytes cannot
 be stale; the Python JIT also ends a block on a half store.
 
+The SSE3 duplicate moves use two new operation IDs (68–69) for
+register and memory sources, with a strictly checked mode of 0
+(even dwords), 1 (odd dwords), or 2 (low qword). The helper reads
+a full m128 for the dword forms and only m64 for the qword form,
+then replaces both XMM halves atomically. The dword forms reuse
+the packed selection helper with fixed lane selectors. The emitter
+preserves the scalar flags and the runner synchronizes XMM results;
+upper YMM halves are untouched.
+
 ## What to build next
 
 Coverage is no longer the problem: the fixture executes 99.8% of its

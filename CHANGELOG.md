@@ -64,6 +64,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Legacy SSE3 MOVSLDUP, MOVSHDUP and MOVDDUP across all four engines,
+  with complete m128 or exact m64 reads, preserved flags and upper
+  YMM bits and checked register/memory emission. Seven tests compare
+  raw bit patterns with a byte oracle and GNU SSE3 hardware.
+
 - Five gfx1030 dword LDS atomic encodings: masked OR and compare/store
   with or without the prior-value return, and returning exchange.
   Check both data operands and full LDS spans, preserve inactive lanes

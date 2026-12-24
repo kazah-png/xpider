@@ -1680,6 +1680,30 @@ int xpider_xmm_shuffle(xpider_cpu *cpu, uint64_t operand,
     return 1;
 }
 
+int xpider_xmm_duplicate(xpider_cpu *cpu, uint64_t operand,
+                         unsigned reg, uint64_t mode) {
+    unsigned kind = (unsigned)(mode & 3);
+    uint64_t low, high = 0;
+    if (cpu == NULL || reg >= 16 || mode > 7 || kind == 3) return 0;
+    if (mode & XPIDER_DUP_MEMORY) {
+        if (kind == 2) {
+            if (!load_n(cpu, operand, 8, &low)) return 0;
+        } else if (!load16(cpu, operand, 0, &low, &high)) return 0;
+    } else {
+        if (operand >= 16) return 0;
+        low = cpu->xmm[operand][0];
+        high = cpu->xmm[operand][1];
+    }
+    if (kind == 2) {
+        cpu->xmm[reg][0] = low;
+        cpu->xmm[reg][1] = low;
+    } else {
+        shuffle_lane(low, high, XPIDER_SHUFFLE_D, kind ? 0xF5 : 0xA0,
+                     &cpu->xmm[reg][0], &cpu->xmm[reg][1]);
+    }
+    return 1;
+}
+
 static void shuffle_fp_lane(const uint64_t *first, const uint64_t *second,
                             unsigned lane_bits, unsigned immediate,
                             uint64_t *out);
@@ -2146,7 +2170,9 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
         else if (mandatory != 0xF3) return -1;
         store = second == 0x7F;
     } else if (second == 0x12 || second == 0x13 || second == 0x16 || second == 0x17) {
-        if (mandatory != 0 && mandatory != 0x66) return -1;
+        if (mandatory != 0 && mandatory != 0x66
+                && !(mandatory == 0xF2 && second == 0x12)
+                && !(mandatory == 0xF3 && (second == 0x12 || second == 0x16))) return -1;
     } else if (second == 0x14 || second == 0x15 || second == 0x50 || second == 0xC6) {
         if (mandatory != 0 && mandatory != 0x66) return -1;
     } else if (second >= 0x54 && second <= 0x57) {
@@ -2173,6 +2199,13 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
     }
     if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
     next_rip = cpu->rip;
+    if ((mandatory == 0xF2 && second == 0x12)
+            || (mandatory == 0xF3 && (second == 0x12 || second == 0x16))) {
+        unsigned kind = mandatory == 0xF2 ? 2 : (unsigned)(second == 0x16);
+        return xpider_xmm_duplicate(cpu,
+            op.kind == OP_REG ? (uint64_t)op.reg : address_of(cpu, &op, next_rip),
+            (unsigned)reg, kind | (op.kind == OP_REG ? 0 : XPIDER_DUP_MEMORY));
+    }
     if (second == 0x12 || second == 0x13 || second == 0x16 || second == 0x17) {
         unsigned half = second == 0x16 || second == 0x17;
         int writing = second == 0x13 || second == 0x17;

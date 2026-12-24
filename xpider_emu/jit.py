@@ -1627,6 +1627,22 @@ _LANEWISE = {
 
 def _decode_sse(window, address, length, rex, width, mandatory, second):
     """Vector moves, PXOR/PADDD/PCMPEQD/PSHUFD and MOVD/MOVQ/PMOVMSKB."""
+    if (mandatory, second) in ((0xF3, 0x12), (0xF3, 0x16), (0xF2, 0x12)):
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        next_rip = address + length
+        kind = 2 if mandatory == 0xF2 else int(second == 0x16)
+
+        def duplicate(cpu):
+            cpu.rip = next_rip
+            value = (cpu.xmm[f"xmm{operand[1]}"] if operand[0] == "reg"
+                     else _read(cpu, operand, 64 if kind == 2 else 128, next_rip))
+            cpu.xmm[f"xmm{reg}"] = cpu._xmm_duplicate(value, kind)
+            return False
+
+        return length, duplicate, False
     if second in (0x12, 0x13, 0x16, 0x17):
         if mandatory not in (0, 0x66):
             return None

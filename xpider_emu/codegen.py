@@ -95,6 +95,8 @@ XMM_FP_SHUFFLE_MEM = 64
 XMM_HALF_REG = 65
 XMM_HALF_LOAD = 66
 XMM_HALF_STORE = 67
+XMM_DUP_REG = 68
+XMM_DUP_MEM = 69
 XMM_UNPACK_KINDS = {0x60: 0, 0x61: 1, 0x62: 2, 0x6C: 3,
                     0x68: 4, 0x69: 5, 0x6A: 6, 0x6D: 7}
 XMM_PACK_KINDS = {0x63: 0, 0x67: 1, 0x6B: 2}
@@ -103,7 +105,7 @@ XMM_OPERATIONS = (XMM_MOVE_REG, XMM_LOAD, XMM_STORE, XMM_ALU_REG, XMM_ALU_MEM,
                   XMM_UNPACK_REG, XMM_UNPACK_MEM, XMM_INSERT_WORD_REG, XMM_INSERT_WORD_MEM,
                   XMM_EXTRACT_WORD, XMM_BYTE_MASK, XMM_DWORD_MASK, XMM_QWORD_MASK,
                   XMM_FP_SHUFFLE_REG, XMM_FP_SHUFFLE_MEM,
-                  XMM_HALF_REG, XMM_HALF_LOAD, XMM_HALF_STORE)
+                  XMM_HALF_REG, XMM_HALF_LOAD, XMM_HALF_STORE, XMM_DUP_REG, XMM_DUP_MEM)
 XMM_SHUFFLE_KINDS = {0x66: 0, 0xF3: 1, 0xF2: 2}
 XMM_SHIFT_KINDS = {
     (0x71, 2): 0, (0x71, 4): 1, (0x71, 6): 2,
@@ -310,6 +312,19 @@ def xmm_half_move(reg, *, high=False, src=None, store=False, **address):
         plain = memory_operation(XMM_HALF_STORE if store else XMM_HALF_LOAD,
                                  reg, **address)
     return (*plain[:4], plain[4] | (int(high) << ADDRESS_KIND_SHIFT))
+
+
+def xmm_duplicate(kind, dst, src=None, **address):
+    """Duplicate even/odd dwords (0/1) or the low qword (2)."""
+    if type(kind) is not int or kind not in (0, 1, 2):
+        raise ValueError("unknown packed duplication")
+    if src is None:
+        plain = memory_operation(XMM_DUP_MEM, dst, **address)
+    else:
+        if address:
+            raise ValueError("register duplication has no memory address")
+        plain = operation(XMM_DUP_REG, dst, src)
+    return (*plain[:4], plain[4] | (kind << ADDRESS_KIND_SHIFT))
 
 
 def xmm_alu(kind, dst, src=None, **address):

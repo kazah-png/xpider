@@ -164,6 +164,16 @@ stores and the emitter rejects stores to executable memory before
 writing, allowing the interpreter to invalidate decoded code.
 See [Intel SDM, MOVLPS/MOVHPS/MOVLPD/MOVHPD/MOVHLPS/MOVLHPS](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 
+The three legacy SSE3 duplicate moves are supported by all four engines:
+MOVSLDUP (F3 0F 12) copies even dwords, MOVSHDUP (F3 0F 16)
+copies odd dwords, and MOVDDUP (F2 0F 12) duplicates the low qword.
+The single-precision forms read the entire 16-byte source; MOVDDUP
+reads exactly eight bytes from memory. All are raw bit transfers,
+preserve flags and upper YMM halves, ignore REX.W and retain the
+runtime's relaxed packed memory alignment model. Invalid prefixed
+stores remain rejected. These additions do not advertise SSE3 in CPUID.
+See [Intel SDM, SSE3 duplicate moves](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+
 ## AVX / VEX arithmetic
 
 - XMM registers hold the low 128 bits and the upper YMM halves are stored
@@ -298,7 +308,7 @@ See [Intel SDM, MOVLPS/MOVHPS/MOVLPD/MOVHPD/MOVHLPS/MOVLHPS](https://www.intel.c
   ADD/OR/AND/SUB/XOR/CMP/TEST, the imm8 group and the accumulator-immediate
   forms, MOV r/m8 with an immediate, INC/DEC and MOV immediate. Vector data
   movement (MOVUPS/MOVUPD, MOVAPS/MOVAPD, MOVDQA/MOVDQU, MOVSS/MOVSD, MOVLPS/MOVHPS, MOVLPD/MOVHPD,
-  MOVHLPS/MOVLHPS, AND/ANDN/OR/XOR in the packed PS and
+  MOVHLPS/MOVLHPS, MOVSLDUP/MOVSHDUP/MOVDDUP, AND/ANDN/OR/XOR in the packed PS and
   PD forms) and the lanewise integer operations (PAND, PANDN, POR, PXOR,
   PADDB/W/D/Q, PSUBB/W/D/Q, PCMPEQB/W/D, PCMPGTB/W/D, PSHUFD/HW/LW, SHUFPS/PD,
   MOVD/MOVQ, PINSRW, PEXTRW, PMOVMSKB, MOVMSKPS/PD, UNPCKLPS/UNPCKHPS,

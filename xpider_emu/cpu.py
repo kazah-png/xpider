@@ -1559,6 +1559,13 @@ class CPU:
             result |= ((value >> (32 * source_lane)) & 0xffffffff) << (32 * lane)
         return result
 
+    @staticmethod
+    def _xmm_duplicate(value: int, kind: int) -> int:
+        if kind == 2:
+            low = value & MASK64
+            return low | (low << 64)
+        return CPU._xmm_shuffle_dwords(value, 0xF5 if kind else 0xA0)
+
     def _read_xmm_operand(self, operand: tuple[str, int], *, aligned: bool) -> int:
         if operand[0] == "reg":
             return self.xmm[f"xmm{operand[1]}"]
@@ -3214,6 +3221,18 @@ class CPU:
                             f"unsupported opcode 0f {second:02x} at {start:#x}")
                     third = self._fetch(1)
                     self._sse_three_byte(second, third, rex, start, mandatory_prefix)
+                    return
+                if ((mandatory_prefix, second) in
+                        ((0xf3, 0x12), (0xf3, 0x16), (0xf2, 0x12))):
+                    # SSE3 duplication: the double form reads only m64.
+                    _, reg, rm = self._modrm(rex)
+                    kind = 2 if mandatory_prefix == 0xf2 else int(second == 0x16)
+                    if kind == 2 and rm[0] != "reg":
+                        value = int.from_bytes(self.memory.read(self._operand_address(rm), 8),
+                                               "little")
+                    else:
+                        value = self._read_xmm_operand(rm, aligned=False)
+                    self.xmm[f"xmm{reg}"] = self._xmm_duplicate(value, kind)
                     return
                 if mandatory_prefix == 0xf2:
                     if second in (0x10, 0x11):

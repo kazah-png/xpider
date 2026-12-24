@@ -257,6 +257,10 @@ XPIDER_API int xpider_xmm_fp_shuffle(xpider_cpu *cpu, uint64_t operand,
 #define XPIDER_HALF_STORE 4u
 XPIDER_API int xpider_xmm_half_move(xpider_cpu *cpu, uint64_t operand,
                                    unsigned reg, uint64_t mode);
+/* Packed duplication: even/odd dwords (0/1) or low qword (2), memory bit 2. */
+#define XPIDER_DUP_MEMORY 4u
+XPIDER_API int xpider_xmm_duplicate(xpider_cpu *cpu, uint64_t operand,
+                                   unsigned reg, uint64_t mode);
 /* Narrowing pack: kind in bits 0..1, memory source in bit 2. */
 #define XPIDER_PACK_SSWB 0u
 #define XPIDER_PACK_USWB 1u

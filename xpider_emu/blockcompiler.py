@@ -234,15 +234,23 @@ def _decode_one(reader):
             continue
         break
     if byte in (0xF2, 0xF3) and not (operand_size or code_segment or rex):
-        # Only the two packed word shuffle forms are emitted behind these
-        # prefixes. Do not treat other scalar/repeat-prefixed ops as unprefixed.
+        # Only explicitly selected packed shuffle/duplication forms are
+        # emitted here, not other scalar/repeat-prefixed operations.
         prefix = byte
         byte = reader.byte()
         if 0x40 <= byte <= 0x4F:
             rex = byte
             byte = reader.byte()
-        if byte == 0x0F and reader.byte() == 0x70:
-            return _decode_xmm_shuffle(reader, rex, prefix)
+        if byte == 0x0F:
+            second = reader.byte()
+            if second == 0x70:
+                return _decode_xmm_shuffle(reader, rex, prefix)
+            if (prefix, second) in ((0xF3, 0x12), (0xF3, 0x16), (0xF2, 0x12)):
+                operand, field = _modrm(reader, rex)
+                kind = 2 if prefix == 0xF2 else int(second == 0x16)
+                if operand.is_register:
+                    return codegen.xmm_duplicate(kind, field, src=operand.register)
+                return codegen.xmm_duplicate(kind, field, **_address_fields(operand, reader))
         raise DecoderError("unsupported F2/F3-prefixed operation")
     if byte in (0x67, 0xF0, 0xF2, 0xF3, 0x26, 0x36, 0x3E,
                 0x64, 0x65):

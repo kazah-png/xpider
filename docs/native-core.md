@@ -65,7 +65,9 @@ bits 2–3 for the upper lane, and RIP-relative sources include the
 imm8 in the next instruction address.
 The legacy PS/PD half moves use checked eight-byte accesses or
 opposite-half register copies; all preserve the untouched XMM half,
-scalar flags and upper YMM bits.
+scalar flags and upper YMM bits. SSE3 MOVSLDUP/MOVSHDUP and MOVDDUP
+duplicate selected source lanes in both the direct core and emitter,
+with exact checked m128/m64 spans and no numeric conversion.
 They are bit-exact and flag-free, and they are what a vectorised integer loop is made
 of. Immediate `PSRLW/D/Q`, `PSRAW/D`, `PSLLW/D/Q` and
 `PSRLDQ/PSLLDQ` also run directly and inside emitted blocks.
