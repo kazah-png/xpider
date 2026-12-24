@@ -248,7 +248,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     RTL_USER_PROCESS_PARAMETERS block reachable from PEB.ProcessParameters; it
     defaults to the module name and is never read from the host. An optional
     explicit environment mapping populates the same startup block. Opt-in
-    win32_environment resolves read-only command-line and environment services.
+    win32_environment resolves explicit command-line and environment services.
     With ``win32_tls`` enabled, dynamic TLS indexes belong to the runtime
     and stored values are selected by the currently scheduled thread.
     """
@@ -579,7 +579,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                 cpu.replace_service(address, callback)
     if win32_environment:
         for key, callback in environment_services(memory, startup, environment,
-                                                  set_last_error=last_error_setter).items():
+                                                  set_last_error=last_error_setter,
+                                                  environment_pointer=PROCESS_PARAMS_BASE + 0x80).items():
             for address in environment_addresses.get(key[1], ()):
                 cpu.replace_service(address, callback)
     if win32_memory:

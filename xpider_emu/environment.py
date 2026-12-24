@@ -1,18 +1,21 @@
-"""Opt-in read-only environment queries over explicit synthetic startup data."""
+"""Opt-in environment services over explicit synthetic process data."""
 from collections.abc import Mapping
 import re
 
 from .memory import MemoryFault
-from .startup_data import MAX_ENVIRONMENT_BYTES, MAX_ENVIRONMENT_ENTRIES, encode_environment_block, encode_utf16
+from .startup_data import (MAX_ENVIRONMENT_BYTES, MAX_ENVIRONMENT_ENTRIES,
+                           encode_environment_block, encode_utf16)
 
 
 ENVIRONMENT_SYMBOLS = ("GetCommandLineW", "GetEnvironmentVariableW",
                        "ExpandEnvironmentStringsW", "GetEnvironmentStringsW",
-                       "FreeEnvironmentStringsW")
+                       "FreeEnvironmentStringsW", "SetEnvironmentVariableW")
 MAX_STRING_BYTES = MAX_ENVIRONMENT_BYTES
 # Separate from the bounded file-view, heap, and VRAM arenas.
 ENVIRONMENT_COPY_BASE = 0x7FF700000000
 MAX_ENVIRONMENT_COPIES = 32
+# Two alternating exact current-block mappings, separate from owned copies.
+ENVIRONMENT_CURRENT_BASE = ENVIRONMENT_COPY_BASE + MAX_ENVIRONMENT_COPIES * MAX_ENVIRONMENT_BYTES
 ERROR_INVALID_PARAMETER = 87
 ERROR_ENVVAR_NOT_FOUND = 203
 ERROR_NOT_ENOUGH_MEMORY = 8
@@ -78,13 +81,16 @@ def _expand(text, values):
     return bytes(out) + bytes(2)
 
 
-def environment_services(memory, startup, environment, *, set_last_error=None):
+def environment_services(memory, startup, environment, *, set_last_error=None,
+                         environment_pointer=None):
     """Use only the supplied startup data, never the host environment."""
     environment = explicit_environment(environment)
     values = {name.casefold(): value.encode("utf-16-le")
               for name, value in environment.items()}
     block = encode_environment_block(environment)
     copies = {}
+    current_address = startup.environment_address
+    current_token = None
 
     def fail(code):
         if set_last_error is not None:
@@ -154,7 +160,7 @@ def environment_services(memory, startup, environment, *, set_last_error=None):
                 token = memory.map(address, len(block), "r", block)
             except MemoryError:
                 return fail(ERROR_NOT_ENOUGH_MEMORY)
-            copies[address] = token
+            copies[address] = (len(block), token)
             return address
         return fail(ERROR_NOT_ENOUGH_MEMORY)
 
@@ -162,16 +168,78 @@ def environment_services(memory, startup, environment, *, set_last_error=None):
         if type(address) is not int or address not in copies:
             return fail(ERROR_INVALID_PARAMETER)
         try:
-            memory.unmap(address, len(block), token=copies[address])
+            size, token = copies[address]
+            memory.unmap(address, size, token=token)
         except ValueError:
             # Never free an unrelated replacement at the same address.
             return fail(ERROR_INVALID_PARAMETER)
         del copies[address]
         return 1
 
+    def set_variable(name_pointer, value_pointer, *_args):
+        nonlocal environment, values, block, current_address, current_token
+        # This operation requires a checked binding to ProcessParameters.
+        try:
+            name, _ = _read_wide(memory, name_pointer)
+            if not name or "=" in name or type(value_pointer) is not int:
+                return fail(ERROR_INVALID_PARAMETER)
+            value = None if value_pointer == 0 else _read_wide(memory, value_pointer)[0]
+            if (environment_pointer is None
+                    or int.from_bytes(memory.read(environment_pointer, 8), "little") != current_address):
+                return fail(ERROR_INVALID_PARAMETER)
+            memory.check_write(environment_pointer, 8)
+        except (MemoryFault, ValueError):
+            return fail(ERROR_INVALID_PARAMETER)
+        # Preserve the first spelling of a case-insensitive name. A null
+        # value deletes it; a non-null empty string stores an empty value.
+        key = name.casefold()
+        original = next((name for name in environment if name.casefold() == key), name)
+        updated = dict(environment)
+        if value is None:
+            updated.pop(original, None)
+        else:
+            updated[original] = value
+        if updated == environment:
+            return 1
+        try:
+            new_block = encode_environment_block(updated)
+            new_values = {name.casefold(): value.encode("utf-16-le") for name, value in updated.items()}
+        except ValueError:
+            # Inputs have already been validated; the entry/byte budget failed.
+            return fail(ERROR_NOT_ENOUGH_MEMORY)
+        # Allocate the new exact block before releasing the previous one.
+        # The initial block shares the permanent command-line mapping.
+        for slot in range(2):
+            address = ENVIRONMENT_CURRENT_BASE + slot * MAX_ENVIRONMENT_BYTES
+            if address == current_address or any(start < address + len(new_block) and address < stop
+                                                for start, stop in memory.mapped_ranges()):
+                continue
+            try:
+                token = memory.map(address, len(new_block), "r", new_block)
+            except MemoryError:
+                return fail(ERROR_NOT_ENOUGH_MEMORY)
+            break
+        else:
+            return fail(ERROR_NOT_ENOUGH_MEMORY)
+        # No guest instruction can run between the checked publication and
+        # ownership-checked release. Restore the pointer on an invalid release.
+        memory.write(environment_pointer, address.to_bytes(8, "little"))
+        if current_token is not None:
+            try:
+                memory.unmap(current_address, len(block), token=current_token)
+            except ValueError:
+                memory.write(environment_pointer, current_address.to_bytes(8, "little"))
+                memory.unmap(address, len(new_block), token=token)
+                return fail(ERROR_INVALID_PARAMETER)
+        current_address, current_token = address, token
+        environment = updated
+        values = new_values
+        block = new_block
+        return 1
+
     return {("kernel32.dll", symbol): callback for symbol, callback in zip(
         ENVIRONMENT_SYMBOLS, (get_command_line, get_variable, expand_variables,
-                              get_strings, free_strings))}
+                              get_strings, free_strings, set_variable))}
 
 
 def environment_service_placeholders():

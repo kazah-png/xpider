@@ -64,6 +64,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The explicit process environment supports synthetic create, replace and
+  delete through `SetEnvironmentVariableW`. Checked new blocks update the
+  PEB pointer, lookup and expansion together, preserving the permanent
+  command line and old enumeration copies. Eight tests cover ownership,
+  limits, rollback and guest-visible updates across all four backends.
+
 - Ten public gfx1030 qword global atomic operations (`_X2`) extend
   the same bounded mutable wave. Checked consecutive data and return
   pairs, exact aligned eight-byte spans and full-width integer arithmetic

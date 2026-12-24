@@ -828,7 +828,7 @@ See [Intel SDM, SSE3 duplicate moves](https://www.intel.com/content/www/us/en/de
   read-only UTF-16LE address exposed through ProcessParameters. Initial
   variables are explicit, copied at setup and sorted in the existing
   double-NUL-terminated PEB buffer. Command line and environment together
-  must fit the reserved 4 KiB process-string region. Duplicate names under
+  must initially fit the reserved 4 KiB process-string region. Duplicate names under
   Unicode case folding are rejected (a deterministic synthetic comparison,
   not a claim about Windows ordinal collation); the host is never consulted.
   `GetEnvironmentVariableW(name, output, capacity)` looks up a valid
@@ -862,7 +862,27 @@ See [Intel SDM, SSE3 duplicate moves](https://www.intel.com/content/www/us/en/de
   successful operations preserve optional thread last error. See the public
   [enumeration](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-getenvironmentstringsw)
   and [release](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-freeenvironmentstringsw)
-  APIs. No environment mutation, ANSI variant, host variable access or
+  APIs. `SetEnvironmentVariableW(name, value)` creates or replaces a
+  synthetic variable, or removes it when the value pointer is null. A valid
+  non-null empty string stores an empty value. Updates use the same case
+  folding, preserve existing name spelling and treat deleting an absent name
+  or assigning an identical value as a successful no-op. Both input strings
+  are read before any change, including when a source lies in the current
+  block. An actual update builds a checked block of at most 4,096 entries
+  and 64 KiB, including the final terminator, then installs a new exact
+  read-only non-executable mapping and updates the checked Environment
+  pointer in ProcessParameters. Two alternating 64 KiB slots starting at
+  `0x7FF700200000` bound the allocation; both old and new exact blocks must
+  fit the guest quota until publication. The original startup mapping is
+  permanent because it also holds the command line; subsequent current-block
+  mappings are released with their ownership token. Existing enumeration
+  copies keep their original bytes and extents; only newly obtained copies
+  reflect the change. Lookup, expansion and direct reads through the current
+  PEB pointer see the new block. Invalid UTF-16, names or pointer binding
+  return 0/error 87; exhaustion returns 0/error 8. Success returns 1 and
+  preserves optional thread last error. See the public
+  [setter](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-setenvironmentvariablew).
+  No ANSI variant, shell evaluation, other process, host variable access or
   general Windows process environment is modeled.
 
 ## Synthetic clock

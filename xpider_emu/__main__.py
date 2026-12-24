@@ -361,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--win32-clock", action="store_true",
                        help="enable deterministic GetTickCount/GetTickCount64/QPC/Sleep")
     check.add_argument("--win32-environment", action="store_true",
-                       help="enable explicit read-only process environment and GetCommandLineW")
+                       help="enable explicit process environment and GetCommandLineW")
     check.add_argument("--win32-memory", action="store_true",
                        help="enable a synthetic VirtualAlloc/VirtualFree guest heap")
     check.add_argument("--vfs-dir", type=Path, metavar="DIR",
@@ -394,7 +394,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--win32-clock", action="store_true",
                        help="enable deterministic GetTickCount/GetTickCount64/QPC/Sleep")
     run.add_argument("--win32-environment", action="store_true",
-                       help="enable explicit read-only process environment and GetCommandLineW")
+                       help="enable explicit process environment and GetCommandLineW")
     run.add_argument("--win32-memory", action="store_true",
                        help="enable a synthetic VirtualAlloc/VirtualFree guest heap")
     run.add_argument("--vfs-dir", type=Path, metavar="DIR",

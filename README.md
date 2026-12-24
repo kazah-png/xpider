@@ -5,7 +5,7 @@
 # Xpider: experimental x86-64 foundation
 
 [![Tests](https://github.com/kazah-png/xpider/actions/workflows/tests.yml/badge.svg)](https://github.com/kazah-png/xpider/actions/workflows/tests.yml)
-[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-39.5%25%20estimated-orange)](docs/progress.md)
+[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-39.6%25%20estimated-orange)](docs/progress.md)
 
 This project is an early research foundation for a future emulator. **It is not yet a functional Xbox One or Xbox Series X emulator and cannot run games for either console.** It runs synthetic programs and a minimal compiler-built test and can inspect certain 64-bit PE32+ files. Successfully inspecting a file does not mean it can be executed.
 
@@ -28,7 +28,7 @@ experiment, the GPU and the virtual file system stay separate.
 | `--win32-sync` | events, mutexes, semaphores, relative one-shot/periodic timers, single/multiple waits, critical sections, SRW locks and condition variables (critical-section and SRW modes) | 24 wait objects, 16 handles per wait, 64 opaque sections and 64 live SRW locks, synthetic finite timeouts |
 | `--win32-memory` | `VirtualAlloc`, `VirtualFree` | 16 MiB heap, 64 KiB granularity, always read/write |
 | `--win32-clock` | `GetTickCount`, `GetTickCount64`, `QueryPerformanceCounter`/`Frequency`, `GetSystemTime[AsFileTime/PreciseAsFileTime]`, `Sleep` | fixed-epoch UTC and relative time derived from the instruction counter |
-| `--win32-environment` | `GetCommandLineW`, `GetEnvironmentVariableW`, `ExpandEnvironmentStringsW`, `GetEnvironmentStringsW`, `FreeEnvironmentStringsW` | explicit read-only guest data; no host environment |
+| `--win32-environment` | `GetCommandLineW`, `GetEnvironmentVariableW`, `ExpandEnvironmentStringsW`, `GetEnvironmentStringsW`, `FreeEnvironmentStringsW`, `SetEnvironmentVariableW` | bounded synthetic process data; no host environment |
 | `--env NAME=VALUE` | initial guest environment entry (repeatable) | combined startup strings fit 4 KiB; no inheritance |
 | `--gpu` | video memory and the device API | synthetic 2D device with points, lines and triangles, not RDNA2 |
 | `--framebuffer PNG` | the rendered frame as an RGBA PNG file | needs `--gpu`; 64x64, no window |
@@ -105,7 +105,7 @@ guest uses.
 
 `--experimental-kernelx` opts into `kernelx.dll!GetConsoleType` for both `check-pe` and `run-pe`. `--win32-tls` likewise opts into synthetic `TlsAlloc`, `TlsFree`, `TlsSetValue` and `TlsGetValue` services, and `--win32-threads` enables cooperative synthetic threads behind `CreateThread`, with `--win32-sync` adding synthetic events, critical sections, SRW locks, condition variables and blocking waits and `--gpu` mapping a synthetic 2D video device, while `--vfs-dir` exposes an explicitly chosen directory as read-only guest files and `--win32-memory` adds a bounded guest heap behind VirtualAlloc, while `--win32-clock` provides a deterministic timer built on the instruction counter; values, threads, video memory and files live in the runtime; neither flag is enabled by default and neither adds general Windows or Xbox API support. It follows the behavior of the [SlimEra reference](https://github.com/XWine1/SlimEra) and returns the Xbox One console-type constant. The Python service registry also supports an explicitly bound `GetCommandLineW` with synthetic guest data; it never exposes the host command line. These experiments do not implement the rest of KernelX or establish Xbox compatibility. The reference's license is included in `third_party/SlimEra.LICENSE`.
 
-With `--win32-environment` the guest can read the command line and query or expand explicitly supplied environment entries (for example `--env MODE=test`). It can also enumerate the explicit variables through independently owned, read-only UTF-16 blocks (up to 32 live copies, released with `FreeEnvironmentStringsW`). No variables are inherited. For a manually registered standalone service instead, create a `CommandLineW` binding and pass it as `kernelx_services(command_line=binding)` when creating the CPU. Before running the CPU, map the desired data with `map_startup_data(cpu.memory, address, command_line=...)` and call `binding.bind(startup, cpu.memory)` with the returned descriptor. The data is read-only and belongs to the guest; this does not create a Windows or Xbox process environment block.
+With `--win32-environment` the guest can read the command line and query or expand explicitly supplied environment entries (for example `--env MODE=test`). It can also enumerate the explicit variables through independently owned, read-only UTF-16 blocks (up to 32 live copies, released with `FreeEnvironmentStringsW`). `SetEnvironmentVariableW` creates, replaces or deletes only synthetic variables, updating lookup, expansion and the PEB pointer while preserving earlier owned copies. No variables are inherited. For a manually registered standalone service instead, create a `CommandLineW` binding and pass it as `kernelx_services(command_line=binding)` when creating the CPU. Before running the CPU, map the desired data with `map_startup_data(cpu.memory, address, command_line=...)` and call `binding.bind(startup, cpu.memory)` with the returned descriptor. The data is read-only and belongs to the guest; this does not create a Windows or Xbox process environment block.
 
 For tests of `GetLastError` and `SetLastError`, pass an explicit `LastError` context as `kernelx_services(last_error=context)`. Each context represents one simulated thread and starts at a synthetic zero. There is no thread or TEB implementation, and other services do not update this value.
 
@@ -128,7 +128,7 @@ A trusted callback can raise `GuestExit(code)` from the same module to halt a te
 - `xpider_emu/unwind.py`: bounded parsing and validation of `.pdata` RUNTIME_FUNCTION and UNWIND_INFO records. It describes metadata only; exceptions are never delivered.
 - `xpider_emu/win32_tls.py`: opt-in synthetic `TlsAlloc`/`TlsFree`/`TlsSetValue`/`TlsGetValue` services with runtime-side allocation and independent per-thread values.
 - `xpider_emu/tls.py`: bounded parsing and validation of the TLS directory. The runner installs the template as a synthetic per-thread block and runs the callbacks through generated loader stubs, before the entry point and again on process detach.
-- `xpider_emu/environment.py`: opt-in bounded read-only command-line and environment services.
+- `xpider_emu/environment.py`: opt-in bounded command-line and environment services.
 - `xpider_emu/startup_data.py`: explicitly supplied synthetic command-line and environment buffers, not a Windows or Xbox process structure.
 - `xpider_emu/experimental_kernelx.py`: one opt-in, reference-derived Xbox ERA service experiment.
 - `pe_loader.py`: basic parsing and mapping of AMD64 PE32+ headers and sections, limited import parsing, and `DIR64` base relocation support.
