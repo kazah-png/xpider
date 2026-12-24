@@ -27,7 +27,7 @@ missing code that a title would execute immediately.
 | Kernel and OS services | 15% | 21% | 3.1 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries and per-thread and aggregate process timing accounting independent of virtual idle time, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section and shared/exclusive SRW condition waits with notification/expiry and untimed mode-preserving reacquisition, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap, bounded flat enumeration and read-only virtual file mapping with independent view lifetime, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
-| Input and peripherals | 3% | 16% | 0.5 | scripted controllers with buttons, triggers, sticks, coherent revision-tagged connection/raw snapshots and bounded guest-readable timestamped press/release FIFOs with overflow accounting, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
+| Input and peripherals | 3% | 17% | 0.5 | scripted controllers with buttons, triggers, sticks, coherent revision-tagged connection/raw snapshots and independent bounded guest-readable full-packet and timestamped press/release FIFOs with overflow accounting, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
@@ -2064,6 +2064,34 @@ current-playback cancellation lifecycle, with explicit guest operations
 and coherent state. Weighted estimate moves from 37.33% to 37.36%
 (37.4% displayed); no new hardware or commercial title execution has been
 demonstrated.
+
+### Buffered raw controller packet review
+
+A new independent per-slot FIFO retains the exact 40-byte snapshot at
+each visible packet revision, including analog-only changes, same-tick
+reversals and connection transitions. Disconnected slots expose zero
+input bytes; hidden latches appear only on reconnection. Up to 256
+records per slot survive late polling; overflow drops the oldest and
+counts losses with saturation. Current-packet polling and button-event
+draining remain independent. Output spans are validated before timeline
+synchronization, and records are consumed only after a successful write.
+Direct updates now reject out-of-range fields before merging so every
+historical packet is representable.
+
+Seven [packet event tests](../tests/test_input_packet_events.py) include
+4,096 seeded four-slot updates compared against an independent state and
+FIFO ledger, same-tick reversals, hidden latches, connection changes,
+revision/tick wrap, independent overflow and loss saturation, failed
+sinks and invalid span or field rejection. A self-authored PE in all
+four engines observes four exact historical packets after the timeline
+has moved on, then confirms an empty queue while the current snapshot
+remains unchanged.
+
+Input coverage moves from 16% to 17% because a guest can now retrieve
+intermediate full analog and connection states, rather than only the
+latest revision or button edges. The weighted estimate moves from 37.36%
+to 37.39% (37.4% displayed); no native XInput interface, host hooks,
+physical feedback or commercial title execution has been demonstrated.
 
 ## Related work: decomp.dev
 

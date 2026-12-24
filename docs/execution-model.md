@@ -1881,10 +1881,28 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   advance it. The revision and original event timestamp wrap to
   their low 64 bits. Same-tick lines are distinct updates in file
   order. Successful queries return 1 for any valid slot, including
-  disconnected slots, and do not consume button records. Invalid
+  disconnected slots, and do not consume button or packet records. Invalid
   index or unwritable full output returns 0 before advancing the
-  timeline. The snapshot reports that changes occurred, not their
-  entire history; it is not an XInput packet.
+  timeline. This is a synthetic packet, not an XInput packet.
+- `ReadControllerPacketEvent(index, pointer)` dequeues the oldest unread
+  immutable 40-byte raw packet snapshot for a slot, with exactly the
+  layout above. An event is recorded only when the revision changes,
+  not for the initial state, and uses the original revision/tick and
+  state after the whole update. Analog-only motion, connection changes
+  and reversals at the same tick remain individually observable. A
+  disconnected snapshot carries zero input data; hidden latched changes
+  appear on reconnection, not as separate events. Each slot retains at
+  most 256 records, dropping the oldest and incrementing a saturating
+  uint64 loss counter on overflow. `GetControllerPacketEventStats(index,
+  pointer)` writes a 16-byte record: u32 unread count, zero reserved
+  DWORD and u64 cumulative loss. Both imports accept disconnected slots
+  and validate the full writable output and slot before synchronizing.
+  They return 1 on success, 0 on invalid arguments (or empty event read);
+  failure does not consume any record or modify output. The packet and
+  button FIFOs are independent; draining one does not drain the other
+  or change the current packet. Direct change sets reject out-of-range
+  raw fields before merging them, as required by the script layout.
+  This is bounded guest-visible history, not host input capture.
 - `SetControllerDeadZones(index, left, right, trigger)` configures an
   optional calibrated view for one of the four slots: left/right stick
   thresholds are 0..32766, and the shared trigger threshold is 0..254.

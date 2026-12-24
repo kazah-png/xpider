@@ -21,6 +21,8 @@ from .memory import MemoryFault
 MAX_CONTROLLERS = 4
 STATE_BYTES = 16
 PACKET_BYTES = 24 + STATE_BYTES
+PACKET_EVENT_STATS_BYTES = 16
+MAX_PACKET_EVENTS = 256
 VIBRATION_BYTES = 4
 VIBRATION_MAX = 0xFFFF
 MAX_VIBRATION_EVENTS = 256
@@ -183,6 +185,8 @@ class InputDevice:
         self._dead_zones = [(0, 0, 0)] * MAX_CONTROLLERS
         self._packet_revision = [0] * MAX_CONTROLLERS
         self._packet_tick = [0] * MAX_CONTROLLERS
+        self._packet_events = [deque(maxlen=MAX_PACKET_EVENTS) for _ in range(MAX_CONTROLLERS)]
+        self._packet_dropped = [0] * MAX_CONTROLLERS
 
     def _set_connection(self, index: int, connected: bool, tick: int) -> None:
         self.connected[index] = connected
@@ -211,8 +215,25 @@ class InputDevice:
         return self._apply(index, changes, tick)
 
     def _apply(self, index: int, changes, tick: int) -> bool:
-        if any(key not in _CHANGE_KEYS for key in changes):
-            return False
+        # Direct callers must supply the same representable values accepted
+        # by a script, so an invalid late field cannot create a partial
+        # update or an unencodable historical packet.
+        for key, value in changes.items():
+            if key not in _CHANGE_KEYS:
+                return False
+            if key == "connected":
+                if type(value) not in (int, bool) or value not in (0, 1):
+                    return False
+            elif type(value) is not int:
+                return False
+            elif key == "buttons":
+                if not 0 <= value <= 0xFFFFFFFF:
+                    return False
+            elif key in ("lt", "rt"):
+                if not 0 <= value <= TRIGGER_MAX:
+                    return False
+            elif not STICK_MIN <= value <= STICK_MAX:
+                return False
         previous = self._visible_buttons(index)
         previous_packet = self._visible_packet_state(index)
         state = self.states[index]
@@ -251,16 +272,50 @@ class InputDevice:
         if previous != self._visible_packet_state(index):
             self._packet_revision[index] = (self._packet_revision[index] + 1) & _MAX_U64
             self._packet_tick[index] = tick & _MAX_U64
+            queue = self._packet_events[index]
+            if len(queue) == MAX_PACKET_EVENTS:
+                self._packet_dropped[index] = min(_MAX_U64, self._packet_dropped[index] + 1)
+            queue.append(self._packet_snapshot(index))
+
+    def _packet_snapshot(self, index: int) -> bytes:
+        # Never synchronize recursively while recording a scripted change.
+        visible = self.connected[index]
+        header = struct.pack("<QQII", self._packet_revision[index],
+                             self._packet_tick[index], int(visible), 0)
+        return header + (self.states[index].packed() if visible else bytes(STATE_BYTES))
 
     def packet(self, index: int) -> bytes | None:
         """Return a coherent raw snapshot, including a disconnected slot."""
         if not self._valid_index(index):
             return None
         self.sync()
-        visible = self.connected[index]
-        header = struct.pack("<QQII", self._packet_revision[index],
-                             self._packet_tick[index], int(visible), 0)
-        return header + (self.states[index].packed() if visible else bytes(STATE_BYTES))
+        return self._packet_snapshot(index)
+
+    def packet_events(self, index: int) -> tuple[bytes, ...] | None:
+        """Observe unread immutable packet snapshots without draining them."""
+        if not self._valid_index(index):
+            return None
+        self.sync()
+        return tuple(self._packet_events[index])
+
+    def packet_event_stats(self, index: int) -> tuple[int, int] | None:
+        """Return unread count and cumulative overflow loss for one slot."""
+        if not self._valid_index(index):
+            return None
+        self.sync()
+        return len(self._packet_events[index]), self._packet_dropped[index]
+
+    def read_packet_event(self, index: int, consumer) -> bool:
+        """Deliver the oldest raw packet; dequeue only after sink success."""
+        if not self._valid_index(index):
+            return False
+        self.sync()
+        queue = self._packet_events[index]
+        if not queue:
+            return False
+        consumer(queue[0])
+        queue.popleft()
+        return True
 
     def _visible_buttons(self, index: int) -> int:
         return self.states[index].buttons & 0xFFFFFFFF if self.connected[index] else 0
@@ -404,7 +459,8 @@ INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
                  "GetControllerButtons", "SetControllerVibration",
                  "GetControllerVibration", "ReadControllerButtonEvent",
                  "GetControllerButtonEventStats", "SetControllerDeadZones",
-                 "GetControllerFilteredState", "GetControllerPacket")
+                 "GetControllerFilteredState", "GetControllerPacket",
+                 "ReadControllerPacketEvent", "GetControllerPacketEventStats")
 
 
 def input_services(device: InputDevice, memory):
@@ -469,6 +525,26 @@ def input_services(device: InputDevice, memory):
             return 0
         return 1
 
+    def read_packet_event(index=0, pointer=0, *_rest):
+        if not device._valid_index(index) or not pointer or memory is None:
+            return 0
+        try:
+            memory.check_write(pointer, PACKET_BYTES)
+            return int(device.read_packet_event(index, lambda packet: memory.write(pointer, packet)))
+        except MemoryFault:
+            return 0
+
+    def get_packet_event_stats(index=0, pointer=0, *_rest):
+        if not device._valid_index(index) or not pointer or memory is None:
+            return 0
+        try:
+            memory.check_write(pointer, PACKET_EVENT_STATS_BYTES)
+            pending, dropped = device.packet_event_stats(index)
+            memory.write(pointer, struct.pack("<IIQ", pending, 0, dropped))
+        except MemoryFault:
+            return 0
+        return 1
+
     def read_button_event(index=0, pointer=0, *_rest):
         if not device._valid_index(index) or not pointer or memory is None:
             return 0
@@ -492,6 +568,8 @@ def input_services(device: InputDevice, memory):
 
     return {
         ("input.dll", "GetControllerPacket"): get_controller_packet,
+        ("input.dll", "ReadControllerPacketEvent"): read_packet_event,
+        ("input.dll", "GetControllerPacketEventStats"): get_packet_event_stats,
         ("input.dll", "SetControllerDeadZones"): set_controller_dead_zones,
         ("input.dll", "GetControllerFilteredState"): get_controller_filtered_state,
         ("input.dll", "ReadControllerButtonEvent"): read_button_event,
