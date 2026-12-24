@@ -59,6 +59,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Indexed shaded primitives combine affine per-vertex RGBA and depth
+  with the existing alpha, stencil, depth-bias, blend and write-mask
+  state. The same validated snapshots support lists, strips, points
+  and lines without any texture binding.
+
 - Synthetic controller packets report connection, raw input, a
   per-slot wrapping revision and original last-change tick in one
   checked snapshot. Transient analogue changes and disconnect/

@@ -956,7 +956,8 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   `47` DRAW_TEXTURED_INSTANCED(vertex offset, index offset, index count,
   instance offset, instance count),
   `48` DRAW_VERTICES(vertex offset, first vertex, vertex count, color),
-  `49` DRAW_TEXTURED_VERTICES(vertex offset, first vertex, vertex count)
+  `49` DRAW_TEXTURED_VERTICES(vertex offset, first vertex, vertex count),
+  `50` DRAW_INDEXED_SHADED(vertex offset, index offset, index count)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -1493,6 +1494,19 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   per pixel, so the texture is perspective correct, and `z` is
   interpolated linearly and tested as in `DRAW_TRIANGLE_Z`. Pixels rejected by the alpha test write neither colour
   nor depth or stencil. Culling, scissor and blending apply as they do elsewhere.
+- DRAW_INDEXED_SHADED uses 16-byte vertex records (signed DWORD x and y,
+  unsigned DWORD depth and packed RGBA8). It shares the checked indexed
+  geometry snapshot, width, topology, restart and clipping rules, but
+  interpolates the four colour channels and depth directly with affine
+  integer weights, rounding each once to nearest (ties upward). Triangle
+  attribute weights follow winding, line weights refer to original
+  unclipped endpoints and a point or coincident pair uses its first vertex.
+  Constant and slope-scaled depth bias apply to triangles; points and lines
+  use only constant bias. Interpolated alpha is tested before depth/stencil
+  effects, followed by blending, optional depth store and the colour write
+  mask, using the same fragment writer as textured geometry. A bound texture
+  is not sampled and cannot cause texture feedback rejection. Existing
+  solid and standalone shaded commands retain their previous semantics.
 - The two consecutive-vertex draws use the same solid and textured layouts
   and all four topologies without an index buffer. First vertex and count are
   unsigned; count must be positive and first + count at most 4096.

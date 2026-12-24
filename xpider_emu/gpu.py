@@ -73,6 +73,7 @@ CMD_DRAW_INDEXED_INSTANCED = 46
 CMD_DRAW_TEXTURED_INSTANCED = 47
 CMD_DRAW_VERTICES = 48
 CMD_DRAW_TEXTURED_VERTICES = 49
+CMD_DRAW_INDEXED_SHADED = 50
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -535,6 +536,15 @@ class GpuDevice:
 
         self._rasterize(x0, y0, x1, y1, x2, y2, shade)
 
+    @staticmethod
+    def _interpolate_color(colors, weights, scale: int) -> int:
+        result = 0
+        for shift in (0, 8, 16, 24):
+            total = sum(((color >> shift) & 0xFF) * weight
+                        for color, weight in zip(colors, weights))
+            result |= ((total + scale // 2) // scale) << shift
+        return result
+
     def draw_shaded_triangle(self, x0: int, y0: int, color0: int,
                              x1: int, y1: int, color1: int,
                              x2: int, y2: int, color2: int) -> None:
@@ -554,14 +564,8 @@ class GpuDevice:
             # Edge functions are evaluated in doubled coordinates, so they are
             # four times the barycentric numerators and sum to 4 * area.
             scale = 4 * area
-            result = 0
-            for shift in (0, 8, 16, 24):
-                # w0 belongs to the edge a->b, so it weights the vertex c.
-                total = ((colors[2] >> shift) & 0xFF) * w0
-                total += ((colors[0] >> shift) & 0xFF) * w1
-                total += ((colors[1] >> shift) & 0xFF) * w2
-                result |= ((total + scale // 2) // scale) << shift
-            self._write_pixel(x, y, result)
+            # w0 belongs to the edge a->b, so it weights the vertex c.
+            self._write_pixel(x, y, self._interpolate_color(colors, (w1, w2, w0), scale))
 
         self._rasterize(x0, y0, x1, y1, x2, y2, shade)
 
@@ -1201,6 +1205,63 @@ class GpuDevice:
                 self._rasterize_line(*first, *second,
                                      lambda x, y, t, length: self._write_pixel(x, y, color))
 
+    def draw_indexed_shaded(self, vertex_offset: int, index_offset: int,
+                            index_count: int) -> bool:
+        """Draw indexed affine RGBA/depth primitives without a texture."""
+        geometry = self._indexed_geometry(vertex_offset, index_offset, index_count, 16)
+        if geometry is None:
+            return False
+        raw_vertices, primitives = geometry
+        vertices = list(struct.iter_unpack("<iiII", raw_vertices))
+        for primitive in primitives:
+            if len(primitive) == 3:
+                self._draw_color_triangle([vertices[i] for i in primitive])
+            else:
+                self._draw_color_line(vertices[primitive[0]], vertices[primitive[-1]])
+        return True
+
+    def _draw_color_triangle(self, vertices) -> None:
+        (ax, ay, az, ac), (bx, by, bz, bc), (cx, cy, cz, cc) = vertices
+        bias = self._triangle_depth_bias(ax, ay, az, bx, by, bz, cx, cy, cz)
+        if (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) < 0:
+            bz, cz = cz, bz
+            bc, cc = cc, bc
+        colors = (ac, bc, cc)
+
+        def shade(x, y, w0, w1, w2, area):
+            scale = 4 * area
+            depth = self._biased_depth((az*w1 + bz*w2 + cz*w0 + scale//2)//scale,
+                                       bias)
+            color = self._interpolate_color(colors, (w1, w2, w0), scale)
+            self._shade_color_fragment(x, y, depth, color)
+
+        self._rasterize(ax, ay, bx, by, cx, cy, shade)
+
+    def _draw_color_line(self, first, second) -> None:
+        ax, ay, az, ac = first
+        bx, by, bz, bc = second
+
+        def shade(x, y, t, length):
+            start = length - t
+            depth = self._biased_depth((az*start + bz*t + length//2)//length,
+                                       self.depth_bias[0])
+            color = self._interpolate_color((ac, bc), (start, t), length)
+            self._shade_color_fragment(x, y, depth, color)
+
+        self._rasterize_line(ax, ay, bx, by, shade)
+
+    def _shade_color_fragment(self, x, y, depth, color, *, depth_checked=False):
+        """Apply alpha, depth/stencil, blending and the colour write mask."""
+        if not self._alpha_passes(color):
+            return
+        index = self._depth_index(x, y)
+        if not depth_checked and not self._fragment_passes(index, depth):
+            return
+        result = self._blend_fragment(x, y, color)
+        if self.depth_write:
+            self.depth[index] = depth
+        self._write_pixel(x, y, result)
+
     def _shade_textured_fragment(self, x: int, y: int, depth: int,
                                  u: int, v: int, texture, upper) -> None:
         """Apply the shared texture, depth/stencil, blend and colour state."""
@@ -1221,14 +1282,8 @@ class GpuDevice:
             iu, iv = uu >> 8, vv >> 8
             texel = self._mix_mip_samples(texel, self._sample_texture(
                 *upper, iu, iu + 1, uu & 0xFF, iv, iv + 1, vv & 0xFF))
-        if not self._alpha_passes(texel):
-            return
-        if self.stencil_state is not None and not self._fragment_passes(index, depth):
-            return
-        result = self._blend_fragment(x, y, texel)
-        if self.depth_write:
-            self.depth[index] = depth
-        self._write_pixel(x, y, result)
+        self._shade_color_fragment(x, y, depth, texel,
+                                   depth_checked=self.stencil_state is None)
 
     def _draw_textured_line(self, first, second) -> None:
         """Draw an indexed point or line using original segment weights."""
@@ -1494,6 +1549,7 @@ class GpuDevice:
         CMD_DRAW_TEXTURED_INSTANCED: (6, "draw_textured_instanced", True),
         CMD_DRAW_VERTICES: (5, "draw_vertices", True),
         CMD_DRAW_TEXTURED_VERTICES: (4, "draw_textured_vertices", True),
+        CMD_DRAW_INDEXED_SHADED: (4, "draw_indexed_shaded", True),
         CMD_FENCE: (2, None, False),
     }
 
