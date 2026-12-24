@@ -77,6 +77,7 @@ CMD_DRAW_INDEXED_SHADED = 50
 CMD_SET_BASE_VERTEX = 51
 CMD_DRAW_TEXTURED_SHADED = 52
 CMD_SET_STENCIL_FACE = 53
+CMD_SET_LOGIC_OP = 54
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -106,6 +107,7 @@ BLEND_ALPHA = 1
 BLEND_ADDITIVE = 2
 BLEND_PREMULTIPLIED = 3
 BLEND_CUSTOM = 4
+BLEND_LOGIC = 5
 BLEND_ADD, BLEND_SUBTRACT, BLEND_REVERSE_SUBTRACT, BLEND_MIN, BLEND_MAX = range(5)
 (BLEND_ZERO, BLEND_ONE, BLEND_SRC_COLOR, BLEND_INV_SRC_COLOR,
  BLEND_DST_COLOR, BLEND_INV_DST_COLOR, BLEND_SRC_ALPHA, BLEND_INV_SRC_ALPHA,
@@ -165,6 +167,7 @@ class GpuDevice:
         self.texture_lod_fraction = 0
         self.blend = BLEND_COPY
         self.blend_equation = None
+        self.logic_op = None
         self.alpha_compare = operator.gt  # legacy nonzero-alpha rule
         self.alpha_reference = 0
         self._color_bits = _PIXEL_MASK
@@ -778,6 +781,7 @@ class GpuDevice:
             return False
         self.blend = mode
         self.blend_equation = None
+        self.logic_op = None
         return True
 
     def set_blend_equation(self, rgb_op: int, rgb_source: int, rgb_dest: int,
@@ -791,6 +795,16 @@ class GpuDevice:
             return False
         self.blend_equation = (rgb_op, rgb_source, rgb_dest, alpha_op, alpha_source, alpha_dest)
         self.blend = BLEND_CUSTOM
+        self.logic_op = None
+        return True
+
+    def set_logic_op(self, table: int) -> bool:
+        """Select a 4-bit truth table over source and destination color bits."""
+        if type(table) is not int or not 0 <= table <= 15:
+            return False
+        self.logic_op = table
+        self.blend_equation = None
+        self.blend = BLEND_LOGIC
         return True
 
     def set_texture_swizzle(self, red: int, green: int, blue: int, alpha: int) -> bool:
@@ -933,6 +947,17 @@ class GpuDevice:
         if self.blend == BLEND_COPY:
             return source
         destination = self.pixel(x, y)
+        if self.blend == BLEND_LOGIC:
+            # One table bit for each (source, destination) input pair.
+            # Mask complements to the finite RGBA8 word rather than letting
+            # Python's unbounded sign extension enter the pixel.
+            terms = (~source & ~destination, ~source & destination,
+                     source & ~destination, source & destination)
+            result = 0
+            for index, term in enumerate(terms):
+                if self.logic_op & (1 << index):
+                    result |= term
+            return result & _PIXEL_MASK
         if self.blend == BLEND_CUSTOM:
             return self._custom_blend(source, destination)
         alpha = (source >> 24) & 0xFF
@@ -1648,6 +1673,7 @@ class GpuDevice:
         CMD_SET_BASE_VERTEX: (2, "set_base_vertex", True),
         CMD_DRAW_TEXTURED_SHADED: (4, "draw_textured_shaded", True),
         CMD_SET_STENCIL_FACE: (10, "set_stencil_face", True),
+        CMD_SET_LOGIC_OP: (2, "set_logic_op", True),
         CMD_FENCE: (2, None, False),
     }
 

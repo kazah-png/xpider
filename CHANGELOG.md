@@ -64,6 +64,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Select any of sixteen bitwise RGBA8 source/destination truth tables
+  in blend-aware synthetic fragment paths, preserving alpha and
+  depth/stencil ordering and channel masks. Valid blend selection
+  restores numeric blending; seven tests compare 4,096 draws and
+  exercise rebinds, checked ring commands and a self-authored PE.
+
 - Opt-in bidirectional UTC FILETIME/SYSTEMTIME conversions validate
   Gregorian dates, precision, high-bit bounds and complete guest
   spans without consulting the clock. Invalid results leave output

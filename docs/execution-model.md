@@ -1135,7 +1135,8 @@ See [Intel SDM, SSE3 duplicate moves](https://www.intel.com/content/www/us/en/de
   `51` SET_BASE_VERTEX(signed DWORD offset),
   `52` DRAW_TEXTURED_SHADED(vertex offset, index offset, index count),
   `53` SET_STENCIL_FACE(face, enabled, comparison, reference, read mask,
-  write mask, fail, depth fail, pass)
+  write mask, fail, depth fail, pass),
+  `54` SET_LOGIC_OP(truth table)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -1629,6 +1630,22 @@ See [Intel SDM, SSE3 duplicate moves](https://www.intel.com/content/www/us/en/de
   semantics. These are synthetic byte equations, not hardware blend
   registers; there is no gamma correction or automatic conversion
   to premultiplied colour.
+- `SET_LOGIC_OP(table)` selects bitwise colour combination instead
+  of fixed or custom blending in the textured quad and shared
+  depth-tested indexed RGBA/textured fragment paths. The table
+  is a four-bit integer: for each source bit `s` and destination bit
+  `d`, the result is bit `2*s+d` of the table. Thus 0 clears,
+  6 XORs, 8 ANDs, 10 preserves the destination, 12 copies the source,
+  14 ORs and 15 sets every bit; all sixteen tables are supported
+  over the complete RGBA8 word. Invalid selectors leave state
+  unchanged. A valid fixed or custom blend selection exits logic
+  mode; logic selection clears the custom equation. State persists
+  across target and texture rebinds. Filtering, alpha discard and
+  any applicable depth/stencil tests precede logic; the colour write
+  mask applies afterwards. The legacy unshaded solid operations,
+  raw Gouraud draws, clears and copies retain their previous
+  semantics. This is a synthetic truth table, not a hardware ROP
+  encoding or a change to the GPU command stream.
 - Indexed draws read vertex and index buffers from video memory using offsets
   from `VRAM_BASE` (so one command word carries each address). Vertices are
   pairs of little-endian int32. `SET_INDEX_FORMAT(bytes)` selects unsigned
