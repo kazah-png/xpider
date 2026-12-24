@@ -122,8 +122,11 @@ TEXTURE_R8 = 2
 TEXTURE_RG8 = 3
 TEXTURE_D32S8 = 4  # READ_DEPTH_STENCIL snapshot record
 TEXTURE_BC1 = 5
+TEXTURE_BC2 = 6
+TEXTURE_BC3 = 7
 # (square block edge in logical texels, bytes per stored block, alignment).
-_TEXTURE_LAYOUTS = ((1, 4, 4), (1, 4, 4), (1, 1, 1), (1, 2, 2), (1, 8, 4), (4, 8, 8))
+_TEXTURE_LAYOUTS = ((1, 4, 4), (1, 4, 4), (1, 1, 1), (1, 2, 2), (1, 8, 4), (4, 8, 8),
+                    (4, 16, 16), (4, 16, 16))
 SWIZZLE_R, SWIZZLE_G, SWIZZLE_B, SWIZZLE_A = range(4)
 SWIZZLE_ZERO, SWIZZLE_ONE = 4, 5
 _SWIZZLE_IDENTITY = (SWIZZLE_R, SWIZZLE_G, SWIZZLE_B, SWIZZLE_A)
@@ -890,8 +893,8 @@ class GpuDevice:
         return 0 if value < 0 else (size - 1 if value >= size else value)
 
     @staticmethod
-    def _bc1_texel(data: bytes, x: int, y: int) -> int:
-        """Decode one logical texel from a complete little-endian BC1 block."""
+    def _bc_color_texel(data: bytes, x: int, y: int, *, force_four: bool = False) -> int:
+        """Decode a little-endian RGB565 color block (BC2/3 always use four colors)."""
         c0, c1, selectors = struct.unpack("<HHI", data)
 
         def rgb565(value):
@@ -902,7 +905,7 @@ class GpuDevice:
         index = (selectors >> (2 * (4 * y + x))) & 3
         if index < 2:
             color = (a, b)[index]
-        elif c0 > c1:
+        elif force_four or c0 > c1:
             wa = 4 - index
             # Four-color mode: floor interpolation after endpoint expansion.
             color = tuple((wa * left + (3 - wa) * right) // 3
@@ -913,6 +916,29 @@ class GpuDevice:
             color = (0, 0, 0, 0)
         return int.from_bytes(bytes(color), "little")
 
+    @classmethod
+    def _bc_alpha_texel(cls, data: bytes, x: int, y: int, format_id: int) -> int:
+        """Decode straight-alpha BC2/BC3; independent alpha and RGB palettes."""
+        pixel = 4 * y + x
+        if format_id == TEXTURE_BC2:
+            alpha = ((int.from_bytes(data[:8], "little") >> (4 * pixel)) & 15) * 17
+        else:
+            a0, a1 = data[:2]
+            index = (int.from_bytes(data[2:8], "little") >> (3 * pixel)) & 7
+            if index < 2:
+                alpha = (a0, a1)[index]
+            elif a0 > a1:
+                # The eight-alpha palette rounds to the nearest byte.
+                w = 8 - index
+                alpha = (w * a0 + (7 - w) * a1 + 3) // 7
+            elif index < 6:
+                w = 6 - index
+                alpha = (w * a0 + (5 - w) * a1 + 2) // 5
+            else:
+                alpha = (0, 255)[index - 6]
+        rgb = cls._bc_color_texel(data[8:], x, y, force_four=True) & 0xFFFFFF
+        return rgb | (alpha << 24)
+
     def _texel(self, offset: int, pitch: int, u: int | None, v: int | None) -> int:
         if u is None or v is None:
             rgba = (self._depth_texel(self.depth_texture_compare[3])
@@ -922,7 +948,9 @@ class GpuDevice:
         address = VRAM_BASE + offset + (v // edge) * pitch + (u // edge) * bpp
         data = self.memory.read(address, bpp)
         if self.texture_format == TEXTURE_BC1:
-            rgba = self._bc1_texel(data, u % edge, v % edge)
+            rgba = self._bc_color_texel(data, u % edge, v % edge)
+        elif self.texture_format in (TEXTURE_BC2, TEXTURE_BC3):
+            rgba = self._bc_alpha_texel(data, u % edge, v % edge, self.texture_format)
         elif self.texture_format == TEXTURE_BGRA8:
             b, g, r, a = data
             rgba = r | (g << 8) | (b << 16) | (a << 24)

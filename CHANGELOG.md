@@ -64,6 +64,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- BC2 and BC3 extend compressed textures with independent explicit and
+  interpolated alpha, mandatory four-color RGB palettes, sixteen-byte
+  block layouts and the existing shared sampler and fragment tests.
+  Eight tests compare 16,384 texels, expanded RGBA raster paths, alpha
+  comparisons and blends, memory spans and self-authored PE draws.
+
 - First block-compressed texture view: BC1 decodes complete RGB565 blocks
   with opaque or transparent palettes, logical texel addressing, checked
   block-row pitches and packed mip extents. Eight tests cover independent

@@ -1586,7 +1586,8 @@ MMX forms remain unsupported; CPUID does not advertise SSSE3. See
   0 RGBA8 (R,G,B,A), 1 BGRA8 (B,G,R,A), 2 R8 (R), and
   3 RG8 (R,G), 4 D32/S8 (a READ_DEPTH_STENCIL snapshot record),
   with 4, 4, 1, 2 and 8 bytes per texel respectively, and 5 BC1
-  (eight bytes per 4x4 color block).
+  (eight bytes per 4x4 color block), 6 BC2 and 7 BC3
+  (sixteen bytes per 4x4 color-and-alpha block).
   Colour offsets and pitches must be multiples of the texel size;
   D32/S8 offsets and pitches require DWORD alignment (the snapshot
   command uses this alignment). For uncompressed formats, each visible row
@@ -1621,6 +1622,23 @@ MMX forms remain unsupported; CPUID does not advertise SSSE3. See
   texels, not padding texels. Feedback checks use the complete encoded span
   of each selected level. No DDS/container parser, BC1 encoder or real
   hardware texture descriptor is provided.
+- BC2 and BC3 place an eight-byte alpha block before the eight-byte
+  RGB565 color block. Both always use the four-color RGB palette even
+  when the endpoints are equal or in ascending order; alpha is independent
+  and RGB is not premultiplied. BC2 stores sixteen explicit four-bit alpha
+  entries, expanded by multiplication by 17. BC3 stores two eight-bit
+  endpoints followed by sixteen three-bit selectors, low bits first in
+  row-major order. If alpha0 > alpha1, derive six intermediate alpha
+  values in sevenths; otherwise derive four in fifths and reserve the last
+  two selectors for 0 and 255 (including equal endpoints). Alpha
+  interpolation rounds to the nearest byte, independently of the RGB
+  floor palette. These are deterministic straight-alpha views following
+  the public [BC2/BC3 format description](https://learn.microsoft.com/en-us/windows/uwp/graphics-concepts/textures-with-alpha-channels).
+  They use the same logical block addressing, exact encoded spans and
+  packed mip rules as BC1, with sixteen-byte aligned offsets and pitches.
+  All decoded components reach the shared sampler and fragment tests;
+  there is no hardware descriptor, encoder, premultiplied variant, sRGB
+  conversion or claim about physical sampler precision.
 - A D32/S8 texture reads the full eight-byte little-endian record and uses
   its first DWORD as an unsigned normalized depth; the stencil DWORD
   is ignored. The default unfiltered tap quantizes depth to the nearest
