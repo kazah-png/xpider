@@ -672,7 +672,7 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
             return None
         return length, _nop, False
     if mandatory == 0x66 and second == 0x38:
-        if length >= len(window) or window[length] not in (1, 2, 3, 5, 6, 7):
+        if length >= len(window) or window[length] not in (1, 2, 3, 4, 5, 6, 7):
             return None
         third = window[length]
         decoded = _decode_modrm(window, length + 1, rex)
@@ -1899,8 +1899,11 @@ def _sse_horizontal(opcode, reg, operand, next_rip):
         cpu.rip = next_rip
         source = _vector_read(cpu, operand, next_rip, False)
         name = f"xmm{reg}"
-        cpu.xmm[name] = cpu._xmm_horizontal(cpu.xmm[name], source, bits,
-                                            subtract=subtract, saturate=saturate)
+        if opcode == 4:
+            cpu.xmm[name] = cpu._xmm_pmaddubsw(cpu.xmm[name], source)
+        else:
+            cpu.xmm[name] = cpu._xmm_horizontal(cpu.xmm[name], source, bits,
+                                                subtract=subtract, saturate=saturate)
         return False
     return handler
 

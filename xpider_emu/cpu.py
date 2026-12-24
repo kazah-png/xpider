@@ -1064,7 +1064,7 @@ class CPU:
                 subtract=opcode >= 0x05, saturate=opcode in (0x03, 0x07))
             return
         if opcode == 0x04:
-            # PMADDUBSW: signed bytes times unsigned bytes, saturated pairs.
+            # PMADDUBSW: unsigned destination bytes times signed source bytes.
             _, reg, rm = self._modrm(rex)
             source = self._read_xmm_operand(rm, aligned=False)
             self.xmm[f"xmm{reg}"] = self._xmm_pmaddubsw(
@@ -1227,10 +1227,10 @@ class CPU:
         for half in range(2):
             for pair in range(4):
                 shift = half * 64 + pair * 16
-                first = CPU._as_signed((target >> shift) & 0xFF, 8)
-                second = CPU._as_signed((target >> (shift + 8)) & 0xFF, 8)
-                value = (first * ((source >> shift) & 0xFF)
-                         + second * ((source >> (shift + 8)) & 0xFF))
+                first = (target >> shift) & 0xFF
+                second = (target >> (shift + 8)) & 0xFF
+                value = (first * CPU._as_signed((source >> shift) & 0xFF, 8)
+                         + second * CPU._as_signed((source >> (shift + 8)) & 0xFF, 8))
                 value = max(-32768, min(32767, value))
                 result |= (value & 0xFFFF) << shift
         return result
@@ -2525,7 +2525,7 @@ class CPU:
                 self._write_vector(reg, result, bits)
                 return
             if opcode in (0x04, 0x0B):
-                # VPMADDUBSW and VPMULHRSW round within each 128-bit lane.
+                # Both packed products operate within each 128-bit lane.
                 _, reg, rm = self._modrm(rex)
                 source = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)

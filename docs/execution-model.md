@@ -186,6 +186,17 @@ flags and upper YMM halves are untouched, and REX.W is ignored. Unprefixed
 MMX forms remain unsupported; CPUID does not advertise SSSE3. See
 [Intel SDM, SSSE3 horizontal addition/subtraction](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 
+Legacy PMADDUBSW (`66 0F 38 04`) consumes unsigned bytes from the
+original destination and signed bytes from the original source.
+Adjacent products are added before signed-word saturation, so negative
+and positive products can cancel without premature clamping. The same
+operand roles apply to VPMADDUBSW in both vector widths: the VEX.vvvv
+source supplies unsigned bytes and ModRM r/m supplies signed bytes.
+All four engines agree with the Intel-defined operand roles. Legacy
+register and memory forms now compile, keep flags and upper YMM halves,
+and check the full m128 span under the relaxed alignment model.
+See [Intel SDM, PMADDUBSW](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+
 ## AVX / VEX arithmetic
 
 - XMM registers hold the low 128 bits and the upper YMM halves are stored

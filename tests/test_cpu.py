@@ -4261,7 +4261,7 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.xmm["xmm0"],
                          words8(3, 8, 0, 0, 7, 4, 0, 0))
 
-        # PMADDUBSW multiplies signed bytes by unsigned bytes and saturates.
+        # PMADDUBSW multiplies unsigned destination bytes by signed source bytes.
         cpu = cpu_for(bytes.fromhex("66 0f 38 04 c1 f4"))
         cpu.xmm.update({"xmm0": bytes16(1, 2, 3, 4),
                         "xmm1": bytes16(10, 20, 30, 40)})

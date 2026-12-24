@@ -127,6 +127,8 @@ XMM_COUNT_SHIFT_KINDS = {0xD1: 72, 0xE1: 73, 0xF1: 74,
                          0xD3: 78, 0xF3: 79}
 XMM_HORIZONTAL_KINDS = {0x01: 96, 0x02: 97, 0x03: 98,
                         0x05: 99, 0x06: 100, 0x07: 101}
+XMM_PMADDUBSW = 102
+XMM_SSSE3_KINDS = {**XMM_HORIZONTAL_KINDS, 0x04: XMM_PMADDUBSW}
 
 # The source width of a widening load, as it travels in the address word.
 WIDTH_BITS = {8: 0, 16: 1, 32: 2, 64: 3}
@@ -335,7 +337,7 @@ def xmm_alu(kind, dst, src=None, **address):
             or not (0 <= kind <= XMM_EQ16 or XMM_GT8 <= kind <= XMM_SADBW
                     or kind in XMM_SAT_KINDS.values()
                     or kind in XMM_COUNT_SHIFT_KINDS.values()
-                    or kind in XMM_HORIZONTAL_KINDS.values())):
+                    or kind in XMM_SSSE3_KINDS.values())):
         raise ValueError("unknown packed XMM operation")
     if src is None:
         plain = memory_operation(XMM_ALU_MEM, dst, **address)

@@ -1312,7 +1312,7 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
         uint8_t third;
         int kind;
         if (!fetch8(cpu, &third)) return 0;
-        kind = horizontal_kind(third);
+        kind = third == 0x04 ? (int)XPIDER_VEC_PMADDUBSW : horizontal_kind(third);
         if (kind < 0) return -1;
         if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
         return xpider_xmm_alu(cpu,
@@ -1534,6 +1534,27 @@ static uint64_t madd_words_pair(uint64_t left, uint64_t right) {
     return (uint64_t)total & 0xffffffffu;
 }
 
+/* Four pairs of unsigned-by-signed byte products per qword.
+ * Sign extension by subtraction is defined for every byte pattern. */
+static uint64_t madd_unsigned_signed_bytes(uint64_t left, uint64_t right) {
+    uint64_t out = 0;
+    unsigned shift;
+    for (shift = 0; shift < 64; shift += 16) {
+        int64_t a0 = (left >> shift) & 0xffu;
+        int64_t a1 = (left >> (shift + 8)) & 0xffu;
+        int64_t b0 = (right >> shift) & 0xffu;
+        int64_t b1 = (right >> (shift + 8)) & 0xffu;
+        int64_t total;
+        if (b0 >= 128) b0 -= 256;
+        if (b1 >= 128) b1 -= 256;
+        total = a0 * b0 + a1 * b1;
+        if (total < -32768) total = -32768;
+        if (total > 32767) total = 32767;
+        out |= ((uint64_t)total & 0xffffu) << shift;
+    }
+    return out;
+}
+
 static void xmm_apply_saturate(xpider_cpu *cpu, unsigned reg, unsigned kind,
                                const uint64_t *source);
 
@@ -1564,6 +1585,10 @@ static void xmm_apply_lanes(xpider_cpu *cpu, unsigned reg, unsigned kind,
         return;
     }
     switch (kind) {
+        case XPIDER_VEC_PMADDUBSW:
+            cpu->xmm[reg][0] = madd_unsigned_signed_bytes(cpu->xmm[reg][0], low);
+            cpu->xmm[reg][1] = madd_unsigned_signed_bytes(cpu->xmm[reg][1], high);
+            return;
         case XPIDER_VEC_XOR:
             cpu->xmm[reg][0] ^= low;
             cpu->xmm[reg][1] ^= high;
@@ -3189,20 +3214,8 @@ static int run_vex_fp_ops4(xpider_cpu *cpu, struct vex_prefix *vex,
             return 0;
         read_vec(cpu, (int)vex->vvvv, vex->bits, left);
         for (index = 0; index < 4; index++) result[index] = 0;
-        for (lane = 0; lane < vex->bits / 16; lane++) {
-            unsigned byte = 2 * lane;
-            uint64_t a0 = (left[byte / 8] >> (8 * (byte % 8))) & 0xFF;
-            uint64_t a1 = (left[(byte + 1) / 8] >> (8 * ((byte + 1) % 8))) & 0xFF;
-            int64_t b0 = (int8_t)((source[byte / 8] >> (8 * (byte % 8))) & 0xFF);
-            int64_t b1 = (int8_t)((source[(byte + 1) / 8]
-                                   >> (8 * ((byte + 1) % 8))) & 0xFF);
-            int64_t total = (int64_t)a0 * b0 + (int64_t)a1 * b1;
-            uint64_t value;
-            if (total < -32768) total = -32768;
-            if (total > 32767) total = 32767;
-            value = (uint64_t)total & 0xFFFF;
-            result[lane / 4] |= value << (16 * (lane % 4));
-        }
+        for (index = 0; index < vex->bits / 64; index++)
+            result[index] = madd_unsigned_signed_bytes(left[index], source[index]);
         write_vec(cpu, reg, vex->bits, result);
         return 1;
     }

@@ -1,4 +1,4 @@
-"""Packed horizontal SSSE3 and lane-local AVX forms with a host oracle."""
+"""Horizontal and mixed-sign SSSE3 arithmetic with a host oracle."""
 import itertools
 import platform
 import random
@@ -18,11 +18,19 @@ from xpider_emu.native import load_library
 
 FORMS = ((1,16,False,False,"phaddw"), (2,32,False,False,"phaddd"),
          (3,16,False,True,"phaddsw"), (5,16,True,False,"phsubw"),
-         (6,32,True,False,"phsubd"), (7,16,True,True,"phsubsw"))
+         (6,32,True,False,"phsubd"), (7,16,True,True,"phsubsw"),
+         (4,16,False,True,"pmaddubsw"))
 
 
 def result(form,a,b):
-    _,bits,subtract,saturate,_ = form
+    opcode,bits,subtract,saturate,_ = form
+    if opcode == 4:
+        # First operand unsigned; second signed (never reversed). Sum
+        # adjacent products before saturation, without saturating products.
+        signed = [int.from_bytes(bytes([v]),"little",signed=True) for v in b]
+        products = [x*y for x,y in zip(a,signed)]
+        return b"".join(max(-32768,min(32767,x+y)).to_bytes(2,"little",signed=True)
+                        for x,y in zip(products[::2],products[1::2]))
     width=bits//8
     out=bytearray()
     for vector in (a,b):
@@ -94,6 +102,22 @@ class HorizontalArithmeticTests(unittest.TestCase):
                 finally:
                     if cpu.native_runner is not None: cpu.native_runner.close()
 
+    def test_mixed_sign_boundary_products(self):
+        a=bytes([255,255,255,255,255,255,255,255,255,1,128,1,0,255,1,255])
+        b=bytes([127,127,128,128,127,128,128,127,128,128,128,127,255,255,255,127])
+        expected=struct.pack("<8h",32767,-32768,-255,-255,-32768,-16257,-255,32384)
+        self.assertEqual(result(FORMS[-1],a,b),expected)
+        for backend in ("interpreter","jit","native","block"):
+            if backend=="native" and load_library() is None: continue
+            if backend=="block" and not codegen.available(): continue
+            cpu=cpu_for(encoded(4,[(a,b)]),a+b)
+            select(cpu,backend)
+            try:
+                self.assertEqual(cpu.run(100),10)
+                self.assertEqual(cpu.memory.read(OUTPUT,32),expected*2)
+            finally:
+                if cpu.native_runner is not None: cpu.native_runner.close()
+
     def test_interpreter_and_python_jit(self):
         for backend in ("interpreter","jit"): self.check_backend(backend)
 
@@ -149,10 +173,10 @@ class HorizontalArithmeticTests(unittest.TestCase):
 
     @unittest.skipUnless(codegen.available(),"native block emitter unavailable")
     def test_ir_strict_horizontal_kind_and_operand_fields(self):
-        for kind in range(96,102):
+        for kind in range(96,103):
             raw=codegen.xmm_alu(kind,9,src=15)
             mem=codegen.xmm_alu(kind,9,base=0)
-            for bad in ((*raw[:4],95<<16),(*raw[:4],102<<16),(*raw[:4],112<<16),
+            for bad in ((*raw[:4],95<<16),(*raw[:4],103<<16),(*raw[:4],112<<16),
                         (raw[0],16,*raw[2:]),(raw[0],raw[1],16,*raw[3:]),
                         (raw[0]|codegen.WIDTH_32,*raw[1:]),(*raw[:3],1,raw[4]),
                         (*mem[:4],mem[4]|0x4000)):

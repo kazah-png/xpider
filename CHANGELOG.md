@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- PMADDUBSW and VPMADDUBSW now interpret the first operand as unsigned
+  bytes and the second as signed, matching the native VEX path and
+  actual SSSE3/AVX2 hardware. Legacy register and memory forms are now
+  covered by the Python JIT and both native execution engines.
+
 - VSHUFPD now uses one immediate bit per output qword, including
   the two independent high-lane selectors at 256 bits. Native
   VSHUFPS/PD RIP-relative reads now include the trailing imm8 when

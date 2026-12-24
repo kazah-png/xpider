@@ -140,7 +140,9 @@ forms including saturated signed words) now run directly in the native
 core and emitted blocks. The same integer helper handles the six VEX
 forms independently per 128-bit lane at both vector widths, with the
 existing VEX upper-half rules. GNU SSSE3 and AVX2 hardware oracles
-compare lane results independently of the emulator.
+compare lane results independently of the emulator. PMADDUBSW now
+also runs directly and in emitted legacy blocks; its unsigned-by-signed
+pair helper is shared with the existing VEX native implementation.
 
 ## Contract
 
