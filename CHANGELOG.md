@@ -64,6 +64,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Consecutive and indexed-instanced draws for both shaded vertex
+  layouts, sharing existing affine colour/depth and perspective
+  texture-modulation paths. Eight tests compare 288 seeded ranges and
+  instance batches, validate snapshots and bounds, and exercise all
+  four command encodings in a self-authored PE.
+
 - Guest-readable virtual motor transition FIFO with checked single and
   batch reads, global four-controller ordering and independent overflow
   accounting. Host capture remains nondestructive; six tests cover

@@ -1136,7 +1136,13 @@ See [Intel SDM, SSE3 duplicate moves](https://www.intel.com/content/www/us/en/de
   `52` DRAW_TEXTURED_SHADED(vertex offset, index offset, index count),
   `53` SET_STENCIL_FACE(face, enabled, comparison, reference, read mask,
   write mask, fail, depth fail, pass),
-  `54` SET_LOGIC_OP(truth table)
+  `54` SET_LOGIC_OP(truth table),
+  `55` DRAW_SHADED_VERTICES(vertex offset, first vertex, vertex count),
+  `56` DRAW_TEXTURED_SHADED_VERTICES(vertex offset, first vertex, vertex count),
+  `57` DRAW_INDEXED_SHADED_INSTANCED(vertex offset, index offset, index count,
+  instance offset, instance count),
+  `58` DRAW_TEXTURED_SHADED_INSTANCED(vertex offset, index offset, index count,
+  instance offset, instance count)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -1814,8 +1820,9 @@ See [Intel SDM, SSE3 duplicate moves](https://www.intel.com/content/www/us/en/de
   White RGBA8 is an identity; zero interpolated alpha uses the selected
   alpha predicate. Depth/stencil, blend equations and colour write masks
   retain the existing order. The new command is synthetic and leaves
-  the six-word textured layout, untextured shading and instancing unchanged.
-- The two consecutive-vertex draws use the same solid and textured layouts
+  the six-word textured layout and untextured shading unchanged.
+- The four consecutive-vertex draws use their respective solid, textured,
+  affine RGBA/depth and perspective-textured RGBA layouts
   and all six topologies without an index buffer. First vertex and count are
   unsigned; count must be positive and first + count at most 4096.
   Triangle lists require a count divisible by three, line lists by two.
@@ -1826,7 +1833,7 @@ See [Intel SDM, SSE3 duplicate moves](https://www.intel.com/content/www/us/en/de
   The entire selected range is checked before any drawing, including
   positive homogeneous distances for textured vertices. All existing
   raster state and texture feedback rules apply.
-- The two instanced draws reuse the same indexed geometry and current
+- The four instanced draws reuse their respective indexed geometry and current
   topology (including restart), rendering it once for each translation
   record in order. Each record is two signed little-endian DWORDs
   (screen-space dx and dy), with 1..64 records and at most 4096 total
@@ -1837,7 +1844,10 @@ See [Intel SDM, SSE3 duplicate moves](https://www.intel.com/content/www/us/en/de
   or any invalid geometry rejects the entire draw. Texture inputs,
   depth, stencil, blending, culling and clipping retain their existing
   meaning, and only x/y change: all other vertex attributes and the
-  shared draw state remain intact. There is no instance shader,
+  shared draw state remain intact. The coloured forms retain the 16-byte
+  or 28-byte shaded vertex records, not an extra instance colour; both
+  use the same alpha/depth/stencil and blend/logic/channel-mask order as
+  the original indexed shaded draw. There is no instance shader,
   arbitrary instance vertex layout or hardware command encoding.
 - `scripts/render_gpu_sample.py` renders [gpu-sample.png](gpu-sample.png), the
   frame the documentation shows: a gradient, a tiled texture drawn as a quad

@@ -78,6 +78,10 @@ CMD_SET_BASE_VERTEX = 51
 CMD_DRAW_TEXTURED_SHADED = 52
 CMD_SET_STENCIL_FACE = 53
 CMD_SET_LOGIC_OP = 54
+CMD_DRAW_SHADED_VERTICES = 55
+CMD_DRAW_TEXTURED_SHADED_VERTICES = 56
+CMD_DRAW_INDEXED_SHADED_INSTANCED = 57
+CMD_DRAW_TEXTURED_SHADED_INSTANCED = 58
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -1299,12 +1303,43 @@ class GpuDevice:
             return False
         raw_vertices, primitives = geometry
         vertices = list(struct.iter_unpack("<iiII", raw_vertices))
+        self._draw_color_geometry(vertices, primitives)
+        return True
+
+    def draw_shaded_vertices(self, vertex_offset: int, first: int, count: int) -> bool:
+        """Draw consecutive affine RGBA/depth primitives."""
+        geometry = self._vertex_geometry(vertex_offset, first, count, 16)
+        if geometry is None:
+            return False
+        raw_vertices, primitives = geometry
+        vertices = list(struct.iter_unpack("<iiII", raw_vertices))
+        self._draw_color_geometry(vertices, primitives)
+        return True
+
+    def draw_indexed_shaded_instanced(self, vertex_offset: int, index_offset: int,
+                                      index_count: int, instance_offset: int,
+                                      instance_count: int) -> bool:
+        """Repeat indexed RGBA/depth primitives with checked translations."""
+        translations = self._instance_translations(index_count, instance_offset, instance_count)
+        if translations is None:
+            return False
+        geometry = self._indexed_geometry(vertex_offset, index_offset, index_count, 16)
+        if geometry is None:
+            return False
+        raw_vertices, primitives = geometry
+        vertices = list(struct.iter_unpack("<iiII", raw_vertices))
+        if not self._valid_translations(vertices, translations):
+            return False
+        for dx, dy in translations:
+            self._draw_color_geometry(self._translated_vertices(vertices, dx, dy), primitives)
+        return True
+
+    def _draw_color_geometry(self, vertices, primitives) -> None:
         for primitive in primitives:
             if len(primitive) == 3:
                 self._draw_color_triangle([vertices[i] for i in primitive])
             else:
                 self._draw_color_line(vertices[primitive[0]], vertices[primitive[-1]])
-        return True
 
     def _draw_color_triangle(self, vertices) -> None:
         (ax, ay, az, ac), (bx, by, bz, bc), (cx, cy, cz, cc) = vertices
@@ -1487,13 +1522,21 @@ class GpuDevice:
 
     def draw_textured_vertices(self, vertex_offset: int, first: int, count: int) -> bool:
         """Draw consecutive textured vertex records in the current topology."""
+        return self._draw_textured_range(vertex_offset, first, count, shaded=False)
+
+    def draw_textured_shaded_vertices(self, vertex_offset: int, first: int, count: int) -> bool:
+        """Draw consecutive perspective-textured, RGBA-modulated primitives."""
+        return self._draw_textured_range(vertex_offset, first, count, shaded=True)
+
+    def _draw_textured_range(self, vertex_offset, first, count, *, shaded):
         if not self._can_sample_texture():
             return False
-        geometry = self._vertex_geometry(vertex_offset, first, count, TEXTURED_VERTEX_BYTES)
+        stride = TEXTURED_SHADED_VERTEX_BYTES if shaded else TEXTURED_VERTEX_BYTES
+        geometry = self._vertex_geometry(vertex_offset, first, count, stride)
         if geometry is None:
             return False
         raw_vertices, primitives = geometry
-        vertices = self._decode_textured_vertices(raw_vertices)
+        vertices = self._decode_textured_vertices(raw_vertices, shaded=shaded)
         if vertices is None:
             return False
         self._draw_textured_geometry(vertices, primitives)
@@ -1503,17 +1546,29 @@ class GpuDevice:
                                 index_count: int, instance_offset: int,
                                 instance_count: int) -> bool:
         """Repeat a checked textured batch with unchanged texture/depth attributes."""
+        return self._draw_textured_instances(vertex_offset, index_offset, index_count,
+                                             instance_offset, instance_count, shaded=False)
+
+    def draw_textured_shaded_instanced(self, vertex_offset: int, index_offset: int,
+                                       index_count: int, instance_offset: int,
+                                       instance_count: int) -> bool:
+        """Repeat indexed modulated textures with unchanged depth, UV, w and RGBA."""
+        return self._draw_textured_instances(vertex_offset, index_offset, index_count,
+                                             instance_offset, instance_count, shaded=True)
+
+    def _draw_textured_instances(self, vertex_offset, index_offset, index_count,
+                                 instance_offset, instance_count, *, shaded):
         if not self._can_sample_texture():
             return False
         translations = self._instance_translations(index_count, instance_offset, instance_count)
         if translations is None:
             return False
-        geometry = self._indexed_geometry(vertex_offset, index_offset, index_count,
-                                          TEXTURED_VERTEX_BYTES)
+        stride = TEXTURED_SHADED_VERTEX_BYTES if shaded else TEXTURED_VERTEX_BYTES
+        geometry = self._indexed_geometry(vertex_offset, index_offset, index_count, stride)
         if geometry is None:
             return False
         raw_vertices, primitives = geometry
-        vertices = self._decode_textured_vertices(raw_vertices)
+        vertices = self._decode_textured_vertices(raw_vertices, shaded=shaded)
         if vertices is None or not self._valid_translations(vertices, translations):
             return False
         for dx, dy in translations:
@@ -1674,6 +1729,10 @@ class GpuDevice:
         CMD_DRAW_TEXTURED_SHADED: (4, "draw_textured_shaded", True),
         CMD_SET_STENCIL_FACE: (10, "set_stencil_face", True),
         CMD_SET_LOGIC_OP: (2, "set_logic_op", True),
+        CMD_DRAW_SHADED_VERTICES: (4, "draw_shaded_vertices", True),
+        CMD_DRAW_TEXTURED_SHADED_VERTICES: (4, "draw_textured_shaded_vertices", True),
+        CMD_DRAW_INDEXED_SHADED_INSTANCED: (6, "draw_indexed_shaded_instanced", True),
+        CMD_DRAW_TEXTURED_SHADED_INSTANCED: (6, "draw_textured_shaded_instanced", True),
         CMD_FENCE: (2, None, False),
     }
 
