@@ -64,6 +64,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The explicit environment services now return independently owned,
+  read-only UTF-16 environment blocks through `GetEnvironmentStringsW` and
+  release exact copy bases through `FreeEnvironmentStringsW`. The bounded
+  arena and guest memory quota apply; neither operation mutates the PEB or
+  inherits host variables. Six tests cover enumeration and lifetime.
+
 - First ten public gfx1030 dword global atomics inside the bounded
   mutable wave, with optional GLC prior-value returns and deterministic
   active-lane update order. Eight tests cover independent integer

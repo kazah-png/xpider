@@ -822,7 +822,7 @@ See [Intel SDM, SSE3 duplicate moves](https://www.intel.com/content/www/us/en/de
   boundaries; if every unfinished thread is blocked and no deadlines remain,
   the run stops with a deadlock error rather than spinning the blocked call.
 
-## Synthetic clock
+## Explicit process environment
 
 - With `--win32-environment`, `GetCommandLineW()` returns the same
   read-only UTF-16LE address exposed through ProcessParameters. Initial
@@ -849,8 +849,24 @@ See [Intel SDM, SSE3 duplicate moves](https://www.intel.com/content/www/us/en/de
   0/error 8. Other successful results preserve optional thread last error.
   The public [query](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-getenvironmentvariablew)
   and [expansion](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-expandenvironmentstringsw)
-  APIs inform the bounded ABI; no environment mutation, ANSI variant,
-  host variable access or general Windows process environment is modeled.
+  APIs inform the bounded ABI. `GetEnvironmentStringsW()` allocates a
+  separate exact read-only, non-executable copy of the same key-sorted
+  UTF-16 block, including two terminating NUL code units even when empty.
+  Up to 32 live copies occupy distinct slots in a synthetic 2 MiB arena
+  (base `0x7FF700000000`); each slot is 64 KiB, but only the actual content
+  is mapped. Occupied spans are skipped and the guest memory quota applies.
+  `FreeEnvironmentStringsW(pointer)` accepts only a live exact copy base;
+  it releases that mapping, not the PEB buffer or any other copy. Addresses
+  may be reused after release. Mapping ownership is checked before unmapping.
+  Exhaustion returns 0/error 8; an invalid free returns 0/error 87; both
+  successful operations preserve optional thread last error. See the public
+  [enumeration](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-getenvironmentstringsw)
+  and [release](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-freeenvironmentstringsw)
+  APIs. No environment mutation, ANSI variant, host variable access or
+  general Windows process environment is modeled.
+
+## Synthetic clock
+
 - With `--win32-clock`, time advances one microsecond per executed
   instruction plus any idle jumps to pending scheduler deadlines.
   `GetTickCount64` returns whole milliseconds

@@ -48,20 +48,8 @@ def encode_utf16(text: str, label: str,
     return encoded
 
 
-def map_startup_data(memory: Memory, address: int, command_line: str = "",
-                     environment: Mapping[str, str] | None = None, *,
-                     max_payload_bytes: int | None = None) -> StartupData:
-    """Map explicit, read-only UTF-16LE buffers and return guest addresses.
-
-    The command line is NUL-terminated. The environment is a deterministic,
-    key-sorted sequence of ``key=value`` strings with a double NUL terminator.
-    Environment names are nonempty and cannot contain ``=``. Neither this
-    format nor these addresses are installed in CPU registers or claim to be
-    an operating-system process structure. Validation finishes before mapping.
-    """
-    if not isinstance(address, int) or isinstance(address, bool) or address < 0 or address % 2:
-        raise ValueError("startup data address must be a nonnegative, two-byte aligned integer")
-    command = encode_utf16(command_line, "command line") + bytes(2)
+def encode_environment_block(environment: Mapping[str, str] | None) -> bytes:
+    """Encode a bounded, key-sorted environment with a double NUL terminator."""
     if environment is not None and not isinstance(environment, Mapping):
         raise TypeError("environment must be a mapping of strings to strings")
 
@@ -83,7 +71,24 @@ def map_startup_data(memory: Memory, address: int, command_line: str = "",
         entries.append((key, encoded))
     entries.sort(key=lambda item: item[0])
     # An empty environment consists of two NUL code units too.
-    env = b"".join(encoded for _, encoded in entries) + (b"\0\0" if entries else b"\0\0\0\0")
+    return b"".join(encoded for _, encoded in entries) + (b"\0\0" if entries else b"\0\0\0\0")
+
+
+def map_startup_data(memory: Memory, address: int, command_line: str = "",
+                     environment: Mapping[str, str] | None = None, *,
+                     max_payload_bytes: int | None = None) -> StartupData:
+    """Map explicit, read-only UTF-16LE buffers and return guest addresses.
+
+    The command line is NUL-terminated. The environment is a deterministic,
+    key-sorted sequence of ``key=value`` strings with a double NUL terminator.
+    Environment names are nonempty and cannot contain ``=``. Neither this
+    format nor these addresses are installed in CPU registers or claim to be
+    an operating-system process structure. Validation finishes before mapping.
+    """
+    if not isinstance(address, int) or isinstance(address, bool) or address < 0 or address % 2:
+        raise ValueError("startup data address must be a nonnegative, two-byte aligned integer")
+    command = encode_utf16(command_line, "command line") + bytes(2)
+    env = encode_environment_block(environment)
     payload = command + env
     if max_payload_bytes is not None and len(payload) > max_payload_bytes:
         raise ValueError("startup data exceeds reserved process strings size")

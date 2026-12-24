@@ -3,12 +3,16 @@ from collections.abc import Mapping
 import re
 
 from .memory import MemoryFault
-from .startup_data import MAX_ENVIRONMENT_BYTES, MAX_ENVIRONMENT_ENTRIES, encode_utf16
+from .startup_data import MAX_ENVIRONMENT_BYTES, MAX_ENVIRONMENT_ENTRIES, encode_environment_block, encode_utf16
 
 
 ENVIRONMENT_SYMBOLS = ("GetCommandLineW", "GetEnvironmentVariableW",
-                       "ExpandEnvironmentStringsW")
+                       "ExpandEnvironmentStringsW", "GetEnvironmentStringsW",
+                       "FreeEnvironmentStringsW")
 MAX_STRING_BYTES = MAX_ENVIRONMENT_BYTES
+# Separate from the bounded file-view, heap, and VRAM arenas.
+ENVIRONMENT_COPY_BASE = 0x7FF700000000
+MAX_ENVIRONMENT_COPIES = 32
 ERROR_INVALID_PARAMETER = 87
 ERROR_ENVVAR_NOT_FOUND = 203
 ERROR_NOT_ENOUGH_MEMORY = 8
@@ -76,8 +80,11 @@ def _expand(text, values):
 
 def environment_services(memory, startup, environment, *, set_last_error=None):
     """Use only the supplied startup data, never the host environment."""
+    environment = explicit_environment(environment)
     values = {name.casefold(): value.encode("utf-16-le")
-              for name, value in explicit_environment(environment).items()}
+              for name, value in environment.items()}
+    block = encode_environment_block(environment)
+    copies = {}
 
     def fail(code):
         if set_last_error is not None:
@@ -134,8 +141,37 @@ def environment_services(memory, startup, environment, *, set_last_error=None):
             return fail(ERROR_NOT_ENOUGH_MEMORY)
         return store(output, capacity, payload, include_nul=True, source=(source, size))
 
+    def get_strings(*_args):
+        # Distinct bounded slots; only the exact byte extent is mapped.
+        for slot in range(MAX_ENVIRONMENT_COPIES):
+            address = ENVIRONMENT_COPY_BASE + slot * MAX_ENVIRONMENT_BYTES
+            if address in copies:
+                continue
+            if any(start < address + len(block) and address < stop
+                   for start, stop in memory.mapped_ranges()):
+                continue
+            try:
+                token = memory.map(address, len(block), "r", block)
+            except MemoryError:
+                return fail(ERROR_NOT_ENOUGH_MEMORY)
+            copies[address] = token
+            return address
+        return fail(ERROR_NOT_ENOUGH_MEMORY)
+
+    def free_strings(address=0, *_args):
+        if type(address) is not int or address not in copies:
+            return fail(ERROR_INVALID_PARAMETER)
+        try:
+            memory.unmap(address, len(block), token=copies[address])
+        except ValueError:
+            # Never free an unrelated replacement at the same address.
+            return fail(ERROR_INVALID_PARAMETER)
+        del copies[address]
+        return 1
+
     return {("kernel32.dll", symbol): callback for symbol, callback in zip(
-        ENVIRONMENT_SYMBOLS, (get_command_line, get_variable, expand_variables))}
+        ENVIRONMENT_SYMBOLS, (get_command_line, get_variable, expand_variables,
+                              get_strings, free_strings))}
 
 
 def environment_service_placeholders():
