@@ -146,7 +146,7 @@ class LDSAtomicTests(unittest.TestCase):
             if op<32:
                 with self.assertRaises(WaveProgramError):
                     execute_wave32(words(first,second|0x01000000,END))
-        for op in (12,16,44,48,64):
+        for op in (17,46,47,49,64):
             with self.assertRaises(WaveProgramError):
                 execute_wave32(words(*ds(op,1,2),END))
 

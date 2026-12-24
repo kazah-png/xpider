@@ -1293,10 +1293,17 @@ See [Intel SDM, MOVLPS/MOVHPS/MOVLPD/MOVHPD/MOVHLPS/MOVLHPS](https://www.intel.c
   The same shared bytes are accessible through single and narrow
   operations. LLVM gfx1030 confirmed all eight encodings. No GDS
   or cross-wave scheduling is implemented.
-- The same LDS area accepts 24 public dword atomic encodings:
+- The same LDS area accepts 29 public dword atomic encodings:
   `DS_ADD/SUB/RSUB/INC/DEC_U32`, `DS_MIN/MAX_I32`,
   `DS_MIN/MAX_U32` and `DS_AND/OR/XOR_B32`, plus their
   corresponding `_RTN_` forms (opcodes 0–11 and 32–43).
+  Masked OR (12/44) clears the bits selected by DATA0 in the old
+  dword and ORs the entire DATA1, including bits outside that mask.
+  Compare/store (16/48) compares the old bits against DATA0 and
+  replaces them with DATA1 only on equality. Exchange (45)
+  writes DATA0 and always returns the old dword. Both source
+  VGPRs are checked and snapshotted for the two-source forms;
+  unused DATA1 must be zero on single-source forms.
   The public [RDNA 2 ISA, §12.13](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf)
   specifies their dword updates; LLVM gfx1030 disassembly confirms
   the two operand layouts. Arithmetic wraps modulo 2^32, signed
@@ -1314,8 +1321,8 @@ See [Intel SDM, MOVLPS/MOVHPS/MOVLPD/MOVHPD/MOVHLPS/MOVLHPS](https://www.intel.c
   SCC stay unchanged. These synchronous operations share bytes
   with the narrow loads and stores, and a new dispatch starts
   with zeroed LDS. The fixed lane order is a deterministic model,
-  not a claim about physical GPU arbitration. No compare-and-swap,
-  GDS, cross-wave atomics, global atomics or hardware counters.
+  not a claim about physical GPU arbitration. No GDS, cross-wave
+  atomics, global atomics or hardware counters.
 - `RUN_WAVE32_BUFFER` adds a disjoint, aligned read-only VRAM data span
   (4 bytes to 64 KiB, a multiple of four) to the normal bounded dispatch.
   The device copies the span before running the wave. The public gfx1030

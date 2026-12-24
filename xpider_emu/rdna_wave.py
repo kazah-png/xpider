@@ -43,11 +43,12 @@ LDS_SIGNED = frozenset((DS_READ_I8, DS_READ_I16))
 LDS_PAIR_WRITES = {14: (4, 1), 15: (4, 64), 78: (8, 1), 79: (8, 64)}
 LDS_PAIR_READS = {55: (4, 1), 56: (4, 64), 119: (8, 1), 120: (8, 64)}
 LDS_PAIRS = {**LDS_PAIR_WRITES, **LDS_PAIR_READS}
-# Twelve single-dword read/modify/write operations, plus the same
-# operations with an explicit destination for the prior memory value.
-LDS_ATOMIC_OPS = frozenset(range(12))
-LDS_ATOMIC_RETURN = frozenset(range(32, 44))
+# Single-dword read/modify/write operations. Returning forms have an
+# explicit destination for the prior memory value; exchange only returns.
+LDS_ATOMIC_OPS = frozenset((*range(13), 16))
+LDS_ATOMIC_RETURN = frozenset((*range(32, 46), 48))
 LDS_ATOMICS = LDS_ATOMIC_OPS | LDS_ATOMIC_RETURN
+LDS_ATOMIC_TWO_DATA = frozenset((12, 16, 44, 48))
 GLOBAL_LOAD_UBYTE = 0xDC208000
 GLOBAL_LOAD_SBYTE = 0xDC248000
 GLOBAL_LOAD_USHORT = 0xDC288000
@@ -150,7 +151,7 @@ def _signed32(value: int) -> int:
     return (value ^ 0x80000000) - 0x80000000
 
 
-def _lds_atomic(op: int, old: int, data: int) -> int:
+def _lds_atomic(op: int, old: int, data: int, data2: int) -> int:
     """Calculate a single dword's next value; returning forms share the ALU."""
     if op in LDS_ATOMIC_RETURN:
         op -= 32
@@ -178,6 +179,12 @@ def _lds_atomic(op: int, old: int, data: int) -> int:
         return old | data
     if op == 11:
         return old ^ data
+    if op == 12:
+        return (old & ~data) | data2
+    if op == 13:  # returning exchange (45), not ordinary store (13)
+        return data
+    if op == 16:
+        return data2 if old == data else old
     raise AssertionError("unvalidated LDS atomic")
 
 
@@ -413,7 +420,8 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                 result[pc] = _Instruction("lds-pair", op, dst, addr, data,
                                           word & 0xFFFF, index, unused)
                 continue
-            if (addr >= VGPR_COUNT or unused
+            if (addr >= VGPR_COUNT
+                    or (unused >= VGPR_COUNT if op in LDS_ATOMIC_TWO_DATA else unused != 0)
                     or (op in LDS_WRITES and
                         (data + max(1, LDS_WRITES[op] // 4) > VGPR_COUNT or dst))
                     or (op in LDS_READS and
@@ -422,7 +430,7 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                         (dst >= VGPR_COUNT if op in LDS_ATOMIC_RETURN else dst != 0)))):
                 raise WaveProgramError("unsupported data share operand")
             result[pc] = _Instruction("lds", op, dst, addr, data,
-                                      word & 0xFFFF, index)
+                                      word & 0xFFFF, index, unused)
             continue
         if word & VOP3A_MASK == VOP3A_ENCODING:
             op, dst = (word >> 16) & 0x3FF, word & 0xFF
@@ -718,10 +726,11 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
                 # arbitration. Snapshot input/destination vectors before
                 # publishing return values, including register aliases.
                 source = registers[src1]
+                second = registers[src2] if op in LDS_ATOMIC_TWO_DATA else None
                 returned = list(registers[dst]) if op in LDS_ATOMIC_RETURN else None
                 for lane, address in addresses:
                     old = int.from_bytes(lds[address:address + 4], "little")
-                    new = _lds_atomic(op, old, source[lane])
+                    new = _lds_atomic(op, old, source[lane], second[lane] if second is not None else 0)
                     lds[address:address + 4] = new.to_bytes(4, "little")
                     if returned is not None:
                         returned[lane] = old

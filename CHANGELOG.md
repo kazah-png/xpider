@@ -64,6 +64,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Five gfx1030 dword LDS atomic encodings: masked OR and compare/store
+  with or without the prior-value return, and returning exchange.
+  Check both data operands and full LDS spans, preserve inactive lanes
+  and retain deterministic ascending lane order. Seven tests contrast
+  a bit oracle, contended histories, bounds and a synthetic PE.
+
 - Drain up to 256 PCM completion records with one checked guest write.
   Batch reads share the single-record FIFO and preserve unused output,
   other voices and lifetime loss counts; invalid full spans do not
