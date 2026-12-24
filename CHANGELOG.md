@@ -64,6 +64,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Wave32 LDS pair transfers support both dword and qword
+  READ2/WRITE2 and READ2ST64/WRITE2ST64 encodings. Each instruction
+  uses two unsigned scaled offsets, checks complete register
+  groups and active memory spans, and preserves masked destinations.
+  Duplicate reads are allowed; overlapping ordinary stores fail.
+
 - Virtual files expose stable per-name identities through
   GetFileInformationByHandle and three GetFileInformationByHandleEx
   classes (basic, standard and file ID). Readable and metadata-only

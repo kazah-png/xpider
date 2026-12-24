@@ -22,7 +22,7 @@ missing code that a title would execute immediately.
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, word insert/extract, byte/dword/qword sign masks and packed PS/PD interleaves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, unsigned-byte and signed-word extrema, rounded unsigned byte/word averages, low and high word products, grouped multiply-add, widened products and byte difference sums, signed/unsigned saturating narrowing packs, immediate word/dword/qword/byte shifts, full-qword register/memory-count lane shifts and packed PS/PD and word/dword shuffles; wider SIMD and register allocation remain |
-| GPU (RDNA2 command processing and shaders) | 25% | 34% | 8.5 | synthetic rasteriser with 16/32-bit indexed triangle lists and strips with restart and signed base vertex, clipped point and line lists with perspective-correct textured fragments, indexed affine RGBA/depth primitives and perspective-correct vertex-colour modulation of filtered textures with shared fragment tests and blending, bounded indexed instancing with checked screen-space translations, explicit filtered-alpha comparisons and constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots and independent front/back stencil fragment state, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 and D32/S8 snapshot texture views with exact per-tap depth comparisons, explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, fixed additive and premultiplied blending plus separate configurable RGB/alpha equations, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets (including four explicit integral rounding modes and seventeen unmodified three-source VOP3A integer operations including four unsigned difference accumulators, with shared literal decoding) with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS with deterministic single-wave dword atomic updates (twelve operations with returning and nonreturning forms) and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
+| GPU (RDNA2 command processing and shaders) | 25% | 34% | 8.5 | synthetic rasteriser with 16/32-bit indexed triangle lists and strips with restart and signed base vertex, clipped point and line lists with perspective-correct textured fragments, indexed affine RGBA/depth primitives and perspective-correct vertex-colour modulation of filtered textures with shared fragment tests and blending, bounded indexed instancing with checked screen-space translations, explicit filtered-alpha comparisons and constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots and independent front/back stencil fragment state, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 and D32/S8 snapshot texture views with exact per-tap depth comparisons, explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, fixed additive and premultiplied blending plus separate configurable RGB/alpha equations, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets (including four explicit integral rounding modes and seventeen unmodified three-source VOP3A integer operations including four unsigned difference accumulators, with shared literal decoding) with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS with dword/qword paired transfers at independent scaled offsets and deterministic single-wave dword atomic updates (twelve operations with returning and nonreturning forms) and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 24% | 0.7 | deterministic mixer with queued unsigned 8-bit, signed 16/24/32-bit and finite binary32 mono/stereo PCM normalized to s16, bounded loop regions, independent per-channel gains, timed master and stereo channel-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling, coherent voice state with lifetime consumption/completion counters, bounded tagged completion records with exact output-frame boundaries, explicit pending-only flush and current/queue cancellation and exact rational cursor seeks without false completions, and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
 | Kernel and OS services | 15% | 23% | 3.5 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries and per-thread and aggregate process timing accounting independent of virtual idle time, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section and shared/exclusive SRW condition waits with notification/expiry and untimed mode-preserving reacquisition, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion, ambiguous seek results, fixed-time metadata queries and stable canonical file identity with legacy and extended handle metadata), heap, bounded flat enumeration and read-only virtual file mapping with independent view lifetime, and a deterministic relative clock with fixed-epoch UTC FILETIME and Gregorian calendar snapshots |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
@@ -2450,6 +2450,33 @@ metadata classes, beyond just lengths and timestamps. Weighted
 estimate moves from 38.29% to 38.44% (38.4% displayed). Storage remains
 3%: no hierarchy, disk allocation, file mutations, links, or content
 format was implemented. No commercial title was run.
+
+### Paired LDS transfer review
+
+Dword and qword READ2/WRITE2 plus their ST64 variants implement
+eight more public RDNA 2 encodings. Each address uses its own
+unsigned offset byte scaled by the element width, with another
+factor of 64 for ST64. The eight LLVM gfx1030 disassemblies and
+public LDS instruction definitions confirm the opcode and register
+layouts. All active addresses and register groups are checked;
+overlapping ordinary writes fail, duplicate reads succeed. Both
+read groups are published together, including address aliases,
+with unchanged inactive destinations and comparison/EXEC masks.
+
+Eight [paired LDS tests](../tests/test_rdna_lds_pairs.py) contrast
+24,576 dword lane results from 128 seeded masked wave layouts and
+both read orders against an independent byte ledger and single
+dword reads. Other cases include exact LDS-end accesses, narrow
+load interoperation, unsigned offsets, malformed operands,
+alignment, intra/inter-lane collisions, empty EXEC, register
+aliases, flags and a failed dispatch that preserves its prior
+VRAM result. A self-authored PE renders 32 texels by reversing
+the two offset groups.
+
+GPU coverage remains 34% on reassessment: paired access extends
+the established synchronous single-wave scratchpad, rather than
+adding another memory domain or hardware scheduling. Total remains
+38.44% (38.4% displayed); no real GPU or commercial title was run.
 
 ## Related work: decomp.dev
 

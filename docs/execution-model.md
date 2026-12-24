@@ -1223,6 +1223,24 @@ See the [Intel SDM, SHUFPD/SHUFPS instruction entries](https://www.intel.com/con
   mixes byte, halfword and dword stores to assemble RGBA texels. This is
   local communication only: no GDS, multiple waves, asynchronous
   counters or hardware scheduling.
+- Eight public LDS pair encodings, `DS_READ2_B32/B64`,
+  `DS_WRITE2_B32/B64` and their `READ2ST64`/`WRITE2ST64` variants,
+  split the offset field into two unsigned bytes. For each of the
+  two addresses add its offset times the element width (4 or 8);
+  the ST64 variants multiply by another 64. Stores use the two
+  explicit data register groups, reads produce consecutive groups
+  in offset0 then offset1 order. Qwords occupy two VGPRs each, low
+  dword first. Decode requires every register group to fit 32 VGPRs,
+  unused fields zero, and GDS/reserved bits clear. Both addresses
+  of every active lane must be naturally aligned and wholly within
+  LDS (the synthetic model uses strict alignment rather than
+  hardware-specific address adjustment). Ordinary stores reject
+  coincident elements even within one lane; repeated reads are
+  allowed. Reads publish both groups together so address aliases
+  are safe; inactive destinations and EXEC/VCC/SCC are unchanged.
+  The same shared bytes are accessible through single and narrow
+  operations. LLVM gfx1030 confirmed all eight encodings. No GDS
+  or cross-wave scheduling is implemented.
 - The same LDS area accepts 24 public dword atomic encodings:
   `DS_ADD/SUB/RSUB/INC/DEC_U32`, `DS_MIN/MAX_I32`,
   `DS_MIN/MAX_U32` and `DS_AND/OR/XOR_B32`, plus their

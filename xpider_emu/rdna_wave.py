@@ -37,6 +37,11 @@ LDS_WRITES = {DS_WRITE_B32: 4, DS_WRITE_B8: 1, DS_WRITE_B16: 2}
 LDS_READS = {DS_READ_B32: 4, DS_READ_I8: 1, DS_READ_U8: 1,
              DS_READ_I16: 2, DS_READ_U16: 2}
 LDS_SIGNED = frozenset((DS_READ_I8, DS_READ_I16))
+# Two separately scaled unsigned 8-bit offsets, one element per
+# address. A 64-bit element occupies two consecutive VGPRs.
+LDS_PAIR_WRITES = {14: (4, 1), 15: (4, 64), 78: (8, 1), 79: (8, 64)}
+LDS_PAIR_READS = {55: (4, 1), 56: (4, 64), 119: (8, 1), 120: (8, 64)}
+LDS_PAIRS = {**LDS_PAIR_WRITES, **LDS_PAIR_READS}
 # Twelve single-dword read/modify/write operations, plus the same
 # operations with an explicit destination for the prior memory value.
 LDS_ATOMIC_OPS = frozenset(range(12))
@@ -387,7 +392,7 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
         if word & DS_MASK == DS_ENCODING:
             op = (word >> 18) & 0xFF
             if word & 0x30000 or (op not in LDS_WRITES and op not in LDS_READS
-                                 and op not in LDS_ATOMICS):
+                                 and op not in LDS_ATOMICS and op not in LDS_PAIRS):
                 raise WaveProgramError("unsupported data share operation")
             if index == len(words):
                 raise WaveProgramError("missing data share operand word")
@@ -395,6 +400,18 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             index += 1
             addr, data, unused, dst = ((operands >> shift) & 0xFF
                                        for shift in (0, 8, 16, 24))
+            if op in LDS_PAIRS:
+                width, _ = LDS_PAIRS[op]
+                count = width // 4
+                write = op in LDS_PAIR_WRITES
+                if (addr >= VGPR_COUNT
+                        or (write and (data + count > VGPR_COUNT
+                                      or unused + count > VGPR_COUNT or dst))
+                        or (not write and (data or unused or dst + 2 * count > VGPR_COUNT))):
+                    raise WaveProgramError("unsupported data share pair operand")
+                result[pc] = _Instruction("lds-pair", op, dst, addr, data,
+                                          word & 0xFFFF, index, unused)
+                continue
             if (addr >= VGPR_COUNT or unused
                     or (op in LDS_WRITES and (data >= VGPR_COUNT or dst))
                     or (op in LDS_READS and (dst >= VGPR_COUNT or data))
@@ -635,6 +652,43 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
                                                   "little", signed=op in GLOBAL_LOAD_SIGNED) & MASK32
             for i, vector in enumerate(values):
                 registers[dst + i] = tuple(vector)
+            continue
+        if kind == "lds-pair":
+            width, scale = LDS_PAIRS[op]
+            count = width // 4
+            offsets = ((literal & 0xFF) * width * scale,
+                       (literal >> 8) * width * scale)
+            addresses = []
+            for lane, base in enumerate(registers[src0]):
+                if not exec_mask & (1 << lane):
+                    continue
+                pair = tuple(base + off for off in offsets)
+                if any(address % width or address + width > LDS_BYTES for address in pair):
+                    raise WaveProgramError("unaligned or out-of-range LDS address")
+                addresses.append((lane, pair))
+            if op in LDS_PAIR_WRITES:
+                # The equal aligned element widths make any overlapping
+                # write share its start, including two offsets of one lane.
+                flat = [address for _, pair in addresses for address in pair]
+                if len(set(flat)) != len(flat):
+                    raise WaveProgramError("conflicting LDS lane writes")
+                for lane, pair in addresses:
+                    for address, source in zip(pair, (src1, src2)):
+                        record = b"".join(registers[source + i][lane].to_bytes(4, "little")
+                                          for i in range(count))
+                        lds[address:address + width] = record
+            else:
+                # Collect both elements before publishing any destination,
+                # so the first VGPR pair can alias the address VGPR.
+                values = [list(registers[dst + i]) for i in range(2 * count)]
+                for lane, pair in addresses:
+                    for which, address in enumerate(pair):
+                        for i in range(count):
+                            start = address + 4 * i
+                            values[which * count + i][lane] = int.from_bytes(
+                                lds[start:start + 4], "little")
+                for i, vector in enumerate(values):
+                    registers[dst + i] = tuple(vector)
             continue
         if kind == "lds":
             # Validate every active lane before any access. Addresses are
