@@ -1012,7 +1012,9 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   `49` DRAW_TEXTURED_VERTICES(vertex offset, first vertex, vertex count),
   `50` DRAW_INDEXED_SHADED(vertex offset, index offset, index count),
   `51` SET_BASE_VERTEX(signed DWORD offset),
-  `52` DRAW_TEXTURED_SHADED(vertex offset, index offset, index count)
+  `52` DRAW_TEXTURED_SHADED(vertex offset, index offset, index count),
+  `53` SET_STENCIL_FACE(face, enabled, comparison, reference, read mask,
+  write mask, fail, depth fail, pass)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -1535,14 +1537,31 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   masks. `SET_STENCIL_STATE` enables or disables it with `1` or `0`.
   It uses the same eight comparisons as depth, with the masked reference
   on the left and the masked stored value on the right. Stencil runs before
-  depth on solid depth-tested triangles and indexed textured primitives only.
+  depth on solid depth-tested triangles and the affine-colour/depth and
+  textured primitive paths (after alpha discard where applicable).
 - Stencil operation codes `0` through `7` are keep, zero, replace with
   reference, saturating increment, saturating decrement, invert, wrapping
   increment and wrapping decrement. Select an operation for stencil
   rejection, depth rejection or both tests passing. The write mask merges
   only selected bits back into the stored byte; a zero write mask leaves it
   unchanged. Invalid state words reject the command without changing the
-  previous state. There is one stencil state for both triangle windings.
+  previous state. `SET_STENCIL_STATE` continues to set both faces
+  identically, including disabling both. `SET_STENCIL_FACE` accepts
+  face 0 (front) or 1 (back) and the same eight integer state words,
+  independently enabling/disabling the selected face without changing
+  the other. The signed screen-space area of the assembled triangle
+  selects the state before any winding normalization or attribute
+  swap; positive area is front-facing in this y-down model, consistent
+  with culling. Triangle-strip parity and restart determine the
+  assembled winding. Culled and degenerate triangles never touch
+  either state. Depth-tested points and lines use the front state;
+  the colour-only solid, Gouraud, textured-quad, clear and copy paths
+  still ignore depth/stencil. Both states persist across attachment
+  and target binds. The texture path may skip a depth-failing fragment
+  early only when stencil is disabled for that face, so back-facing
+  stencil depth-fail operations are not lost. State words are
+  validated before updating either face. This is synthetic two-sided
+  stencil state, not native hardware registers.
 - Shaded triangles interpolate one colour per vertex (Gouraud): each channel is
   weighted by the integer barycentric numerators and rounded once, and colours
   follow the vertex swap the rasteriser performs for clockwise input. An unknown or truncated

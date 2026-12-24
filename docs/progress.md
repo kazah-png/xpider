@@ -22,7 +22,7 @@ missing code that a title would execute immediately.
 | --- | ---: | ---: | ---: | --- |
 | x86-64 execution (scalar, SSE/AVX subsets) | 12% | 37% | 4.4 | broad interpreter with the string, bit-string and double-shift families, structured handlers, cooperative threads and partial SSE, AVX and AVX2 semantics; AVX not advertised, no x87 |
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, word insert/extract, byte/dword/qword sign masks and packed PS/PD interleaves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, unsigned-byte and signed-word extrema, rounded unsigned byte/word averages, low and high word products, grouped multiply-add, widened products and byte difference sums, signed/unsigned saturating narrowing packs, immediate word/dword/qword/byte shifts, full-qword register/memory-count lane shifts and word/dword shuffles; wider SIMD and register allocation remain |
-| GPU (RDNA2 command processing and shaders) | 25% | 32% | 8.0 | synthetic rasteriser with 16/32-bit indexed triangle lists and strips with restart and signed base vertex, clipped point and line lists with perspective-correct textured fragments, indexed affine RGBA/depth primitives and perspective-correct vertex-colour modulation of filtered textures with shared fragment tests and blending, bounded indexed instancing with checked screen-space translations, explicit filtered-alpha comparisons and constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 and D32/S8 snapshot texture views with exact per-tap depth comparisons, explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, fixed additive and premultiplied blending plus separate configurable RGB/alpha equations, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets (including four explicit integral rounding modes and seventeen unmodified three-source VOP3A integer operations including four unsigned difference accumulators, with shared literal decoding) with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
+| GPU (RDNA2 command processing and shaders) | 25% | 33% | 8.2 | synthetic rasteriser with 16/32-bit indexed triangle lists and strips with restart and signed base vertex, clipped point and line lists with perspective-correct textured fragments, indexed affine RGBA/depth primitives and perspective-correct vertex-colour modulation of filtered textures with shared fragment tests and blending, bounded indexed instancing with checked screen-space translations, explicit filtered-alpha comparisons and constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots and independent front/back stencil fragment state, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 and D32/S8 snapshot texture views with exact per-tap depth comparisons, explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, fixed additive and premultiplied blending plus separate configurable RGB/alpha equations, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets (including four explicit integral rounding modes and seventeen unmodified three-source VOP3A integer operations including four unsigned difference accumulators, with shared literal decoding) with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 24% | 0.7 | deterministic mixer with queued unsigned 8-bit, signed 16/24/32-bit and finite binary32 mono/stereo PCM normalized to s16, bounded loop regions, independent per-channel gains, timed master and stereo channel-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling, coherent voice state with lifetime consumption/completion counters, bounded tagged completion records with exact output-frame boundaries, explicit pending-only flush and current/queue cancellation without false completions, and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
 | Kernel and OS services | 15% | 22% | 3.3 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries and per-thread and aggregate process timing accounting independent of virtual idle time, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section and shared/exclusive SRW condition waits with notification/expiry and untimed mode-preserving reacquisition, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap, bounded flat enumeration and read-only virtual file mapping with independent view lifetime, and a deterministic relative clock with fixed-epoch UTC FILETIME and Gregorian calendar snapshots |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
@@ -31,7 +31,7 @@ missing code that a title would execute immediately.
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 37.8% (no commercial title runs yet)
+Total estimated progress: 38.0% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -2252,6 +2252,37 @@ CPU remains 37% and recompiler 98%: this closes fast-path gaps for
 existing legacy encodings, not a new floating arithmetic model or
 register architecture. Weighted estimate stays 37.79% (37.8%
 displayed). No commercial title execution has been demonstrated.
+
+### Independent front/back stencil review
+
+One new command selects the complete stencil state for either
+triangle face: independent enable, comparison/reference, masks and
+stencil-fail/depth-fail/pass operations. The initial states are
+disabled and the legacy command still writes both identically.
+The assembled signed area selects the state before winding
+normalization, attribute swaps and per-fragment tests. Culled or
+degenerate triangles cause no writes; points and lines use the
+front state. The independent settings persist across target and
+attachment binds. The early depth check in the textured path is
+now conditional on stencil being disabled for the selected face,
+not on the other face. Alpha discard remains before stencil
+effects; colour-only primitives and copies retain legacy behaviour.
+
+Seven [two-sided stencil tests](../tests/test_gpu_stencil_faces.py)
+check 4,608 seeded draws against a separate integer comparison,
+mask and operation oracle across four fragment paths and both
+windings, plus alpha discard, face-specific early depth and
+writeback, culling, attachment persistence, strip parity/restart,
+front-state points and lines, non-depth paths, invalid state words,
+legacy reset and a split ring. A self-authored PE sets both faces
+independently and draws two exact coloured depth-tested triangles.
+
+GPU coverage moves from 32% to 33% for the first independent
+front/back stencil configuration integrated with the complete
+synthetic triangle fragment path, including depth-failure effects.
+Weighted estimate moves from 37.79% to 38.04% (38.0% displayed).
+No hardware command stream, full shader pipeline or commercial
+title execution has been demonstrated.
 
 ## Related work: decomp.dev
 

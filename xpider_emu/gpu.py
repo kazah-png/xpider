@@ -76,6 +76,7 @@ CMD_DRAW_TEXTURED_VERTICES = 49
 CMD_DRAW_INDEXED_SHADED = 50
 CMD_SET_BASE_VERTEX = 51
 CMD_DRAW_TEXTURED_SHADED = 52
+CMD_SET_STENCIL_FACE = 53
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -181,7 +182,8 @@ class GpuDevice:
         self.depth_bias = (0, 0)  # signed depth units, signed factor / 256
         self._depth_stencil_attachments = {}
         self.set_depth_stencil_attachment(0)
-        self.stencil_state = None
+        self.stencil_state = None      # front-facing and non-triangle fragments
+        self.back_stencil_state = None
 
     def create_queue(self) -> int:
         """Create an extra command queue; return its 1-based handle or 0."""
@@ -402,26 +404,50 @@ class GpuDevice:
     def set_stencil_state(self, enabled: int, comparison: int, reference: int,
                           read_mask: int, write_mask: int, fail: int,
                           depth_fail: int, passed: int) -> bool:
-        """Configure one stencil state for both triangle windings."""
-        if (enabled not in (0, 1)
+        """Configure the same stencil state for both triangle windings."""
+        return self._set_stencil_state(None, enabled, comparison, reference,
+                                       read_mask, write_mask, fail, depth_fail, passed)
+
+    def set_stencil_face(self, face: int, enabled: int, comparison: int, reference: int,
+                         read_mask: int, write_mask: int, fail: int,
+                         depth_fail: int, passed: int) -> bool:
+        """Configure only front (0) or back (1), preserving the other face."""
+        if type(face) is not int or face not in (0, 1):
+            return False
+        return self._set_stencil_state(face, enabled, comparison, reference,
+                                       read_mask, write_mask, fail, depth_fail, passed)
+
+    def _set_stencil_state(self, face, enabled, comparison, reference, read_mask,
+                           write_mask, fail, depth_fail, passed):
+        values = (enabled, comparison, reference, read_mask,
+                  write_mask, fail, depth_fail, passed)
+        if (not all(type(v) is int for v in values)
+                or enabled not in (0, 1)
                 or not 0 <= comparison < len(_COMPARISONS)
                 or any(not 0 <= v <= STENCIL_MAX
                        for v in (reference, read_mask, write_mask))
                 or any(not 0 <= op < len(_STENCIL_OPERATIONS)
                        for op in (fail, depth_fail, passed))):
             return False
-        self.stencil_state = (
+        state = (
             _COMPARISONS[comparison], reference, read_mask, write_mask,
             _STENCIL_OPERATIONS[fail], _STENCIL_OPERATIONS[depth_fail],
             _STENCIL_OPERATIONS[passed],
         ) if enabled else None
+        if face in (None, 0):
+            self.stencil_state = state
+        if face in (None, 1):
+            self.back_stencil_state = state
         return True
 
-    def _fragment_passes(self, index: int, depth: int) -> bool:
-        if self.stencil_state is None:
+    def _stencil_for_face(self, back_face: bool):
+        return self.back_stencil_state if back_face else self.stencil_state
+
+    def _fragment_passes(self, index: int, depth: int, *, back_face=False) -> bool:
+        state = self._stencil_for_face(back_face)
+        if state is None:
             return self.depth_compare(depth, self.depth[index])
-        compare, ref, read_mask, write_mask, fail, depth_fail, passed = (
-            self.stencil_state)
+        compare, ref, read_mask, write_mask, fail, depth_fail, passed = state
         old = self.stencil[index]
         if not compare(ref & read_mask, old & read_mask):
             operation, draw = fail, False
@@ -523,7 +549,8 @@ class GpuDevice:
                                          x2, y2, depths[2])
         # The rasteriser swaps two vertices to force a positive area, so the
         # depths have to follow that swap or the interpolation is mirrored.
-        if (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) < 0:
+        back_face = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) < 0
+        if back_face:
             depths[1], depths[2] = depths[2], depths[1]
 
         def shade(x: int, y: int, w0: int, w1: int, w2: int, area: int) -> None:
@@ -532,7 +559,7 @@ class GpuDevice:
             total = depths[2] * w0 + depths[0] * w1 + depths[1] * w2
             depth = self._biased_depth((total + scale // 2) // scale, bias)
             index = self._depth_index(x, y)
-            if not self._fragment_passes(index, depth):
+            if not self._fragment_passes(index, depth, back_face=back_face):
                 return
             if self.depth_write:
                 self.depth[index] = depth
@@ -1242,7 +1269,8 @@ class GpuDevice:
     def _draw_color_triangle(self, vertices) -> None:
         (ax, ay, az, ac), (bx, by, bz, bc), (cx, cy, cz, cc) = vertices
         bias = self._triangle_depth_bias(ax, ay, az, bx, by, bz, cx, cy, cz)
-        if (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) < 0:
+        back_face = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) < 0
+        if back_face:
             bz, cz = cz, bz
             bc, cc = cc, bc
         colors = (ac, bc, cc)
@@ -1252,7 +1280,7 @@ class GpuDevice:
             depth = self._biased_depth((az*w1 + bz*w2 + cz*w0 + scale//2)//scale,
                                        bias)
             color = self._interpolate_color(colors, (w1, w2, w0), scale)
-            self._shade_color_fragment(x, y, depth, color)
+            self._shade_color_fragment(x, y, depth, color, back_face=back_face)
 
         self._rasterize(ax, ay, bx, by, cx, cy, shade)
 
@@ -1269,12 +1297,12 @@ class GpuDevice:
 
         self._rasterize_line(ax, ay, bx, by, shade)
 
-    def _shade_color_fragment(self, x, y, depth, color, *, depth_checked=False):
+    def _shade_color_fragment(self, x, y, depth, color, *, depth_checked=False, back_face=False):
         """Apply alpha, depth/stencil, blending and the colour write mask."""
         if not self._alpha_passes(color):
             return
         index = self._depth_index(x, y)
-        if not depth_checked and not self._fragment_passes(index, depth):
+        if not depth_checked and not self._fragment_passes(index, depth, back_face=back_face):
             return
         result = self._blend_fragment(x, y, color)
         if self.depth_write:
@@ -1282,10 +1310,11 @@ class GpuDevice:
         self._write_pixel(x, y, result)
 
     def _shade_textured_fragment(self, x: int, y: int, depth: int,
-                                 u: int, v: int, texture, upper, tint=None) -> None:
+                                 u: int, v: int, texture, upper, tint=None, *, back_face=False) -> None:
         """Apply the shared texture, depth/stencil, blend and colour state."""
         index = self._depth_index(x, y)
-        if self.stencil_state is None and not self._fragment_passes(index, depth):
+        stencil_enabled = self._stencil_for_face(back_face) is not None
+        if not stencil_enabled and not self._fragment_passes(index, depth, back_face=back_face):
             return
         offset, width, height, pitch = texture
         u0, v0 = u >> 8, v >> 8
@@ -1307,7 +1336,7 @@ class GpuDevice:
             texel = sum(((((texel >> shift) & 255) * ((tint >> shift) & 255) + 127)
                          // 255) << shift for shift in (0, 8, 16, 24))
         self._shade_color_fragment(x, y, depth, texel,
-                                   depth_checked=self.stencil_state is None)
+                                   depth_checked=not stencil_enabled, back_face=back_face)
 
     def _draw_textured_line(self, first, second) -> None:
         """Draw an indexed point or line using original segment weights."""
@@ -1354,7 +1383,8 @@ class GpuDevice:
         # The rasteriser keeps the edge maths positive by swapping the second
         # and third vertices *after* its culling test, so only the attributes
         # follow that swap here and the coordinates reach it untouched.
-        if (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) < 0:
+        back_face = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) < 0
+        if back_face:
             (bz, bu, bv, bw), (cz, cu, cv, cw) = ((cz, cu, cv, cw),
                                                   (bz, bu, bv, bw))
             if colors is not None:
@@ -1374,7 +1404,8 @@ class GpuDevice:
             v = (wa * av + wb * bv + wc * cv + denominator // 2) // denominator
             tint = (self._interpolate_color(colors, (wa, wb, wc), denominator)
                     if colors is not None else None)
-            self._shade_textured_fragment(x, y, depth, u, v, texture, upper, tint)
+            self._shade_textured_fragment(x, y, depth, u, v, texture, upper, tint,
+                                          back_face=back_face)
 
         self._rasterize(ax, ay, bx, by, cx, cy, shade)
 
@@ -1601,6 +1632,7 @@ class GpuDevice:
         CMD_DRAW_INDEXED_SHADED: (4, "draw_indexed_shaded", True),
         CMD_SET_BASE_VERTEX: (2, "set_base_vertex", True),
         CMD_DRAW_TEXTURED_SHADED: (4, "draw_textured_shaded", True),
+        CMD_SET_STENCIL_FACE: (10, "set_stencil_face", True),
         CMD_FENCE: (2, None, False),
     }
 
