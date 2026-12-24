@@ -1836,6 +1836,27 @@ reuses existing rasterization, not a new hardware execution stage.
 The weighted estimate remains 36.68% (36.7% displayed); no native
 hardware commands, complete vertex shaders or commercial title runs.
 
+### Packed saturating arithmetic review
+
+Eight legacy SSE2 byte and word signed/unsigned saturating add and subtract
+forms now stay in all four engines, without changing scalar flags or the
+upper YMM half. The native direct decoder and emitter share the existing
+VEX saturation routines. The full 16-byte operand is checked before any
+write under the core's relaxed alignment model, including register aliases.
+
+Seven [saturation tests](../tests/test_sse_saturate.py) exercise every
+ordered pair of byte values for each of the four byte operations and
+1,168 boundary/seeded word pairs for each word operation (266,816 lane
+pairs), with register, memory and self-alias forms. The GNU SSE2 oracle
+executes the same cases on the host. RIP/SIB addresses, wrong mandatory
+prefixes, incomplete memory spans and malformed emitted IR also have
+explicit regressions.
+
+CPU stays at 37% and recompiler at 98%. These instructions close a
+legacy SIMD lane family already represented in VEX, without changing
+the broader runtime or compiler boundaries. The weighted estimate
+remains 36.68% (36.7% displayed); no commercial title runs.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

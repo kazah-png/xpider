@@ -969,12 +969,13 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
     if (id == OP_XMM_ALU_REG || id == OP_XMM_ALU_MEM) {
         uint64_t kind = op[4] >> ADDR_KIND_SHIFT;
         uint64_t mode = kind;
-        if (dst >= 16 || !XPIDER_VEC_VALID(kind)) return 0;
+        if (op[0] != id || op[1] >= 16 || !XPIDER_VEC_VALID(kind)) return 0;
         if (id == OP_XMM_ALU_REG) {
-            if (src >= 16) return 0;
+            if (op[2] >= 16 || op[3] != 0 || (op[4] & 0xFFFFu)) return 0;
             emit_mov_immediate(e, 1, HOST_ADDRESS, src);
         } else {
-            if (!emit_address(e, op)) return 0;
+            if ((op[4] & 0xFFFFu) & ~UINT64_C(0x33F)) return 0;
+            if (op[2] >= 16 || !emit_address(e, op)) return 0;
             mode |= XPIDER_VEC_MEMORY;
         }
         if (!flags_in_r15) emit_save_flags_for_call(e);

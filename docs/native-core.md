@@ -45,6 +45,7 @@ the "memory source zeroes the upper lanes" rule are the interpreter's.
 
 Lanewise integer vector operations are in as well: `PXOR`, `PAND`,
 `PANDN`, `POR`, wrapping `PADDB/W/D/Q` and `PSUBB/W/D/Q`,
+signed and unsigned saturating `PADDSB/W`, `PADDUSB/W`, `PSUBSB/W`, `PSUBUSB/W`,
 `PCMPEQB/W/D`, `PMINUB/PMAXUB`, `PMINSW/PMAXSW`, `PAVGB/PAVGW`, `PMULLW/PMULHUW/PMULHW`, `PMULUDQ/PMADDWD/PSADBW`, `PSHUFD`, `MOVD`/`MOVQ` in both directions and `PMOVMSKB`.
 They are bit-exact and flag-free, and they are what a vectorised integer loop is made
 of. Immediate `PSRLW/D/Q`, `PSRAW/D`, `PSLLW/D/Q` and

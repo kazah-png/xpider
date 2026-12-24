@@ -1608,6 +1608,10 @@ _LANEWISE = {
     0xDA: ("min_u", 8), 0xDE: ("max_u", 8),
     0xEA: ("min_s", 16), 0xEE: ("max_s", 16),
     0xE0: ("avg", 8), 0xE3: ("avg", 16),
+    0xEC: ("sat_add", 8), 0xED: ("sat_add", 16),
+    0xDC: ("sat_addu", 8), 0xDD: ("sat_addu", 16),
+    0xE8: ("sat_sub", 8), 0xE9: ("sat_sub", 16),
+    0xD8: ("sat_subu", 8), 0xD9: ("sat_subu", 16),
     0xD5: ("mullo", 16), 0xE4: ("mulhi_u", 16), 0xE5: ("mulhi_s", 16),
     0xF4: ("muludq", 32), 0xF5: ("maddwd", 16), 0xF6: ("sadbw", 8),
     0x63: ("pack_s", 16), 0x67: ("pack_u", 16), 0x6B: ("pack_s", 32),
@@ -1783,6 +1787,8 @@ def _sse_lanewise(kind, reg, operand, next_rip):
             result = cpu._xmm_lane_minmax(cpu.xmm[register], source, _b,
                                          signed=_k.endswith("_s"),
                                          maximum=_k.startswith("max"))
+        elif _k.startswith("sat_"):
+            result = cpu._xmm_lane_saturate(cpu.xmm[register], source, _b, _k[4:])
         elif _k == "avg":
             result = cpu._xmm_average(cpu.xmm[register], source, _b)
         elif _k in ("mullo", "mulhi_u", "mulhi_s"):

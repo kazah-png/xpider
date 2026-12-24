@@ -198,7 +198,7 @@ XPIDER_API int xpider_xmm_move(xpider_cpu *cpu, uint64_t operand,
 #define XPIDER_VEC_SUB16 12u
 #define XPIDER_VEC_EQ8 13u
 #define XPIDER_VEC_EQ16 14u
-/* Bit 4 remains the memory flag. Extended kinds start at bit 5. */
+/* Bit 4 remains the memory flag. Extended kinds occupy bits 5 and 6. */
 #define XPIDER_VEC_GT8 32u
 #define XPIDER_VEC_GT16 33u
 #define XPIDER_VEC_GT32 34u
@@ -215,9 +215,12 @@ XPIDER_API int xpider_xmm_move(xpider_cpu *cpu, uint64_t operand,
 #define XPIDER_VEC_MADDWD 45u
 #define XPIDER_VEC_SADBW 46u
 #define XPIDER_VEC_LAST XPIDER_VEC_SADBW
+#define XPIDER_VEC_SAT_FIRST 64u
+#define XPIDER_VEC_SAT_LAST 71u
 #define XPIDER_VEC_MEMORY 16u
 #define XPIDER_VEC_VALID(kind) ((kind) <= XPIDER_VEC_EQ16 || \
-    ((kind) >= XPIDER_VEC_GT8 && (kind) <= XPIDER_VEC_LAST))
+    ((kind) >= XPIDER_VEC_GT8 && (kind) <= XPIDER_VEC_LAST) || \
+    ((kind) >= XPIDER_VEC_SAT_FIRST && (kind) <= XPIDER_VEC_SAT_LAST))
 XPIDER_API int xpider_xmm_alu(xpider_cpu *cpu, uint64_t operand,
                               unsigned reg, uint64_t mode);
 /* Immediate SSE2 register shift; explicit kind and unmasked imm8 count. */

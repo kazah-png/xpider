@@ -550,6 +550,12 @@ no speed claim is made for this first vector subset.
 XORPS, XORPD, PXOR and AND/ANDN/OR in the PS, PD and SSE2 integer forms
 stay in emitted blocks. The wrapping SSE2 add/subtract families
 (PADDB/W/D/Q and PSUBB/W/D/Q) and equality masks (PCMPEQB/W/D) do too.
+The eight signed/unsigned saturating byte and word adds and subtracts
+(`PADDSB/W`, `PADDUSB/W`, `PSUBSB/W`, `PSUBUSB/W`) share the VEX
+lane-combination routine while preserving the upper YMM half and flags
+of the legacy form. ALU kinds 64..71 extend the mode without consuming
+bit 4 (memory source); invalid kind gaps and malformed register/address
+fields are rejected.
 The four SSE2 extrema instructions (`PMINUB`, `PMAXUB`, `PMINSW`,
 `PMAXSW`) also stay in emitted blocks. They select one original lane
 from the two operands, using unsigned byte order or signed word order.

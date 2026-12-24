@@ -1237,6 +1237,14 @@ static int packed_xmm_kind(unsigned opcode) {
         case 0xF4: return XPIDER_VEC_MULUDQ;
         case 0xF5: return XPIDER_VEC_MADDWD;
         case 0xF6: return XPIDER_VEC_SADBW;
+        case 0xEC: return XPIDER_VEC_SAT_FIRST;
+        case 0xED: return XPIDER_VEC_SAT_FIRST + 1;
+        case 0xDC: return XPIDER_VEC_SAT_FIRST + 2;
+        case 0xDD: return XPIDER_VEC_SAT_FIRST + 3;
+        case 0xE8: return XPIDER_VEC_SAT_FIRST + 4;
+        case 0xE9: return XPIDER_VEC_SAT_FIRST + 5;
+        case 0xD8: return XPIDER_VEC_SAT_FIRST + 6;
+        case 0xD9: return XPIDER_VEC_SAT_FIRST + 7;
         default: return -1;
     }
 }
@@ -1464,11 +1472,18 @@ static uint64_t madd_words_pair(uint64_t left, uint64_t right) {
     return (uint64_t)total & 0xffffffffu;
 }
 
+static void xmm_apply_saturate(xpider_cpu *cpu, unsigned reg, unsigned kind,
+                               const uint64_t *source);
+
 static void xmm_apply_lanes(xpider_cpu *cpu, unsigned reg, unsigned kind,
                             uint64_t low, uint64_t high) {
     unsigned bits, half_index, shift;
     int subtract, equal, greater, minimum, maximum, signed_order, average;
     uint64_t mask, source[2] = {low, high};
+    if (kind >= XPIDER_VEC_SAT_FIRST && kind <= XPIDER_VEC_SAT_LAST) {
+        xmm_apply_saturate(cpu, reg, kind - XPIDER_VEC_SAT_FIRST, source);
+        return;
+    }
     switch (kind) {
         case XPIDER_VEC_XOR:
             cpu->xmm[reg][0] ^= low;
@@ -1569,7 +1584,7 @@ int xpider_xmm_alu(xpider_cpu *cpu, uint64_t operand,
     unsigned kind = (unsigned)(mode & ~((uint64_t)XPIDER_VEC_MEMORY));
     uint64_t low, high;
     if (cpu == NULL || reg >= 16 || !XPIDER_VEC_VALID(kind)
-            || (mode & ~(uint64_t)63u)) return 0;
+            || (mode & ~(uint64_t)127u)) return 0;
     if (mode & XPIDER_VEC_MEMORY) {
         if (!load16(cpu, operand, 0, &low, &high)) return 0;
     } else {
@@ -2644,6 +2659,20 @@ static void lane_combine(const uint64_t *left, const uint64_t *source,
                              << (lane * bits);
         }
     }
+}
+
+/* The legacy forms reuse the VEX saturation rules; a separate result
+ * also handles source and destination aliases without changing upper YMM. */
+static void xmm_apply_saturate(xpider_cpu *cpu, unsigned reg, unsigned kind,
+                               const uint64_t *source) {
+    static const int operations[] = {
+        LANE_ADD_SAT_S, LANE_ADD_SAT_U, LANE_SUB_SAT_S, LANE_SUB_SAT_U
+    };
+    uint64_t result[2];
+    lane_combine(cpu->xmm[reg], source, 2, (kind & 1u) ? 16u : 8u,
+                 operations[kind >> 1], result);
+    cpu->xmm[reg][0] = result[0];
+    cpu->xmm[reg][1] = result[1];
 }
 
 /* ---- VEX structural forms: unpacks, blends, permutes, inserts -------- */

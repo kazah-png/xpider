@@ -3468,6 +3468,17 @@ class CPU:
                             self.xmm[f"xmm{reg}"], source, bits, signed,
                             maximum=second in (0xde, 0xee))
                         return
+                    if second in (0xec, 0xed, 0xdc, 0xdd, 0xe8, 0xe9, 0xd8, 0xd9):
+                        # PADDS/PSUBS and PADDUS/PSUBUS saturate byte/word lanes.
+                        bits = 16 if second & 1 else 8
+                        operation = {0xec: "add", 0xed: "add", 0xdc: "addu",
+                                     0xdd: "addu", 0xe8: "sub", 0xe9: "sub",
+                                     0xd8: "subu", 0xd9: "subu"}[second]
+                        _, reg, rm = self._modrm(rex)
+                        source = self._read_xmm_operand(rm, aligned=False)
+                        self.xmm[f"xmm{reg}"] = self._xmm_lane_saturate(
+                            self.xmm[f"xmm{reg}"], source, bits, operation)
+                        return
                     if second in (0xe0, 0xe3):
                         # PAVGB/PAVGW round each lane average up.
                         _, reg, rm = self._modrm(rex)
