@@ -59,6 +59,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Virtual GetFileTime returns three independently optional, checked
+  FILETIME outputs. Named attributes, enumeration and readable file
+  handles now share a fixed 1970 UTC timestamp for each field; no
+  host metadata or access-time updates are involved.
+
 - Read-only virtual files support unnamed CreateFileMappingW handles
   and bounded MapViewOfFile snapshots with exact unmap ownership.
   Mapping and view lifetimes are independent of source file closure;

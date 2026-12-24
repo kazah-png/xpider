@@ -24,7 +24,7 @@ missing code that a title would execute immediately.
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, word insert/extract, byte/dword/qword sign masks and packed PS/PD interleaves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, unsigned-byte and signed-word extrema, rounded unsigned byte/word averages, low and high word products, grouped multiply-add, widened products and byte difference sums, signed/unsigned saturating narrowing packs, immediate word/dword/qword/byte shifts, full-qword register/memory-count lane shifts and word/dword shuffles; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 33% | 8.2 | synthetic rasteriser with 16/32-bit indexed triangle lists and strips with restart and signed base vertex, clipped point and line lists with perspective-correct textured fragments, indexed affine RGBA/depth primitives and perspective-correct vertex-colour modulation of filtered textures with shared fragment tests and blending, bounded indexed instancing with checked screen-space translations, explicit filtered-alpha comparisons and constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots and independent front/back stencil fragment state, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 and D32/S8 snapshot texture views with exact per-tap depth comparisons, explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, fixed additive and premultiplied blending plus separate configurable RGB/alpha equations, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets (including four explicit integral rounding modes and seventeen unmodified three-source VOP3A integer operations including four unsigned difference accumulators, with shared literal decoding) with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 24% | 0.7 | deterministic mixer with queued unsigned 8-bit, signed 16/24/32-bit and finite binary32 mono/stereo PCM normalized to s16, bounded loop regions, independent per-channel gains, timed master and stereo channel-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling, coherent voice state with lifetime consumption/completion counters, bounded tagged completion records with exact output-frame boundaries, explicit pending-only flush and current/queue cancellation without false completions, and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
-| Kernel and OS services | 15% | 22% | 3.3 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries and per-thread and aggregate process timing accounting independent of virtual idle time, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section and shared/exclusive SRW condition waits with notification/expiry and untimed mode-preserving reacquisition, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap, bounded flat enumeration and read-only virtual file mapping with independent view lifetime, and a deterministic relative clock with fixed-epoch UTC FILETIME and Gregorian calendar snapshots |
+| Kernel and OS services | 15% | 22% | 3.3 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries and per-thread and aggregate process timing accounting independent of virtual idle time, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section and shared/exclusive SRW condition waits with notification/expiry and untimed mode-preserving reacquisition, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion, ambiguous seek results and fixed-time metadata queries), heap, bounded flat enumeration and read-only virtual file mapping with independent view lifetime, and a deterministic relative clock with fixed-epoch UTC FILETIME and Gregorian calendar snapshots |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
 | Input and peripherals | 3% | 17% | 0.5 | scripted controllers with buttons, triggers, sticks, coherent revision-tagged connection/raw snapshots and independent bounded guest-readable full-packet and timestamped press/release FIFOs with overflow accounting, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
@@ -2283,6 +2283,31 @@ synthetic triangle fragment path, including depth-failure effects.
 Weighted estimate moves from 37.79% to 38.04% (38.0% displayed).
 No hardware command stream, full shader pipeline or commercial
 title execution has been demonstrated.
+
+### Virtual file timestamp review
+
+The previously absent timestamps in the two virtual file metadata
+records now use an explicitly synthetic 1970 UTC epoch, shared with
+the clock services. GetFileTime accepts the same readable file
+handles and returns any requested subset of creation, access and
+modification FILETIMEs. It checks the complete disjoint spans before
+writing, preserves last error on success, and rejects metadata-only,
+closed, search and mapping handles. No virtual clock advance, read,
+seek or reopen changes this metadata.
+
+Five [file-time tests](../tests/test_vfs_time.py) cover all eight
+optional pointer combinations with sentinel bytes, partial and
+overlapping spans, typed handles, empty files, and agreement between
+named attributes, search records and independent file handles.
+A self-authored PE verifies the actual optional-output import and a
+closed-handle rejection under all four engines. Existing enumeration
+and attribute fixtures check the revised exact binary layouts.
+
+Kernel/OS coverage remains 22%, storage 3%, and the weighted estimate
+remains 38.04% (38.0% displayed): this expands the existing immutable
+flat-file metadata service, not a new backing store, filesystem tree,
+mutable time model or general OS service family. No commercial title
+execution is demonstrated.
 
 ## Related work: decomp.dev
 

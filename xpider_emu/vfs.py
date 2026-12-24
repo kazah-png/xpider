@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from fnmatch import fnmatchcase
 
 from .memory import MemoryFault
-from .threads import ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER
+from .threads import ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, FILETIME_EPOCH
 
 
 MAX_FILES = 32
@@ -48,6 +48,13 @@ MAX_VIEWS = 32
 VIEW_GRANULARITY = 64 * 1024
 VIEW_BASE = 0x7FF800000000
 VIEW_SIZE = 64 * 1024 * 1024
+
+
+def _attribute_record(size: int) -> bytes:
+    """Immutable synthetic metadata shared by all virtual file queries."""
+    return struct.pack("<IQQQII", FILE_ATTRIBUTE_READONLY,
+                       FILETIME_EPOCH, FILETIME_EPOCH, FILETIME_EPOCH,
+                       size >> 32, size & 0xFFFFFFFF)
 
 
 def normalize_name(name: str) -> str:
@@ -139,10 +146,8 @@ class VirtualFiles:
             if len(encoded) >= 2 * FIND_NAME_UNITS:
                 continue
             # 44-byte fixed header, WCHAR[260] name, WCHAR[14] alternate
-            # name. No host timestamps, reserved values or short names.
-            size = len(data)
-            record = struct.pack("<I24xII8x520s28x", FILE_ATTRIBUTE_READONLY,
-                                 size >> 32, size & 0xFFFFFFFF, encoded)
+            # name. Synthetic fixed timestamps, no reserved values or short names.
+            record = _attribute_record(len(data)) + struct.pack("<8x520s28x", encoded)
             matches.append(record)
         if not matches:
             return INVALID_HANDLE, None, ERROR_FILE_NOT_FOUND
@@ -459,14 +464,30 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None):
         size, error = named_size(name_pointer)
         if error:
             return fail(error)
-        # WIN32_FILE_ATTRIBUTE_DATA: attributes, three absent FILETIMEs,
-        # then the high and low DWORDs of the length.
-        record = struct.pack("<I24xII", FILE_ATTRIBUTE_READONLY,
-                             size >> 32, size & 0xFFFFFFFF)
+        record = _attribute_record(size)
         try:
             memory.write(output, record)
         except MemoryFault:
             return fail(ERROR_INVALID_PARAMETER)
+        return 1
+
+    def get_file_time(handle=0, creation=0, access=0, modified=0, *_rest):
+        error = table.handle_error(handle, require_readable=True)
+        if error:
+            return fail(error)
+        # Each requested FILETIME is optional. Validate all distinct
+        # spans before writing anything, just like the thread time APIs.
+        pointers = sorted(p for p in (creation, access, modified) if p)
+        if any(a + 8 > b for a, b in zip(pointers, pointers[1:])):
+            return fail(ERROR_INVALID_PARAMETER)
+        try:
+            for pointer in pointers:
+                memory.check_write(pointer, 8)
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        stamp = FILETIME_EPOCH.to_bytes(8, "little")
+        for pointer in pointers:
+            memory.write(pointer, stamp)
         return 1
 
     def writable_find_record(output):
@@ -532,6 +553,7 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None):
         ("kernel32.dll", "GetFileSizeEx"): get_file_size_ex,
         ("kernel32.dll", "GetFileAttributesW"): get_file_attributes,
         ("kernel32.dll", "GetFileAttributesExW"): get_file_attributes_ex,
+        ("kernel32.dll", "GetFileTime"): get_file_time,
         ("kernel32.dll", "FindFirstFileW"): find_first_file,
         ("kernel32.dll", "FindNextFileW"): find_next_file,
         ("kernel32.dll", "FindClose"): find_close,
@@ -544,7 +566,7 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None):
 
 FILE_SYMBOLS = ("CreateFileW", "ReadFile", "SetFilePointer", "SetFilePointerEx",
                 "GetFileSize", "GetFileSizeEx", "GetFileAttributesW",
-                "GetFileAttributesExW", "FindFirstFileW", "FindNextFileW",
+                "GetFileAttributesExW", "GetFileTime", "FindFirstFileW", "FindNextFileW",
                 "FindClose", "CreateFileMappingW", "MapViewOfFile",
                 "UnmapViewOfFile", "CloseHandle")
 

@@ -861,9 +861,22 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   `INVALID_FILE_ATTRIBUTES`. `GetFileAttributesExW` supports
   `GetFileExInfoStandard` only and writes a 36-byte
   [WIN32_FILE_ATTRIBUTE_DATA](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/ns-fileapi-win32_file_attribute_data)
-  record with the length and zero timestamps (no host metadata). Missing
+  record with the length and fixed synthetic timestamps (1970-01-01
+  UTC for creation, access and modification; no host metadata). Missing
   names, invalid pointers and unsupported information levels fail without
   changing the output, allocating handles or moving any cursor.
+- [`GetFileTime`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfiletime)
+  accepts a readable virtual file handle and three optional eight-byte
+  FILETIME output pointers. All requested spans must be writable and
+  disjoint before any is written; null outputs are omitted, including
+  all three at once. Each result is the same fixed FILETIME
+  (116444736000000000, 1970-01-01 UTC), also used by the named
+  attribute and search records. Reading, seeking, reopening or elapsed
+  virtual time does not change it. With thread services enabled, wrong
+  handle types or closed handles report ERROR_INVALID_HANDLE,
+  metadata-only handles ERROR_ACCESS_DENIED, and invalid output spans
+  ERROR_INVALID_PARAMETER; success preserves the caller's last error.
+  No host file times, access-time updates or SetFileTime are provided.
 - `FindFirstFileW(pattern, output)`, `FindNextFileW(search, output)`
   and `FindClose(search)` enumerate the same virtual contents without
   opening any data file. The base-name pattern is case-folded and supports
@@ -875,7 +888,7 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   omitted from enumeration, not truncated. Results are ordered by
   canonical name and written to a 592-byte Win64
   [WIN32_FIND_DATAW](https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ns-minwinbase-win32_find_dataw)
-  record with read-only attributes, length, zero timestamps, zero reserved
+  record with read-only attributes, length, the same fixed timestamps, zero reserved
   fields and no alternate name. Each search keeps an independent cursor.
   The first call returns a search handle or INVALID_HANDLE; the next
   call returns 1 for a match or 0 for exhaustion/rejection without writing

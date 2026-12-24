@@ -32,6 +32,7 @@ def find_record(name, size):
     # Independent byte layout of WIN32_FIND_DATAW for Win64.
     expected = bytearray(592)
     expected[0:4] = (1).to_bytes(4, "little")
+    expected[4:28] = (116444736000000000).to_bytes(8, "little") * 3
     expected[28:32] = (size >> 32).to_bytes(4, "little")
     expected[32:36] = (size & 0xFFFFFFFF).to_bytes(4, "little")
     encoded = name.encode("utf-16-le")
@@ -215,11 +216,11 @@ class VirtualFilesTests(unittest.TestCase):
         extended = services[("kernel32.dll", "GetFileAttributesExW")]
         self.assertEqual(attr(0x1000), 1)
         self.assertEqual(extended(0x1000, 0, 0x1080), 1)
-        self.assertEqual(memory.read(0x1080, 36), struct.pack("<I24xII", 1, 0, 3))
+        self.assertEqual(memory.read(0x1080, 36), struct.pack("<IQQQII", 1, *([116444736000000000] * 3), 0, 3))
         self.assertEqual(memory.read(0x10A4, 1), b"\xcc")
         self.assertEqual(attr(0x1040), 1)
         self.assertEqual(extended(0x1040, 0, 0x1080), 1)
-        self.assertEqual(memory.read(0x1080, 36), struct.pack("<I24xII", 1, 0, 0))
+        self.assertEqual(memory.read(0x1080, 36), struct.pack("<IQQQII", 1, *([116444736000000000] * 3), 0, 0))
         self.assertEqual(table.read(handle, 2), b"bc")
         self.assertEqual(table.open("empty"), handle + 1)
 
@@ -542,7 +543,7 @@ class VfsRunnerTests(unittest.TestCase):
         cpu.run(max_steps=500)
         self.assertEqual(cpu.regs["rax"], 1)
         self.assertEqual(cpu.memory.read(IMAGE_BASE + BUFFER_RVA, 36),
-                         struct.pack("<I24xII", 1, 0, 5))
+                         struct.pack("<IQQQII", 1, *([116444736000000000] * 3), 0, 5))
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "data.txt").write_bytes(b"hello")
