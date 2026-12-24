@@ -43,7 +43,7 @@ TRACKS = (
     Track("Storage and content formats", 6, 3,
           "explicit read-only virtual files; no XVD, packaging or virtual disks"),
     Track("Input and peripherals", 3, 17,
-          "scripted controllers with buttons, triggers, sticks, coherent revision-tagged connection/raw snapshots and independent bounded guest-readable full-packet and timestamped press/release FIFOs with overflow accounting, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback"),
+          "scripted controllers with buttons, triggers, sticks, coherent revision-tagged connection/raw snapshots and independent bounded guest-readable full-packet and timestamped press/release FIFOs with checked single and batch reads and overflow accounting, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback"),
     Track("Boot, hypervisor and platform security", 8, 0,
           "explicitly out of scope for this research project"),
     Track("Tooling, tests and documentation", 10, 51,

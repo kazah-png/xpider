@@ -64,6 +64,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Controller packet and button FIFOs support checked batch reads of
+  up to 256 records, with a returned record count, untouched unused
+  capacity and no dequeue until the complete batch write succeeds.
+  Single-record reads, current snapshots and overflow accounting
+  remain independent.
+
 - Legacy SHUFPS and SHUFPD run in all four engines, preserving
   arbitrary source bits, flags and upper YMM halves. Both support
   checked register or complete m128 sources and every imm8.

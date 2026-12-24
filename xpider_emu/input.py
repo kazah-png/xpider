@@ -14,6 +14,7 @@ always observes the same states in the same order.
 import struct
 from collections import deque
 from dataclasses import dataclass
+from itertools import islice
 
 from .memory import MemoryFault
 
@@ -317,6 +318,30 @@ class InputDevice:
         queue.popleft()
         return True
 
+    def _read_events(self, queues, index: int, capacity: int, limit: int, consumer) -> int:
+        if (not self._valid_index(index) or type(capacity) is not int
+                or not 1 <= capacity <= limit):
+            return 0
+        self.sync()
+        queue = queues[index]
+        batch = tuple(islice(queue, capacity))
+        if not batch:
+            return 0
+        consumer(batch)
+        for _ in batch:
+            queue.popleft()
+        return len(batch)
+
+    def read_packet_events(self, index: int, capacity: int, consumer) -> int:
+        """Deliver up to capacity raw snapshots as one immutable batch."""
+        return self._read_events(self._packet_events, index, capacity,
+                                 MAX_PACKET_EVENTS, consumer)
+
+    def read_button_events(self, index: int, capacity: int, consumer) -> int:
+        """Deliver up to capacity button transitions as one immutable batch."""
+        return self._read_events(self._button_events, index, capacity,
+                                 MAX_BUTTON_EVENTS, consumer)
+
     def _visible_buttons(self, index: int) -> int:
         return self.states[index].buttons & 0xFFFFFFFF if self.connected[index] else 0
 
@@ -460,7 +485,8 @@ INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
                  "GetControllerVibration", "ReadControllerButtonEvent",
                  "GetControllerButtonEventStats", "SetControllerDeadZones",
                  "GetControllerFilteredState", "GetControllerPacket",
-                 "ReadControllerPacketEvent", "GetControllerPacketEventStats")
+                 "ReadControllerPacketEvent", "GetControllerPacketEventStats",
+                 "ReadControllerPacketEvents", "ReadControllerButtonEvents")
 
 
 def input_services(device: InputDevice, memory):
@@ -534,6 +560,29 @@ def input_services(device: InputDevice, memory):
         except MemoryFault:
             return 0
 
+    def read_event_batch(index, pointer, capacity, size, limit, read, encode):
+        if (not device._valid_index(index) or not pointer or memory is None
+                or type(capacity) is not int or not 1 <= capacity <= limit):
+            return 0
+        try:
+            # Validate the entire requested output capacity, even if fewer
+            # events happen to be available. Do not drain on a failed write.
+            memory.check_write(pointer, capacity * size)
+            return read(index, capacity, lambda batch: memory.write(pointer, encode(batch)))
+        except MemoryFault:
+            return 0
+
+    def read_packet_events(index=0, pointer=0, capacity=0, *_rest):
+        return read_event_batch(index, pointer, capacity, PACKET_BYTES,
+                                MAX_PACKET_EVENTS, device.read_packet_events,
+                                b"".join)
+
+    def read_button_events(index=0, pointer=0, capacity=0, *_rest):
+        return read_event_batch(
+            index, pointer, capacity, BUTTON_EVENT_BYTES, MAX_BUTTON_EVENTS,
+            device.read_button_events,
+            lambda batch: b"".join(struct.pack("<QII", *event) for event in batch))
+
     def get_packet_event_stats(index=0, pointer=0, *_rest):
         if not device._valid_index(index) or not pointer or memory is None:
             return 0
@@ -569,6 +618,8 @@ def input_services(device: InputDevice, memory):
     return {
         ("input.dll", "GetControllerPacket"): get_controller_packet,
         ("input.dll", "ReadControllerPacketEvent"): read_packet_event,
+        ("input.dll", "ReadControllerPacketEvents"): read_packet_events,
+        ("input.dll", "ReadControllerButtonEvents"): read_button_events,
         ("input.dll", "GetControllerPacketEventStats"): get_packet_event_stats,
         ("input.dll", "SetControllerDeadZones"): set_controller_dead_zones,
         ("input.dll", "GetControllerFilteredState"): get_controller_filtered_state,

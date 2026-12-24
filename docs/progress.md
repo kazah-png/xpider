@@ -27,7 +27,7 @@ missing code that a title would execute immediately.
 | Kernel and OS services | 15% | 22% | 3.3 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries and per-thread and aggregate process timing accounting independent of virtual idle time, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section and shared/exclusive SRW condition waits with notification/expiry and untimed mode-preserving reacquisition, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion, ambiguous seek results and fixed-time metadata queries), heap, bounded flat enumeration and read-only virtual file mapping with independent view lifetime, and a deterministic relative clock with fixed-epoch UTC FILETIME and Gregorian calendar snapshots |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
-| Input and peripherals | 3% | 17% | 0.5 | scripted controllers with buttons, triggers, sticks, coherent revision-tagged connection/raw snapshots and independent bounded guest-readable full-packet and timestamped press/release FIFOs with overflow accounting, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
+| Input and peripherals | 3% | 17% | 0.5 | scripted controllers with buttons, triggers, sticks, coherent revision-tagged connection/raw snapshots and independent bounded guest-readable full-packet and timestamped press/release FIFOs with checked single and batch reads and overflow accounting, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
@@ -2399,6 +2399,28 @@ CPU coverage stays 37% and recompiler 98% after reassessment:
 the new legacy emitted operations and corrected VEX semantics
 improve parity within an existing SIMD family, not broader ISA
 coverage. Weighted estimate remains 38.29% (38.3% displayed).
+
+### Controller event batch review
+
+Both independent synthetic controller FIFOs now accept one checked
+request for up to 256 records. The requested capacity is validated
+before synchronization; a successful request writes only the available
+prefix in FIFO order, once, and dequeues after that write. The count,
+record layouts, independent loss counters and current packet make
+single-record and batch consumers interchangeable without inventing
+another timeline or changing calibration.
+
+Six [batch tests](../tests/test_input_batches.py) include partial
+and empty reads with untouched sentinels, rejected spans and capacities,
+failed sinks, full 256-record batches after overflow, and 2,048 seeded
+updates contrasted with single-record consumers for four slots. An
+authored PE drains both FIFOs in all four execution paths and checks
+the returned counts and exact bytes.
+
+Input remains 17% on manual reassessment: this improves access to
+existing history, not hardware/controller protocol coverage. The
+weighted estimate remains 38.29% (38.3% displayed); no native XInput,
+physical devices or commercial titles were exercised.
 
 ## Related work: decomp.dev
 

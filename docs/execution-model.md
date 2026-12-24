@@ -2091,6 +2091,19 @@ See the [Intel SDM, SHUFPD/SHUFPS instruction entries](https://www.intel.com/con
   device can inspect unread records using `button_events(index)` and
   overflow loss using `button_events_dropped(index)`. The queue is
   synthetic and independent of virtual motor output.
+- `ReadControllerPacketEvents(index, pointer, capacity)` and
+  `ReadControllerButtonEvents(index, pointer, capacity)` drain up to
+  the requested capacity (1..256 records) from the respective FIFO.
+  The output uses the exact single-record layout, consecutively without
+  padding (40 or 16 bytes per record). Both calls return the number of
+  records delivered, from 0 to capacity. The entire requested writable
+  capacity is checked before synchronizing the timeline, even if the
+  queue is empty or contains fewer records. Only the returned prefix is
+  written, in one write before any dequeue. Invalid arguments or an
+  empty queue return 0 and do not write or dequeue; unused capacity is
+  untouched. Previously due scripted updates can still be applied on a
+  valid empty read. Overflow counters and current raw snapshots are not
+  reset, and both FIFOs remain readable for disconnected slots.
 - `SetControllerVibration(index, left, right)` sets two virtual motor
   levels, each a full integer from 0 to 65535. `GetControllerVibration(index,
   pointer)` writes both levels as two consecutive little-endian u16
