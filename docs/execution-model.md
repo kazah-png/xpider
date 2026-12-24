@@ -1816,7 +1816,8 @@ See the [Intel SDM, SHUFPD/SHUFPS instruction entries](https://www.intel.com/con
   duration changes both gains immediately. A bad handle or duration
   returns 0 before synchronization; valid requests return 1.
 - `QueueBuffer(handle, address, frames)` copies a one-shot buffer, returning 1
-  on success or 0 for an invalid buffer, full queue or looping voice. It
+  on success or 0 for an invalid buffer, full queue or unbounded looping voice.
+  A finite loop accepts pending buffers; they play after its tail. It
   places the buffer on an idle voice (playback respects pause and any start
   delay). Otherwise buffers play in order without
   a silent frame between them. `VoicePosition` resets to zero when playback
@@ -1851,7 +1852,7 @@ See the [Intel SDM, SHUFPD/SHUFPS instruction entries](https://www.intel.com/con
   (the selected loop end for looping buffers). Seeking back into a
   loop's intro is allowed. A failed dynamic check leaves the cursor
   reached by elapsed playback alone. Success returns 1 and changes
-  only the rational source cursor, not the queue, tag, loop region,
+  only the rational source cursor, not the queue, tag, loop region or repeat count,
   pause, delay, rate, resampling, gain automation or unread records.
   No completion or consumption is fabricated by seeking; subsequent
   playback counts actual whole source-frame crossings, including
@@ -1874,7 +1875,7 @@ See the [Intel SDM, SHUFPD/SHUFPS instruction entries](https://www.intel.com/con
   | 24 | remaining start delay in output frames |
   | 28 | resampling mode |
   | 32 | lifetime source frames consumed (uint64) |
-  | 40 | lifetime one-shot buffers completed (uint64) |
+  | 40 | lifetime finite buffers completed (uint64) |
 
   A newly created voice has zero position, queue and counters. The
   lifetime consumed count accumulates whole source-frame crossings
@@ -1882,9 +1883,10 @@ See the [Intel SDM, SHUFPD/SHUFPS instruction entries](https://www.intel.com/con
   muted delay/pause time, interpolation lookahead, discarded buffers
   or a loop-region position reset or explicit seek. One-shot playback clips consumption
   at the actual queue end even if the output interval oversteps it;
-  every completed one-shot increments the second counter, even if a
+  every completed finite buffer (including the end of a finite loop's tail)
+  increments the second counter, even if a
   single output frame consumed multiple short buffers. Loop wraps do
-  not complete a one-shot. Both uint64 totals saturate rather than
+  not complete a buffer. Both uint64 totals saturate rather than
   wrap, persist through buffer replacements and are reset by
   releasing/recreating the voice. VoicePosition reports the whole
   cursor, not the lifetime consumed count. FramesRendered remains
@@ -1896,7 +1898,7 @@ See the [Intel SDM, SHUFPD/SHUFPS instruction entries](https://www.intel.com/con
   `QueueTaggedBuffer(handle, address, frames, tag)` use the existing
   stereo s16 one-shot submission and queue semantics, with an opaque
   unsigned 64-bit tag. Legacy submissions have tag zero. A voice now
-  retains up to 256 unread one-shot completion records, in order;
+  retains up to 256 unread finite-buffer completion records, in order;
   overflow discards the oldest and increments a saturating loss count.
   `ReadVoiceCompletion(handle, output)` reads and dequeues the oldest
   into four little-endian QWORDs: one-based lifetime completion ordinal,
@@ -2022,18 +2024,45 @@ See the [Intel SDM, SHUFPD/SHUFPS instruction entries](https://www.intel.com/con
 - `SetVoiceLoopRegion(handle, start, end)` selects a half-open interval of
   source frames in the current looping buffer (0 <= start < end <= frames).
   A newly submitted looping buffer defaults to the full extent. An intro
-  before start plays once, then the cursor wraps from end to start, never
-  playing the tail after end. Filter lookahead uses start at the seam.
+  before start plays once, then the cursor wraps from end to start. An
+  unbounded loop never plays the tail after end. Filter lookahead uses
+  start at each actual wrap.
   A valid change renders up to the current guest time using the old region;
   if the cursor is already at or beyond the new end, it moves to start and
   resets the fractional phase, otherwise its position and phase are retained.
   Changes can be made while paused. An invalid handle, non-looping voice or
-  invalid interval returns 0 without rendering; success returns 1. Queuing
-  remains unavailable on a looping voice. Replacement resets the region.
+  invalid interval returns 0 without rendering; a finite loop that runs out
+  of wraps during synchronization also rejects the change. Success returns 1.
+  Replacement resets the region.
+- `SetVoiceLoopCount(handle, repeats)` limits the number of future
+  end-to-start wraps in an active looping buffer. Counts are full
+  integers from 0 to 0xfffffffe; invalid handles/counts fail before
+  synchronization. After rendering to the current guest time, the voice
+  must still be active and have wraps enabled. A valid change returns 1
+  without moving the cursor or phase. Zero disables future wraps
+  immediately: playback continues from the current cursor through the
+  full remaining buffer, without a false completion or rewind. Positive
+  counts decrement once per actual wrap. After the last wrap the loop
+  flag clears and playback continues from loop start through the original
+  suffix, completing the buffer only at its true end. Pending buffers
+  can be added behind a finite loop. The synchronous linear and box
+  filters look ahead across the same finite sequence, including the
+  final tail and next queued buffer, without consuming wraps.
+  `VoiceLoopCount(handle)` synchronizes and returns the remaining wraps
+  (0 while unlooped or idle, 0xffffffff for the original unbounded loop,
+  0xffffffffffffffff for an unknown handle without synchronization).
+  A finite count may be retargeted while wrapping remains enabled;
+  zero cannot be changed back without submitting a new looping buffer.
+  Seeking or region changes do not consume wraps. A replacement or
+  stop clears the old count; pausing or delaying playback does not.
+  Whole source crossings, including repeated frames, contribute to the
+  lifetime consumed count. A bulk clock jump computes wrap consumption
+  arithmetically and still reports the exact output-clock completion
+  boundary. Both imports are opt-in synthetic services.
 - The mixer sums active, unpaused voices with symmetric integer rounding and
   saturates to the 16-bit range instead of wrapping; frames with no playing
-  voice are silent. A looping voice wraps to the start of its selected interval
-  and its position stays inside the buffer.
+  voice are silent. While wraps remain enabled, a looping voice wraps to the
+  start of its selected interval and its position stays inside the buffer.
 - The capture buffer keeps the latest two seconds of mixed frames. Frames older
   than that are counted but not produced, so a large jump in guest time does
   not require mixing one frame per elapsed sample.

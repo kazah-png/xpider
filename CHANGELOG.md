@@ -64,6 +64,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Bound a looping PCM buffer by its remaining number of wraps, then
+  play the final traversal and tail and continue pending one-shots.
+  The loop count query follows the guest clock; interpolation and box
+  lookahead see the same finite sequence. Exact completion records and
+  bulk advancement count repeats without iterating skipped wraps.
+
 - Wave32 LDS pair transfers support both dword and qword
   READ2/WRITE2 and READ2ST64/WRITE2ST64 encodings. Each instruction
   uses two unsigned scaled offsets, checks complete register

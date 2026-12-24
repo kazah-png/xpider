@@ -39,6 +39,7 @@ VOICE_ACTIVE, VOICE_PAUSED, VOICE_LOOPING, VOICE_DELAYED = (1, 2, 4, 8)
 VOICE_STATE_LAYOUT = struct.Struct("<8I2Q")
 VOICE_STATE_BYTES = VOICE_STATE_LAYOUT.size
 COUNTER_MAX = (1 << 64) - 1
+LOOP_INFINITE = 0xFFFFFFFF
 MAX_COMPLETIONS = 256
 COMPLETION_LAYOUT = struct.Struct("<4Q")
 COMPLETION_STATS_LAYOUT = struct.Struct("<IIQ")
@@ -64,7 +65,7 @@ class AudioVoice:
 
     __slots__ = ("handle", "pcm", "frames", "loop", "volume", "channel_volumes", "position",
                  "active", "paused", "pending", "source_rate", "phase",
-                 "resampling_mode", "loop_start", "loop_end", "volume_ramp",
+                 "resampling_mode", "loop_start", "loop_end", "loop_remaining", "volume_ramp",
                  "channel_volume_ramp", "start_delay", "consumed_frames", "completed_buffers",
                  "tag", "completions", "completion_dropped")
 
@@ -74,6 +75,7 @@ class AudioVoice:
         self.frames = 0
         self.loop = False
         self.loop_start = self.loop_end = 0
+        self.loop_remaining = 0
         self.volume = VOLUME_UNITY
         self.volume_ramp = None
         self.channel_volume_ramp = None
@@ -95,6 +97,7 @@ class AudioVoice:
         self.pcm, self.frames, self.loop = pcm, frames, loop
         self.tag = tag
         self.loop_start, self.loop_end = 0, frames
+        self.loop_remaining = None if loop else 0
         self.position = 0
         self.phase = 0
         self.active = True
@@ -158,15 +161,26 @@ def _stereo_pcm(pcm: bytes, frames: int, channels: int,
                     for offset in range(0, len(pcm), 2))
 
 
+def _loop_position(position: int, voice: AudioVoice) -> tuple[int, int]:
+    # The cursor always starts below loop_end while wrapping is enabled.
+    # Limit the number of wraps, not the source position after the last
+    # wrap: that final traversal may continue into the buffer's tail.
+    if not voice.loop or position < voice.loop_end:
+        return position, 0
+    length = voice.loop_end - voice.loop_start
+    wraps = 1 + (position - voice.loop_end) // length
+    if voice.loop_remaining is not None:
+        wraps = min(wraps, voice.loop_remaining)
+    return position - wraps * length, wraps
+
+
 def _source_frame(voice: AudioVoice, delta: int = 0) -> tuple[int, int]:
     """Look ahead by a bounded number of frames without consuming the queue."""
     position = voice.position + delta
     pcm, frames = voice.pcm, voice.frames
     if voice.loop:
-        if position >= voice.loop_end:
-            position = voice.loop_start + (
-                position - voice.loop_end) % (voice.loop_end - voice.loop_start)
-    elif position >= frames:
+        position, _ = _loop_position(position, voice)
+    if position >= frames:
         # Only the selected lookahead crosses a buffer; a one-frame buffer
         # can be followed by another one-frame buffer.
         for following, length, _tag in voice.pending:
@@ -338,12 +352,36 @@ class AudioDevice:
                 or not 0 <= start < end <= voice.frames):
             return False
         self.sync()
+        # A finite loop can have used its final wrap during synchronization.
+        if not voice.active or not voice.loop or end > voice.frames:
+            return False
         voice.loop_start, voice.loop_end = start, end
         # The intro may still play once. A cursor already beyond the new
         # endpoint instead starts the selected loop at its exact first frame.
         if voice.position >= end:
             voice.position, voice.phase = start, 0
         return True
+
+    def set_loop_count(self, handle: int, repeats: int) -> bool:
+        """Limit future wraps of an active looping buffer, then play its tail."""
+        voice = self.voices.get(handle) if type(handle) is int else None
+        if (voice is None or type(repeats) is not int
+                or not 0 <= repeats < LOOP_INFINITE):
+            return False
+        self.sync()
+        if not voice.active or not voice.loop:
+            return False
+        voice.loop_remaining = repeats
+        voice.loop = repeats != 0
+        return True
+
+    def loop_count(self, handle: int) -> int | None:
+        """Observe future wraps, with a sentinel for an unbounded loop."""
+        voice = self.voices.get(handle) if type(handle) is int else None
+        if voice is None:
+            return None
+        self.sync()
+        return LOOP_INFINITE if voice.loop_remaining is None else voice.loop_remaining
 
     def set_start_delay(self, handle: int, frames: int) -> bool:
         """Gate source playback for a bounded number of output frames.
@@ -394,7 +432,8 @@ class AudioDevice:
         if stereo is None:
             return False
         self.sync()
-        if voice.loop or len(voice.pending) >= MAX_PENDING_BUFFERS:
+        if ((voice.loop and voice.loop_remaining is None)
+                or len(voice.pending) >= MAX_PENDING_BUFFERS):
             return False
         if voice.active:
             voice.pending.append((stereo, frames, tag))
@@ -421,6 +460,7 @@ class AudioDevice:
         voice.pending.clear()
         voice.active = False
         voice.loop = False
+        voice.loop_remaining = 0
         voice.loop_start, voice.loop_end = 0, voice.frames
         # The last length and rational cursor remain observable, but the
         # stopped sample data and uncompleted tag are no longer retained.
@@ -486,17 +526,28 @@ class AudioDevice:
         initial_phase = voice.phase
         frames, phase = divmod(initial_phase + output_frames * voice.source_rate,
                                SAMPLE_RATE)
+        remaining = voice.frames - voice.position
         if voice.loop:
-            voice.consumed_frames = min(COUNTER_MAX, voice.consumed_frames + frames)
-            voice.phase = phase
-            position = voice.position + frames
-            if position >= voice.loop_end:
-                position = voice.loop_start + (position - voice.loop_end) % (voice.loop_end - voice.loop_start)
-            voice.position = position
-            return
+            if voice.loop_remaining is not None:
+                # The remaining traversal includes every future wrap and
+                # the ordinary suffix. Count it without iterating the wraps.
+                remaining += voice.loop_remaining * (voice.loop_end - voice.loop_start)
+            if voice.loop_remaining is None or frames < remaining:
+                position, wraps = _loop_position(voice.position + frames, voice)
+                if voice.loop_remaining is not None:
+                    voice.loop_remaining -= wraps
+                    voice.loop = voice.loop_remaining != 0
+                voice.consumed_frames = min(COUNTER_MAX, voice.consumed_frames + frames)
+                voice.phase = phase
+                voice.position = position
+                return
+            # This advance finishes the entire finite-loop buffer. The
+            # remaining length includes repeated consumption, so the existing
+            # completion path also finds the correct output-frame boundary.
+            voice.loop_remaining = 0
+            voice.loop = False
         # Both mixed frames and jumps across the capture window use this path.
         # Each iteration finishes a buffer, so work is bounded by the queue.
-        remaining = voice.frames - voice.position
         crossed = 0
         while frames >= remaining:
             frames -= remaining
@@ -633,7 +684,7 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "SetVoiceResamplingMode", "SetVoiceLoopRegion", "SetVoiceStartDelay", "VoicePosition",
                  "FramesRendered", "GetVoiceState", "SubmitTaggedBuffer", "QueueTaggedBuffer",
                  "ReadVoiceCompletion", "GetVoiceCompletionStats", "FlushVoiceQueue", "StopVoice",
-                 "SetVoicePosition")
+                 "SetVoicePosition", "SetVoiceLoopCount", "VoiceLoopCount")
 
 
 def audio_services(device: AudioDevice, memory):
@@ -769,6 +820,13 @@ def audio_services(device: AudioDevice, memory):
     def set_voice_position(handle=0, position=0, phase=0, *_rest):
         return int(device.seek_voice(handle, position, phase))
 
+    def set_voice_loop_count(handle=0, repeats=0, *_rest):
+        return int(device.set_loop_count(handle, repeats))
+
+    def voice_loop_count(handle=0, *_rest):
+        count = device.loop_count(handle)
+        return COUNTER_MAX if count is None else count
+
     def frames_rendered(*_args):
         return device.frames_rendered() & 0xFFFFFFFF
 
@@ -782,6 +840,8 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "FlushVoiceQueue"): flush_voice_queue,
         ("audio.dll", "StopVoice"): stop_voice,
         ("audio.dll", "SetVoicePosition"): set_voice_position,
+        ("audio.dll", "SetVoiceLoopCount"): set_voice_loop_count,
+        ("audio.dll", "VoiceLoopCount"): voice_loop_count,
         ("audio.dll", "ReadVoiceCompletion"): read_voice_completion,
         ("audio.dll", "GetVoiceCompletionStats"): get_voice_completion_stats,
         ("audio.dll", "SubmitMonoBuffer"): submit_mono_buffer,
