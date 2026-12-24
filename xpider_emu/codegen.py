@@ -88,13 +88,15 @@ XMM_INSERT_WORD_REG = 57
 XMM_INSERT_WORD_MEM = 58
 XMM_EXTRACT_WORD = 59
 XMM_BYTE_MASK = 60
+XMM_DWORD_MASK = 61
+XMM_QWORD_MASK = 62
 XMM_UNPACK_KINDS = {0x60: 0, 0x61: 1, 0x62: 2, 0x6C: 3,
                     0x68: 4, 0x69: 5, 0x6A: 6, 0x6D: 7}
 XMM_PACK_KINDS = {0x63: 0, 0x67: 1, 0x6B: 2}
 XMM_OPERATIONS = (XMM_MOVE_REG, XMM_LOAD, XMM_STORE, XMM_ALU_REG, XMM_ALU_MEM,
                   XMM_SHIFT, XMM_SHUFFLE_REG, XMM_SHUFFLE_MEM, XMM_PACK_REG, XMM_PACK_MEM,
                   XMM_UNPACK_REG, XMM_UNPACK_MEM, XMM_INSERT_WORD_REG, XMM_INSERT_WORD_MEM,
-                  XMM_EXTRACT_WORD, XMM_BYTE_MASK)
+                  XMM_EXTRACT_WORD, XMM_BYTE_MASK, XMM_DWORD_MASK, XMM_QWORD_MASK)
 XMM_SHUFFLE_KINDS = {0x66: 0, 0xF3: 1, 0xF2: 2}
 XMM_SHIFT_KINDS = {
     (0x71, 2): 0, (0x71, 4): 1, (0x71, 6): 2,
@@ -370,6 +372,13 @@ def xmm_extract_word(dst, src, control):
 def xmm_byte_mask(dst, src):
     """Collect all sixteen XMM byte sign bits into a zero-extended GPR."""
     return operation(XMM_BYTE_MASK, dst, src)
+
+
+def xmm_sign_mask(bits, dst, src):
+    """Collect packed dword or qword sign bits into a zero-extended GPR."""
+    if type(bits) is not int or bits not in (32, 64):
+        raise ValueError("unknown packed XMM sign mask width")
+    return operation(XMM_DWORD_MASK if bits == 32 else XMM_QWORD_MASK, dst, src)
 
 
 def add_memory_immediate(immediate, width=64, **address):

@@ -321,6 +321,17 @@ def _decode_one(reader):
             if operand.is_register:
                 return codegen.xmm_pack(kind, field, src=operand.register)
             return codegen.xmm_pack(kind, field, **_address_fields(operand, reader))
+        if not code_segment and second == 0x50:
+            operand, field = _modrm(reader, rex)
+            if not operand.is_register:
+                raise DecoderError("MOVMSK requires an XMM source")
+            return codegen.xmm_sign_mask(64 if operand_size else 32, field, operand.register)
+        if not code_segment and second in (0x14, 0x15):
+            operand, field = _modrm(reader, rex)
+            kind = (3 if operand_size else 2) | (4 if second == 0x15 else 0)
+            if operand.is_register:
+                return codegen.xmm_unpack(kind, field, src=operand.register)
+            return codegen.xmm_unpack(kind, field, **_address_fields(operand, reader))
         if operand_size and not code_segment and second in codegen.XMM_UNPACK_KINDS:
             operand, field = _modrm(reader, rex)
             kind = codegen.XMM_UNPACK_KINDS[second]

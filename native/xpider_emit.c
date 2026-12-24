@@ -136,6 +136,8 @@
 #define OP_XMM_INSERT_WORD_MEM 58u
 #define OP_XMM_EXTRACT_WORD 59u
 #define OP_XMM_BYTE_MASK 60u
+#define OP_XMM_DWORD_MASK 61u
+#define OP_XMM_QWORD_MASK 62u
 #define OP_NOP 24u
 #define OP_TEST_REG 25u
 #define OP_STORE_IMM 26u
@@ -958,10 +960,12 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         return 1;
     }
     if (id == OP_XMM_INSERT_WORD_REG || id == OP_XMM_INSERT_WORD_MEM ||
-            id == OP_XMM_EXTRACT_WORD || id == OP_XMM_BYTE_MASK) {
+            id == OP_XMM_EXTRACT_WORD || id == OP_XMM_BYTE_MASK ||
+            id == OP_XMM_DWORD_MASK || id == OP_XMM_QWORD_MASK) {
         uint64_t mode = op[4] >> ADDR_KIND_SHIFT;
         if (op[0] != id || op[1] >= 16 || op[2] >= 16 || mode > 255u ||
-                (id == OP_XMM_BYTE_MASK && mode != 0)) return 0;
+                ((id == OP_XMM_BYTE_MASK || id == OP_XMM_DWORD_MASK ||
+                  id == OP_XMM_QWORD_MASK) && mode != 0)) return 0;
         if (id == OP_XMM_INSERT_WORD_MEM) {
             if ((op[4] & 0xFFFFu) & ~UINT64_C(0x33F)) return 0;
             if (!emit_address(e, op)) return 0;
@@ -971,6 +975,8 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
             emit_mov_immediate(e, 1, HOST_ADDRESS, src);
             if (id == OP_XMM_EXTRACT_WORD) mode |= XPIDER_SCALAR_EXTRACT;
             else if (id == OP_XMM_BYTE_MASK) mode |= XPIDER_SCALAR_BYTE_MASK;
+            else if (id == OP_XMM_DWORD_MASK) mode |= XPIDER_SCALAR_DWORD_MASK;
+            else if (id == OP_XMM_QWORD_MASK) mode |= XPIDER_SCALAR_QWORD_MASK;
         }
         if (!flags_in_r15) emit_save_flags_for_call(e);
         emit_immediate_memory_arguments(e, dst, mode);
@@ -1500,7 +1506,8 @@ long xpider_block_compile(xpider_block *block, const uint64_t *ops,
                      id == OP_XMM_PACK_REG || id == OP_XMM_PACK_MEM ||
                      id == OP_XMM_UNPACK_REG || id == OP_XMM_UNPACK_MEM ||
                      id == OP_XMM_INSERT_WORD_REG || id == OP_XMM_INSERT_WORD_MEM ||
-                     id == OP_XMM_EXTRACT_WORD || id == OP_XMM_BYTE_MASK;
+                     id == OP_XMM_EXTRACT_WORD || id == OP_XMM_BYTE_MASK ||
+                     id == OP_XMM_DWORD_MASK || id == OP_XMM_QWORD_MASK;
         if (memory && !flags_in_r15) {
             emit_save_flags_for_call(&e);
             flags_in_r15 = 1;

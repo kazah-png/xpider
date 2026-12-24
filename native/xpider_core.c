@@ -1303,6 +1303,7 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
             || second == 0x6F || second == 0x7F
             || second == 0x6E || second == 0x7E || second == 0xD7
             || second == 0xC4 || second == 0xC5
+            || second == 0x14 || second == 0x15 || second == 0x50
             || second == 0x70 || second == 0x71 || second == 0x72
             || second == 0x73 || second == 0x58 || second == 0x59
             || second == 0x5C || second == 0x5E || second == 0x2E
@@ -1723,11 +1724,14 @@ int xpider_xmm_scalar(xpider_cpu *cpu, uint64_t operand,
             return 1;
         }
         if (kind == XPIDER_SCALAR_BYTE_MASK) {
-            unsigned packed = 0, byte_index;
-            if (mode != XPIDER_SCALAR_BYTE_MASK) return 0;
-            for (byte_index = 0; byte_index < 16; byte_index++) {
-                uint64_t half = cpu->xmm[operand][byte_index / 8];
-                packed |= (unsigned)((half >> (8 * (byte_index % 8) + 7)) & 1) << byte_index;
+            unsigned packed = 0, bit, index, bits;
+            if (mode == XPIDER_SCALAR_BYTE_MASK) bits = 8;
+            else if (mode == XPIDER_SCALAR_DWORD_MASK) bits = 32;
+            else if (mode == XPIDER_SCALAR_QWORD_MASK) bits = 64;
+            else return 0;
+            for (index = 0; index < 128 / bits; index++) {
+                bit = (index + 1) * bits - 1;
+                packed |= (unsigned)((cpu->xmm[operand][bit / 64] >> (bit % 64)) & 1) << index;
             }
             write_reg(cpu, (int)reg, packed, 32);
             return 1;
@@ -2085,6 +2089,8 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
         if (mandatory == 0x66) aligned = 1;
         else if (mandatory != 0xF3) return -1;
         store = second == 0x7F;
+    } else if (second == 0x14 || second == 0x15 || second == 0x50) {
+        if (mandatory != 0 && mandatory != 0x66) return -1;
     } else if (second >= 0x54 && second <= 0x57) {
         /* Packed PS/PD logical operations accept no prefix or 66. */
         if (mandatory != 0 && mandatory != 0x66) return -1;
@@ -2128,6 +2134,11 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
         if (!write_operand(cpu, &op, width, next_rip,
                            cpu->xmm[reg][0] & width_mask(width))) return 0;
         return 1;
+    }
+    if (second == 0x50) {
+        if (op.kind != OP_REG) return -1;
+        return xpider_xmm_scalar(cpu, (unsigned)op.reg, (unsigned)reg,
+                                 mandatory == 0x66 ? XPIDER_SCALAR_QWORD_MASK : XPIDER_SCALAR_DWORD_MASK);
     }
     if (second == 0xD7) {
         if (op.kind != OP_REG) return -1;
@@ -2212,6 +2223,13 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
                         | (result_bits << shift);
             }
         }
+        return 1;
+    }
+    if (second == 0x14 || second == 0x15) {
+        unsigned kind = (mandatory == 0x66 ? 3u : 2u)
+                      | (second == 0x15 ? XPIDER_UNPACK_HIGH : 0u);
+        if (!read_vector(cpu, &op, next_rip, 0, &low, &high)) return 0;
+        xmm_apply_unpack(cpu, (unsigned)reg, kind, low, high);
         return 1;
     }
     if (packed_unpack_kind(second) >= 0) {

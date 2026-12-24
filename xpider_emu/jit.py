@@ -719,7 +719,7 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
                                 address + length)
         return length, handler, False
     if second in (0x10, 0x11, 0x28, 0x29, 0x57, 0x6F, 0x7F, 0x6E, 0x7E,
-                  0xD7, 0xC4, 0xC5, 0xEF, 0xFE, 0x76, 0x70, 0x71, 0x72, 0x73, 0x58, 0x59, 0x5C, 0x5E,
+                  0xD7, 0xC4, 0xC5, 0x14, 0x15, 0x50, 0xEF, 0xFE, 0x76, 0x70, 0x71, 0x72, 0x73, 0x58, 0x59, 0x5C, 0x5E,
                   0x2E, 0x2F, 0x5A, 0x5B, 0x2A, 0x2C, 0x2D) or second in _LANEWISE:
         return _decode_sse(window, address, length, rex, width, mandatory, second)
     if 0x40 <= second <= 0x4F or 0x90 <= second <= 0x9F or second == 0xAF:
@@ -1679,6 +1679,20 @@ def _decode_sse(window, address, length, rex, width, mandatory, second):
             return False
 
         return length + 1, word_lane, False
+    if second in (0x14, 0x15, 0x50):
+        if mandatory not in (0, 0x66):
+            return None
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        bits = 64 if mandatory == 0x66 else 32
+        if second == 0x50:
+            if operand[0] != "reg":
+                return None
+            return length, _sse_movmskb(reg, operand, bits, address + length), False
+        return length, _sse_lanewise(("unpack_h" if second == 0x15 else "unpack_l", bits),
+                                    reg, operand, address + length), False
     if second in (0x6E, 0x7E, 0xD7):
         if mandatory != 0x66:
             return None
@@ -1690,7 +1704,7 @@ def _decode_sse(window, address, length, rex, width, mandatory, second):
         if second == 0xD7:
             if operand[0] != "reg":
                 return None
-            return length, _sse_movmskb(reg, operand, width, next_rip), False
+            return length, _sse_movmskb(reg, operand, 8, next_rip), False
         return (length, _sse_movd(reg, operand, width, second == 0x7E,
                                   next_rip), False)
     if second in (0x5A, 0x5B, 0x2A, 0x2C, 0x2D):
@@ -1866,15 +1880,11 @@ def _sse_movd(reg, operand, width, store, next_rip):
     return handler
 
 
-def _sse_movmskb(register, operand, width, next_rip):
-    def handler(cpu, _r=register, _o=operand, _w=width, _n=next_rip):
+def _sse_movmskb(register, operand, bits, next_rip):
+    def handler(cpu, _r=register, _o=operand, _b=bits, _n=next_rip):
         cpu.rip = _n
         source = cpu.xmm[f"xmm{_o[1]}"]
-        packed = 0
-        for index in range(16):
-            if (source >> (8 * index + 7)) & 1:
-                packed |= 1 << index
-        cpu._write_reg(_r, packed, _w)
+        cpu._write_reg(_r, cpu._xmm_sign_mask(source, 128 // _b, _b), 32)
         return False
     return handler
 

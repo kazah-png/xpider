@@ -51,7 +51,13 @@ signed and unsigned saturating `PADDSB/W`, `PADDUSB/W`, `PSUBSB/W`, `PSUBUSB/W`,
 (register-only, zero-extended destination). Both word operations use
 the three low bits of the imm8; RIP-relative insertion includes that
 byte in the next instruction address. All preserve scalar flags and
-upper YMM halves.
+upper YMM halves. Packed PS/PD sign reductions MOVMSKPS and MOVMSKPD
+use the same helper with four dword or two qword sign bits; all three
+masks zero-extend the entire scalar result. The four legacy PS/PD
+low/high unpacks share the packed integer interleave helper, reading
+the original source bits before writing the destination. They support
+registers or a complete checked m128 in the relaxed alignment model,
+with no floating-point arithmetic.
 They are bit-exact and flag-free, and they are what a vectorised integer loop is made
 of. Immediate `PSRLW/D/Q`, `PSRAW/D`, `PSLLW/D/Q` and
 `PSRLDQ/PSLLDQ` also run directly and inside emitted blocks.

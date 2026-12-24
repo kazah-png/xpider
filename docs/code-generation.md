@@ -614,7 +614,7 @@ for hardware semantics.
 
 The differential tests run each register and memory encoding, including
 high XMM registers, wraparound, masks, self-aliasing and a faulting read.
-The mixed-mode fixture uses a not-yet-emitted UNPCKLPD to verify
+The mixed-mode fixture uses a not-yet-emitted SHUFPS to verify
 that fallback still carries XMM state in both directions. Extended
 operation kinds occupy bits 0–3 and 5 of the helper mode; bit 4
 remains the separate source-memory flag. Rebuild the
@@ -622,10 +622,12 @@ core together with the Python decoder when changing this internal ABI. The integ
 histogram remains at five interpreted instructions; these tests exercise
 additional vector work, not a new speed measurement.
 
-The three SSE2 scalar-lane transfers use four dedicated operation IDs
-(57–60): PINSRW register/memory, PEXTRW register-only and PMOVMSKB
-register-only. The first two retain the full imm8 in the IR, selecting
-its low three bits; the byte-mask operation has no immediate.
+The scalar-lane transfers use six dedicated operation IDs
+(57–62): PINSRW register/memory, PEXTRW register-only and the
+register-only PMOVMSKB, MOVMSKPS and MOVMSKPD. The insertion and
+extraction retain the full imm8 in the IR, selecting its low three
+bits; the three mask operations have no immediate and collect 16 byte,
+4 dword or 2 qword sign bits, respectively.
 The shared native helper takes a GPR index or a checked two-byte
 address for insertion, and an XMM index for extraction or mask.
 It preserves the other XMM bits and upper YMM state and writes the
@@ -634,6 +636,13 @@ uses the address after the final imm8. These helper calls share the
 flag-neutral path and the emitter rejects unrelated width, alignment,
 address or control bits. All 256 controls and high registers are
 tested against real SSE2, with no fallback in any supported transfer.
+The unpack helper also serves UNPCKLPS/UNPCKHPS and
+UNPCKLPD/UNPCKHPD with the existing dword/qword interleave modes.
+These are bit transfers, not floating arithmetic: arbitrary NaN
+payloads, signed zero, and all other source bits are preserved.
+The same complete m128 check, relaxed packed alignment model,
+flag preservation and upper YMM preservation apply. The actual
+CPU oracle uses aligned memory for the legacy instructions.
 
 ## What to build next
 
