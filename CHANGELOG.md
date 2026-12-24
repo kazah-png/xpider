@@ -59,6 +59,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Read-only virtual files support unnamed CreateFileMappingW handles
+  and bounded MapViewOfFile snapshots with exact unmap ownership.
+  Mapping and view lifetimes are independent of source file closure;
+  views are neither writable nor executable and never access host paths.
+
 - Eight legacy SSE2 PSRLW/D/Q, PSRAW/D and PSLLW/D/Q register or memory
   count forms now execute in all four engines. The full low qword is
   the unsigned count, without immediate-style truncation; source aliases,

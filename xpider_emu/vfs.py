@@ -38,6 +38,16 @@ ERROR_ACCESS_DENIED = 5
 ERROR_NOT_ENOUGH_MEMORY = 8
 ERROR_NO_MORE_FILES = 18
 ERROR_NEGATIVE_SEEK = 131
+ERROR_INVALID_ADDRESS = 487
+ERROR_FILE_INVALID = 1006
+ERROR_MAPPED_ALIGNMENT = 1132
+PAGE_READONLY = 2
+FILE_MAP_READ = 4
+MAX_MAPPINGS = 32
+MAX_VIEWS = 32
+VIEW_GRANULARITY = 64 * 1024
+VIEW_BASE = 0x7FF800000000
+VIEW_SIZE = 64 * 1024 * 1024
 
 
 def normalize_name(name: str) -> str:
@@ -78,9 +88,11 @@ class VirtualFiles:
         self._handles: dict[int, _FileHandle] = {}
         self._searches: dict[int, deque[bytes]] = {}
         self._next_handle = FILE_HANDLE_BASE
+        self._mappings: dict[int, tuple[bytes, int]] = {}
+        self._views: dict[int, tuple[object, int, object]] = {}
 
     def _allocate_handle(self) -> int:
-        # Files and searches share one non-recycling namespace, but have
+        # Files, mappings and searches share one non-recycling namespace, but have
         # different object tables and cannot be used interchangeably.
         if self._next_handle >= INVALID_HANDLE - 1:
             return INVALID_HANDLE
@@ -211,8 +223,81 @@ class VirtualFiles:
         data = self._contents.get(normalize_name(name))
         return len(data) if data is not None else None
 
+    def create_mapping(self, handle: int, size: int) -> tuple[int, int]:
+        """Retain immutable file bytes independently of the source handle."""
+        error = self.handle_error(handle, require_readable=True)
+        if error:
+            return 0, error
+        data = self._handles[handle].data
+        if not data:
+            return 0, ERROR_FILE_INVALID
+        if type(size) is not int or not 0 <= size <= len(data):
+            return 0, ERROR_INVALID_PARAMETER
+        if len(self._mappings) >= MAX_MAPPINGS:
+            return 0, ERROR_NOT_ENOUGH_MEMORY
+        mapping = self._allocate_handle()
+        if mapping == INVALID_HANDLE:
+            return 0, ERROR_NOT_ENOUGH_MEMORY
+        self._mappings[mapping] = (data, size or len(data))
+        return mapping, 0
+
+    def map_view(self, memory, handle: int, offset: int, size: int) -> tuple[int, int]:
+        """Copy an exact read-only slice into a bounded synthetic guest view."""
+        entry = self._mappings.get(handle)
+        if entry is None:
+            return 0, ERROR_INVALID_HANDLE
+        data, extent = entry
+        if (type(offset) is not int or type(size) is not int
+                or not 0 <= offset < extent or not 0 <= size <= extent - offset):
+            return 0, ERROR_INVALID_PARAMETER
+        if offset % VIEW_GRANULARITY:
+            return 0, ERROR_MAPPED_ALIGNMENT
+        size = size or extent - offset
+        if len(self._views) >= MAX_VIEWS:
+            return 0, ERROR_NOT_ENOUGH_MEMORY
+        # The table belongs to a single guest memory while views are live.
+        if any(view[0] is not memory for view in self._views.values()):
+            return 0, ERROR_INVALID_PARAMETER
+        candidate = VIEW_BASE
+        end = VIEW_BASE + VIEW_SIZE
+        # Also retain the address of an owned view whose mapping was
+        # externally removed: its numeric record must not be overwritten.
+        owned = [(start, start + view[1]) for start, view in self._views.items()]
+        for start, stop in sorted((*memory.mapped_ranges(), *owned)):
+            if stop <= candidate:
+                continue
+            if start >= end or candidate + size <= start:
+                break
+            candidate = (stop + VIEW_GRANULARITY - 1) & -VIEW_GRANULARITY
+            if candidate >= end:
+                return 0, ERROR_NOT_ENOUGH_MEMORY
+        if candidate + size > end:
+            return 0, ERROR_NOT_ENOUGH_MEMORY
+        try:
+            token = memory.map(candidate, size, "r", data[offset:offset+size])
+        except MemoryError:
+            return 0, ERROR_NOT_ENOUGH_MEMORY
+        except ValueError:
+            return 0, ERROR_INVALID_PARAMETER
+        self._views[candidate] = (memory, size, token)
+        return candidate, 0
+
+    def unmap_view(self, memory, address: int) -> bool:
+        view = self._views.get(address)
+        if view is None or view[0] is not memory:
+            return False
+        _, size, token = view
+        try:
+            memory.unmap(address, size, token=token)
+        except ValueError:
+            return False
+        del self._views[address]
+        return True
+
     def close(self, handle: int) -> int:
-        return 1 if self._handles.pop(handle, None) is not None else 0
+        if self._handles.pop(handle, None) is not None:
+            return 1
+        return int(self._mappings.pop(handle, None) is not None)
 
 
 def _read_utf16(memory, address: int, limit: int = MAX_PATH_CODE_UNITS) -> str | None:
@@ -418,6 +503,23 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None):
     def find_close(handle=0, *_rest):
         return 1 if table.find_close(handle) else fail(ERROR_INVALID_HANDLE)
 
+    def create_file_mapping(handle, security, protection, high, low, name):
+        if security or name or protection & 0xFFFFFFFF != PAGE_READONLY:
+            return fail(ERROR_INVALID_PARAMETER)
+        size = ((high & 0xFFFFFFFF) << 32) | (low & 0xFFFFFFFF)
+        mapping, error = table.create_mapping(handle, size)
+        return fail(error) if error else mapping
+
+    def map_view_of_file(handle, access, high, low, size):
+        if access & 0xFFFFFFFF != FILE_MAP_READ:
+            return fail(ERROR_ACCESS_DENIED)
+        offset = ((high & 0xFFFFFFFF) << 32) | (low & 0xFFFFFFFF)
+        address, error = table.map_view(memory, handle, offset, size)
+        return fail(error) if error else address
+
+    def unmap_view_of_file(address=0, *_rest):
+        return 1 if table.unmap_view(memory, address) else fail(ERROR_INVALID_ADDRESS)
+
     def close_handle(handle=0, *_rest):
         return 1 if table.close(handle) else fail(ERROR_INVALID_HANDLE)
 
@@ -433,6 +535,9 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None):
         ("kernel32.dll", "FindFirstFileW"): find_first_file,
         ("kernel32.dll", "FindNextFileW"): find_next_file,
         ("kernel32.dll", "FindClose"): find_close,
+        ("kernel32.dll", "CreateFileMappingW"): create_file_mapping,
+        ("kernel32.dll", "MapViewOfFile"): map_view_of_file,
+        ("kernel32.dll", "UnmapViewOfFile"): unmap_view_of_file,
         ("kernel32.dll", "CloseHandle"): close_handle,
     }
 
@@ -440,7 +545,8 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None):
 FILE_SYMBOLS = ("CreateFileW", "ReadFile", "SetFilePointer", "SetFilePointerEx",
                 "GetFileSize", "GetFileSizeEx", "GetFileAttributesW",
                 "GetFileAttributesExW", "FindFirstFileW", "FindNextFileW",
-                "FindClose", "CloseHandle")
+                "FindClose", "CreateFileMappingW", "MapViewOfFile",
+                "UnmapViewOfFile", "CloseHandle")
 
 
 def file_service_placeholders():

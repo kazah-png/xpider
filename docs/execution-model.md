@@ -866,6 +866,32 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   Up to 32 searches may be live, including exhausted searches until
   FindClose. FindClose, not CloseHandle, releases them; ordinary file
   operations reject search handles. No host paths or metadata are read.
+- [`CreateFileMappingW`](https://learn.microsoft.com/windows/win32/api/memoryapi/nf-memoryapi-createfilemappingw)
+  accepts a readable virtual file handle, PAGE_READONLY, null security
+  and name pointers, and a high/low DWORD maximum size (zero means the
+  whole file). It consumes both extra Win64 stack arguments. A
+  nonzero maximum must fit within the immutable file; empty files fail.
+  [`MapViewOfFile`](https://learn.microsoft.com/windows/win32/api/memoryapi/nf-memoryapi-mapviewoffile)
+  accepts only FILE_MAP_READ, a 64 KiB-aligned unsigned file offset
+  (two DWORDs), and a fifth stack argument containing the 64-bit byte
+  length; zero extends to the mapping's end. The whole requested span
+  must fit within the mapping. The first available aligned address in a
+  separate synthetic 64 MiB arena is chosen, avoiding other guest
+  mappings. Each view is an exact immutable guest memory snapshot,
+  readable but neither writable nor executable. There is no page
+  rounding, host mapping, named/shared memory, writeback or paging-file
+  backing. Up to 32 mapping handles and 32 views may be live, subject
+  to the existing guest memory quotas. Closing the source file does
+  not invalidate its mapping; closing the mapping does not invalidate
+  any existing view. [`UnmapViewOfFile`](https://learn.microsoft.com/windows/win32/api/memoryapi/nf-memoryapi-unmapviewoffile)
+  requires the exact still-owned view base, returns 1 on success and
+  releases the guest region. Unmapped addresses can be reused; mapping
+  handles share the monotonic file/search namespace and are not recycled.
+  Views do not move file cursors or make any new file accessible.
+  Invalid or unsupported mapping calls return zero; optional last-error
+  codes include 5 for access, 6 for wrong handles, 8 for capacity,
+  87 for invalid arguments/ranges, 487 for invalid view pointers,
+  1006 for empty files and 1132 for misaligned in-range offsets.
 - With both the virtual files and `--win32-threads` enabled, file services
   use the calling thread's TEB-backed last-error slot. The existing
   synthetic return values, checked pointers and immutable data remain:
