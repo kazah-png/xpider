@@ -135,6 +135,13 @@ the interpreter documents, and it reproduces the NaN canonicalization, the
 indefinite value for invalid and out-of-range results and the sign rules for
 division by zero.
 
+Legacy SSSE3 horizontal packed additions and subtractions (six XMM
+forms including saturated signed words) now run directly in the native
+core and emitted blocks. The same integer helper handles the six VEX
+forms independently per 128-bit lane at both vector widths, with the
+existing VEX upper-half rules. GNU SSSE3 and AVX2 hardware oracles
+compare lane results independently of the emulator.
+
 ## Contract
 
 `native/xpider_core.h` is the ABI the Python runtime speaks:

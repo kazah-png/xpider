@@ -64,6 +64,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Six legacy SSSE3 horizontal packed integer operations now execute in
+  the Python JIT, direct native core and block emitter. The shared native
+  ALU also covers all six VEX horizontal forms in both vector widths.
+  Nine tests compare wrapping and saturated results, aliases, exact
+  memory spans, flags and real SSSE3/AVX2 hardware oracles.
+
 - The explicit process environment supports synthetic create, replace and
   delete through `SetEnvironmentVariableW`. Checked new blocks update the
   PEB pointer, lookup and expansion together, preserving the permanent

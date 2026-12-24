@@ -174,6 +174,18 @@ runtime's relaxed packed memory alignment model. Invalid prefixed
 stores remain rejected. These additions do not advertise SSE3 in CPUID.
 See [Intel SDM, SSE3 duplicate moves](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 
+Legacy SSSE3 horizontal packed integer operations PHADDW, PHADDD,
+PHADDSW, PHSUBW, PHSUBD and PHSUBSW (`66 0F 38 01/02/03/05/06/07`)
+now run in all four engines. Adjacent pairs from the original destination
+occupy the low result half, and pairs from the original source occupy the
+high half. Subtraction is even lane minus odd lane; unsaturated results
+wrap to the lane width, and the SW forms clamp signed 16-bit results.
+Register aliases read both original operands. Memory forms check the full
+m128 span and retain the runtime's relaxed packed memory alignment model;
+flags and upper YMM halves are untouched, and REX.W is ignored. Unprefixed
+MMX forms remain unsupported; CPUID does not advertise SSSE3. See
+[Intel SDM, SSSE3 horizontal addition/subtraction](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+
 ## AVX / VEX arithmetic
 
 - XMM registers hold the low 128 bits and the upper YMM halves are stored
@@ -224,8 +236,13 @@ See [Intel SDM, SSE3 duplicate moves](https://www.intel.com/content/www/us/en/de
 - VEX bitwise operations cover VANDPS/PD, VANDNPS/PD, VORPS/PD, VXORPS/PD
   and the scalar VXORSS/VXORSD merge forms, and VMOVD/VMOVQ move one integer
   or qword between a GPR or memory and the low end of an XMM register.
-- AVX2 adds VPHADDW/D and VPHSUBW/D with their saturating word forms,
-  VPMADDUBSW, VPSIGNB/W/D, VPMULHRSW, VPBLENDVB and VBLENDVPS/VBLENDVPD with
+- The VEX VPHADDW/D and VPHSUBW/D forms (including signed saturated
+  words) now use the same integer semantics in the native core,
+  independently within each 128-bit half. VEX.128 clears the upper YMM
+  half; VEX.256 retains distinct groups in both halves. Memory sources
+  check the full vector span. The existing VEX execution path, not the
+  legacy block IR, handles these encodings.
+- AVX2 also adds VPMADDUBSW, VPSIGNB/W/D, VPMULHRSW, VPBLENDVB and VBLENDVPS/VBLENDVPD with
   their per-lane is4 masks.
 - AVX2 masked moves (VPMASKMOVD/Q, VMASKMOVPS/PD) and VSIB gathers
   (VPGATHERDD/DQ/QD/QQ, VGATHERDPS/DPD/QPS/QPD) access only active lanes and

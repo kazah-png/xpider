@@ -291,6 +291,14 @@ def _decode_one(reader):
             if field & 7:
                 raise DecoderError("NOP requires opcode extension /0")
             return codegen.operation(codegen.NOP)
+        if second == 0x38 and operand_size and not code_segment:
+            kind = codegen.XMM_HORIZONTAL_KINDS.get(reader.byte())
+            if kind is None:
+                raise DecoderError("unsupported 66 0F 38 operation")
+            operand, field = _modrm(reader, rex)
+            if operand.is_register:
+                return codegen.xmm_alu(kind, field, src=operand.register)
+            return codegen.xmm_alu(kind, field, **_address_fields(operand, reader))
         if second in (0x10, 0x11, 0x28, 0x29) and not code_segment:
             # MOVUPS/MOVAPS and their 66-prefixed packed-double forms.
             # Both move bits; only the memory alignment rule differs.

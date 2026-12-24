@@ -1280,6 +1280,19 @@ static int packed_unpack_kind(unsigned opcode) {
     }
 }
 
+/* 66 0F 38 horizontal packed integer operations, also used by VEX. */
+static int horizontal_kind(unsigned opcode) {
+    switch (opcode) {
+        case 0x01: return XPIDER_VEC_HORIZONTAL_FIRST;
+        case 0x02: return XPIDER_VEC_HORIZONTAL_FIRST + 1;
+        case 0x03: return XPIDER_VEC_HORIZONTAL_FIRST + 2;
+        case 0x05: return XPIDER_VEC_HORIZONTAL_FIRST + 3;
+        case 0x06: return XPIDER_VEC_HORIZONTAL_FIRST + 4;
+        case 0x07: return XPIDER_VEC_HORIZONTAL_FIRST + 5;
+        default: return -1;
+    }
+}
+
 static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
                        unsigned mandatory) {
     struct operand op;
@@ -1294,6 +1307,17 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
         if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
         if ((reg & 7) != 0) return -1;
         return 1;
+    }
+    if (second == 0x38 && mandatory == 0x66) {
+        uint8_t third;
+        int kind;
+        if (!fetch8(cpu, &third)) return 0;
+        kind = horizontal_kind(third);
+        if (kind < 0) return -1;
+        if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+        return xpider_xmm_alu(cpu,
+            op.kind == OP_REG ? (uint64_t)op.reg : address_of(cpu, &op, cpu->rip),
+            (unsigned)reg, (unsigned)kind | (op.kind == OP_REG ? 0 : XPIDER_VEC_MEMORY));
     }
     if (second == 0x5A || second == 0x5B || second == 0x2A || second == 0x2C)
         return run_conversion(cpu, rex, mandatory, second);
@@ -1513,6 +1537,9 @@ static uint64_t madd_words_pair(uint64_t left, uint64_t right) {
 static void xmm_apply_saturate(xpider_cpu *cpu, unsigned reg, unsigned kind,
                                const uint64_t *source);
 
+static void horizontal_int_lane(const uint64_t *target, const uint64_t *source,
+                                unsigned kind, uint64_t *out);
+
 static void xmm_apply_lanes(xpider_cpu *cpu, unsigned reg, unsigned kind,
                             uint64_t low, uint64_t high) {
     unsigned bits, half_index, shift;
@@ -1527,6 +1554,13 @@ static void xmm_apply_lanes(xpider_cpu *cpu, unsigned reg, unsigned kind,
          * using the existing immediate helper; every lane is <=64 bits. */
         xpider_xmm_shift(cpu, low > 255 ? 255 : low, reg,
                          kind - XPIDER_VEC_COUNT_SHIFT_FIRST);
+        return;
+    }
+    if (kind >= XPIDER_VEC_HORIZONTAL_FIRST && kind <= XPIDER_VEC_HORIZONTAL_LAST) {
+        uint64_t out[2];
+        horizontal_int_lane(cpu->xmm[reg], source, kind, out);
+        cpu->xmm[reg][0] = out[0];
+        cpu->xmm[reg][1] = out[1];
         return;
     }
     switch (kind) {
@@ -2883,7 +2917,10 @@ static void unpack_lane(const uint64_t *target, const uint64_t *source,
 }
 
 static void horizontal_int_lane(const uint64_t *target, const uint64_t *source,
-                                unsigned bits, uint64_t *out) {
+                                unsigned kind, uint64_t *out) {
+    unsigned mode = kind - XPIDER_VEC_HORIZONTAL_FIRST;
+    unsigned bits = (mode % 3 == 1) ? 32 : 16;
+    int subtract = mode >= 3, saturate = mode % 3 == 2;
     unsigned lanes = 128 / bits;
     unsigned half = lanes / 2;
     unsigned per_word = 64 / bits;
@@ -2900,7 +2937,15 @@ static void horizontal_int_lane(const uint64_t *target, const uint64_t *source,
             uint64_t b = (values[(first + 1) / per_word]
                           >> (bits * ((first + 1) % per_word))) & mask;
             unsigned position = bits * (group * half + lane);
-            out[position / 64] |= ((a + b) & mask) << (position % 64);
+            uint64_t value = subtract ? a - b : a + b;
+            if (saturate) {
+                int64_t result = subtract ? signed_word(a) - signed_word(b)
+                                          : signed_word(a) + signed_word(b);
+                if (result > 32767) result = 32767;
+                if (result < -32768) result = -32768;
+                value = (uint64_t)result;
+            }
+            out[position / 64] |= (value & mask) << (position % 64);
         }
     }
 }
@@ -3689,15 +3734,16 @@ static int run_vex_structure(xpider_cpu *cpu, struct vex_prefix *vex,
         write_vec(cpu, reg, vex->bits, result);
         return 1;
     }
-    if (vex->map == 2 && vex->pp == 1 && opcode == 0x02) {
-        /* VPHADDD adds adjacent dword pairs inside each 128-bit lane. */
+    if (vex->map == 2 && vex->pp == 1 && horizontal_kind(opcode) >= 0) {
+        /* Each 128-bit half keeps its own horizontal groups. */
         if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
         next_rip = cpu->rip;
         if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
             return 0;
         read_vec(cpu, (int)vex->vvvv, vex->bits, left);
         for (index = 0; index < words; index += 2) {
-            horizontal_int_lane(&left[index], &source[index], 32, lane_out);
+            horizontal_int_lane(&left[index], &source[index],
+                                (unsigned)horizontal_kind(opcode), lane_out);
             result[index] = lane_out[0];
             result[index + 1] = lane_out[1];
         }

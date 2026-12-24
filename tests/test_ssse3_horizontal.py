@@ -1,0 +1,248 @@
+"""Packed horizontal SSSE3 and lane-local AVX forms with a host oracle."""
+import itertools
+import platform
+import random
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from tests.test_sse_compare import CODE, DATA, OUTPUT, HIGH, cpu_for, select
+from xpider_emu import codegen
+from xpider_emu.cpu import UnsupportedInstruction
+from xpider_emu.memory import MemoryFault
+from xpider_emu.native import load_library
+
+FORMS = ((1,16,False,False,"phaddw"), (2,32,False,False,"phaddd"),
+         (3,16,False,True,"phaddsw"), (5,16,True,False,"phsubw"),
+         (6,32,True,False,"phsubd"), (7,16,True,True,"phsubsw"))
+
+
+def result(form,a,b):
+    _,bits,subtract,saturate,_ = form
+    width=bits//8
+    out=bytearray()
+    for vector in (a,b):
+        lanes=[int.from_bytes(vector[i:i+width],"little",signed=True)
+               for i in range(0,16,width)]
+        for left,right in zip(lanes[::2],lanes[1::2]):
+            value=left-right if subtract else left+right
+            if saturate: value=min((1<<(bits-1))-1,max(-(1<<(bits-1)),value))
+            out.extend((value % (1<<bits)).to_bytes(width,"little"))
+    return bytes(out)
+
+
+def pairs():
+    patterns=[bytes(16),bytes([255])*16,bytes(range(16)),bytes(range(255,239,-1)),
+              bytes.fromhex("ff7f0100ff7fff7f0080ffff00800080"),
+              bytes.fromhex("00800100ff7fffff010000800080ff7f"),
+              bytes.fromhex("ffffff7f0100000000000080ffffffff"),
+              bytes.fromhex("0000008001000000ffffff7fffffffff")]
+    vectors=list(itertools.product(patterns,repeat=2))
+    rng=random.Random(38403)
+    vectors.extend((rng.getrandbits(128).to_bytes(16,"little"),
+                    rng.getrandbits(128).to_bytes(16,"little")) for _ in range(256))
+    return vectors
+
+
+def encoded(opcode,batch):
+    code=bytearray()
+    for i,_ in enumerate(batch):
+        a,b,out=32*i,32*i+16,48*i
+        code+=bytes.fromhex("440f1088")+struct.pack("<i",a)
+        code+=bytes.fromhex("440f10b8")+struct.pack("<i",b)
+        code+=bytes((0x66,0x45,0x0f,0x38,opcode,0xcf))
+        code+=bytes.fromhex("440f118a")+struct.pack("<i",out)
+        code+=bytes.fromhex("440f1088")+struct.pack("<i",a)
+        code+=bytes((0x66,0x44,0x0f,0x38,opcode,0x88))+struct.pack("<i",b)
+        code+=bytes.fromhex("440f118a")+struct.pack("<i",out+16)
+        code+=bytes((0x66,0x4d,0x0f,0x38,opcode,0xff))
+        code+=bytes.fromhex("440f11ba")+struct.pack("<i",out+32)
+    return code+b"\xf4"
+
+
+def vex_vectors():
+    vectors=pairs()
+    # Distinct independently chosen upper halves exercise lane locality.
+    return [(a+vectors[-i-1][1],b+vectors[-i-1][0]) for i,(a,b) in enumerate(vectors[:32])]
+
+
+class HorizontalArithmeticTests(unittest.TestCase):
+    def check_backend(self,backend):
+        vectors=pairs()
+        for form in FORMS:
+            for start in range(0,len(vectors),64):
+                batch=vectors[start:start+64]
+                expected=b"".join(result(form,a,b)*2+result(form,b,b) for a,b in batch)
+                cpu=cpu_for(encoded(form[0],batch),b"".join(a+b for a,b in batch))
+                flags=dict(cpu.flags)
+                select(cpu,backend)
+                try:
+                    steps=len(batch)*9+1
+                    self.assertEqual(cpu.run(1000),steps)
+                    self.assertEqual(cpu.memory.read(OUTPUT,len(expected)),expected,(backend,form,start))
+                    self.assertEqual(cpu.flags,flags)
+                    self.assertEqual((cpu.ymm_high[9],cpu.ymm_high[15]),(HIGH,HIGH))
+                    if backend=="jit": self.assertEqual(cpu.jit_runner.fallbacks,0)
+                    elif backend=="native": self.assertEqual(cpu.native_runner.fallbacks,0)
+                    elif backend=="block":
+                        self.assertEqual(cpu.native_runner.fallbacks,1)
+                        self.assertEqual(cpu.native_runner.executed,steps-1)
+                finally:
+                    if cpu.native_runner is not None: cpu.native_runner.close()
+
+    def test_interpreter_and_python_jit(self):
+        for backend in ("interpreter","jit"): self.check_backend(backend)
+
+    @unittest.skipIf(load_library() is None,"native core not built")
+    def test_native(self): self.check_backend("native")
+
+    @unittest.skipUnless(codegen.available(),"native block emitter unavailable")
+    def test_blocks(self): self.check_backend("block")
+
+    def test_rip_sib_checked_spans_and_unmodified_state_on_fault(self):
+        a,b=pairs()[35]
+        for form in FORMS:
+            opcode=form[0]
+            rip=bytes((0x66,0x4c,0x0f,0x38,opcode,0x0d))
+            rip+=struct.pack("<i",DATA+3-(CODE+len(rip)+4))
+            sib=bytes((0x66,0x4e,0x0f,0x38,opcode,0x4c,0x80,0x10))
+            for backend in ("interpreter","jit","native","block"):
+                if backend=="native" and load_library() is None: continue
+                if backend=="block" and not codegen.available(): continue
+                for code,pad in ((rip,3),(sib,28)):
+                    for missing in (0,1):
+                        cpu=cpu_for(code+b"\xf4",bytes(pad)+b[:16-missing],pad+16-missing)
+                        cpu.regs["r8"]=3
+                        cpu.xmm["xmm9"]=int.from_bytes(a,"little")
+                        flags=dict(cpu.flags)
+                        select(cpu,backend)
+                        try:
+                            if missing:
+                                with self.assertRaises(MemoryFault): cpu.run(10)
+                            else: self.assertEqual(cpu.run(10),2)
+                            self.assertEqual(cpu.xmm["xmm9"].to_bytes(16,"little"),
+                                             a if missing else result(form,a,b))
+                            self.assertEqual(cpu.ymm_high[9],HIGH)
+                            self.assertEqual(cpu.flags,flags)
+                        finally:
+                            if cpu.native_runner is not None: cpu.native_runner.close()
+
+    def test_unprefixed_mmx_and_other_prefixes_are_not_xmm_operations(self):
+        for form in FORMS:
+            for prefix in (b"",b"\xf2",b"\xf3"):
+                code=prefix+bytes((0x45,0x0f,0x38,form[0],0xcf,0xf4))
+                for backend in ("interpreter","jit","native","block"):
+                    if backend=="native" and load_library() is None: continue
+                    if backend=="block" and not codegen.available(): continue
+                    cpu=cpu_for(code,b"")
+                    cpu.xmm["xmm9"]=HIGH
+                    select(cpu,backend)
+                    try:
+                        with self.assertRaises(UnsupportedInstruction): cpu.run(10)
+                        self.assertEqual(cpu.xmm["xmm9"],HIGH)
+                    finally:
+                        if cpu.native_runner is not None: cpu.native_runner.close()
+
+    @unittest.skipUnless(codegen.available(),"native block emitter unavailable")
+    def test_ir_strict_horizontal_kind_and_operand_fields(self):
+        for kind in range(96,102):
+            raw=codegen.xmm_alu(kind,9,src=15)
+            mem=codegen.xmm_alu(kind,9,base=0)
+            for bad in ((*raw[:4],95<<16),(*raw[:4],102<<16),(*raw[:4],112<<16),
+                        (raw[0],16,*raw[2:]),(raw[0],raw[1],16,*raw[3:]),
+                        (raw[0]|codegen.WIDTH_32,*raw[1:]),(*raw[:3],1,raw[4]),
+                        (*mem[:4],mem[4]|0x4000)):
+                with self.assertRaises(codegen.BlockRejected): codegen.compile_block([bad])
+
+    def test_vex_lane_local_register_memory_and_alias(self):
+        for form in FORMS:
+            for a,b in vex_vectors():
+                full=result(form,a[:16],b[:16])+result(form,a[16:],b[16:])
+                for width in (16,32):
+                    for rm in (0xc2,0x00,0xd2,0xca):
+                        dst=(rm>>3)&7
+                        code=bytes((0xc4,0xe2,0x71 if width==16 else 0x75,form[0],rm,0xf4))
+                        for backend in ("interpreter","jit","native","block"):
+                            if backend=="native" and load_library() is None: continue
+                            if backend=="block" and not codegen.available(): continue
+                            cpu=cpu_for(code,b)
+                            for i,value in ((1,a),(2,b)):
+                                cpu.xmm[f"xmm{i}"]=int.from_bytes(value[:16],"little")
+                                cpu.ymm_high[i]=int.from_bytes(value[16:],"little")
+                            cpu.ymm_high[0]=HIGH
+                            flags=dict(cpu.flags)
+                            select(cpu,backend)
+                            try:
+                                self.assertEqual(cpu.run(10),2)
+                                got=cpu.xmm[f"xmm{dst}"].to_bytes(16,"little")+cpu.ymm_high[dst].to_bytes(16,"little")
+                                self.assertEqual(got,full if width==32 else full[:16]+bytes(16))
+                                self.assertEqual(cpu.flags,flags)
+                                if backend=="native": self.assertEqual(cpu.native_runner.fallbacks,0)
+                            finally:
+                                if cpu.native_runner is not None: cpu.native_runner.close()
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and
+                         platform.machine().lower() in ("x86_64","amd64") and
+                         shutil.which("gcc"),"GNU x86-64 SSSE3 oracle unavailable")
+    def test_host_ssse3(self):
+        asm=[".text",".globl products","products:"]
+        data,expected=bytearray(),bytearray()
+        for form in FORMS:
+            mnemonic=form[-1]
+            for a,b in pairs():
+                at,out=len(data),len(expected)
+                data+=a+b
+                expected+=result(form,a,b)*2+result(form,b,b)
+                asm.extend((f"movups {at}(%rdi), %xmm9",f"movups {at+16}(%rdi), %xmm15",
+                            f"{mnemonic} %xmm15, %xmm9",f"movups %xmm9, {out}(%rsi)",
+                            f"movups {at}(%rdi), %xmm9",f"{mnemonic} {at+16}(%rdi), %xmm9",
+                            f"movups %xmm9, {out+16}(%rsi)",f"{mnemonic} %xmm15, %xmm15",
+                            f"movups %xmm15, {out+32}(%rsi)"))
+        asm.extend(("ret",'.section .note.GNU-stack,"",@progbits'))
+        self.host_oracle(asm,data,expected,"ssse3")
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and
+                         platform.machine().lower() in ("x86_64","amd64") and
+                         shutil.which("gcc"),"GNU x86-64 AVX2 oracle unavailable")
+    def test_host_avx2(self):
+        asm=[".text",".globl products","products:"]
+        data,expected=bytearray(),bytearray()
+        for form in FORMS:
+            mnemonic="v"+form[-1]
+            for a,b in vex_vectors():
+                at,out=len(data),len(expected)
+                data+=a+b
+                full=result(form,a[:16],b[:16])+result(form,a[16:],b[16:])
+                expected+=(full[:16]+bytes(16))*2+full*2
+                asm.extend((f"vmovups {at}(%rdi), %ymm1",f"vmovups {at+32}(%rdi), %ymm2",
+                            f"{mnemonic} %xmm2, %xmm1, %xmm0",f"vmovups %ymm0, {out}(%rsi)",
+                            f"{mnemonic} {at+32}(%rdi), %xmm1, %xmm0",f"vmovups %ymm0, {out+32}(%rsi)",
+                            f"{mnemonic} %ymm2, %ymm1, %ymm0",f"vmovups %ymm0, {out+64}(%rsi)",
+                            f"{mnemonic} {at+32}(%rdi), %ymm1, %ymm0",f"vmovups %ymm0, {out+96}(%rsi)"))
+        asm.extend(("vzeroupper","ret",'.section .note.GNU-stack,"",@progbits'))
+        self.host_oracle(asm,data,expected,"avx2")
+
+    def host_oracle(self,asm,data,expected,feature):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            (root/"products.S").write_text("\n".join(asm)+"\n")
+            (root/"main.c").write_text(
+                '#include <stdio.h>\nextern void products(const unsigned char*, unsigned char*);\n'
+                f'_Alignas(32) static unsigned char data[{len(data)}];\n'
+                f'static unsigned char output[{len(expected)}];\n'
+                f'int main(void) {{ if(!__builtin_cpu_supports("{feature}")) return 77;'
+                'if(fread(data,1,sizeof data,stdin)!=sizeof data) return 1;'
+                'products(data,output); return fwrite(output,1,sizeof output,stdout)!=sizeof output; }\n')
+            subprocess.run(["gcc","-march=x86-64",str(root/"main.c"),str(root/"products.S"),
+                            "-o",str(root/"products")],check=True)
+            actual=subprocess.run([str(root/"products")],input=bytes(data),capture_output=True)
+            if actual.returncode==77: self.skipTest(f"host lacks {feature}")
+            actual.check_returncode()
+        self.assertEqual(actual.stdout,bytes(expected))
+
+
+if __name__=="__main__": unittest.main()

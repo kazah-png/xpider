@@ -676,6 +676,17 @@ the packed selection helper with fixed lane selectors. The emitter
 preserves the scalar flags and the runner synchronizes XMM results;
 upper YMM halves are untouched.
 
+Six SSSE3 horizontal packed integer operations extend the existing
+packed ALU kinds with 96–101 (PHADDW/D/SW and PHSUBW/D/SW in that
+order). The 66 0F 38 decoder maps only those six encodings to the
+register/memory ALU IR; bit 4 remains the separate memory-source flag.
+The shared native lane helper computes both original groups into a
+local result before writing either half. Exact m128 spans, ignored
+REX.W, flag preservation and untouched upper YMM halves follow the
+legacy model. The same helper handles both VEX widths in the direct
+core; VEX execution does not use this legacy IR. Register and memory
+IR fields remain strictly checked, including the newly reserved 102.
+
 ## What to build next
 
 Coverage is no longer the problem: the fixture executes 99.8% of its
