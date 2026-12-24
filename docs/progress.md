@@ -27,7 +27,7 @@ missing code that a title would execute immediately.
 | Kernel and OS services | 15% | 25% | 3.8 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries and per-thread and aggregate process timing accounting independent of virtual idle time, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section and shared/exclusive SRW condition waits with notification/expiry and untimed mode-preserving reacquisition, value-based address waits with FIFO single/all notification and fixed virtual deadlines, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion, ambiguous seek results, fixed-time metadata queries and stable canonical file identity with legacy and extended handle metadata), heap, bounded flat enumeration and read-only virtual file mapping with independent view lifetime, and a deterministic relative clock with fixed-epoch UTC FILETIME and Gregorian calendar snapshots with checked bidirectional guest-record conversion |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
-| Input and peripherals | 3% | 18% | 0.5 | scripted controllers with buttons, triggers, sticks, coherent independently revision-tagged raw and calibrated connection snapshots and bounded guest-readable raw/filtered full-packet and timestamped press/release FIFOs with checked single and batch reads and overflow accounting, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
+| Input and peripherals | 3% | 18% | 0.5 | scripted controllers with buttons, triggers, sticks, coherent independently revision-tagged raw and calibrated connection snapshots and bounded guest-readable raw/filtered full-packet and timestamped press/release FIFOs with checked single and batch reads and overflow accounting, virtual dual-motor output with independent bounded host capture and guest-readable transition FIFO; no host hooks or physical force feedback |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
@@ -2742,6 +2742,26 @@ GPU rises from 34% to 35%: fragment output now has an independent
 bitwise composition family as well as numeric blending. The weighted
 estimate increases from 38.80% to 39.05% (39.0% displayed).
 No actual ROP register, physical GPU or commercial title was tested.
+
+### Guest motor transition FIFO review
+
+The four synthetic controllers now expose a global guest-readable FIFO
+of effective virtual motor transitions with single and batch consumption
+and saturation of the cumulative loss counter. It remains separate from
+the existing nondestructive Python capture. Disconnect-induced stops
+retain the original script tick and every read preserves motor state and
+the input packet and button queues.
+
+Six [vibration event tests](../tests/test_input_vibration_events.py)
+cover 4,096 seeded four-slot transitions against an independent ledger,
+same-tick ordering, dropped-oldest overflow, timestamp and loss limits,
+complete output spans, failed consumers, and the opt-in guest ABI
+across the four backend selections.
+
+Input remains at 18% and the weighted estimate remains 39.05%
+(39.0% displayed). This adds guest telemetry access to motor output
+already modeled; no new physical device, haptics, XInput or commercial
+game behavior has been demonstrated.
 
 ## Related work: decomp.dev
 

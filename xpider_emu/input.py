@@ -25,6 +25,8 @@ PACKET_BYTES = 24 + STATE_BYTES
 PACKET_EVENT_STATS_BYTES = 16
 MAX_PACKET_EVENTS = 256
 VIBRATION_BYTES = 4
+VIBRATION_EVENT_BYTES = 16
+VIBRATION_EVENT_STATS_BYTES = 16
 VIBRATION_MAX = 0xFFFF
 MAX_VIBRATION_EVENTS = 256
 BUTTON_EVENT_BYTES = 16
@@ -181,6 +183,8 @@ class InputDevice:
         self._vibration = [(0, 0) for _ in range(MAX_CONTROLLERS)]
         self._vibration_events = deque(maxlen=MAX_VIBRATION_EVENTS)
         self.vibration_dropped = 0
+        self._unread_vibration_events = deque(maxlen=MAX_VIBRATION_EVENTS)
+        self._unread_vibration_dropped = 0
         self._button_events = [deque(maxlen=MAX_BUTTON_EVENTS) for _ in range(MAX_CONTROLLERS)]
         self._button_dropped = [0] * MAX_CONTROLLERS
         self._dead_zones = [(0, 0, 0)] * MAX_CONTROLLERS
@@ -465,6 +469,10 @@ class InputDevice:
         if len(self._vibration_events) == MAX_VIBRATION_EVENTS:
             self.vibration_dropped += 1
         self._vibration_events.append((tick, index, left, right))
+        if len(self._unread_vibration_events) == MAX_VIBRATION_EVENTS:
+            self._unread_vibration_dropped = min(
+                _MAX_U64, self._unread_vibration_dropped + 1)
+        self._unread_vibration_events.append((tick & _MAX_U64, index, left, right))
 
     def set_vibration(self, index: int, left: int, right: int) -> bool:
         """Set virtual motor levels; never invoke host hardware."""
@@ -490,6 +498,28 @@ class InputDevice:
         """Snapshot the latest motor transitions as (tick, index, left, right)."""
         self.sync()
         return tuple(self._vibration_events)
+
+    def vibration_event_stats(self) -> tuple[int, int]:
+        """Unread guest records and cumulative overflow loss, across all slots."""
+        self.sync()
+        return len(self._unread_vibration_events), self._unread_vibration_dropped
+
+    def read_vibration_events(self, capacity: int, consumer) -> int:
+        """Drain a global batch only after consumer success; keep host capture."""
+        if type(capacity) is not int or not 1 <= capacity <= MAX_VIBRATION_EVENTS:
+            return 0
+        self.sync()
+        queue = self._unread_vibration_events
+        batch = tuple(islice(queue, capacity))
+        if not batch:
+            return 0
+        consumer(batch)
+        for _ in batch:
+            queue.popleft()
+        return len(batch)
+
+    def read_vibration_event(self, consumer) -> bool:
+        return bool(self.read_vibration_events(1, lambda batch: consumer(batch[0])))
 
     def count(self) -> int:
         self.sync()
@@ -550,6 +580,8 @@ class InputDevice:
 INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
                  "GetControllerButtons", "SetControllerVibration",
                  "GetControllerVibration", "ReadControllerButtonEvent",
+                 "ReadControllerVibrationEvent", "ReadControllerVibrationEvents",
+                 "GetControllerVibrationEventStats",
                  "GetControllerButtonEventStats", "SetControllerDeadZones",
                  "GetControllerFilteredState", "GetControllerPacket",
                  "ReadControllerPacketEvent", "GetControllerPacketEventStats",
@@ -590,6 +622,32 @@ def input_services(device: InputDevice, memory):
         packed = b"".join(value.to_bytes(2, "little") for value in motors)
         try:
             memory.write(pointer, packed)
+        except MemoryFault:
+            return 0
+        return 1
+
+    def read_vibration_events(pointer=0, capacity=0, *_rest):
+        if (type(pointer) is not int or pointer <= 0 or memory is None
+                or type(capacity) is not int or not 1 <= capacity <= MAX_VIBRATION_EVENTS):
+            return 0
+        try:
+            memory.check_write(pointer, capacity * VIBRATION_EVENT_BYTES)
+            return device.read_vibration_events(
+                capacity, lambda batch: memory.write(pointer, b"".join(
+                    struct.pack("<QIHH", *event) for event in batch)))
+        except MemoryFault:
+            return 0
+
+    def read_vibration_event(pointer=0, *_rest):
+        return read_vibration_events(pointer, 1)
+
+    def get_vibration_event_stats(pointer=0, *_rest):
+        if type(pointer) is not int or pointer <= 0 or memory is None:
+            return 0
+        try:
+            memory.check_write(pointer, VIBRATION_EVENT_STATS_BYTES)
+            pending, dropped = device.vibration_event_stats()
+            memory.write(pointer, struct.pack("<IIQ", pending, 0, dropped))
         except MemoryFault:
             return 0
         return 1
@@ -704,6 +762,9 @@ def input_services(device: InputDevice, memory):
         ("input.dll", "GetControllerFilteredState"): get_controller_filtered_state,
         ("input.dll", "ReadControllerButtonEvent"): read_button_event,
         ("input.dll", "GetControllerButtonEventStats"): get_button_event_stats,
+        ("input.dll", "ReadControllerVibrationEvent"): read_vibration_event,
+        ("input.dll", "ReadControllerVibrationEvents"): read_vibration_events,
+        ("input.dll", "GetControllerVibrationEventStats"): get_vibration_event_stats,
         ("input.dll", "GetControllerVibration"): get_controller_vibration,
         ("input.dll", "SetControllerVibration"): set_controller_vibration,
         ("input.dll", "GetControllerCount"): get_controller_count,

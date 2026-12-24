@@ -64,6 +64,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Guest-readable virtual motor transition FIFO with checked single and
+  batch reads, global four-controller ordering and independent overflow
+  accounting. Host capture remains nondestructive; six tests cover
+  exact records, disconnect stops, bounds and the opt-in PE ABI.
+
 - Select any of sixteen bitwise RGBA8 source/destination truth tables
   in blend-aware synthetic fragment paths, preserving alpha and
   depth/stencil ordering and channel masks. Valid blend selection

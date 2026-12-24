@@ -2330,6 +2330,20 @@ See [Intel SDM, SSE3 duplicate moves](https://www.intel.com/content/www/us/en/de
   produce events. The capture records explicit stops and disconnects, even
   if the guest only polls the device later. This is a deterministic record
   of virtual output commands, not physical force feedback.
+- `ReadControllerVibrationEvent(pointer)` and
+  `ReadControllerVibrationEvents(pointer, capacity)` consume an independent
+  global guest FIFO of motor transitions across all four slots, in occurrence
+  order (including same-tick script order). Each 16-byte little-endian record
+  is `<QIHH`: tick modulo 2^64, u32 controller index, u16 left and right.
+  Single reads return 1 or 0; batches accept capacities 1–256 and return the
+  actual number copied, or 0 on invalid or empty reads. The entire requested
+  writable span is checked before synchronizing; only the returned prefix is
+  written, and records are dequeued only after the write succeeds.
+  `GetControllerVibrationEventStats(pointer)` writes a 16-byte `<IIQ` record
+  (unread count, reserved zero, cumulative dropped-oldest count saturated at
+  u64 max), returning 1 or 0. No initial event is emitted. Reads also work
+  after disconnect and never alter motor levels, button/packet FIFOs, or the
+  original nondestructive Python capture and its separate loss counter.
 - There is no host gamepad, keyboard or mouse hook, no hardware output,
   wireless protocol or XInput compatibility layer.
 
