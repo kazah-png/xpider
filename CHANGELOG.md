@@ -64,6 +64,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Opt-in bidirectional UTC FILETIME/SYSTEMTIME conversions validate
+  Gregorian dates, precision, high-bit bounds and complete guest
+  spans without consulting the clock. Invalid results leave output
+  untouched and report optional thread last error. Six tests include
+  4,104 dates against an independent ordinal formula and a synthetic PE.
+
 - Legacy SSE3 MOVSLDUP, MOVSHDUP and MOVDDUP across all four engines,
   with complete m128 or exact m64 reads, preserved flags and upper
   YMM bits and checked register/memory emission. Seven tests compare

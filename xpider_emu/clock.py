@@ -16,8 +16,9 @@ import struct
 
 from .cpu import CPUError
 from .sync import Blocked, INFINITE
+from .memory import MemoryFault
 from .threads import (FILETIME_EPOCH, FILETIME_MAX, FILETIME_PER_TICK,
-                      TICKS_PER_MILLISECOND)
+                      TICKS_PER_MILLISECOND, ERROR_INVALID_PARAMETER)
 
 
 QUERY_FREQUENCY = 1_000_000
@@ -45,7 +46,23 @@ def _systemtime(filetime: int) -> bytes:
                        hour, minute, second, millis)
 
 
-def clock_services(cpu, scheduler=None, memory=None):
+def _filetime(systemtime: bytes) -> int:
+    """Convert the documented SYSTEMTIME calendar domain to FILETIME."""
+    year, month, _weekday, day, hour, minute, second, millis = struct.unpack(
+        "<8H", systemtime)
+    if not (1601 <= year <= 30827 and hour < 24 and minute < 60
+            and second < 60 and millis < 1000):
+        raise ValueError("invalid SYSTEMTIME")
+    cycles, offset = divmod(year - 1601, 400)
+    # The representative year has the same leap rule. date validates
+    # month and day without imposing Python's year-9999 ceiling.
+    days = cycles * GREGORIAN_CYCLE_DAYS + (
+        date(1601 + offset, month, day) - date(1601, 1, 1)).days
+    milliseconds = (((days * 24 + hour) * 60 + minute) * 60 + second) * 1000 + millis
+    return milliseconds * FILETIME_PER_MILLISECOND
+
+
+def clock_services(cpu, scheduler=None, memory=None, *, set_last_error=None):
     """Return the ``(dll, symbol)`` mapping for the synthetic timer API."""
     def get_tick_count64(*_args):
         return (cpu.tsc // TICKS_PER_MILLISECOND) & MASK64
@@ -84,6 +101,35 @@ def clock_services(cpu, scheduler=None, memory=None):
     def get_system_time(pointer=0, *_args):
         return write_time(pointer, _systemtime(absolute_time()))
 
+    def invalid_conversion():
+        if set_last_error is not None:
+            set_last_error(ERROR_INVALID_PARAMETER)
+        return 0
+
+    def convert(source, output, size, transform):
+        if (memory is None or type(source) is not int or source <= 0
+                or type(output) is not int or output <= 0):
+            return invalid_conversion()
+        try:
+            # Snapshot before writing, even if the caller's spans overlap.
+            result = transform(memory.read(source, size))
+            memory.check_write(output, len(result))
+            memory.write(output, result)
+        except (MemoryFault, ValueError):
+            return invalid_conversion()
+        return 1
+
+    def filetime_to_systemtime(source=0, output=0, *_args):
+        def transform(raw):
+            value = int.from_bytes(raw, "little")
+            if value >= 1 << 63:
+                raise ValueError("FILETIME outside conversion domain")
+            return _systemtime(value)
+        return convert(source, output, 8, transform)
+
+    def systemtime_to_filetime(source=0, output=0, *_args):
+        return convert(source, output, 16, lambda raw: _filetime(raw).to_bytes(8, "little"))
+
     def switch_to_thread(*_args):
         return int(scheduler is not None and scheduler.request_yield())
 
@@ -117,6 +163,8 @@ def clock_services(cpu, scheduler=None, memory=None):
         ("kernel32.dll", "GetSystemTimeAsFileTime"): get_system_time_as_filetime,
         ("kernel32.dll", "GetSystemTimePreciseAsFileTime"): get_system_time_as_filetime,
         ("kernel32.dll", "GetSystemTime"): get_system_time,
+        ("kernel32.dll", "FileTimeToSystemTime"): filetime_to_systemtime,
+        ("kernel32.dll", "SystemTimeToFileTime"): systemtime_to_filetime,
         ("kernel32.dll", "Sleep"): sleep,
         ("kernel32.dll", "SwitchToThread"): switch_to_thread,
     }
@@ -125,7 +173,8 @@ def clock_services(cpu, scheduler=None, memory=None):
 CLOCK_SYMBOLS = ("GetTickCount", "GetTickCount64",
                  "QueryPerformanceCounter", "QueryPerformanceFrequency", "Sleep",
                  "SwitchToThread", "GetSystemTimeAsFileTime",
-                 "GetSystemTimePreciseAsFileTime", "GetSystemTime")
+                 "GetSystemTimePreciseAsFileTime", "GetSystemTime",
+                 "FileTimeToSystemTime", "SystemTimeToFileTime")
 
 
 def clock_service_placeholders():

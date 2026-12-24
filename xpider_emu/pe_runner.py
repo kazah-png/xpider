@@ -557,7 +557,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                 cpu.replace_service(address, callback)
     if win32_clock:
         for key, callback in clock_services(cpu, getattr(cpu, "scheduler", None),
-                                            memory).items():
+                                            memory, set_last_error=last_error_setter).items():
             address = clock_addresses.get(key[1])
             if address is not None:
                 cpu.replace_service(address, callback)

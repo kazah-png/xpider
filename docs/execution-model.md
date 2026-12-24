@@ -847,6 +847,21 @@ See [Intel SDM, SSE3 duplicate moves](https://www.intel.com/content/www/us/en/de
   void semantics (the service ABI returns zero); null or invalid output
   is a terminal synthetic diagnostic, not a partial write or BOOL
   result. Neither timezone, clock adjustment nor physical RTC is modeled.
+- [`FileTimeToSystemTime`](https://learn.microsoft.com/windows/win32/api/timezoneapi/nf-timezoneapi-filetimetosystemtime)
+  and [`SystemTimeToFileTime`](https://learn.microsoft.com/windows/win32/api/timezoneapi/nf-timezoneapi-systemtimetofiletime)
+  convert explicit guest records without consulting or advancing the
+  virtual clock. Forward conversion accepts FILETIME below 2^63 and
+  truncates sub-millisecond units. Reverse conversion validates the
+  documented SYSTEMTIME input years 1601–30827, real Gregorian month/day,
+  and hour/minute/second/millisecond bounds; the weekday is ignored.
+  The upper part of the forward FILETIME domain converts to dates in
+  30828, which are outside the documented reverse input year range.
+  Both snapshot the complete input before a checked output write,
+  including overlapping spans in this model. Success returns 1;
+  invalid fields, high-bit FILETIME, null or invalid spans return 0
+  with output unchanged and synthetic last error 87 when thread
+  services are enabled. Success preserves last error. These are UTC
+  conversions, not time-zone rules, leap seconds or host clock access.
 - [`Sleep(n)`](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-sleep)
   uses the low DWORD milliseconds. A finite positive sleep suspends a
   scheduled thread until its deadline; if no runnable thread remains,
