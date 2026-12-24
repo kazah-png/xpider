@@ -1645,7 +1645,8 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
 
 - `--audio` enables an `audio.dll` endpoint with up to eight voices. Each voice
   holds a current PCM buffer and up to four pending buffers. Each contains at
-  most 48,000 frames of unsigned 8-bit or signed 16/24/32-bit mono or interleaved stereo. Voices default to a
+  most 48,000 frames of unsigned 8-bit, signed 16/24/32-bit or finite
+  binary32 mono or interleaved stereo PCM. Voices default to a
   48 kHz source rate; the stereo mixer and capture always run at 48 kHz. The
   voice has a master volume, independent left/right output gains in
   1/65536 units and a source-frame read position.
@@ -1813,6 +1814,21 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   normalized before resampling, and may alternate with any earlier PCM
   format in a queue. Existing frame/queue limits, loops, gains, counters
   and signed stereo WAV output remain unchanged.
+- `SubmitF32Buffer` / `QueueF32Buffer` accept interleaved little-endian
+  IEEE-754 binary32 (8 bytes per stereo frame); `SubmitMonoF32Buffer`
+  and `QueueMonoF32Buffer` read 4 bytes per frame and duplicate the
+  normalized sample. Finite values are multiplied by 32768, rounded
+  to nearest with ties to even, then clamped to [-32768, 32767].
+  This scale is exact in binary64, even for binary32 subnormals.
+  Both signed zeros become silence, finite values outside [-1, 1]
+  clip, and any NaN or infinity rejects the entire buffer, including
+  a nonfinite last sample. The entire input span is read and converted
+  before synchronization or changing the voice/queue, so malformed
+  data cannot discard pending buffers or advance the timeline.
+  Python callers use `sample_bytes=4, float32=True`; integer s32
+  remains the default at width 4. Float and integer buffers may be
+  interleaved; interpolation, loop behavior, counters and capture
+  still use the normalized s16 storage. This is not a float mixer.
 - `SetVoiceStartDelay(handle, frames)` defers source playback for the next
   0..480,000 mixer output frames (up to ten seconds). The low DWORD
   specifies a duration relative to the synchronized current output

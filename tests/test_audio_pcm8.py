@@ -107,9 +107,11 @@ class Pcm8Tests(unittest.TestCase):
         self.assertEqual(len(device.voices[voice].pcm), 4*MAX_BUFFER_FRAMES)
 
 
-def make_guest(wide=False):
-    first = "SubmitMonoS24Buffer" if wide else "SubmitMonoU8Buffer"
-    second = "QueueS32Buffer" if wide else "QueueU8Buffer"
+def make_guest(wide=False, float_pcm=False):
+    first = ("SubmitMonoF32Buffer" if float_pcm else
+             "SubmitMonoS24Buffer" if wide else "SubmitMonoU8Buffer")
+    second = ("QueueF32Buffer" if float_pcm else
+              "QueueS32Buffer" if wide else "QueueU8Buffer")
     names = ("CreateVoice", first, second, "GetVoiceState")
     iat = {name: 0x20C0+i*8 for i, name in enumerate(names)}
     code = bytearray.fromhex("48 83 ec 28")
@@ -154,7 +156,10 @@ def make_guest(wide=False):
         offset = 0x400+rva-0x2000
         record = b"\0\0" + name.encode("ascii") + b"\0"
         data[offset:offset+len(record)] = record
-    if wide:
+    if float_pcm:
+        data[0xB00:0xB0c] = struct.pack("<3f", -1.0, -0.5, 1.0)
+        data[0xB10:0xB20] = struct.pack("<4f", 2.0, -2.0, 3/65536, -5/65536)
+    elif wide:
         data[0xB00:0xB09] = b"".join(v.to_bytes(3, "little", signed=True)
                                       for v in (-8388608, -1, 8388607))
         data[0xB10:0xB20] = struct.pack("<4i", 2147483647, -2147483648, 65536, -65537)
