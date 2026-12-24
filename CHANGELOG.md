@@ -59,6 +59,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Cooperative GetProcessTimes snapshots sum dispatch time of every
+  synthetic thread, including closed workers, with the same checked
+  FILETIME outputs as GetThreadTimes. Process exit is recorded only
+  once all threads have terminated.
+
 - Cooperative threads expose synthetic GetThreadTimes snapshots with
   creation/termination FILETIMEs and per-thread dispatch duration.
   Blocked, suspended and idle time is not charged to a thread; checked

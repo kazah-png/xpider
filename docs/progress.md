@@ -24,7 +24,7 @@ missing code that a title would execute immediately.
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, unsigned-byte and signed-word extrema, rounded unsigned byte/word averages, low and high word products, grouped multiply-add, widened products and byte difference sums, signed/unsigned saturating narrowing packs, immediate word/dword/qword/byte shifts and word/dword shuffles; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 30% | 7.5 | synthetic rasteriser with 16/32-bit indexed triangle lists and strips with restart, clipped point and line lists with perspective-correct textured fragments, bounded indexed instancing with checked screen-space translations, explicit filtered-alpha comparisons and constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 and D32/S8 snapshot texture views with exact per-tap depth comparisons, explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, fixed additive and premultiplied blending plus separate configurable RGB/alpha equations, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets (including four explicit integral rounding modes and thirteen unmodified three-source VOP3A integer operations with shared literal decoding) with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 23% | 0.7 | deterministic mixer with queued unsigned 8-bit and signed 16-bit mono/stereo PCM, bounded loop regions, independent per-channel gains, timed master and stereo channel-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling, coherent voice state with lifetime consumption/completion counters, bounded tagged completion records with exact output-frame boundaries and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
-| Kernel and OS services | 15% | 20% | 3.0 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries and per-thread timing accounting independent of virtual idle time, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section and shared/exclusive SRW condition waits with notification/expiry and untimed mode-preserving reacquisition, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
+| Kernel and OS services | 15% | 20% | 3.0 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries and per-thread and aggregate process timing accounting independent of virtual idle time, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section and shared/exclusive SRW condition waits with notification/expiry and untimed mode-preserving reacquisition, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
 | Input and peripherals | 3% | 16% | 0.5 | scripted controllers with buttons, triggers, sticks and bounded guest-readable timestamped press/release FIFOs with overflow accounting, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
@@ -1882,6 +1882,24 @@ GPU moves from 29% to 30% for the first 64/96-bit VOP3A decoder and
 three-general-source execution path; wider shader coverage still has no
 hardware command streams, vertex/compute pipeline or GPU scheduling.
 Weighted estimate is 36.93% (36.9% displayed), not game compatibility.
+
+### Aggregate process timing review
+
+GetProcessTimes uses the same atomic four-output FILETIME writer as
+GetThreadTimes, including the fifth Win64 stack argument. Its duration
+is the saturated sum of all recorded thread dispatches, including
+terminated workers with closed handles. Process creation uses the
+first thread's creation tick; exit is zero until all threads terminate,
+then the last termination tick. Five
+[process timing tests](../tests/test_process_times.py) cover worker
+and main-thread exit order, closed handles, invalid spans, saturation
+after summing and two self-authored PE fixtures whose aggregate time
+matches the instruction count rather than the virtual idle clock.
+
+Kernel/service coverage remains 20%: the aggregate query reuses existing
+cooperative accounting and does not introduce another process, native
+parallelism, or separate kernel execution. The weighted estimate stays
+36.93% (36.9% displayed); no commercial title execution is demonstrated.
 
 ## Related work: decomp.dev
 

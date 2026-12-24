@@ -100,9 +100,11 @@ class ThreadTimeTests(unittest.TestCase):
         self.assertEqual(cpu.memory.read(cpu.gs_base+LAST_ERROR_OFFSET, 4), struct.pack("<I", 6))
 
 
-def guest(explicit_exit=False):
+def guest(explicit_exit=False, process=False):
     names = ("CreateThread", "GetThreadTimes", "ResumeThread",
              "Sleep", "WaitForSingleObject", "ExitThread")
+    if process:
+        names += ("GetProcessTimes",)
     iat = {name: 0x20D0+i*8 for i, name in enumerate(names)}
     worker_rva = 0x1180
     code = bytearray()
@@ -118,13 +120,14 @@ def guest(explicit_exit=False):
         rel("ff 15", iat[name])
 
     def query(out, current=False):
-        emit("48 c7 c1 fe ff ff ff" if current else "48 89 d9")
+        emit(("48 c7 c1 ff ff ff ff" if process else "48 c7 c1 fe ff ff ff")
+             if current else "48 89 d9")
         rel("48 8d 15", out)
         rel("4c 8d 05", out+8)
         rel("4c 8d 0d", out+16)
         rel("48 8d 05", out+24)
         emit("48 89 44 24 20")
-        call("GetThreadTimes")
+        call("GetProcessTimes" if current and process else "GetThreadTimes")
         rel("89 05", 0x31a0+(out-0x3100)//8)
 
     emit("48 83 ec 38 31 c9 31 d2 49 b8")

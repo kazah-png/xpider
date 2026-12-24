@@ -40,7 +40,7 @@ FILETIME_MAX = (1 << 64) - 1
 THREAD_SYMBOLS = frozenset(("CreateThread", "GetCurrentThread", "GetCurrentThreadId",
                             "GetThreadId", "GetExitCodeThread", "GetThreadTimes", "ExitThread", "CloseHandle",
                             "GetLastError", "SetLastError", "GetCurrentProcess",
-                            "GetCurrentProcessId", "GetProcessId", "GetProcessIdOfThread",
+                            "GetCurrentProcessId", "GetProcessId", "GetProcessIdOfThread", "GetProcessTimes",
                             "SuspendThread", "ResumeThread"))
 
 
@@ -431,12 +431,7 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
             return 0
         return 1
 
-    def get_thread_times(handle, created, exited, kernel, user, *_args):
-        index = thread_index(handle)
-        if index is None:
-            set_last_error(ERROR_INVALID_HANDLE)
-            return 0
-        pointers = (created, exited, kernel, user)
+    def write_times(pointers, creation_tick, exit_tick, execution_ticks):
         # The four fixed-size outputs must be independently writable.
         if (not all(type(p) is int and p > 0 for p in pointers)
                 or any(abs(a - b) < 8 for i, a in enumerate(pointers)
@@ -449,16 +444,36 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
         except MemoryFault:
             set_last_error(ERROR_INVALID_PARAMETER)
             return 0
-        thread = scheduler.threads[index]
-        creation_time = min(FILETIME_MAX, FILETIME_EPOCH + thread.creation_tick * FILETIME_PER_TICK)
-        exit_time = (0 if thread.exit_tick is None else
-                     min(FILETIME_MAX, FILETIME_EPOCH + thread.exit_tick * FILETIME_PER_TICK))
-        user_time = min(FILETIME_MAX, thread.execution_ticks * FILETIME_PER_TICK)
+        creation_time = min(FILETIME_MAX, FILETIME_EPOCH + creation_tick * FILETIME_PER_TICK)
+        exit_time = (0 if exit_tick is None else
+                     min(FILETIME_MAX, FILETIME_EPOCH + exit_tick * FILETIME_PER_TICK))
+        user_time = min(FILETIME_MAX, execution_ticks * FILETIME_PER_TICK)
         # The runtime has no kernel/user mode split: charge all dispatches
         # to synthetic user time, never an idle clock jump.
         for pointer, value in zip(pointers, (creation_time, exit_time, 0, user_time)):
             scheduler.memory.write(pointer, value.to_bytes(8, "little"))
         return 1
+
+    def get_thread_times(handle, created, exited, kernel, user, *_args):
+        index = thread_index(handle)
+        if index is None:
+            set_last_error(ERROR_INVALID_HANDLE)
+            return 0
+        thread = scheduler.threads[index]
+        return write_times((created, exited, kernel, user), thread.creation_tick,
+                           thread.exit_tick, thread.execution_ticks)
+
+    def get_process_times(handle, created, exited, kernel, user, *_args):
+        if handle != CURRENT_PROCESS:
+            set_last_error(ERROR_INVALID_HANDLE)
+            return 0
+        threads = scheduler.threads
+        # Closing a handle does not discard its execution history. Main
+        # thread exit is not process exit while any worker remains alive.
+        exit_tick = (max(t.exit_tick for t in threads)
+                     if all(t.exit_tick is not None for t in threads) else None)
+        return write_times((created, exited, kernel, user), threads[0].creation_tick,
+                           exit_tick, sum(t.execution_ticks for t in threads))
 
     def exit_thread(code, *_args):
         raise ThreadExit(code)
@@ -471,6 +486,7 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
         "GetCurrentProcess": lambda *_args: CURRENT_PROCESS,
         "GetCurrentProcessId": lambda *_args: SYNTHETIC_PROCESS_ID,
         "GetProcessId": get_process_id,
+        "GetProcessTimes": get_process_times,
         "GetProcessIdOfThread": get_process_id_of_thread,
         "SuspendThread": suspend_thread,
         "ResumeThread": resume_thread,

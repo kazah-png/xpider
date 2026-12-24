@@ -698,6 +698,17 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   queries return 1 and preserve last error. These are deterministic
   timing estimates, not measured host CPU time or Windows scheduling.
 - With `--win32-threads`,
+  [`GetProcessTimes`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes)
+  accepts only the current-process pseudo-handle and uses the same
+  checked FILETIME outputs and fifth stack argument as GetThreadTimes.
+  Creation uses the initial thread's creation tick. User duration sums
+  every recorded thread's dispatch count, including terminated workers
+  whose handles have been closed. Kernel duration is zero, and idle
+  clock jumps never contribute. The synthetic exit timestamp remains
+  zero until every recorded thread has terminated, then reports the
+  last termination tick. No external process, host CPU-time or
+  process-access-rights query is implemented.
+- With `--win32-threads`,
   [`GetCurrentProcess`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getcurrentprocess)
   returns the 64-bit current-process pseudo-handle (-1) and
   [`GetCurrentProcessId`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getcurrentprocessid)
