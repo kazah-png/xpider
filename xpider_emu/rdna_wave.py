@@ -83,6 +83,10 @@ V_MAX3_I32 = 341
 V_MAX3_U32 = 342
 V_MED3_I32 = 344
 V_MED3_U32 = 345
+V_SAD_U8 = 346
+V_SAD_HI_U8 = 347
+V_SAD_U16 = 348
+V_SAD_U32 = 349
 V_CNDMASK_B32 = 1
 V_MOV_B32 = 1
 V_READFIRSTLANE_B32 = 2
@@ -251,6 +255,12 @@ def _lerp_bytes(a: int, b: int, rounding: int) -> int:
                for shift in range(0, 32, 8))
 
 
+def _sad_lanes(a: int, b: int, width: int) -> int:
+    mask = (1 << width) - 1
+    return sum(abs((a >> shift & mask) - (b >> shift & mask))
+               for shift in range(0, 32, width))
+
+
 TERNARY_U32 = {
     V_MAD_I32_I24: lambda a, b, c: _signed24(a) * _signed24(b) + c,
     V_MAD_U32_U24: lambda a, b, c: (a & 0xFFFFFF) * (b & 0xFFFFFF) + c,
@@ -265,6 +275,10 @@ TERNARY_U32 = {
     V_MAX3_U32: max,
     V_MED3_I32: lambda a, b, c: sorted((a, b, c), key=_signed32)[1],
     V_MED3_U32: lambda a, b, c: sorted((a, b, c))[1],
+    V_SAD_U8: lambda a, b, c: _sad_lanes(a, b, 8) + c,
+    V_SAD_HI_U8: lambda a, b, c: (_sad_lanes(a, b, 8) << 16) + c,
+    V_SAD_U16: lambda a, b, c: _sad_lanes(a, b, 16) + c,
+    V_SAD_U32: lambda a, b, c: abs(a - b) + c,
 }
 # The low bits of the VOPC opcode are an outcome mask. FP32 uses the
 # fourth bit for unordered (NaN); integers only need less/equal/greater.

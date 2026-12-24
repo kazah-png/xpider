@@ -1092,7 +1092,14 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   third-source low bit for rounding), `V_ALIGNBIT_B32` and
   `V_ALIGNBYTE_B32` (shift the concatenated high:low source pair by the
   masked count in bits or bytes), and signed/unsigned `V_MIN3`,
-  `V_MAX3` and `V_MED3` for dwords. All three source fields can select
+  `V_MAX3` and `V_MED3` for dwords.
+  `V_SAD_U8`, `V_SAD_U16` and `V_SAD_U32` sum the unsigned absolute
+  differences of four byte pairs, two halfword pairs or one dword
+  pair, respectively, and add the entire third-source dword.
+  `V_SAD_HI_U8` shifts the byte-difference sum left by 16 before
+  adding the third source. The result always wraps at 32 bits:
+  there is no per-halfword saturation or separate low-half carry mask.
+  All three source fields can select
   the bounded VGPR/SGPR file, EXEC_LO/VCC_LO, supported inline constants
   or a shared literal dword; at most two distinct scalar values can be
   read (inline constants are exempt). Only unmodified integer forms are

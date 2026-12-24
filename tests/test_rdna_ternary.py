@@ -12,7 +12,8 @@ from xpider_emu.gpu import (CMD_RUN_WAVE32_BUFFER, CMD_SET_TEXTURE,
 from xpider_emu.pe_runner import create_pe_cpu
 from xpider_emu.rdna_wave import execute_wave32, WaveProgramError
 
-OPS = (322, 323, 328, 330, 333, 334, 335, 338, 339, 341, 342, 344, 345)
+OPS = (322, 323, 328, 330, 333, 334, 335, 338, 339, 341, 342, 344, 345,
+       346, 347, 348, 349)
 LOAD_TRIPLES = (vop2(26, 1, 132, 0), 0xDC3C8000, 0x047D0001)
 
 
@@ -42,6 +43,12 @@ def reference(op, a, b, c):
         bits = f"{b:032b}"[::-1] + f"{a:032b}"[::-1] + "0"*256
         count = c % 32 if op == 334 else 8*(c % 32)
         return int(bits[count:count+32][::-1], 2)
+    if op in (346, 347, 348, 349):
+        size = 1 if op in (346, 347) else 2 if op == 348 else 4
+        lhs, rhs = [tuple(int.from_bytes(v[i:i+size], "little")
+                          for i in range(0, 4, size)) for v in args[:2]]
+        difference = sum(max(x, y)-min(x, y) for x, y in zip(lhs, rhs))
+        return (c + difference * (65536 if op == 347 else 1)) % 2**32
     result = sorted(int.from_bytes(v, "little", signed=op in (338, 341, 344)) for v in args)
     rank = 0 if op in (338, 339) else 2 if op in (341, 342) else 1
     return result[rank] % 2**32
@@ -71,6 +78,44 @@ class TernaryWaveTests(unittest.TestCase):
                 expected = tuple(reference(op, *triple) for triple in inputs)
                 self.assertEqual(execute_wave32(code, global_data=data_for(inputs)), expected,
                                  (op, start))
+
+    def test_all_byte_differences_with_dirty_accumulators(self):
+        # Every ordered byte pair appears in one lane; other bytes are
+        # deliberately nonidentical so a single-byte or signed reduction
+        # cannot accidentally agree. Cycle lanes and vary the accumulator.
+        cases = []
+        for a in range(256):
+            for b in range(256):
+                lane = (a ^ b) % 4
+                av = [17, 61, 190, 233]
+                bv = [201, 88, 123, 32]
+                av[lane], bv[lane] = a, b
+                accumulator = (0xffff0000 | (a << 8) | b) if a & 1 else 0xffffffff-b
+                cases.append((int.from_bytes(bytes(av), "little"),
+                              int.from_bytes(bytes(bv), "little"), accumulator))
+        for op in (346, 347):
+            code = words(*LOAD_TRIPLES, *ternary(op, 0, 260, 261, 262), END)
+            for start in range(0, len(cases), 32):
+                inputs = cases[start:start+32]
+                self.assertEqual(execute_wave32(code, global_data=data_for(inputs)),
+                                 tuple(reference(op, *triple) for triple in inputs),
+                                 (op, start))
+
+    def test_sad_accumulators_wrap_as_dwords_not_independent_halves(self):
+        triples = [(0xffffffff, 0, 0xfffeffff),
+                   (0, 0xffffffff, 0x7fffffff),
+                   (0x0000ffff, 0x80000000, 0xffff0001),
+                   (0x01000000, 0, 0x0000ffff)]
+        expected = {
+            346: (0xffff03fb, 0x800003fb, 0xffff027f, 0x00010000),
+            347: (0x03faffff, 0x83fbffff, 0x027d0001, 0x0001ffff),
+            348: (0x0000fffd, 0x8001fffd, 0x00008000, 0x000100ff),
+            349: (0xfffefffe, 0x7ffffffe, 0x7ffe0002, 0x0100ffff),
+        }
+        for op in expected:
+            code = words(*LOAD_TRIPLES, *ternary(op, 0, 260, 261, 262), END)
+            self.assertEqual(execute_wave32(code, global_data=data_for(triples*8)), expected[op]*8)
+            self.assertEqual(tuple(reference(op, *triple) for triple in triples), expected[op])
 
     def test_each_destination_may_alias_any_source(self):
         triples = [(0x805F4512+i, 0xABC4A67F-i, i+24) for i in range(32)]
@@ -146,6 +191,26 @@ class TernaryWaveTests(unittest.TestCase):
 
 
 class TernaryWaveGuestTests(unittest.TestCase):
+    def test_guest_draws_color_difference_gradient(self):
+        output, data_offset = TEXTURE_OFFSET + 128, TEXTURE_OFFSET + 512
+        shader = [*LOAD_TRIPLES, *ternary(346, 3, 260, 261, 262),
+                  *ternary(347, 0, 260, 261, 259),
+                  0x380000FF, 0xFF000000, END]
+        triples = [(0xff0030f0 | ((i*3)<<16), 0xff0030e0, 0)
+                   for i in range(32)]
+        commands = [CMD_RUN_WAVE32_BUFFER, TEXTURE_OFFSET, len(shader), output,
+                    data_offset, 512, CMD_SET_TEXTURE, output, 32, 1,
+                    CMD_DRAW_TEXTURED_QUAD, 0, 0, 32, 1, CMD_END]
+        cpu = create_pe_cpu(parse_pe(make_gpu_pe(commands)), return_from_entry=True, gpu=True)
+        write_commands(cpu.memory, shader, TEXTURE_ADDRESS)
+        cpu.memory.write(VRAM_BASE + data_offset, data_for(triples))
+        cpu.run(max_steps=100)
+        self.assertEqual(cpu.regs["rax"], 1)
+        expected = [0xff000000 | (16+3*i)*0x10001 for i in range(32)]
+        self.assertEqual(cpu.memory.read(VRAM_BASE+output, 128), words(*expected))
+        self.assertEqual(cpu.gpu.present()[:128], words(*expected))
+
+
     def test_guest_draws_three_source_byte_blend(self):
         output, data_offset = TEXTURE_OFFSET + 128, TEXTURE_OFFSET + 512
         shader = [*LOAD_TRIPLES, *ternary(333, 3, 260, 261, 262),
