@@ -151,6 +151,19 @@ addresses use the end of the instruction including the immediate.
 The synthetic packed alignment model remains relaxed.
 See the [Intel SDM, SHUFPD/SHUFPS instruction entries](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 
+Legacy MOVLPS/MOVHPS and their 66-prefixed MOVLPD/MOVHPD
+memory forms transfer exactly eight bytes, merging the selected
+half on load or writing only that half on store. Unprefixed
+0F 12/16 register forms are MOVHLPS/MOVLHPS, transferring the source's
+opposite half; prefixed PD and store register forms are invalid.
+All four engines use the existing bit transfer semantics, including
+unaligned complete m64, REX-extended operands, ignored REX.W,
+preserved scalar flags and upper YMM halves. A failed transfer leaves
+the destination unchanged. The Python JIT ends a block on these
+stores and the emitter rejects stores to executable memory before
+writing, allowing the interpreter to invalidate decoded code.
+See [Intel SDM, MOVLPS/MOVHPS/MOVLPD/MOVHPD/MOVHLPS/MOVLHPS](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+
 ## AVX / VEX arithmetic
 
 - XMM registers hold the low 128 bits and the upper YMM halves are stored
@@ -284,7 +297,8 @@ See the [Intel SDM, SHUFPD/SHUFPS instruction entries](https://www.intel.com/con
   DIV/IDIV, NOT/NEG, SETcc, CMOVcc and the register and memory forms of
   ADD/OR/AND/SUB/XOR/CMP/TEST, the imm8 group and the accumulator-immediate
   forms, MOV r/m8 with an immediate, INC/DEC and MOV immediate. Vector data
-  movement (MOVUPS/MOVUPD, MOVAPS/MOVAPD, MOVDQA/MOVDQU, MOVSS/MOVSD, AND/ANDN/OR/XOR in the packed PS and
+  movement (MOVUPS/MOVUPD, MOVAPS/MOVAPD, MOVDQA/MOVDQU, MOVSS/MOVSD, MOVLPS/MOVHPS, MOVLPD/MOVHPD,
+  MOVHLPS/MOVLHPS, AND/ANDN/OR/XOR in the packed PS and
   PD forms) and the lanewise integer operations (PAND, PANDN, POR, PXOR,
   PADDB/W/D/Q, PSUBB/W/D/Q, PCMPEQB/W/D, PCMPGTB/W/D, PSHUFD/HW/LW, SHUFPS/PD,
   MOVD/MOVQ, PINSRW, PEXTRW, PMOVMSKB, MOVMSKPS/PD, UNPCKLPS/UNPCKHPS,

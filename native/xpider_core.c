@@ -1298,6 +1298,7 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
     if (second == 0x5A || second == 0x5B || second == 0x2A || second == 0x2C)
         return run_conversion(cpu, rex, mandatory, second);
     if (second == 0x10 || second == 0x11 || second == 0x28 || second == 0x29
+            || second == 0x12 || second == 0x13 || second == 0x16 || second == 0x17
             || packed_xmm_kind(second) >= 0 || packed_narrow_kind(second) >= 0
             || packed_unpack_kind(second) >= 0
             || second == 0x6F || second == 0x7F
@@ -1465,6 +1466,33 @@ int xpider_xmm_move(xpider_cpu *cpu, uint64_t operand,
                 return 0;
             }
             return store16(cpu, operand, aligned, cpu->xmm[reg][0], cpu->xmm[reg][1]);
+        }
+        default: return 0;
+    }
+}
+
+int xpider_xmm_half_move(xpider_cpu *cpu, uint64_t operand,
+                         unsigned reg, uint64_t mode) {
+    unsigned high = (unsigned)(mode & 1);
+    uint64_t value;
+    if (cpu == NULL || reg >= 16) return 0;
+    switch (mode & ~UINT64_C(1)) {
+        case XPIDER_HALF_REG:
+            if (operand >= 16) return 0;
+            cpu->xmm[reg][high] = cpu->xmm[operand][1 - high];
+            return 1;
+        case XPIDER_HALF_LOAD:
+            if (!load_n(cpu, operand, 8, &value)) return 0;
+            cpu->xmm[reg][high] = value;
+            return 1;
+        case XPIDER_HALF_STORE: {
+            struct segment *segment = find_segment(cpu, operand, 8, XPIDER_PERM_WRITE);
+            /* The emitted helper must not continue through modified code. */
+            if (segment != NULL && (segment->permissions & XPIDER_PERM_EXEC) != 0) {
+                raise_fault(cpu, XPIDER_FAULT_UNSUPPORTED, operand);
+                return 0;
+            }
+            return store_n(cpu, operand, 8, cpu->xmm[reg][high]);
         }
         default: return 0;
     }
@@ -2117,6 +2145,8 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
         if (mandatory == 0x66) aligned = 1;
         else if (mandatory != 0xF3) return -1;
         store = second == 0x7F;
+    } else if (second == 0x12 || second == 0x13 || second == 0x16 || second == 0x17) {
+        if (mandatory != 0 && mandatory != 0x66) return -1;
     } else if (second == 0x14 || second == 0x15 || second == 0x50 || second == 0xC6) {
         if (mandatory != 0 && mandatory != 0x66) return -1;
     } else if (second >= 0x54 && second <= 0x57) {
@@ -2143,6 +2173,22 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
     }
     if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
     next_rip = cpu->rip;
+    if (second == 0x12 || second == 0x13 || second == 0x16 || second == 0x17) {
+        unsigned half = second == 0x16 || second == 0x17;
+        int writing = second == 0x13 || second == 0x17;
+        if (op.kind == OP_REG) {
+            if (mandatory || writing) return -1;
+            return xpider_xmm_half_move(cpu, (uint64_t)op.reg, (unsigned)reg,
+                                        XPIDER_HALF_REG | half);
+        }
+        if (writing) {
+            /* The direct core records executable writes and stops its window
+             * as usual; only the emitter must fall back before the store. */
+            return store_n(cpu, address_of(cpu, &op, next_rip), 8, cpu->xmm[reg][half]);
+        }
+        return xpider_xmm_half_move(cpu, address_of(cpu, &op, next_rip),
+                                    (unsigned)reg, XPIDER_HALF_LOAD | half);
+    }
     if (second >= 0x71 && second <= 0x73) {
         int kind = packed_shift_kind(second, (unsigned)reg & 7u);
         uint8_t count;

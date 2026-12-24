@@ -64,6 +64,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Legacy MOVLPS/MOVHPS, MOVLPD/MOVHPD memory forms and
+  MOVHLPS/MOVLHPS register forms now execute in all four engines.
+  Exact eight-byte spans, opposite-half register copies, preserved
+  flags/upper YMM halves and executable-store fallbacks are checked.
+
 - Bound a looping PCM buffer by its remaining number of wraps, then
   play the final traversal and tail and continue pending one-shots.
   The loop count query follows the guest clock; interpolation and box

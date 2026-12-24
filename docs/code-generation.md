@@ -656,6 +656,17 @@ rejected. All controls, register aliases and m128 forms agree with
 an actual SSE2 oracle; VEX shuffles use the corrected shared
 selection logic but still follow the existing VEX execution path.
 
+Three dedicated operation IDs (65–67) merge a qword from the
+opposite register half, load a qword from memory or store a qword
+to memory (MOVHLPS/MOVLHPS and MOVLPS/MOVHPS/MOVLPD/MOVHPD).
+The sole mode bit selects the destination half for a register or
+load, and source half for a store. Address flags are validated
+separately. The complete eight-byte memory span is checked before
+the selected half or memory is modified, and flags and upper YMM
+halves remain untouched. Stores into executable segments leave the
+emitted path before writing, so subsequent decoded bytes cannot
+be stale; the Python JIT also ends a block on a half store.
+
 ## What to build next
 
 Coverage is no longer the problem: the fixture executes 99.8% of its

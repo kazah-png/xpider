@@ -140,6 +140,9 @@
 #define OP_XMM_QWORD_MASK 62u
 #define OP_XMM_FP_SHUFFLE_REG 63u
 #define OP_XMM_FP_SHUFFLE_MEM 64u
+#define OP_XMM_HALF_REG 65u
+#define OP_XMM_HALF_LOAD 66u
+#define OP_XMM_HALF_STORE 67u
 #define OP_NOP 24u
 #define OP_TEST_REG 25u
 #define OP_STORE_IMM 26u
@@ -917,6 +920,27 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         emit_count_one(e);
         return 1;
     }
+    if (id == OP_XMM_HALF_REG || id == OP_XMM_HALF_LOAD || id == OP_XMM_HALF_STORE) {
+        uint64_t mode = op[4] >> ADDR_KIND_SHIFT;
+        if (op[0] != id || op[1] >= 16 || mode > 1) return 0;
+        if (id == OP_XMM_HALF_REG) {
+            if (op[2] >= 16 || op[3] != 0 || (op[4] & 0xFFFFu)) return 0;
+            emit_mov_immediate(e, 1, HOST_ADDRESS, src);
+            mode |= XPIDER_HALF_REG;
+        } else {
+            if ((op[4] & 0xFFFFu) & ~UINT64_C(0x33F)) return 0;
+            if (op[2] >= 16 || !emit_address(e, op)) return 0;
+            mode |= id == OP_XMM_HALF_STORE ? XPIDER_HALF_STORE : XPIDER_HALF_LOAD;
+        }
+        if (!flags_in_r15) emit_save_flags_for_call(e);
+        emit_immediate_memory_arguments(e, dst, mode);
+        emit_call(e, (const void *)&xpider_xmm_half_move);
+        emit_access_check(e);
+        if (!add_patch(e, e->size)) return 0;
+        emit_u32(e, 0);
+        emit_count_one(e);
+        return 1;
+    }
     if (id == OP_XMM_SHUFFLE_REG || id == OP_XMM_SHUFFLE_MEM ||
             id == OP_XMM_FP_SHUFFLE_REG || id == OP_XMM_FP_SHUFFLE_MEM) {
         int fp = id == OP_XMM_FP_SHUFFLE_REG || id == OP_XMM_FP_SHUFFLE_MEM;
@@ -1513,7 +1537,8 @@ long xpider_block_compile(xpider_block *block, const uint64_t *ops,
                      id == OP_XMM_INSERT_WORD_REG || id == OP_XMM_INSERT_WORD_MEM ||
                      id == OP_XMM_EXTRACT_WORD || id == OP_XMM_BYTE_MASK ||
                      id == OP_XMM_DWORD_MASK || id == OP_XMM_QWORD_MASK ||
-                     id == OP_XMM_FP_SHUFFLE_REG || id == OP_XMM_FP_SHUFFLE_MEM;
+                     id == OP_XMM_FP_SHUFFLE_REG || id == OP_XMM_FP_SHUFFLE_MEM ||
+                     id == OP_XMM_HALF_REG || id == OP_XMM_HALF_LOAD || id == OP_XMM_HALF_STORE;
         if (memory && !flags_in_r15) {
             emit_save_flags_for_call(&e);
             flags_in_r15 = 1;

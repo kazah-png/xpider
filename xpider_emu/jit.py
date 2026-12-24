@@ -718,7 +718,7 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
         handler = _double_shift(kind, reg, operand, count, width,
                                 address + length)
         return length, handler, False
-    if second in (0x10, 0x11, 0x28, 0x29, 0x57, 0x6F, 0x7F, 0x6E, 0x7E,
+    if second in (0x10, 0x11, 0x12, 0x13, 0x16, 0x17, 0x28, 0x29, 0x57, 0x6F, 0x7F, 0x6E, 0x7E,
                   0xD7, 0xC4, 0xC5, 0xC6, 0x14, 0x15, 0x50, 0xEF, 0xFE, 0x76, 0x70, 0x71, 0x72, 0x73, 0x58, 0x59, 0x5C, 0x5E,
                   0x2E, 0x2F, 0x5A, 0x5B, 0x2A, 0x2C, 0x2D) or second in _LANEWISE:
         return _decode_sse(window, address, length, rex, width, mandatory, second)
@@ -1627,6 +1627,33 @@ _LANEWISE = {
 
 def _decode_sse(window, address, length, rex, width, mandatory, second):
     """Vector moves, PXOR/PADDD/PCMPEQD/PSHUFD and MOVD/MOVQ/PMOVMSKB."""
+    if second in (0x12, 0x13, 0x16, 0x17):
+        if mandatory not in (0, 0x66):
+            return None
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        store = second in (0x13, 0x17)
+        high = second in (0x16, 0x17)
+        if operand[0] == "reg" and (mandatory or store):
+            return None
+        next_rip = address + length
+
+        def half_move(cpu):
+            cpu.rip = next_rip
+            name = f"xmm{reg}"
+            if store:
+                _write(cpu, operand, cpu.xmm[name] >> (64 if high else 0), 64, next_rip)
+            else:
+                value = (cpu.xmm[f"xmm{operand[1]}"] >> (0 if high else 64)
+                         if operand[0] == "reg" else _read(cpu, operand, 64, next_rip))
+                cpu.xmm[name] = cpu._merge_lane(cpu.xmm[name], value, 64, high=high)
+            return False
+
+        # A store may overwrite subsequent decoded instructions. End this
+        # block at the store so the next lookup sees the write-hook invalidation.
+        return length, half_move, store
     if second in (0x71, 0x72, 0x73):
         if mandatory != 0x66:
             return None

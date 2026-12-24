@@ -293,6 +293,16 @@ def _decode_one(reader):
                 return codegen.operation(codegen.XMM_MOVE_REG, dst=dst, src=src)
             return codegen.xmm_memory(field, store=store, aligned=second in (0x28, 0x29),
                                       **_address_fields(operand, reader))
+        if second in (0x12, 0x13, 0x16, 0x17) and not code_segment:
+            operand, field = _modrm(reader, rex)
+            high = second in (0x16, 0x17)
+            store = second in (0x13, 0x17)
+            if operand.is_register:
+                if operand_size or store:
+                    raise DecoderError("invalid packed half move register form")
+                return codegen.xmm_half_move(field, high=high, src=operand.register)
+            return codegen.xmm_half_move(field, high=high, store=store,
+                                         **_address_fields(operand, reader))
         if not code_segment and second == 0xC6:
             operand, field = _modrm(reader, rex)
             count = reader.byte()
