@@ -84,12 +84,17 @@ XMM_PACK_REG = 53
 XMM_PACK_MEM = 54
 XMM_UNPACK_REG = 55
 XMM_UNPACK_MEM = 56
+XMM_INSERT_WORD_REG = 57
+XMM_INSERT_WORD_MEM = 58
+XMM_EXTRACT_WORD = 59
+XMM_BYTE_MASK = 60
 XMM_UNPACK_KINDS = {0x60: 0, 0x61: 1, 0x62: 2, 0x6C: 3,
                     0x68: 4, 0x69: 5, 0x6A: 6, 0x6D: 7}
 XMM_PACK_KINDS = {0x63: 0, 0x67: 1, 0x6B: 2}
 XMM_OPERATIONS = (XMM_MOVE_REG, XMM_LOAD, XMM_STORE, XMM_ALU_REG, XMM_ALU_MEM,
                   XMM_SHIFT, XMM_SHUFFLE_REG, XMM_SHUFFLE_MEM, XMM_PACK_REG, XMM_PACK_MEM,
-                  XMM_UNPACK_REG, XMM_UNPACK_MEM)
+                  XMM_UNPACK_REG, XMM_UNPACK_MEM, XMM_INSERT_WORD_REG, XMM_INSERT_WORD_MEM,
+                  XMM_EXTRACT_WORD, XMM_BYTE_MASK)
 XMM_SHUFFLE_KINDS = {0x66: 0, 0xF3: 1, 0xF2: 2}
 XMM_SHIFT_KINDS = {
     (0x71, 2): 0, (0x71, 4): 1, (0x71, 6): 2,
@@ -341,6 +346,30 @@ def xmm_unpack(kind, dst, src=None, **address):
     else:
         plain = operation(XMM_UNPACK_REG, dst, src)
     return (*plain[:4], plain[4] | (kind << ADDRESS_KIND_SHIFT))
+
+
+def xmm_insert_word(dst, control, src=None, **address):
+    """Insert a GPR low word or checked m16 into an XMM lane."""
+    if type(control) is not int or not 0 <= control <= 255:
+        raise ValueError("word insertion requires an imm8")
+    if src is None:
+        plain = memory_operation(XMM_INSERT_WORD_MEM, dst, **address)
+    else:
+        plain = operation(XMM_INSERT_WORD_REG, dst, src)
+    return (*plain[:4], plain[4] | (control << ADDRESS_KIND_SHIFT))
+
+
+def xmm_extract_word(dst, src, control):
+    """Extract one XMM word lane into a zero-extended GPR."""
+    if type(control) is not int or not 0 <= control <= 255:
+        raise ValueError("word extraction requires an imm8")
+    plain = operation(XMM_EXTRACT_WORD, dst, src)
+    return (*plain[:4], control << ADDRESS_KIND_SHIFT)
+
+
+def xmm_byte_mask(dst, src):
+    """Collect all sixteen XMM byte sign bits into a zero-extended GPR."""
+    return operation(XMM_BYTE_MASK, dst, src)
 
 
 def add_memory_immediate(immediate, width=64, **address):

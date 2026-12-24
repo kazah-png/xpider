@@ -301,6 +301,20 @@ def _decode_one(reader):
             if kind is None or not operand.is_register:
                 raise DecoderError("invalid packed immediate shift")
             return codegen.xmm_shift(kind, operand.register, reader.byte())
+        if operand_size and not code_segment and second in (0xC4, 0xC5, 0xD7):
+            operand, field = _modrm(reader, rex)
+            if second == 0xD7:
+                if not operand.is_register:
+                    raise DecoderError("PMOVMSKB requires an XMM source")
+                return codegen.xmm_byte_mask(field, operand.register)
+            control = reader.byte()
+            if second == 0xC5:
+                if not operand.is_register:
+                    raise DecoderError("PEXTRW requires an XMM source")
+                return codegen.xmm_extract_word(field, operand.register, control)
+            if operand.is_register:
+                return codegen.xmm_insert_word(field, control, src=operand.register)
+            return codegen.xmm_insert_word(field, control, **_address_fields(operand, reader))
         if operand_size and not code_segment and second in codegen.XMM_PACK_KINDS:
             operand, field = _modrm(reader, rex)
             kind = codegen.XMM_PACK_KINDS[second]

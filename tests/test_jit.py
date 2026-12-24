@@ -349,7 +349,7 @@ class JitEquivalenceTests(unittest.TestCase):
         move_at("440f1005", address + 1)     # MOVUPS XMM8,[unaligned]
         program.extend(bytes.fromhex("450f28c8"))  # MOVAPS XMM9,XMM8
         move_at("440f290d", address + 0x20)  # MOVAPS [aligned],XMM9
-        program.extend(bytes.fromhex("66440fc4c803"))  # PINSRW XMM9,EAX,3; fallback
+        program.extend(bytes.fromhex("66450f14c9"))  # UNPCKLPD XMM9,XMM9; fallback
         move_at("66440f110d", address + 0x41)  # MOVUPD [unaligned],XMM9
         move_at("66440f2815", address + 0x20)  # MOVAPD XMM10,[aligned]
         program.extend(bytes.fromhex("66450f29d3f4"))  # MOVAPD XMM11,XMM10; HLT
@@ -358,7 +358,6 @@ class JitEquivalenceTests(unittest.TestCase):
         for cpu in (plain, fast):
             cpu.memory.map(address, 0x1000, "rw", b"\x00" + data + b"\xa5" * 0x50)
             cpu.xmm["xmm9"] = 0x1234
-            cpu.regs["rax"] = 0xBBAA
             cpu.flags["cf"] = True
             cpu.ymm_high[8] = 0xFEDCBA9876543210
         fast.native_runner = BlockRunner(fast)
@@ -366,7 +365,7 @@ class JitEquivalenceTests(unittest.TestCase):
         for cpu in (plain, fast):
             self.assertEqual(cpu.run(100), 8)
             self.assertEqual(cpu.memory.read(address + 0x20, 16), data)
-            inserted = data[:6] + b"\xaa\xbb" + data[8:]
+            inserted = data[:8] * 2
             self.assertEqual(cpu.memory.read(address + 0x41, 16), inserted)
             self.assertEqual(cpu.xmm["xmm9"], int.from_bytes(inserted, "little"))
             for index in (8, 10, 11):

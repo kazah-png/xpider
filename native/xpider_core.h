@@ -260,6 +260,15 @@ XPIDER_API int xpider_xmm_pack(xpider_cpu *cpu, uint64_t operand,
 #define XPIDER_UNPACK_LAST 7u
 XPIDER_API int xpider_xmm_unpack(xpider_cpu *cpu, uint64_t operand,
                                  unsigned reg, uint64_t mode);
+/* Scalar-lane transfer: imm8 in bits 0..7, operation in bits 8..9.
+ * Insertion takes a GPR index or guest address; extraction and byte mask
+ * take an XMM index and write the zero-extended scalar destination. */
+#define XPIDER_SCALAR_INSERT_REG 0u
+#define XPIDER_SCALAR_INSERT_MEM 0x100u
+#define XPIDER_SCALAR_EXTRACT 0x200u
+#define XPIDER_SCALAR_BYTE_MASK 0x300u
+XPIDER_API int xpider_xmm_scalar(xpider_cpu *cpu, uint64_t operand,
+                                 unsigned reg, uint64_t mode);
 /* The three pieces of state an emitted block operates on. A block that ends in
  * a branch writes the next instruction's address here. */
 XPIDER_API uint64_t *xpider_register_file(xpider_cpu *cpu);

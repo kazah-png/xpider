@@ -1302,6 +1302,7 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
             || packed_unpack_kind(second) >= 0
             || second == 0x6F || second == 0x7F
             || second == 0x6E || second == 0x7E || second == 0xD7
+            || second == 0xC4 || second == 0xC5
             || second == 0x70 || second == 0x71 || second == 0x72
             || second == 0x73 || second == 0x58 || second == 0x59
             || second == 0x5C || second == 0x5E || second == 0x2E
@@ -1705,6 +1706,39 @@ int xpider_xmm_unpack(xpider_cpu *cpu, uint64_t operand,
     return 1;
 }
 
+int xpider_xmm_scalar(xpider_cpu *cpu, uint64_t operand,
+                      unsigned reg, uint64_t mode) {
+    unsigned kind = (unsigned)(mode & 0x300u);
+    unsigned lane = (unsigned)(mode & 7u);
+    unsigned shift = 16 * (lane & 3u);
+    uint64_t value, mask = UINT64_C(0xFFFF) << shift;
+    if (cpu == NULL || reg >= 16 || mode > 0x3FFu) return 0;
+    if (kind == XPIDER_SCALAR_INSERT_MEM) {
+        if (!load_n(cpu, operand, 2, &value)) return 0;
+    } else {
+        if (operand >= 16) return 0;
+        if (kind == XPIDER_SCALAR_EXTRACT) {
+            value = (cpu->xmm[operand][lane / 4] >> shift) & 0xFFFFu;
+            write_reg(cpu, (int)reg, value, 32);
+            return 1;
+        }
+        if (kind == XPIDER_SCALAR_BYTE_MASK) {
+            unsigned packed = 0, byte_index;
+            if (mode != XPIDER_SCALAR_BYTE_MASK) return 0;
+            for (byte_index = 0; byte_index < 16; byte_index++) {
+                uint64_t half = cpu->xmm[operand][byte_index / 8];
+                packed |= (unsigned)((half >> (8 * (byte_index % 8) + 7)) & 1) << byte_index;
+            }
+            write_reg(cpu, (int)reg, packed, 32);
+            return 1;
+        }
+        value = cpu->regs[operand] & 0xFFFFu;
+    }
+    cpu->xmm[reg][lane / 4] = (cpu->xmm[reg][lane / 4] & ~mask)
+                           | ((value & 0xFFFFu) << shift);
+    return 1;
+}
+
 static int read_vector(xpider_cpu *cpu, const struct operand *op,
                        uint64_t next_rip, int aligned, uint64_t *low,
                        uint64_t *high) {
@@ -2061,7 +2095,8 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
             || (second >= 0x71 && second <= 0x73)) {
         /* Only the SSE2 XMM forms, not unprefixed MMX encodings. */
         if (mandatory != 0x66) return -1;
-    } else if (second == 0x6E || second == 0x7E || second == 0xD7) {
+    } else if (second == 0x6E || second == 0x7E || second == 0xD7
+            || second == 0xC4 || second == 0xC5) {
         if (mandatory != 0x66) return -1;
     } else if (second == 0x2E || second == 0x2F) {
         if (mandatory != 0 && mandatory != 0x66) return -1;
@@ -2095,16 +2130,19 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
         return 1;
     }
     if (second == 0xD7) {
-        /* PMOVMSKB r32, xmm collects the top bit of every byte. */
-        unsigned packed = 0, byte_index;
         if (op.kind != OP_REG) return -1;
-        for (byte_index = 0; byte_index < 16; byte_index++) {
-            uint64_t half = cpu->xmm[op.reg][byte_index < 8 ? 0 : 1];
-            unsigned shift = 8 * (byte_index % 8);
-            if ((half >> (shift + 7)) & 1) packed |= (unsigned)1 << byte_index;
-        }
-        write_reg(cpu, reg, packed, width);
-        return 1;
+        return xpider_xmm_scalar(cpu, (unsigned)op.reg, (unsigned)reg,
+                                 XPIDER_SCALAR_BYTE_MASK);
+    }
+    if (second == 0xC4 || second == 0xC5) {
+        uint8_t control;
+        if (second == 0xC5 && op.kind != OP_REG) return -1;
+        if (!fetch8(cpu, &control)) return 0;
+        if (op.kind == OP_REG)
+            return xpider_xmm_scalar(cpu, (unsigned)op.reg, (unsigned)reg,
+                    control | (second == 0xC5 ? XPIDER_SCALAR_EXTRACT : XPIDER_SCALAR_INSERT_REG));
+        return xpider_xmm_scalar(cpu, address_of(cpu, &op, cpu->rip), (unsigned)reg,
+                                 control | XPIDER_SCALAR_INSERT_MEM);
     }
     if (second == 0x2E || second == 0x2F) {
         /* COMISS/COMISD and the unordered variants set the comparison flags. */

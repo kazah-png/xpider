@@ -269,7 +269,7 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   movement (MOVUPS/MOVUPD, MOVAPS/MOVAPD, MOVDQA/MOVDQU, MOVSS/MOVSD, AND/ANDN/OR/XOR in the packed PS and
   PD forms) and the lanewise integer operations (PAND, PANDN, POR, PXOR,
   PADDB/W/D/Q, PSUBB/W/D/Q, PCMPEQB/W/D, PCMPGTB/W/D, PSHUFD/HW/LW,
-  MOVD/MOVQ, PMOVMSKB) are supported too, with the interpreter's scalar merge,
+  MOVD/MOVQ, PINSRW, PEXTRW, PMOVMSKB) are supported too, with the interpreter's scalar merge,
   alignment and upper-lane rules, along with floating-point ADD/MUL/SUB/DIV,
   the COMI compares and the float conversions (CVTPS2PD, CVTSD2SS, CVTSS2SD,
   CVTDQ2PS, CVTSI2SD, CVTSI2SS, CVTTSD2SI, CVTTSS2SI). Operands may use a base register, an index
