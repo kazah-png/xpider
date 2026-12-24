@@ -64,6 +64,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Eighteen additional tagged PCM submission/queue imports cover all
+  supported mono/stereo formats with full 64-bit tags. Six numerical
+  tests cover every tagged entry point, 180 mixed-rate queue histories,
+  invalid input, unchanged legacy behavior and a self-authored PE.
+
 - Opt-in command-line and read-only environment queries and expansion
   from explicitly supplied guest variables, with UTF-16 size conventions,
   bounded expansion, checked spans and optional thread last error.

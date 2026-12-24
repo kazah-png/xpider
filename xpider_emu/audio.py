@@ -680,6 +680,14 @@ class AudioDevice:
         return bytes(self.capture)
 
 
+# Format suffixes match the untagged imports. The empty suffix is stereo s16.
+_TAGGED_FORMATS = (("", CHANNELS, 2, False), ("Mono", 1, 2, False),
+                   ("U8", CHANNELS, 1, False), ("MonoU8", 1, 1, False),
+                   ("S24", CHANNELS, 3, False), ("MonoS24", 1, 3, False),
+                   ("S32", CHANNELS, 4, False), ("MonoS32", 1, 4, False),
+                   ("F32", CHANNELS, 4, True), ("MonoF32", 1, 4, True))
+
+
 AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "QueueBuffer", "SubmitMonoBuffer", "QueueMonoBuffer",
                  "SubmitU8Buffer", "QueueU8Buffer", "SubmitMonoU8Buffer", "QueueMonoU8Buffer",
@@ -689,9 +697,11 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "SetVoiceVolume", "SetVoiceVolumeRamp", "SetVoiceChannelVolumes",
                  "SetVoiceChannelVolumeRamp", "SetVoicePaused", "SetVoiceSampleRate",
                  "SetVoiceResamplingMode", "SetVoiceLoopRegion", "SetVoiceStartDelay", "VoicePosition",
-                 "FramesRendered", "GetVoiceState", "SubmitTaggedBuffer", "QueueTaggedBuffer",
+                 "FramesRendered", "GetVoiceState",
                  "ReadVoiceCompletion", "ReadVoiceCompletions", "GetVoiceCompletionStats", "FlushVoiceQueue", "StopVoice",
-                 "SetVoicePosition", "SetVoiceLoopCount", "VoiceLoopCount")
+                 "SetVoicePosition", "SetVoiceLoopCount", "VoiceLoopCount") + tuple(
+                     f"{action}{suffix}TaggedBuffer"
+                     for suffix, *_format in _TAGGED_FORMATS for action in ("Submit", "Queue"))
 
 
 def audio_services(device: AudioDevice, memory):
@@ -718,13 +728,15 @@ def audio_services(device: AudioDevice, memory):
         pcm = read_pcm(address, frames)
         return int(pcm is not None and device.queue(handle, pcm, frames))
 
-    def submit_tagged_buffer(handle=0, address=0, frames=0, tag=0, *_rest):
-        pcm = read_pcm(address, frames)
-        return int(pcm is not None and device.submit(handle, pcm, frames, tag=tag))
-
-    def queue_tagged_buffer(handle=0, address=0, frames=0, tag=0, *_rest):
-        pcm = read_pcm(address, frames)
-        return int(pcm is not None and device.queue(handle, pcm, frames, tag=tag))
+    def tagged_pcm(action, channels, sample_bytes, float32):
+        def service(handle=0, address=0, frames=0, tag=0, *_rest):
+            if type(tag) is not int or not 0 <= tag <= COUNTER_MAX:
+                return 0
+            pcm = read_pcm(address, frames, channels, sample_bytes)
+            return int(pcm is not None and action(
+                handle, pcm, frames, channels=channels, sample_bytes=sample_bytes,
+                float32=float32, tag=tag))
+        return service
 
     def submit_mono_buffer(handle=0, address=0, frames=0, loop=0, *_rest):
         pcm = read_pcm(address, frames, 1)
@@ -853,8 +865,6 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "ReleaseVoice"): release_voice,
         ("audio.dll", "SubmitBuffer"): submit_buffer,
         ("audio.dll", "QueueBuffer"): queue_buffer,
-        ("audio.dll", "SubmitTaggedBuffer"): submit_tagged_buffer,
-        ("audio.dll", "QueueTaggedBuffer"): queue_tagged_buffer,
         ("audio.dll", "FlushVoiceQueue"): flush_voice_queue,
         ("audio.dll", "StopVoice"): stop_voice,
         ("audio.dll", "SetVoicePosition"): set_voice_position,
@@ -893,6 +903,10 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "VoicePosition"): voice_position,
         ("audio.dll", "FramesRendered"): frames_rendered,
         ("audio.dll", "GetVoiceState"): get_voice_state,
+        **{("audio.dll", f"{name}{suffix}TaggedBuffer"):
+           tagged_pcm(action, channels, sample_bytes, float32)
+           for suffix, channels, sample_bytes, float32 in _TAGGED_FORMATS
+           for name, action in (("Submit", device.submit), ("Queue", device.queue))},
     }
 
 

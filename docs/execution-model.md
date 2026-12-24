@@ -2044,8 +2044,17 @@ See [Intel SDM, SSE3 duplicate moves](https://www.intel.com/content/www/us/en/de
 - `SubmitTaggedBuffer(handle, address, frames, tag)` and
   `QueueTaggedBuffer(handle, address, frames, tag)` use the existing
   stereo s16 one-shot submission and queue semantics, with an opaque
-  unsigned 64-bit tag. Legacy submissions have tag zero. A voice now
-  retains up to 256 unread finite-buffer completion records, in order;
+  unsigned 64-bit tag. The same one-shot ABI is available for every PCM
+  layout: both `Submit<suffix>TaggedBuffer` and
+  `Queue<suffix>TaggedBuffer` accept suffixes `Mono`, `U8`,
+  `MonoU8`, `S24`, `MonoS24`, `S32`, `MonoS32`, `F32`
+  and `MonoF32` (empty suffix selects the original stereo s16).
+  The full fourth argument is always the tag, not a loop flag, and
+  untagged calls retain their prior ABI and tag zero. Complete input
+  spans and format validation precede synchronization, including
+  nonfinite binary32 rejection; source bytes are snapshotted. Mixed
+  formats use the same normalized s16 queue and completion boundaries.
+  A voice retains up to 256 unread finite-buffer completion records, in order;
   overflow discards the oldest and increments a saturating loss count.
   `ReadVoiceCompletion(handle, output)` reads and dequeues the oldest
   into four little-endian QWORDs: one-based lifetime completion ordinal,
