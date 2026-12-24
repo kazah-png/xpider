@@ -68,6 +68,21 @@ VOP1_ENCODING = 0x7E000000
 VOP1_MASK = 0xFE000000
 VOPC_ENCODING = 0x7C000000
 VOPC_MASK = 0xFE000000
+VOP3A_ENCODING = 0xD4000000
+VOP3A_MASK = 0xFC000000
+V_MAD_I32_I24 = 322
+V_MAD_U32_U24 = 323
+V_BFE_U32 = 328
+V_BFI_B32 = 330
+V_LERP_U8 = 333
+V_ALIGNBIT_B32 = 334
+V_ALIGNBYTE_B32 = 335
+V_MIN3_I32 = 338
+V_MIN3_U32 = 339
+V_MAX3_I32 = 341
+V_MAX3_U32 = 342
+V_MED3_I32 = 344
+V_MED3_U32 = 345
 V_CNDMASK_B32 = 1
 V_MOV_B32 = 1
 V_READFIRSTLANE_B32 = 2
@@ -222,6 +237,35 @@ BINARY_U32 = {
     V_SUBREV_NC_U32: lambda a, b: b - a,
 }
 VOP2_OPS = frozenset((V_CNDMASK_B32, *BINARY_U32, *FLOAT_BINARY))
+
+
+def _signed24(value: int) -> int:
+    return ((value & 0xFFFFFF) ^ 0x800000) - 0x800000
+
+
+def _lerp_bytes(a: int, b: int, rounding: int) -> int:
+    # Each byte is independent; its low bit in the third source selects
+    # upward rounding for an odd sum.
+    return sum((((a >> shift & 255) + (b >> shift & 255)
+                 + (rounding >> shift & 1)) >> 1) << shift
+               for shift in range(0, 32, 8))
+
+
+TERNARY_U32 = {
+    V_MAD_I32_I24: lambda a, b, c: _signed24(a) * _signed24(b) + c,
+    V_MAD_U32_U24: lambda a, b, c: (a & 0xFFFFFF) * (b & 0xFFFFFF) + c,
+    V_BFE_U32: lambda a, b, c: (a >> (b & 31)) & ((1 << (c & 31)) - 1),
+    V_BFI_B32: lambda a, b, c: (a & b) | (~a & c),
+    V_LERP_U8: _lerp_bytes,
+    V_ALIGNBIT_B32: lambda a, b, c: ((a << 32) | b) >> (c & 31),
+    V_ALIGNBYTE_B32: lambda a, b, c: ((a << 32) | b) >> (8 * (c & 31)),
+    V_MIN3_I32: lambda a, b, c: min(a, b, c, key=_signed32),
+    V_MIN3_U32: min,
+    V_MAX3_I32: lambda a, b, c: max(a, b, c, key=_signed32),
+    V_MAX3_U32: max,
+    V_MED3_I32: lambda a, b, c: sorted((a, b, c), key=_signed32)[1],
+    V_MED3_U32: lambda a, b, c: sorted((a, b, c))[1],
+}
 # The low bits of the VOPC opcode are an outcome mask. FP32 uses the
 # fourth bit for unordered (NaN); integers only need less/equal/greater.
 COMPARE_F32 = range(16)
@@ -253,6 +297,7 @@ class _Instruction(NamedTuple):
     src1: int
     literal: int
     next_pc: int
+    src2: int = 0
 
 
 def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
@@ -305,6 +350,39 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                 raise WaveProgramError("unsupported data share operand")
             result[pc] = _Instruction("lds", op, dst, addr, data,
                                       word & 0xFFFF, index)
+            continue
+        if word & VOP3A_MASK == VOP3A_ENCODING:
+            op, dst = (word >> 16) & 0x3FF, word & 0xFF
+            # This subset accepts unmodified integer VOP3A operations only.
+            # ABS, OP_SEL, CLAMP, OMOD and NEG are not silently ignored.
+            if op not in TERNARY_U32 or dst >= VGPR_COUNT or word & 0xFF00:
+                raise WaveProgramError("unsupported VOP3A operation or modifier")
+            if index == len(words):
+                raise WaveProgramError("missing VOP3A operand word")
+            operands = words[index]
+            index += 1
+            if operands & 0xF8000000:
+                raise WaveProgramError("unsupported VOP3A operand modifier")
+            src0, src1, src2 = ((operands >> shift) & 0x1FF for shift in (0, 9, 18))
+            selectors = (src0, src1, src2)
+            if any(not (src < SGPR_COUNT or src in (EXEC_LO, VCC_LO, LITERAL)
+                        or 128 <= src <= 208 or src in FLOAT_INLINE
+                        or VGPR_SELECTOR_BASE <= src < VGPR_SELECTOR_BASE + VGPR_COUNT)
+                   for src in selectors):
+                raise WaveProgramError("unsupported VOP3A source")
+            # Inline constants use no scalar read slot. At most two distinct
+            # scalar register/mask/literal values can feed one instruction.
+            scalar_values = {src for src in selectors
+                             if src < SGPR_COUNT or src in (EXEC_LO, VCC_LO, LITERAL)}
+            if len(scalar_values) > 2:
+                raise WaveProgramError("too many VOP3A scalar sources")
+            literal = 0
+            if LITERAL in selectors:
+                if index == len(words):
+                    raise WaveProgramError("missing VOP3A literal")
+                literal = words[index]
+                index += 1
+            result[pc] = _Instruction("ternary", op, dst, src0, src1, literal, index, src2)
             continue
         branch = word & SOPP_MASK
         if branch in BRANCH_OPS:
@@ -447,8 +525,13 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
             return vcc
         return _immediate(selector, literal)
 
+    def vector_source(selector: int, literal: int) -> tuple[int, ...]:
+        if selector >= VGPR_SELECTOR_BASE:
+            return registers[selector - VGPR_SELECTOR_BASE]
+        return (scalar_source(selector, literal),) * WAVE_LANES
+
     for _ in range(MAX_PROGRAM_STEPS):
-        kind, op, dst, src0, src1, literal, index = instructions[index]
+        kind, op, dst, src0, src1, literal, index, src2 = instructions[index]
         if kind == "end":
             return registers[0]
         if kind == "wait":
@@ -564,12 +647,7 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
             lane = ((exec_mask & -exec_mask).bit_length() - 1) if exec_mask else 0
             scalar_registers[dst] = registers[src0 - VGPR_SELECTOR_BASE][lane]
             continue
-        if src0 >= VGPR_SELECTOR_BASE:
-            left = registers[src0 - VGPR_SELECTOR_BASE]
-        elif src0 < SGPR_COUNT:
-            left = (scalar_registers[src0],) * WAVE_LANES
-        else:
-            left = (_immediate(src0, literal),) * WAVE_LANES
+        left = vector_source(src0, literal)
         if kind == "compare":
             updates_exec = op - CMPX_OPCODE_OFFSET in COMPARE_OPS
             predicate = op - CMPX_OPCODE_OFFSET if updates_exec else op
@@ -588,6 +666,11 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
             values = tuple(_round_float(a, FLOAT_ROUND[op]) for a in left)
         elif kind == "unary-bits":
             values = tuple(UNARY_BITS[op](a) for a in left)
+        elif kind == "ternary":
+            operation = TERNARY_U32[op]
+            values = tuple(operation(a, b, c) & MASK32
+                           for a, b, c in zip(left, vector_source(src1, literal),
+                                              vector_source(src2, literal)))
         elif op == V_CNDMASK_B32:
             values = tuple(b if vcc & (1 << lane) else a
                            for lane, (a, b) in enumerate(zip(left, registers[src1])))

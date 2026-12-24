@@ -998,7 +998,7 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   `V_READFIRSTLANE_B32` copies the value of the
   lowest active lane from a VGPR to an SGPR, or lane zero when EXEC is
   empty. Vector instructions with a general first source can broadcast an
-  SGPR to all lanes; their second source, if any, is still a VGPR.
+  SGPR to all lanes; the VOP2 second source is still a VGPR.
   `V_AND_B32`, `V_OR_B32`, `V_XOR_B32`, `V_LSHLREV_B32`, `V_LSHRREV_B32`
   and `V_ASHRREV_I32` operate independently on active lanes without changing
   VCC. The reverse shifts take the low five bits of their first source as
@@ -1017,6 +1017,25 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   VCC and inactive destinations, accept supported scalar, VGPR, inline
   and literal sources, and reject out-of-subset operands. No modifiers,
   DPP or SDWA are added.
+  The first three-source VOP3A subset uses 64-bit instruction words with
+  up to one following literal dword. It includes `V_MAD_I32_I24`,
+  `V_MAD_U32_U24` (multiply low signed/unsigned 24-bit values, add a
+  dword and wrap), `V_BFE_U32` (extract five-bit offset/width, width zero
+  gives zero), `V_BFI_B32` (select bits using a mask), `V_LERP_U8`
+  (average four independent unsigned byte pairs using the corresponding
+  third-source low bit for rounding), `V_ALIGNBIT_B32` and
+  `V_ALIGNBYTE_B32` (shift the concatenated high:low source pair by the
+  masked count in bits or bytes), and signed/unsigned `V_MIN3`,
+  `V_MAX3` and `V_MED3` for dwords. All three source fields can select
+  the bounded VGPR/SGPR file, EXEC_LO/VCC_LO, supported inline constants
+  or a shared literal dword; at most two distinct scalar values can be
+  read (inline constants are exempt). Only unmodified integer forms are
+  decoded; ABS, OP_SEL, CLAMP, OMOD and NEG are rejected. Both operand
+  and literal words are not branch targets. EXEC and VCC/SCC behavior is
+  unchanged; aliased sources are read before writing active lanes.
+  The opcodes follow the [AMD RDNA 2 ISA, sections 6.2 and 12.12](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf)
+  and have been checked with LLVM's gfx1030 disassembler. VOP3B, floating
+  VOP3 modifiers and hardware scheduling remain absent.
   The first FP32 subset adds `V_CVT_F32_{I32,U32}`,
   `V_CVT_{I32,U32}_F32`, `V_ADD_F32`, `V_SUB_F32`,
   `V_SUBREV_F32` and `V_MUL_F32`. Float inline selectors 240–247
