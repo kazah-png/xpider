@@ -59,6 +59,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Packed signed 24-bit and 32-bit PCM inputs, in mono and stereo forms,
+  normalize the high 16 bits of each sample before queuing or resampling.
+  Existing bounded buffers, completion accounting and s16 capture
+  remain unchanged.
+
 - Indexed shaded primitives combine affine per-vertex RGBA and depth
   with the existing alpha, stencil, depth-bias, blend and write-mask
   state. The same validated snapshots support lists, strips, points

@@ -114,8 +114,8 @@ def _interpolate(a: int, b: int, phase: int) -> int:
 
 def _stereo_pcm(pcm: bytes, frames: int, channels: int,
                 sample_bytes: int = 2) -> bytes | None:
-    """Snapshot unsigned u8 or signed little-endian s16 as stereo s16."""
-    if type(sample_bytes) is not int or sample_bytes not in (1, 2):
+    """Snapshot unsigned u8 or signed little-endian 16/24/32-bit PCM as stereo s16."""
+    if type(sample_bytes) is not int or sample_bytes not in (1, 2, 3, 4):
         return None
     if type(channels) is not int or channels not in (1, CHANNELS):
         return None
@@ -129,6 +129,13 @@ def _stereo_pcm(pcm: bytes, frames: int, channels: int,
         # Place the converted signed byte in the high byte of each word.
         expanded = bytearray(len(pcm) * 2)
         expanded[1::2] = bytes(sample ^ 0x80 for sample in pcm)
+        pcm = bytes(expanded)
+    elif sample_bytes > 2:
+        # Retain exactly the top signed 16 bits of each little-endian
+        # word (arithmetic floor), independent of the discarded low bits.
+        expanded = bytearray(frames * channels * 2)
+        expanded[0::2] = pcm[sample_bytes-2::sample_bytes]
+        expanded[1::2] = pcm[sample_bytes-1::sample_bytes]
         pcm = bytes(expanded)
     if channels == CHANNELS:
         return pcm
@@ -349,7 +356,7 @@ class AudioDevice:
 
     def submit(self, handle: int, pcm: bytes, frames: int, loop: bool = False,
                *, channels: int = CHANNELS, sample_bytes: int = 2, tag: int = 0) -> bool:
-        """Start a voice on a mono or interleaved stereo u8/s16 buffer."""
+        """Start a voice on a mono or interleaved stereo u8/s16/s24/s32 buffer."""
         voice = self.voices.get(handle)
         if voice is None or type(tag) is not int or not 0 <= tag <= COUNTER_MAX:
             return False
@@ -363,7 +370,7 @@ class AudioDevice:
 
     def queue(self, handle: int, pcm: bytes, frames: int,
               *, channels: int = CHANNELS, sample_bytes: int = 2, tag: int = 0) -> bool:
-        """Append a mono or stereo u8/s16 buffer, starting immediately if idle."""
+        """Append a mono or stereo u8/s16/s24/s32 buffer, starting immediately if idle."""
         voice = self.voices.get(handle)
         if voice is None or type(tag) is not int or not 0 <= tag <= COUNTER_MAX:
             return False
@@ -558,6 +565,8 @@ class AudioDevice:
 AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "QueueBuffer", "SubmitMonoBuffer", "QueueMonoBuffer",
                  "SubmitU8Buffer", "QueueU8Buffer", "SubmitMonoU8Buffer", "QueueMonoU8Buffer",
+                 "SubmitS24Buffer", "QueueS24Buffer", "SubmitMonoS24Buffer", "QueueMonoS24Buffer",
+                 "SubmitS32Buffer", "QueueS32Buffer", "SubmitMonoS32Buffer", "QueueMonoS32Buffer",
                  "SetVoiceVolume", "SetVoiceVolumeRamp", "SetVoiceChannelVolumes",
                  "SetVoiceChannelVolumeRamp", "SetVoicePaused", "SetVoiceSampleRate",
                  "SetVoiceResamplingMode", "SetVoiceLoopRegion", "SetVoiceStartDelay", "VoicePosition",
@@ -606,18 +615,18 @@ def audio_services(device: AudioDevice, memory):
         pcm = read_pcm(address, frames, 1)
         return int(pcm is not None and device.queue(handle, pcm, frames, channels=1))
 
-    def submit_u8(channels):
+    def submit_pcm(channels, sample_bytes):
         def service(handle=0, address=0, frames=0, loop=0, *_rest):
-            pcm = read_pcm(address, frames, channels, 1)
+            pcm = read_pcm(address, frames, channels, sample_bytes)
             return int(pcm is not None and device.submit(
-                handle, pcm, frames, bool(loop & 1), channels=channels, sample_bytes=1))
+                handle, pcm, frames, bool(loop & 1), channels=channels, sample_bytes=sample_bytes))
         return service
 
-    def queue_u8(channels):
+    def queue_pcm(channels, sample_bytes):
         def service(handle=0, address=0, frames=0, *_rest):
-            pcm = read_pcm(address, frames, channels, 1)
+            pcm = read_pcm(address, frames, channels, sample_bytes)
             return int(pcm is not None and device.queue(
-                handle, pcm, frames, channels=channels, sample_bytes=1))
+                handle, pcm, frames, channels=channels, sample_bytes=sample_bytes))
         return service
 
     def set_voice_volume(handle=0, volume=0, *_rest):
@@ -701,10 +710,18 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "GetVoiceCompletionStats"): get_voice_completion_stats,
         ("audio.dll", "SubmitMonoBuffer"): submit_mono_buffer,
         ("audio.dll", "QueueMonoBuffer"): queue_mono_buffer,
-        ("audio.dll", "SubmitU8Buffer"): submit_u8(CHANNELS),
-        ("audio.dll", "QueueU8Buffer"): queue_u8(CHANNELS),
-        ("audio.dll", "SubmitMonoU8Buffer"): submit_u8(1),
-        ("audio.dll", "QueueMonoU8Buffer"): queue_u8(1),
+        ("audio.dll", "SubmitU8Buffer"): submit_pcm(CHANNELS, 1),
+        ("audio.dll", "QueueU8Buffer"): queue_pcm(CHANNELS, 1),
+        ("audio.dll", "SubmitMonoU8Buffer"): submit_pcm(1, 1),
+        ("audio.dll", "QueueMonoU8Buffer"): queue_pcm(1, 1),
+        ("audio.dll", "SubmitS24Buffer"): submit_pcm(CHANNELS, 3),
+        ("audio.dll", "QueueS24Buffer"): queue_pcm(CHANNELS, 3),
+        ("audio.dll", "SubmitMonoS24Buffer"): submit_pcm(1, 3),
+        ("audio.dll", "QueueMonoS24Buffer"): queue_pcm(1, 3),
+        ("audio.dll", "SubmitS32Buffer"): submit_pcm(CHANNELS, 4),
+        ("audio.dll", "QueueS32Buffer"): queue_pcm(CHANNELS, 4),
+        ("audio.dll", "SubmitMonoS32Buffer"): submit_pcm(1, 4),
+        ("audio.dll", "QueueMonoS32Buffer"): queue_pcm(1, 4),
         ("audio.dll", "SetVoiceVolume"): set_voice_volume,
         ("audio.dll", "SetVoiceVolumeRamp"): set_voice_volume_ramp,
         ("audio.dll", "SetVoiceChannelVolumes"): set_voice_channel_volumes,
