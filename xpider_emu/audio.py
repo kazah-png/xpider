@@ -101,7 +101,7 @@ class AudioVoice:
 
     @property
     def played(self) -> int:
-        """Frames consumed in the current or most recently finished/stopped buffer."""
+        """Whole cursor of the current or most recently finished/stopped buffer."""
         return min(self.position, self.frames)
 
 
@@ -428,6 +428,24 @@ class AudioDevice:
         voice.tag = 0
         return True
 
+    def seek_voice(self, handle: int, position: int, phase: int = 0) -> bool:
+        """Reposition the active buffer without pretending PCM was consumed.
+
+        The requested rational cursor belongs to the buffer current *after*
+        synchronization. Its endpoint is excluded, even for one-shots.
+        A loop's intro may be revisited but its unused suffix cannot be.
+        """
+        voice = self.voices.get(handle) if type(handle) is int else None
+        if (voice is None or type(position) is not int or type(phase) is not int
+                or not 0 <= position < MAX_BUFFER_FRAMES
+                or not 0 <= phase < SAMPLE_RATE):
+            return False
+        self.sync()
+        if not voice.active or position >= (voice.loop_end if voice.loop else voice.frames):
+            return False
+        voice.position, voice.phase = position, phase
+        return True
+
     @staticmethod
     def _ramp_gain(start: int, target: int, duration: int, elapsed: int) -> int:
         return (start * (duration - elapsed) + target * elapsed + duration // 2) // duration
@@ -544,7 +562,7 @@ class AudioDevice:
         return skipped + due
 
     def position(self, handle: int) -> int:
-        """Frames a voice has consumed, or ``-1`` for an unknown handle."""
+        """Whole source cursor, or ``-1`` for an unknown handle."""
         self.sync()
         voice = self.voices.get(handle)
         return -1 if voice is None else voice.played
@@ -614,7 +632,8 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "SetVoiceChannelVolumeRamp", "SetVoicePaused", "SetVoiceSampleRate",
                  "SetVoiceResamplingMode", "SetVoiceLoopRegion", "SetVoiceStartDelay", "VoicePosition",
                  "FramesRendered", "GetVoiceState", "SubmitTaggedBuffer", "QueueTaggedBuffer",
-                 "ReadVoiceCompletion", "GetVoiceCompletionStats", "FlushVoiceQueue", "StopVoice")
+                 "ReadVoiceCompletion", "GetVoiceCompletionStats", "FlushVoiceQueue", "StopVoice",
+                 "SetVoicePosition")
 
 
 def audio_services(device: AudioDevice, memory):
@@ -747,6 +766,9 @@ def audio_services(device: AudioDevice, memory):
     def stop_voice(handle=0, *_rest):
         return int(device.stop_voice(handle))
 
+    def set_voice_position(handle=0, position=0, phase=0, *_rest):
+        return int(device.seek_voice(handle, position, phase))
+
     def frames_rendered(*_args):
         return device.frames_rendered() & 0xFFFFFFFF
 
@@ -759,6 +781,7 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "QueueTaggedBuffer"): queue_tagged_buffer,
         ("audio.dll", "FlushVoiceQueue"): flush_voice_queue,
         ("audio.dll", "StopVoice"): stop_voice,
+        ("audio.dll", "SetVoicePosition"): set_voice_position,
         ("audio.dll", "ReadVoiceCompletion"): read_voice_completion,
         ("audio.dll", "GetVoiceCompletionStats"): get_voice_completion_stats,
         ("audio.dll", "SubmitMonoBuffer"): submit_mono_buffer,

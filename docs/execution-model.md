@@ -1755,6 +1755,24 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   invents completions or adds unconsumed source frames to counters; existing
   unread completions, overflow counts and elapsed playback remain intact.
   Both calls are synthetic opt-in imports, not native audio APIs.
+- `SetVoicePosition(handle, position, phase)` explicitly repositions
+  the current active buffer. The integer source-frame position
+  and fractional numerator (0..47999, denominator 48000) are full
+  unsigned bounded values, not truncated DWORDs. Invalid handle or
+  impossible field values return 0 before synchronization. Otherwise
+  elapsed playback is rendered first; the request applies to whichever
+  buffer is current at that boundary. It fails if no buffer remains
+  active or the requested position is at or beyond its endpoint
+  (the selected loop end for looping buffers). Seeking back into a
+  loop's intro is allowed. A failed dynamic check leaves the cursor
+  reached by elapsed playback alone. Success returns 1 and changes
+  only the rational source cursor, not the queue, tag, loop region,
+  pause, delay, rate, resampling, gain automation or unread records.
+  No completion or consumption is fabricated by seeking; subsequent
+  playback counts actual whole source-frame crossings, including
+  repeated playback after a rewind. Linear and box lookahead use the
+  selected phase immediately. There is no cross-buffer seek,
+  resurrection of a finished/stopped buffer or native audio API.
 - `GetVoiceState(handle, output, size)` supplies one coherent
   snapshot after synchronizing to the current guest clock. The low
   DWORD of size must equal 48; the output is a little-endian record
@@ -1777,14 +1795,15 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   lifetime consumed count accumulates whole source-frame crossings
   including loop wraps and skipped capture frames. It does not count
   muted delay/pause time, interpolation lookahead, discarded buffers
-  or a loop-region position reset. One-shot playback clips consumption
+  or a loop-region position reset or explicit seek. One-shot playback clips consumption
   at the actual queue end even if the output interval oversteps it;
   every completed one-shot increments the second counter, even if a
   single output frame consumed multiple short buffers. Loop wraps do
   not complete a one-shot. Both uint64 totals saturate rather than
   wrap, persist through buffer replacements and are reset by
-  releasing/recreating the voice. The legacy VoicePosition and
-  FramesRendered results are unchanged. Invalid handles, sizes and
+  releasing/recreating the voice. VoicePosition reports the whole
+  cursor, not the lifetime consumed count. FramesRendered remains
+  the mixer output-clock position. Invalid handles, sizes and
   unwritable full output spans return 0 without synchronizing or
   modifying the record; success returns 1. This is a synthetic ABI,
   not an XAudio voice-state structure.
@@ -1889,7 +1908,7 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   the source frame at the integer part of a rational cursor and advances by
   `rate / 48000` source frames. The fractional part survives rate changes,
   pauses, loop wraps and queued buffer transitions. A replacement buffer
-  resets the cursor; `VoicePosition` counts consumed source frames. The
+  resets the cursor; `VoicePosition` reports its whole source-frame position. The
   rate applies to every queued buffer on its voice.
 - `SetVoiceResamplingMode(handle, mode)` selects zero-order hold (0, the
   default), linear interpolation (1) or area-filtered downsampling (2),

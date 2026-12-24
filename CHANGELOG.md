@@ -59,6 +59,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- SetVoicePosition seeks the current synthetic PCM buffer to an exact
+  integer/fractional source cursor after synchronization, retaining
+  the live queue, playback settings and completion history. Forward
+  and backward seeks never add fictitious consumption or completions.
+
 - Virtual GetFileTime returns three independently optional, checked
   FILETIME outputs. Named attributes, enumeration and readable file
   handles now share a fixed 1970 UTC timestamp for each field; no
