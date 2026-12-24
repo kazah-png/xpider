@@ -1245,6 +1245,14 @@ static int packed_xmm_kind(unsigned opcode) {
         case 0xE9: return XPIDER_VEC_SAT_FIRST + 5;
         case 0xD8: return XPIDER_VEC_SAT_FIRST + 6;
         case 0xD9: return XPIDER_VEC_SAT_FIRST + 7;
+        case 0xD1: return XPIDER_VEC_COUNT_SHIFT_FIRST;
+        case 0xE1: return XPIDER_VEC_COUNT_SHIFT_FIRST + 1;
+        case 0xF1: return XPIDER_VEC_COUNT_SHIFT_FIRST + 2;
+        case 0xD2: return XPIDER_VEC_COUNT_SHIFT_FIRST + 3;
+        case 0xE2: return XPIDER_VEC_COUNT_SHIFT_FIRST + 4;
+        case 0xF2: return XPIDER_VEC_COUNT_SHIFT_FIRST + 5;
+        case 0xD3: return XPIDER_VEC_COUNT_SHIFT_FIRST + 6;
+        case 0xF3: return XPIDER_VEC_COUNT_SHIFT_FIRST + 7;
         default: return -1;
     }
 }
@@ -1482,6 +1490,13 @@ static void xmm_apply_lanes(xpider_cpu *cpu, unsigned reg, unsigned kind,
     uint64_t mask, source[2] = {low, high};
     if (kind >= XPIDER_VEC_SAT_FIRST && kind <= XPIDER_VEC_SAT_LAST) {
         xmm_apply_saturate(cpu, reg, kind - XPIDER_VEC_SAT_FIRST, source);
+        return;
+    }
+    if (kind >= XPIDER_VEC_COUNT_SHIFT_FIRST && kind <= XPIDER_VEC_COUNT_SHIFT_LAST) {
+        /* The low qword is an unsigned count, not a byte. Clamp before
+         * using the existing immediate helper; every lane is <=64 bits. */
+        xpider_xmm_shift(cpu, low > 255 ? 255 : low, reg,
+                         kind - XPIDER_VEC_COUNT_SHIFT_FIRST);
         return;
     }
     switch (kind) {

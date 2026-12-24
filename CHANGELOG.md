@@ -59,6 +59,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Eight legacy SSE2 PSRLW/D/Q, PSRAW/D and PSLLW/D/Q register or memory
+  count forms now execute in all four engines. The full low qword is
+  the unsigned count, without immediate-style truncation; source aliases,
+  scalar flags and upper YMM halves are preserved.
+
 - Packed signed 24-bit and 32-bit PCM inputs, in mono and stereo forms,
   normalize the high 16 bits of each sample before queuing or resampling.
   Existing bounded buffers, completion accounting and s16 capture

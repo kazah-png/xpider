@@ -579,6 +579,14 @@ and the map-1 opcode 67 is VPACKUSWB, not a qword comparison.
 The emitter reserves a 72-byte frame after six register pushes: its
 stack is 16-byte aligned at each C call on either x86-64 ABI, including
 helpers whose compiler uses aligned vector spills.
+Eight legacy SSE2 variable-count shifts use the packed ALU register
+or memory IR with kinds 72–79 (memory mode bit unchanged). The native
+helper reads the whole source before updating the destination, takes
+the unsigned low qword and clamps it before delegating to the existing
+immediate lane-shift helper. Counts cannot wrap to an imm8. The whole
+128-bit memory source must be readable; scalar flags and upper YMM
+halves remain unchanged.
+
 Eight legacy SSE2 `PUNPCKL/H` forms interleave byte, word,
 dword and qword elements from matching halves of two XMM inputs.
 Separate interleave operation IDs encode lane width and half selection;

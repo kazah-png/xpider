@@ -3574,6 +3574,17 @@ class CPU:
                             self.xmm[f"xmm{reg}"], source,
                             high=second != 0xd5, signed=second != 0xe4)
                         return
+                    if second in (0xd1, 0xd2, 0xd3, 0xe1, 0xe2, 0xf1, 0xf2, 0xf3):
+                        # SSE2 variable count reads all 128 source bits,
+                        # but uses only its full unsigned low qword.
+                        _, reg, rm = self._modrm(rex)
+                        count = self._read_xmm_operand(rm, aligned=False) & ((1 << 64)-1)
+                        bits = (16, 32, 64)[(second & 15)-1]
+                        kind = {0xd0: "right", 0xe0: "arith", 0xf0: "left"}[second & 0xf0]
+                        name = f"xmm{reg}"
+                        self.xmm[name] = self._xmm_lane_shift(self.xmm[name], bits,
+                                                             count, kind)
+                        return
                     if second in (0x71, 0x72, 0x73):
                         # Lane shifts (PSRL/PSRA/PSLL for word, dword and qword)
                         # and the whole-register PSRLDQ/PSLLDQ byte shifts.

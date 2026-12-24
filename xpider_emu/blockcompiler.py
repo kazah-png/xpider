@@ -319,6 +319,8 @@ def _decode_one(reader):
                       0x56: codegen.XMM_OR, 0x57: codegen.XMM_XOR}[second]
         elif operand_size and second in codegen.XMM_SAT_KINDS:
             packed = codegen.XMM_SAT_KINDS[second]
+        elif operand_size and second in codegen.XMM_COUNT_SHIFT_KINDS:
+            packed = codegen.XMM_COUNT_SHIFT_KINDS[second]
         elif operand_size:  # the 66-prefixed integer forms
             packed = {0xEF: codegen.XMM_XOR, 0xFE: codegen.XMM_ADD32,
                       0x76: codegen.XMM_EQ32, 0xDB: codegen.XMM_AND,

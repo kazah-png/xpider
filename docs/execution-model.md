@@ -107,6 +107,15 @@ any specific processor's undefined behavior.
   memory, CMPXCHG, CMPXCHG8B/16B, XADD, BTS/BTR/BTC—check write permission even
   on a path that would not store a new value.
 
+Legacy SSE2 packed register/memory-count PSRLW/D/Q, PSRAW/D and
+PSLLW/D/Q use the entire unsigned low 64-bit count, ignoring the upper
+64 bits. All 128 memory bits must be readable (the same relaxed-alignment
+model as other packed ALU operations). Oversized counts zero logical
+lanes or sign-fill arithmetic lanes, never masking or truncating the
+count. Register aliases use the original count, scalar flags and upper
+YMM halves are preserved, and all four execution engines support the
+eight encodings. See the [Intel instruction-set reference](https://cdrdv2-public.intel.com/782156/325383-sdm-vol-2abcd.pdf).
+
 Legacy immediate packed shifts are register-only: the ModRM extension
 selects the operation and r/m selects the destination XMM register. All
 256 count values are used without masking to the lane width. Logical
