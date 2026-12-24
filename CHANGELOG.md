@@ -64,6 +64,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- First ten public gfx1030 dword global atomics inside the bounded
+  mutable wave, with optional GLC prior-value returns and deterministic
+  active-lane update order. Eight tests cover independent integer
+  comparisons, aliasing, spans, flags, rollback and a guest texture.
+
 - Eighteen additional tagged PCM submission/queue imports cover all
   supported mono/stereo formats with full 64-bit tags. Six numerical
   tests cover every tagged entry point, 180 mixed-rate queue histories,

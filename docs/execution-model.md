@@ -1382,7 +1382,7 @@ See [Intel SDM, SSE3 duplicate moves](https://www.intel.com/content/www/us/en/de
   with the narrow loads and stores, and a new dispatch starts
   with zeroed LDS. The fixed lane order is a deterministic model,
   not a claim about physical GPU arbitration. No GDS, cross-wave
-  atomics, global atomics or hardware counters.
+  atomics or hardware counters.
 - `RUN_WAVE32_BUFFER` adds a disjoint, aligned read-only VRAM data span
   (4 bytes to 64 KiB, a multiple of four) to the normal bounded dispatch.
   The device copies the span before running the wave. The public gfx1030
@@ -1396,8 +1396,8 @@ See [Intel SDM, SSE3 duplicate moves](https://www.intel.com/content/www/us/en/de
   the address pair. Narrow reads require their natural alignment.
   Inactive lanes retain every destination. All active reads must fit in the
   window; arithmetic does not wrap into it.
-  For this read-only dispatch, global stores are rejected even if unreachable.
-  The scalar-address variant, cache/coherency flags, atomics and accesses
+  For this read-only dispatch, global stores and atomics are rejected even if unreachable.
+  The scalar-address variant, cache/coherency flags and accesses
   outside the supplied span are unsupported. The previous
   `RUN_WAVE32` cannot use global loads. `S_WAITCNT vmcnt(0)` is a no-op
   because loads complete synchronously. As with LDS, a failure leaves the
@@ -1429,7 +1429,30 @@ See [Intel SDM, SSE3 duplicate moves](https://www.intel.com/content/www/us/en/de
   another mixes dword, byte and halfword writes to pack RGBA texels,
   and a third renders 64 pixels from two-dword stores, two texels per lane.
   Ring tests cover partial commands. There is still no hardware address
-  translation, coherency, atomics, multiple waves or hardware scheduling.
+  translation, coherency, multiple waves or hardware scheduling.
+- The mutable dispatch additionally supports ten public gfx1030 dword
+  global atomic operations: SWAP, ADD, SUB, SMIN, UMIN, SMAX, UMAX,
+  AND, OR and XOR. The returning form sets GLC and writes the immediately
+  preceding memory value to VDST; the nonreturning form requires zero
+  in that unused field. Both use a two-VGPR 64-bit window-relative
+  address and signed 12-bit offset, one data VGPR and SADDR=off.
+  Other cache flags, scalar addressing and all unsupported opcodes
+  are rejected during decoding, including unreachable instructions.
+  All active dword spans must be aligned and in range before any
+  update. Unlike ordinary stores, repeated addresses are legal;
+  as with the private LDS model, lane updates occur in ascending active
+  lane order. Returns are collected before publishing the destination,
+  including register aliases. Integer arithmetic wraps to 32 bits and
+  signed extrema compare two's-complement values. Inactive lanes,
+  EXEC, VCC and SCC retain their state. The updated dword shares bytes
+  with ordinary global reads and stores; a later failure still discards
+  the whole mutable snapshot. A self-authored PE constructs a texture
+  from the preceding values of a shared incremented dword.
+  The encodings follow [RDNA 2 ISA §9](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf)
+  and have been checked with LLVM gfx1030 disassembly, not executed on
+  a physical GPU. No cross-wave arbitration, cache coherence, 64-bit,
+  compare/swap, conditional subtract, bounded increment/decrement or
+  floating-point atomic family is claimed.
 - `SET_RENDER_TARGET(offset)` binds the display at zero or a disjoint 64x64
   RGBA colour target at a four-byte-aligned offset inside readable, writable
   video memory.

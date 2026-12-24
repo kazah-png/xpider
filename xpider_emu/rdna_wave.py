@@ -4,7 +4,7 @@ Every lane starts active. The synthetic ABI supplies the lane ID in v0 and
 returns v0 on termination. EXEC controls vector writes independently of VCC;
 a private, bounded LDS models byte-addressed local communication, not
 hardware scheduling. Explicit data windows supply bounded global memory;
-only the separate mutable dispatch supports stores.
+only the separate mutable dispatch supports stores and global atomics.
 """
 
 import math
@@ -71,6 +71,21 @@ GLOBAL_STORE_DWORDX4 = 0xDC788000
 GLOBAL_STORE_WIDTHS = {GLOBAL_STORE_BYTE: 1, GLOBAL_STORE_SHORT: 2,
                        GLOBAL_STORE_DWORD: 4, GLOBAL_STORE_DWORDX2: 8,
                        GLOBAL_STORE_DWORDX3: 12, GLOBAL_STORE_DWORDX4: 16}
+# Public gfx1030 dword global atomics, no scalar base or cache modifiers.
+# Map to the existing integer LDS ALU (exchange uses its returning form).
+GLOBAL_ATOMIC_ALU = {
+    0xDCC08000: 45,  # SWAP
+    0xDCC88000: 0,   # ADD
+    0xDCCC8000: 1,   # SUB
+    0xDCD48000: 5,   # SMIN
+    0xDCD88000: 7,   # UMIN
+    0xDCDC8000: 6,   # SMAX
+    0xDCE08000: 8,   # UMAX
+    0xDCE48000: 9,   # AND
+    0xDCE88000: 10,  # OR
+    0xDCEC8000: 11,  # XOR
+}
+GLOBAL_ATOMIC_GLC = 0x10000
 GLOBAL_LOAD_MASK = 0xFFFFF000
 GLOBAL_SADDR_OFF = 0x7D
 S_WAIT_LGKMCNT_ZERO = 0xBF8CC07F
@@ -379,6 +394,21 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             result[pc] = _Instruction("wait", 0, 0, 0, 0, 0, index)
             continue
         global_op = word & GLOBAL_LOAD_MASK
+        if (global_op & ~GLOBAL_ATOMIC_GLC) in GLOBAL_ATOMIC_ALU:
+            if index == len(words):
+                raise WaveProgramError("missing global atomic operand word")
+            operands = words[index]
+            index += 1
+            addr, data, saddr, dst = ((operands >> shift) & 0xFF
+                                      for shift in (0, 8, 16, 24))
+            returning = bool(global_op & GLOBAL_ATOMIC_GLC)
+            if (addr + 1 >= VGPR_COUNT or data >= VGPR_COUNT or saddr != GLOBAL_SADDR_OFF
+                    or (dst >= VGPR_COUNT if returning else dst != 0)):
+                raise WaveProgramError("unsupported global atomic operand")
+            displacement = ((word & 0xFFF) ^ 0x800) - 0x800
+            result[pc] = _Instruction("global-atomic", global_op, dst, addr, data,
+                                      displacement, index)
+            continue
         if global_op in GLOBAL_LOAD_WIDTHS or global_op in GLOBAL_STORE_WIDTHS:
             if index == len(words):
                 raise WaveProgramError("missing global memory operand word")
@@ -587,8 +617,8 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
                                    for ins in instructions.values()):
         raise WaveProgramError("global load needs an explicit data window")
     if not isinstance(global_data, bytearray) and any(
-            ins.kind == "global-store" for ins in instructions.values()):
-        raise WaveProgramError("global store needs an explicit mutable data window")
+            ins.kind in ("global-store", "global-atomic") for ins in instructions.values()):
+        raise WaveProgramError("global store or atomic needs an explicit mutable data window")
     registers = [tuple(range(WAVE_LANES))] + [(0,) * WAVE_LANES] * (VGPR_COUNT - 1)
     scalar_registers = [0] * SGPR_COUNT
     lds = bytearray(LDS_BYTES)
@@ -617,6 +647,31 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
             return registers[0]
         if kind == "wait":
             # Local and global loads retire synchronously; no pending counters.
+            continue
+        if kind == "global-atomic":
+            # Validate every active dword before the first read/modify/write.
+            # Unlike ordinary stores, overlapping lane addresses are legal.
+            addresses = []
+            for lane, (low, high) in enumerate(zip(registers[src0], registers[src0 + 1])):
+                if not exec_mask & (1 << lane):
+                    continue
+                address = (low | (high << 32)) + literal
+                if address % 4 or not 0 <= address <= len(global_data) - 4:
+                    raise WaveProgramError("unaligned or out-of-range global atomic address")
+                addresses.append((lane, address))
+            alu = GLOBAL_ATOMIC_ALU[op & ~GLOBAL_ATOMIC_GLC]
+            source = registers[src1]
+            returned = list(registers[dst]) if op & GLOBAL_ATOMIC_GLC else None
+            # Explicit deterministic single-wave ordering; no hardware
+            # arbitration or cross-wave coherency is modeled.
+            for lane, address in addresses:
+                old = int.from_bytes(global_data[address:address + 4], "little")
+                new = _lds_atomic(alu, old, source[lane], 0)
+                global_data[address:address + 4] = new.to_bytes(4, "little")
+                if returned is not None:
+                    returned[lane] = old
+            if returned is not None:
+                registers[dst] = tuple(returned)
             continue
         if kind == "global-store":
             # All active records must be aligned, in range and disjoint.
