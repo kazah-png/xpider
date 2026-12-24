@@ -11,6 +11,7 @@ program always renders the same samples.
 """
 
 from collections import deque
+from itertools import islice
 import math
 import struct
 from typing import NamedTuple
@@ -652,17 +653,23 @@ class AudioDevice:
         self.sync()
         return len(voice.completions), voice.completion_dropped
 
+    def read_completions(self, handle: int, capacity: int, consumer) -> int:
+        """Deliver a bounded FIFO prefix, consuming it only after the sink returns."""
+        voice = self._completion_voice(handle)
+        if voice is None or type(capacity) is not int or not 1 <= capacity <= MAX_COMPLETIONS:
+            return 0
+        self.sync()
+        records = tuple(islice(voice.completions, capacity))
+        if not records:
+            return 0
+        consumer(records)
+        for _ in records:
+            voice.completions.popleft()
+        return len(records)
+
     def read_completion(self, handle: int, consumer) -> bool:
         """Deliver the oldest record, consuming it only after the sink returns."""
-        voice = self._completion_voice(handle)
-        if voice is None:
-            return False
-        self.sync()
-        if not voice.completions:
-            return False
-        consumer(voice.completions[0])
-        voice.completions.popleft()
-        return True
+        return bool(self.read_completions(handle, 1, lambda records: consumer(records[0])))
 
     def frames_rendered(self) -> int:
         self.sync()
@@ -683,7 +690,7 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "SetVoiceChannelVolumeRamp", "SetVoicePaused", "SetVoiceSampleRate",
                  "SetVoiceResamplingMode", "SetVoiceLoopRegion", "SetVoiceStartDelay", "VoicePosition",
                  "FramesRendered", "GetVoiceState", "SubmitTaggedBuffer", "QueueTaggedBuffer",
-                 "ReadVoiceCompletion", "GetVoiceCompletionStats", "FlushVoiceQueue", "StopVoice",
+                 "ReadVoiceCompletion", "ReadVoiceCompletions", "GetVoiceCompletionStats", "FlushVoiceQueue", "StopVoice",
                  "SetVoicePosition", "SetVoiceLoopCount", "VoiceLoopCount")
 
 
@@ -799,6 +806,17 @@ def audio_services(device: AudioDevice, memory):
         except MemoryFault:
             return 0
 
+    def read_voice_completions(handle=0, pointer=0, capacity=0, *_rest):
+        if (device._completion_voice(handle) is None or not pointer or memory is None
+                or type(capacity) is not int or not 1 <= capacity <= MAX_COMPLETIONS):
+            return 0
+        try:
+            memory.check_write(pointer, capacity * COMPLETION_LAYOUT.size)
+            return device.read_completions(handle, capacity, lambda records: memory.write(
+                pointer, b"".join(COMPLETION_LAYOUT.pack(*record) for record in records)))
+        except MemoryFault:
+            return 0
+
     def get_voice_completion_stats(handle=0, pointer=0, *_rest):
         if device._completion_voice(handle) is None or not pointer or memory is None:
             return 0
@@ -843,6 +861,7 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "SetVoiceLoopCount"): set_voice_loop_count,
         ("audio.dll", "VoiceLoopCount"): voice_loop_count,
         ("audio.dll", "ReadVoiceCompletion"): read_voice_completion,
+        ("audio.dll", "ReadVoiceCompletions"): read_voice_completions,
         ("audio.dll", "GetVoiceCompletionStats"): get_voice_completion_stats,
         ("audio.dll", "SubmitMonoBuffer"): submit_mono_buffer,
         ("audio.dll", "QueueMonoBuffer"): queue_mono_buffer,

@@ -2632,6 +2632,26 @@ to 38.65% (38.6% displayed).
 No host-device integration, hardware calibration or commercial title
 was tested.
 
+### Batched PCM completion reads review
+
+The existing synthetic PCM completion FIFO now exposes bounded batch
+reads of up to 256 records, with a checked full-capacity guest output
+span before synchronization. The returned prefix is written in one
+operation and removed only after the sink succeeds, leaving the suffix,
+other voices and lifetime loss counters untouched.
+
+Six [batch tests](../tests/test_audio_completion_batches.py) check
+partial and empty reads, invalid capacities and spans before clock
+synchronization, failed sinks, a full 256-record drain after overflow,
+2,048 seeded four-voice submission/drain steps compared with repeated
+single reads, and a self-authored PE using the new import across all
+four engines.
+
+Audio remains 25%: this improves access to existing completion telemetry,
+not PCM format, mixing or native audio service coverage. The weighted
+estimate remains 38.65% (38.6% displayed); no native audio device or
+commercial title was tested.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

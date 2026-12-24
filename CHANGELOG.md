@@ -64,6 +64,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Drain up to 256 PCM completion records with one checked guest write.
+  Batch reads share the single-record FIFO and preserve unused output,
+  other voices and lifetime loss counts; invalid full spans do not
+  advance the clock. Six tests cover overflow, failed sinks, seeded
+  single/batch comparisons and a self-authored PE.
+
 - Independent filtered controller packet revisions, timestamps and
   bounded transition FIFOs for each slot. Apply due scripted changes
   under the previous calibration, record visible calibration changes

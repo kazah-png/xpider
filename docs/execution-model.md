@@ -1971,12 +1971,20 @@ See [Intel SDM, MOVLPS/MOVHPS/MOVLPD/MOVHPD/MOVHLPS/MOVLHPS](https://www.intel.c
   Paused/delayed frames, interpolation lookahead, loop wraps and
   discarded buffers create no completion. Unread records and loss
   survive replacement and reset on releasing/recreating the voice.
+  `ReadVoiceCompletions(handle, output, capacity)` drains up to
+  1–256 records of the same layout in one contiguous write, returning
+  the actual count. The entire declared `capacity * 32`-byte output
+  span must be writable before synchronization, even when fewer
+  records are pending. Only the returned prefix changes; a failed
+  write does not dequeue records. Single and batch reads can be
+  interleaved without resetting lifetime counters or the loss count.
   `GetVoiceCompletionStats(handle, output)` writes pending count (u32),
   zero reserved DWORD, and cumulative overflow loss (u64).
-  Both calls return 1 on success, 0 on invalid handle or output span;
-  invalid outputs do not synchronize audio or drain records, and an
-  empty read returns 0 without modifying output. This is a pollable
-  synthetic FIFO, not a native callback or asynchronous audio device.
+  Single reads and statistics return 1 on success, 0 on invalid handle
+  or output span; invalid capacities/outputs do not synchronize audio
+  or drain records, and any empty read returns 0 without modifying
+  output. This is a pollable synthetic FIFO, not a native callback or
+  asynchronous audio device.
 - `SubmitMonoBuffer(handle, address, frames, loop)` and
   `QueueMonoBuffer(handle, address, frames)` have the same behavior and
   limits as the stereo calls, but read exactly two little-endian bytes per

@@ -167,8 +167,9 @@ class CompletionTests(unittest.TestCase):
         self.assertEqual(struct.unpack("<IIQ", memory.read(OUT, 16)), (0, 0, 0))
 
 
-def guest():
-    names = ("CreateVoice", "SubmitTaggedBuffer", "QueueTaggedBuffer", READ[1], STATS[1])
+def guest(batch=False):
+    read_symbol = "ReadVoiceCompletions" if batch else READ[1]
+    names = ("CreateVoice", "SubmitTaggedBuffer", "QueueTaggedBuffer", read_symbol, STATS[1])
     iat = {name: 0x20C0+i*8 for i, name in enumerate(names)}
     code = bytearray.fromhex("48 83 ec 28")
 
@@ -194,9 +195,11 @@ def guest():
         code.extend(struct.pack("<Q", tag))
         call(name)
     emit("b9 00 04 00 00 ff c9 75 fc")
-    for i, name in enumerate((READ[1], READ[1], STATS[1])):
+    for i, name in enumerate((read_symbol, read_symbol, STATS[1])):
         emit("89 f1")
-        rel("48 8d 15", 0x3140+i*32)
+        rel("48 8d 15", 0x3140+(0 if batch and i == 1 else i)*32)
+        if batch and name == read_symbol:
+            emit("41 b8 02 00 00 00")
         call(name)
         rel("89 05", 0x31a0+i*4)
     emit("48 83 c4 28 c3")
