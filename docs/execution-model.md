@@ -1177,8 +1177,31 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   operation publishes no partial wave output to VRAM. A synthetic PE writes
   then reads reversed lane indices to render a reversed gradient; another
   mixes byte, halfword and dword stores to assemble RGBA texels. This is
-  local communication only: no GDS, atomics, multiple waves, asynchronous
+  local communication only: no GDS, multiple waves, asynchronous
   counters or hardware scheduling.
+- The same LDS area accepts 24 public dword atomic encodings:
+  `DS_ADD/SUB/RSUB/INC/DEC_U32`, `DS_MIN/MAX_I32`,
+  `DS_MIN/MAX_U32` and `DS_AND/OR/XOR_B32`, plus their
+  corresponding `_RTN_` forms (opcodes 0–11 and 32–43).
+  The public [RDNA 2 ISA, §12.13](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf)
+  specifies their dword updates; LLVM gfx1030 disassembly confirms
+  the two operand layouts. Arithmetic wraps modulo 2^32, signed
+  extrema compare two's-complement values, INC resets to zero at
+  or beyond the unsigned bound, and DEC resets to that bound
+  when zero or beyond it. Every active address and operand is
+  validated before updating any word. Unlike ordinary stores,
+  multiple active lanes may target one word: the synthetic wave
+  serializes their read/modify/write operations in ascending
+  lane order. Each returning operation writes the immediately
+  preceding memory value into that lane's destination, including
+  aliases with address or input VGPRs. The nonreturning form
+  requires the unused destination field to be zero. Inactive
+  lanes retain registers and never access LDS; EXEC, VCC and
+  SCC stay unchanged. These synchronous operations share bytes
+  with the narrow loads and stores, and a new dispatch starts
+  with zeroed LDS. The fixed lane order is a deterministic model,
+  not a claim about physical GPU arbitration. No compare-and-swap,
+  GDS, cross-wave atomics, global atomics or hardware counters.
 - `RUN_WAVE32_BUFFER` adds a disjoint, aligned read-only VRAM data span
   (4 bytes to 64 KiB, a multiple of four) to the normal bounded dispatch.
   The device copies the span before running the wave. The public gfx1030

@@ -37,6 +37,11 @@ LDS_WRITES = {DS_WRITE_B32: 4, DS_WRITE_B8: 1, DS_WRITE_B16: 2}
 LDS_READS = {DS_READ_B32: 4, DS_READ_I8: 1, DS_READ_U8: 1,
              DS_READ_I16: 2, DS_READ_U16: 2}
 LDS_SIGNED = frozenset((DS_READ_I8, DS_READ_I16))
+# Twelve single-dword read/modify/write operations, plus the same
+# operations with an explicit destination for the prior memory value.
+LDS_ATOMIC_OPS = frozenset(range(12))
+LDS_ATOMIC_RETURN = frozenset(range(32, 44))
+LDS_ATOMICS = LDS_ATOMIC_OPS | LDS_ATOMIC_RETURN
 GLOBAL_LOAD_UBYTE = 0xDC208000
 GLOBAL_LOAD_SBYTE = 0xDC248000
 GLOBAL_LOAD_USHORT = 0xDC288000
@@ -137,6 +142,37 @@ BRANCH_OPS = (S_BRANCH, S_CBRANCH_SCC0, S_CBRANCH_SCC1,
 
 def _signed32(value: int) -> int:
     return (value ^ 0x80000000) - 0x80000000
+
+
+def _lds_atomic(op: int, old: int, data: int) -> int:
+    """Calculate a single dword's next value; returning forms share the ALU."""
+    if op in LDS_ATOMIC_RETURN:
+        op -= 32
+    if op == 0:
+        return (old + data) & MASK32
+    if op == 1:
+        return (old - data) & MASK32
+    if op == 2:
+        return (data - old) & MASK32
+    if op == 3:
+        return 0 if old >= data else old + 1
+    if op == 4:
+        return data if old == 0 or old > data else old - 1
+    if op == 5:
+        return old if _signed32(old) <= _signed32(data) else data
+    if op == 6:
+        return old if _signed32(old) >= _signed32(data) else data
+    if op == 7:
+        return min(old, data)
+    if op == 8:
+        return max(old, data)
+    if op == 9:
+        return old & data
+    if op == 10:
+        return old | data
+    if op == 11:
+        return old ^ data
+    raise AssertionError("unvalidated LDS atomic")
 
 
 def _float32(bits: int) -> float:
@@ -350,7 +386,8 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             continue
         if word & DS_MASK == DS_ENCODING:
             op = (word >> 18) & 0xFF
-            if word & 0x30000 or (op not in LDS_WRITES and op not in LDS_READS):
+            if word & 0x30000 or (op not in LDS_WRITES and op not in LDS_READS
+                                 and op not in LDS_ATOMICS):
                 raise WaveProgramError("unsupported data share operation")
             if index == len(words):
                 raise WaveProgramError("missing data share operand word")
@@ -360,7 +397,9 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                                        for shift in (0, 8, 16, 24))
             if (addr >= VGPR_COUNT or unused
                     or (op in LDS_WRITES and (data >= VGPR_COUNT or dst))
-                    or (op in LDS_READS and (dst >= VGPR_COUNT or data))):
+                    or (op in LDS_READS and (dst >= VGPR_COUNT or data))
+                    or (op in LDS_ATOMICS and (data >= VGPR_COUNT or
+                        (dst >= VGPR_COUNT if op in LDS_ATOMIC_RETURN else dst != 0)))):
                 raise WaveProgramError("unsupported data share operand")
             result[pc] = _Instruction("lds", op, dst, addr, data,
                                       word & 0xFFFF, index)
@@ -601,7 +640,8 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
             # Validate every active lane before any access. Addresses are
             # byte offsets into this wave's private, zero-initialized LDS.
             write = op in LDS_WRITES
-            width = (LDS_WRITES if write else LDS_READS)[op]
+            atomic = op in LDS_ATOMICS
+            width = 4 if atomic else (LDS_WRITES if write else LDS_READS)[op]
             addresses = []
             for lane, base in enumerate(registers[src0]):
                 if not exec_mask & (1 << lane):
@@ -610,7 +650,23 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
                 if address % width or address + width > LDS_BYTES:
                     raise WaveProgramError("unaligned or out-of-range LDS address")
                 addresses.append((lane, address))
-            if write:
+            if atomic:
+                # Unlike ordinary stores, contended atomics intentionally
+                # update the same word. Serialize active lanes in ascending
+                # order as a reproducible synthetic choice, not hardware
+                # arbitration. Snapshot input/destination vectors before
+                # publishing return values, including register aliases.
+                source = registers[src1]
+                returned = list(registers[dst]) if op in LDS_ATOMIC_RETURN else None
+                for lane, address in addresses:
+                    old = int.from_bytes(lds[address:address + 4], "little")
+                    new = _lds_atomic(op, old, source[lane])
+                    lds[address:address + 4] = new.to_bytes(4, "little")
+                    if returned is not None:
+                        returned[lane] = old
+                if returned is not None:
+                    registers[dst] = tuple(returned)
+            elif write:
                 # Natural alignment and one width per instruction mean
                 # that overlapping lane ranges have the same start address.
                 if len({address for _, address in addresses}) != len(addresses):

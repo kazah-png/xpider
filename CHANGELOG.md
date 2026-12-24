@@ -59,6 +59,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The wave32 LDS subset supports twelve unsigned/signed arithmetic
+  and bitwise dword atomic updates, with or without returning the
+  previous value. Contending active lanes serialize in a defined
+  ascending order inside the private scratchpad; ordinary conflicting
+  stores remain rejected and no hardware arbitration is inferred.
+
 - SetVoicePosition seeks the current synthetic PCM buffer to an exact
   integer/fractional source cursor after synchronization, retaining
   the live queue, playback settings and completion history. Forward
