@@ -25,6 +25,10 @@ MAX_FILE_POSITION = (1 << 63) - 1
 FILE_HANDLE_BASE = 0x20000
 FILE_ATTRIBUTE_READONLY = 1
 FILE_ATTRIBUTE_NORMAL = 0x80
+VIRTUAL_VOLUME_SERIAL = 1
+FILE_BASIC_INFO = 0
+FILE_STANDARD_INFO = 1
+FILE_ID_INFO = 18
 GENERIC_READ = 0x80000000
 OPEN_EXISTING = 3
 FILE_SHARE_MASK = 7
@@ -69,6 +73,7 @@ def normalize_name(name: str) -> str:
 class _FileHandle:
     data: bytes
     readable: bool
+    file_index: int
     position: int = 0
 
 
@@ -92,6 +97,9 @@ class VirtualFiles:
             if len(self._contents) >= MAX_FILES:
                 raise ValueError("too many files")
             self._contents[normalize_name(name)] = data
+        # Stable identities for the immutable canonical names, not handles
+        # or content hashes. Different names with equal bytes remain distinct.
+        self._file_indexes = {name: i for i, name in enumerate(sorted(self._contents), 1)}
         self._handles: dict[int, _FileHandle] = {}
         self._searches: dict[int, deque[bytes]] = {}
         self._next_handle = FILE_HANDLE_BASE
@@ -108,12 +116,13 @@ class VirtualFiles:
         return handle
 
     def open(self, name: str, *, readable: bool = True) -> int:
-        data = self._contents.get(normalize_name(name))
+        name = normalize_name(name)
+        data = self._contents.get(name)
         if data is None:
             return INVALID_HANDLE
         handle = self._allocate_handle()
         if handle != INVALID_HANDLE:
-            self._handles[handle] = _FileHandle(data, readable)
+            self._handles[handle] = _FileHandle(data, readable, self._file_indexes[name])
         return handle
 
     def find_first(self, pattern: str) -> tuple[int, bytes | None]:
@@ -222,6 +231,28 @@ class VirtualFiles:
     def size(self, handle: int) -> int | None:
         entry = self._handles.get(handle)
         return len(entry.data) if entry is not None else None
+
+    def information(self, handle: int, info_class: int | None = None) -> tuple[bytes | None, int]:
+        """Return a synthetic handle metadata record, including metadata-only opens."""
+        entry = self._handles.get(handle)
+        if entry is None:
+            return None, ERROR_INVALID_HANDLE
+        size, index = len(entry.data), entry.file_index
+        if info_class is None:
+            attributes = _attribute_record(size)
+            return (attributes[:28] + struct.pack("<I", VIRTUAL_VOLUME_SERIAL)
+                    + attributes[28:] + struct.pack("<III", 1, index >> 32,
+                                                    index & 0xFFFFFFFF)), 0
+        if info_class == FILE_BASIC_INFO:
+            return struct.pack("<QQQQI4x", *([FILETIME_EPOCH] * 4),
+                               FILE_ATTRIBUTE_READONLY), 0
+        if info_class == FILE_STANDARD_INFO:
+            # The virtual backing store is exactly the supplied bytes:
+            # no disk clusters, sparse extents, directories or pending deletes.
+            return struct.pack("<QQIBB2x", size, size, 1, 0, 0), 0
+        if info_class == FILE_ID_INFO:
+            return struct.pack("<Q", VIRTUAL_VOLUME_SERIAL) + index.to_bytes(16, "little"), 0
+        return None, ERROR_INVALID_PARAMETER
 
     def named_size(self, name: str) -> int | None:
         """Query a file by name without allocating a handle."""
@@ -490,6 +521,26 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None):
             memory.write(pointer, stamp)
         return 1
 
+    def write_file_information(handle, output, info_class=None, capacity=None):
+        record, error = table.information(handle, info_class)
+        if error:
+            return fail(error)
+        if not output or (capacity is not None and capacity < len(record)):
+            return fail(ERROR_INVALID_PARAMETER)
+        # Write only the fixed record, never the unneeded buffer suffix.
+        try:
+            memory.write(output, record)
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        return 1
+
+    def get_file_information(handle=0, output=0, *_rest):
+        return write_file_information(handle, output)
+
+    def get_file_information_ex(handle=0, info_class=0, output=0, capacity=0, *_rest):
+        return write_file_information(handle, output, info_class & 0xFFFFFFFF,
+                                      capacity & 0xFFFFFFFF)
+
     def writable_find_record(output):
         if not output:
             return False
@@ -554,6 +605,8 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None):
         ("kernel32.dll", "GetFileAttributesW"): get_file_attributes,
         ("kernel32.dll", "GetFileAttributesExW"): get_file_attributes_ex,
         ("kernel32.dll", "GetFileTime"): get_file_time,
+        ("kernel32.dll", "GetFileInformationByHandle"): get_file_information,
+        ("kernel32.dll", "GetFileInformationByHandleEx"): get_file_information_ex,
         ("kernel32.dll", "FindFirstFileW"): find_first_file,
         ("kernel32.dll", "FindNextFileW"): find_next_file,
         ("kernel32.dll", "FindClose"): find_close,
@@ -566,7 +619,8 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None):
 
 FILE_SYMBOLS = ("CreateFileW", "ReadFile", "SetFilePointer", "SetFilePointerEx",
                 "GetFileSize", "GetFileSizeEx", "GetFileAttributesW",
-                "GetFileAttributesExW", "GetFileTime", "FindFirstFileW", "FindNextFileW",
+                "GetFileAttributesExW", "GetFileTime", "GetFileInformationByHandle",
+                "GetFileInformationByHandleEx", "FindFirstFileW", "FindNextFileW",
                 "FindClose", "CreateFileMappingW", "MapViewOfFile",
                 "UnmapViewOfFile", "CloseHandle")
 

@@ -64,6 +64,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Virtual files expose stable per-name identities through
+  GetFileInformationByHandle and three GetFileInformationByHandleEx
+  classes (basic, standard and file ID). Readable and metadata-only
+  opens agree across aliases and reopenings; the records share the
+  fixed timestamps and exact virtual file lengths, never host metadata.
+
 - Controller packet and button FIFOs support checked batch reads of
   up to 256 records, with a returned record count, untouched unused
   capacity and no dequeue until the complete batch write succeeds.

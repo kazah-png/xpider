@@ -24,14 +24,14 @@ missing code that a title would execute immediately.
 | Recompiler / performance engine | 12% | 98% | 11.8 | a segmented native core and a block engine that compiles a real program completely, loops included, at over 60x the interpreter; initial packed XMM moves, word insert/extract, byte/dword/qword sign masks and packed PS/PD interleaves, logical masks, wrapping add/subtract across 8/16/32/64-bit lanes, equality and signed greater-than masks, unsigned-byte and signed-word extrema, rounded unsigned byte/word averages, low and high word products, grouped multiply-add, widened products and byte difference sums, signed/unsigned saturating narrowing packs, immediate word/dword/qword/byte shifts, full-qword register/memory-count lane shifts and packed PS/PD and word/dword shuffles; wider SIMD and register allocation remain |
 | GPU (RDNA2 command processing and shaders) | 25% | 34% | 8.5 | synthetic rasteriser with 16/32-bit indexed triangle lists and strips with restart and signed base vertex, clipped point and line lists with perspective-correct textured fragments, indexed affine RGBA/depth primitives and perspective-correct vertex-colour modulation of filtered textures with shared fragment tests and blending, bounded indexed instancing with checked screen-space translations, explicit filtered-alpha comparisons and constant and slope-scaled depth bias, independently bound depth/stencil attachments with shader-readable snapshots and independent front/back stencil fragment state, explicit RGBA8 mip generation, RGBA8/BGRA8/R8/RG8 and D32/S8 snapshot texture views with exact per-tap depth comparisons, explicit component swizzles and fractional/trilinear sampling with independent mirror/border texture axes, fixed additive and premultiplied blending plus separate configurable RGB/alpha equations, colour copies and queues; bounded public RDNA 2 scalar and masked wave32 integer and FP32 subsets (including four explicit integral rounding modes and seventeen unmodified three-source VOP3A integer operations including four unsigned difference accumulators, with shared literal decoding) with uniform SCC carry/borrow, signed overflow and selection inside the wave plus bounded LDS with deterministic single-wave dword atomic updates (twelve operations with returning and nonreturning forms) and explicit bounded global byte/halfword and multi-dword reads and writes, verified with guest-generated textures; no hardware command stream, full shader pipeline or driver |
 | Audio | 3% | 24% | 0.7 | deterministic mixer with queued unsigned 8-bit, signed 16/24/32-bit and finite binary32 mono/stereo PCM normalized to s16, bounded loop regions, independent per-channel gains, timed master and stereo channel-gain ramps and output-frame start delays, source-rate conversion with hold, linear and area-filtered downsampling, coherent voice state with lifetime consumption/completion counters, bounded tagged completion records with exact output-frame boundaries, explicit pending-only flush and current/queue cancellation and exact rational cursor seeks without false completions, and WAV capture; no codecs, band-limited resampler, hardware or XAudio2 |
-| Kernel and OS services | 15% | 22% | 3.3 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries and per-thread and aggregate process timing accounting independent of virtual idle time, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section and shared/exclusive SRW condition waits with notification/expiry and untimed mode-preserving reacquisition, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion, ambiguous seek results and fixed-time metadata queries), heap, bounded flat enumeration and read-only virtual file mapping with independent view lifetime, and a deterministic relative clock with fixed-epoch UTC FILETIME and Gregorian calendar snapshots |
+| Kernel and OS services | 15% | 23% | 3.5 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries and per-thread and aggregate process timing accounting independent of virtual idle time, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section and shared/exclusive SRW condition waits with notification/expiry and untimed mode-preserving reacquisition, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion, ambiguous seek results, fixed-time metadata queries and stable canonical file identity with legacy and extended handle metadata), heap, bounded flat enumeration and read-only virtual file mapping with independent view lifetime, and a deterministic relative clock with fixed-epoch UTC FILETIME and Gregorian calendar snapshots |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
 | Input and peripherals | 3% | 17% | 0.5 | scripted controllers with buttons, triggers, sticks, coherent revision-tagged connection/raw snapshots and independent bounded guest-readable full-packet and timestamped press/release FIFOs with checked single and batch reads and overflow accounting, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 38.3% (no commercial title runs yet)
+Total estimated progress: 38.4% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -2421,6 +2421,35 @@ Input remains 17% on manual reassessment: this improves access to
 existing history, not hardware/controller protocol coverage. The
 weighted estimate remains 38.29% (38.3% displayed); no native XInput,
 physical devices or commercial titles were exercised.
+
+### Stable virtual file identity review
+
+GetFileInformationByHandle adds the first volume/file-index identity
+for the flat read-only table. Identities are nonzero ordinals of the
+sorted canonical name inventory rather than handle numbers, host
+metadata or content hashes. GetFileInformationByHandleEx exposes the
+same identity in FileIdInfo, plus basic and standard records with
+explicit fixed times, exact byte-backed length, link count and zero
+directory/delete flags. Both readable and metadata-only opens can
+query the records. The Win64 layouts and supported class values follow
+the public Microsoft file information definitions. The returned record
+must fit the writable output and declared size, and never modifies a
+cursor or unused suffix.
+
+Seven [file information tests](../tests/test_vfs_information.py)
+contrast exact records, all 32 distinct names (24 shuffled inventories),
+alias paths, identical bytes, reopening, typed/closed handles, invalid
+classes and spans, zero-length files and consistent named metadata.
+An authored PE in all four engines checks the record bytes from a
+metadata-only open, dirty upper DWORDs, a short buffer and a closed
+handle. No host files or real volume metadata are involved.
+
+Kernel/services coverage moves from 22% to 23% on reassessment for
+stable file identity across handles and the first three extended file
+metadata classes, beyond just lengths and timestamps. Weighted
+estimate moves from 38.29% to 38.44% (38.4% displayed). Storage remains
+3%: no hierarchy, disk allocation, file mutations, links, or content
+format was implemented. No commercial title was run.
 
 ## Related work: decomp.dev
 

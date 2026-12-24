@@ -895,6 +895,32 @@ See the [Intel SDM, SHUFPD/SHUFPS instruction entries](https://www.intel.com/con
   metadata-only handles ERROR_ACCESS_DENIED, and invalid output spans
   ERROR_INVALID_PARAMETER; success preserves the caller's last error.
   No host file times, access-time updates or SetFileTime are provided.
+- [`GetFileInformationByHandle`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfileinformationbyhandle)
+  writes a 52-byte `BY_HANDLE_FILE_INFORMATION` record for either a
+  readable or metadata-only virtual file handle. Attributes and three
+  timestamps match the named queries. One synthetic volume (serial 1)
+  has a nonzero file index for each canonical name: the one-based
+  ordinal in the immutable sorted name inventory. Reopening or using
+  another spelling/path that normalizes to the same name preserves
+  identity; different canonical names retain distinct indexes even if
+  the bytes are identical. These IDs are scoped to this guest table,
+  not permanent or host disk identities. Link count is 1.
+- [`GetFileInformationByHandleEx`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getfileinformationbyhandleex)
+  supports three read-only fixed record classes, using their Win64
+  layouts: FileBasicInfo (0, 40 bytes: four fixed timestamps including
+  change time, read-only attributes and zero padding), FileStandardInfo
+  (1, 24 bytes: allocation and EOF lengths both equal the supplied
+  byte count, link count 1, delete-pending and directory flags both
+  zero, zero padding), FileIdInfo (18, 24 bytes: 64-bit volume serial
+  and a 128-bit little-endian representation of the same file index).
+  The class and buffer size use their low DWORDs. The declared size
+  must hold the full record; only that record's span is written, not
+  the unused capacity. Invalid output, insufficient size and other
+  classes fail with ERROR_INVALID_PARAMETER; a nonfile or closed
+  handle returns ERROR_INVALID_HANDLE. Both calls return 1 on success,
+  0 on failure; success preserves optional last error. Neither changes
+  a cursor, allocates a handle nor reads host metadata. Allocation length
+  is a property of the byte-backed synthetic file, not a disk layout.
 - `FindFirstFileW(pattern, output)`, `FindNextFileW(search, output)`
   and `FindClose(search)` enumerate the same virtual contents without
   opening any data file. The base-name pattern is case-folded and supports
