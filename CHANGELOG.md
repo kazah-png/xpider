@@ -64,6 +64,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Opt-in Win64 WaitOnAddress and WakeByAddressSingle/All compare
+  full 1/2/4/8-byte values and register cooperative waits without
+  handles or locks. FIFO single wakes, exact address matching,
+  nonsticky notification and original virtual deadlines survive
+  retries and suspension; seven tests include a PE worker and timeout.
+
 - Decode and execute public RDNA 2 contiguous `DS_READ/WRITE_B64/B96/B128`
   in the bounded wave32 scratchpad. Check whole register groups, dword
   alignment, all active spans and overlapping store intervals; preserve

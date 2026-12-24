@@ -589,6 +589,31 @@ See [Intel SDM, MOVLPS/MOVHPS/MOVLPD/MOVHPD/MOVHLPS/MOVLHPS](https://www.intel.c
   awaits either lock wakes the sleeper for the existing poison diagnostic.
   No spontaneous wakes, atomic host primitives or FIFO guarantee are
   modeled; callers must still recheck their predicate after reacquisition.
+  With the same `--win32-sync` option, the synthetic kernel32
+  imports [WaitOnAddress](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitonaddress),
+  [WakeByAddressSingle](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-wakebyaddresssingle)
+  and [WakeByAddressAll](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-wakebyaddressall)
+  support value-based cooperative waits independent of HANDLEs or opaque
+  lock storage. The full pointer-sized length must be 1, 2, 4 or 8;
+  both readable guest spans are checked and compared byte-for-byte, with
+  no alignment restriction. Differences return 1 immediately, even
+  with a zero timeout. Equal bytes register one wait per thread
+  before yielding, unless the low-DWORD timeout is zero (poll).
+  INFINITE has no deadline. The original virtual deadline is retained
+  on every retry. A write alone does not wake a sleeper.
+  Explicit notifications match the exact numeric address (not the
+  overlapping span); Single selects the oldest unexpired registration,
+  All selects every unexpired registration. A wake before the deadline
+  fixes success even if suspension delays return; expiry at or before
+  notification fixes timeout without consuming a Single notification.
+  The wake routines do not read memory, store a signal for future
+  waiters or allocate a handle. A successful wait preserves last error;
+  timeout returns 0 with error 1460, invalid spans/size or changed retry
+  arguments return 0 with synthetic error 87 when thread services
+  are enabled. Registration is removed on return or thread termination.
+  The guest must keep the waited storage live and recheck its predicate
+  after a wake; an unchanged value can be explicitly notified. No
+  spontaneous wakes, native futexes or cross-process waits are modeled.
   No real host mutex or thread is used. Semaphores count
   down on acquire and cannot exceed their maximum.
   [CreateSemaphoreW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createsemaphorew)

@@ -640,6 +640,110 @@ def condition_variable_services(table: ConditionVariables, set_last_error=None):
         CONDITION_VARIABLE_SYMBOLS, (initialize, sleep, wake(False), wake(True), sleep_srw))}
 
 
+ADDRESS_WAIT_SYMBOLS = ("WaitOnAddress", "WakeByAddressSingle", "WakeByAddressAll")
+
+
+@dataclass
+class AddressWait:
+    address: int
+    compare: int
+    size: int
+    timeout: int
+    deadline: int | None
+    error: int | None = None
+
+
+class AddressWaits:
+    """One pending memory-value wait per guest thread; notifications are FIFO."""
+
+    def __init__(self, scheduler):
+        self.scheduler = scheduler
+        self.memory = getattr(scheduler, "memory", None)
+        # Insertion order represents registration order, independent of
+        # thread index. Completed-but-not-returned waits are skipped.
+        self.pending: dict[int, AddressWait] = {}
+        scheduler.add_halt_observer(self.thread_halted)
+
+    def thread_halted(self, index: int) -> None:
+        self.pending.pop(index, None)
+
+    def _expired(self, wait: AddressWait) -> bool:
+        return wait.deadline is not None and self.scheduler.cpu.tsc >= wait.deadline
+
+    def _finish(self, index: int, wait: AddressWait, error: int) -> None:
+        wait.error = error
+        self.scheduler.threads[index].waiting_until = None
+        self.scheduler.wake(index)
+
+    def wake(self, address: int, *, all_waiters: bool) -> None:
+        # The wake key is an address, not a dereferenced pointer or a
+        # byte range. No registration means no signal to remember.
+        selected = False
+        for index, wait in self.pending.items():
+            if wait.address != address or wait.error is not None:
+                continue
+            if self._expired(wait):
+                self._finish(index, wait, ERROR_TIMEOUT)
+            elif all_waiters or not selected:
+                self._finish(index, wait, 0)
+                selected = True
+
+    def wait(self, address: int, compare: int, size: int, timeout: int) -> int:
+        """Return a synthetic error code, comparing the original bytes once."""
+        index = self.scheduler.index
+        wait = self.pending.get(index)
+        if wait is None:
+            if (self.memory is None or any(type(v) is not int for v in
+                    (address, compare, size, timeout))
+                    or not address or not compare or size not in (1, 2, 4, 8)
+                    or not 0 <= timeout <= INFINITE):
+                return ERROR_INVALID_PARAMETER
+            try:
+                current = self.memory.read(address, size)
+                expected = self.memory.read(compare, size)
+            except MemoryFault:
+                return ERROR_INVALID_PARAMETER
+            if current != expected:
+                return 0
+            if timeout == 0:
+                return ERROR_TIMEOUT
+            deadline = (None if timeout == INFINITE else
+                        self.scheduler.cpu.tsc + timeout * TICKS_PER_MILLISECOND)
+            wait = self.pending[index] = AddressWait(address, compare, size, timeout, deadline)
+            # Comparing and registering happen in the same interpreter
+            # service dispatch, with no possible guest scheduling boundary.
+            self.scheduler.threads[index].waiting_until = deadline
+        else:
+            if (address, compare, size, timeout) != (
+                    wait.address, wait.compare, wait.size, wait.timeout):
+                self._finish(index, wait, ERROR_INVALID_PARAMETER)
+            elif wait.error is None and self._expired(wait):
+                self._finish(index, wait, ERROR_TIMEOUT)
+        if wait.error is None:
+            self.scheduler.block_current()
+            self.scheduler.switch()
+            raise Blocked()
+        del self.pending[index]
+        return wait.error
+
+
+def address_wait_services(table: AddressWaits, set_last_error=None):
+    def wait(address=0, compare=0, size=0, timeout=0, *_args):
+        error = table.wait(address, compare, size, timeout & 0xFFFFFFFF)
+        if error and set_last_error is not None:
+            set_last_error(error)
+        return int(not error)
+
+    def wake(all_waiters):
+        def service(address=0, *_args):
+            table.wake(address, all_waiters=all_waiters)
+            return 0
+        return service
+
+    return {("kernel32.dll", name): callback for name, callback in zip(
+        ADDRESS_WAIT_SYMBOLS, (wait, wake(False), wake(True)))}
+
+
 class EventTable:
     """Handles for synthetic wait objects, one table per runtime."""
 
@@ -653,6 +757,7 @@ class EventTable:
         self.critical_sections.srw_locks = self.srw_locks
         self.conditions = ConditionVariables(scheduler, self.critical_sections, self.srw_locks)
         self.critical_sections.conditions = self.srw_locks.conditions = self.conditions
+        self.address_waits = AddressWaits(scheduler)
         scheduler.add_halt_observer(self.abandon_thread)
 
     def abandon_thread(self, index: int) -> None:
@@ -1036,13 +1141,14 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
         **critical_section_services(table.critical_sections, set_last_error),
         **srw_lock_services(table.srw_locks),
         **condition_variable_services(table.conditions, set_last_error),
+        **address_wait_services(table.address_waits, set_last_error),
     }
 
 
 SYNC_SYMBOLS = ("CreateEventW", "CreateMutexW", "CreateSemaphoreW",
                 "CreateWaitableTimerW", "SetWaitableTimer", "CancelWaitableTimer", "SetEvent",
                 "ResetEvent", "ReleaseMutex", "ReleaseSemaphore",
-                "WaitForSingleObject", "WaitForMultipleObjects", "CloseHandle") + CRITICAL_SECTION_SYMBOLS + SRW_LOCK_SYMBOLS + CONDITION_VARIABLE_SYMBOLS
+                "WaitForSingleObject", "WaitForMultipleObjects", "CloseHandle") + CRITICAL_SECTION_SYMBOLS + SRW_LOCK_SYMBOLS + CONDITION_VARIABLE_SYMBOLS + ADDRESS_WAIT_SYMBOLS
 
 
 def sync_service_placeholders():
