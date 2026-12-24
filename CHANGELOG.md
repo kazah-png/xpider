@@ -64,6 +64,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Independent filtered controller packet revisions, timestamps and
+  bounded transition FIFOs for each slot. Apply due scripted changes
+  under the previous calibration, record visible calibration changes
+  without affecting raw revisions, and expose checked current, single,
+  batch and statistics endpoints. Seven regression tests include
+  rational comparison and a synthetic PE.
+
 - Synthetic line strips and triangle fans use the existing bounded
   geometry assembler, including raw restart cuts, signed base vertex
   and checked indexed/instanced/consecutive draws. Fans preserve the

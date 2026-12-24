@@ -188,6 +188,10 @@ class InputDevice:
         self._packet_tick = [0] * MAX_CONTROLLERS
         self._packet_events = [deque(maxlen=MAX_PACKET_EVENTS) for _ in range(MAX_CONTROLLERS)]
         self._packet_dropped = [0] * MAX_CONTROLLERS
+        self._filtered_packet_revision = [0] * MAX_CONTROLLERS
+        self._filtered_packet_tick = [0] * MAX_CONTROLLERS
+        self._filtered_packet_events = [deque(maxlen=MAX_PACKET_EVENTS) for _ in range(MAX_CONTROLLERS)]
+        self._filtered_packet_dropped = [0] * MAX_CONTROLLERS
 
     def _set_connection(self, index: int, connected: bool, tick: int) -> None:
         self.connected[index] = connected
@@ -202,9 +206,11 @@ class InputDevice:
         self._sync_to(tick)
         previous = self._visible_buttons(index)
         previous_packet = self._visible_packet_state(index)
+        previous_filtered = self._visible_filtered_packet_state(index)
         self._set_connection(index, bool(connected), tick)
         self._record_buttons(index, previous, tick)
         self._record_packet(index, previous_packet, tick)
+        self._record_filtered_packet(index, previous_filtered, tick)
         return True
 
     def apply(self, index: int, changes) -> bool:
@@ -237,6 +243,7 @@ class InputDevice:
                 return False
         previous = self._visible_buttons(index)
         previous_packet = self._visible_packet_state(index)
+        previous_filtered = self._visible_filtered_packet_state(index)
         state = self.states[index]
         for key, value in changes.items():
             if key == "connected":
@@ -259,6 +266,7 @@ class InputDevice:
         # order of connection and button fields within the scripted line.
         self._record_buttons(index, previous, tick)
         self._record_packet(index, previous_packet, tick)
+        self._record_filtered_packet(index, previous_filtered, tick)
         return True
 
     def _visible_packet_state(self, index: int):
@@ -277,6 +285,54 @@ class InputDevice:
             if len(queue) == MAX_PACKET_EVENTS:
                 self._packet_dropped[index] = min(_MAX_U64, self._packet_dropped[index] + 1)
             queue.append(self._packet_snapshot(index))
+
+    def _visible_filtered_packet_state(self, index: int) -> bytes | None:
+        state = self._filtered_state(index)
+        return None if state is None else state.packed()
+
+    def _record_filtered_packet(self, index: int, previous, tick: int) -> None:
+        current = self._visible_filtered_packet_state(index)
+        if current == previous:
+            return
+        revision = (self._filtered_packet_revision[index] + 1) & _MAX_U64
+        stamp = tick & _MAX_U64
+        self._filtered_packet_revision[index] = revision
+        self._filtered_packet_tick[index] = stamp
+        queue = self._filtered_packet_events[index]
+        if len(queue) == MAX_PACKET_EVENTS:
+            self._filtered_packet_dropped[index] = min(
+                _MAX_U64, self._filtered_packet_dropped[index] + 1)
+        queue.append(struct.pack("<QQII", revision, stamp, int(current is not None), 0)
+                     + (current if current is not None else bytes(STATE_BYTES)))
+
+    def filtered_packet(self, index: int) -> bytes | None:
+        """Read the independent calibrated revision, tick and visible bytes."""
+        if not self._valid_index(index):
+            return None
+        self.sync()
+        state = self._visible_filtered_packet_state(index)
+        header = struct.pack("<QQII", self._filtered_packet_revision[index],
+                             self._filtered_packet_tick[index], int(state is not None), 0)
+        return header + (state if state is not None else bytes(STATE_BYTES))
+
+    def filtered_packet_events(self, index: int) -> tuple[bytes, ...] | None:
+        if not self._valid_index(index):
+            return None
+        self.sync()
+        return tuple(self._filtered_packet_events[index])
+
+    def filtered_packet_event_stats(self, index: int) -> tuple[int, int] | None:
+        if not self._valid_index(index):
+            return None
+        self.sync()
+        return len(self._filtered_packet_events[index]), self._filtered_packet_dropped[index]
+
+    def read_filtered_packet_event(self, index: int, consumer) -> bool:
+        return bool(self.read_filtered_packet_events(index, 1, lambda batch: consumer(batch[0])))
+
+    def read_filtered_packet_events(self, index: int, capacity: int, consumer) -> int:
+        return self._read_events(self._filtered_packet_events, index, capacity,
+                                 MAX_PACKET_EVENTS, consumer)
 
     def _packet_snapshot(self, index: int) -> bytes:
         # Never synchronize recursively while recording a scripted change.
@@ -453,17 +509,28 @@ class InputDevice:
                 or type(right) is not int or not 0 <= right < STICK_MAX
                 or type(trigger) is not int or not 0 <= trigger < TRIGGER_MAX):
             return False
-        # Configuration is independent of the raw timeline and connection.
+        # Due script transitions use the calibration in force before this
+        # service. The new configuration then changes only the filtered
+        # stream at the current guest tick; hidden latches remain hidden.
+        tick = int(self.now())
+        self._sync_to(tick)
+        previous = self._visible_filtered_packet_state(index)
         self._dead_zones[index] = (left, right, trigger)
+        self._record_filtered_packet(index, previous, tick)
         return True
 
     def filtered_state(self, index: int) -> ControllerState | None:
         """Return a separate calibrated snapshot without changing raw state."""
         if not self._valid_index(index):
             return None
-        state = self.state(index)
-        if state is None:
+        self.sync()
+        return self._filtered_state(index)
+
+    def _filtered_state(self, index: int) -> ControllerState | None:
+        # Never synchronize recursively during a timeline transition.
+        if not self.connected[index]:
             return None
+        state = self.states[index]
         left, right, trigger = self._dead_zones[index]
         return ControllerState(
             buttons=state.buttons,
@@ -486,7 +553,9 @@ INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
                  "GetControllerButtonEventStats", "SetControllerDeadZones",
                  "GetControllerFilteredState", "GetControllerPacket",
                  "ReadControllerPacketEvent", "GetControllerPacketEventStats",
-                 "ReadControllerPacketEvents", "ReadControllerButtonEvents")
+                 "ReadControllerPacketEvents", "ReadControllerButtonEvents",
+                 "GetControllerFilteredPacket", "ReadControllerFilteredPacketEvent",
+                 "ReadControllerFilteredPacketEvents", "GetControllerFilteredPacketEventStats")
 
 
 def input_services(device: InputDevice, memory):
@@ -541,22 +610,23 @@ def input_services(device: InputDevice, memory):
             return 0
         return 1
 
-    def get_controller_packet(index=0, pointer=0, *_rest):
+    def get_controller_packet(index=0, pointer=0, *_rest, filtered=False):
         if not device._valid_index(index) or not pointer or memory is None:
             return 0
         try:
             memory.check_write(pointer, PACKET_BYTES)
-            memory.write(pointer, device.packet(index))
+            memory.write(pointer, (device.filtered_packet if filtered else device.packet)(index))
         except MemoryFault:
             return 0
         return 1
 
-    def read_packet_event(index=0, pointer=0, *_rest):
+    def read_packet_event(index=0, pointer=0, *_rest, filtered=False):
         if not device._valid_index(index) or not pointer or memory is None:
             return 0
         try:
             memory.check_write(pointer, PACKET_BYTES)
-            return int(device.read_packet_event(index, lambda packet: memory.write(pointer, packet)))
+            read = device.read_filtered_packet_event if filtered else device.read_packet_event
+            return int(read(index, lambda packet: memory.write(pointer, packet)))
         except MemoryFault:
             return 0
 
@@ -572,10 +642,10 @@ def input_services(device: InputDevice, memory):
         except MemoryFault:
             return 0
 
-    def read_packet_events(index=0, pointer=0, capacity=0, *_rest):
+    def read_packet_events(index=0, pointer=0, capacity=0, *_rest, filtered=False):
+        read = device.read_filtered_packet_events if filtered else device.read_packet_events
         return read_event_batch(index, pointer, capacity, PACKET_BYTES,
-                                MAX_PACKET_EVENTS, device.read_packet_events,
-                                b"".join)
+                                MAX_PACKET_EVENTS, read, b"".join)
 
     def read_button_events(index=0, pointer=0, capacity=0, *_rest):
         return read_event_batch(
@@ -583,12 +653,13 @@ def input_services(device: InputDevice, memory):
             device.read_button_events,
             lambda batch: b"".join(struct.pack("<QII", *event) for event in batch))
 
-    def get_packet_event_stats(index=0, pointer=0, *_rest):
+    def get_packet_event_stats(index=0, pointer=0, *_rest, filtered=False):
         if not device._valid_index(index) or not pointer or memory is None:
             return 0
         try:
             memory.check_write(pointer, PACKET_EVENT_STATS_BYTES)
-            pending, dropped = device.packet_event_stats(index)
+            stats = device.filtered_packet_event_stats if filtered else device.packet_event_stats
+            pending, dropped = stats(index)
             memory.write(pointer, struct.pack("<IIQ", pending, 0, dropped))
         except MemoryFault:
             return 0
@@ -617,6 +688,14 @@ def input_services(device: InputDevice, memory):
 
     return {
         ("input.dll", "GetControllerPacket"): get_controller_packet,
+        ("input.dll", "GetControllerFilteredPacket"):
+            lambda *args: get_controller_packet(*args, filtered=True),
+        ("input.dll", "ReadControllerFilteredPacketEvent"):
+            lambda *args: read_packet_event(*args, filtered=True),
+        ("input.dll", "ReadControllerFilteredPacketEvents"):
+            lambda *args: read_packet_events(*args, filtered=True),
+        ("input.dll", "GetControllerFilteredPacketEventStats"):
+            lambda *args: get_packet_event_stats(*args, filtered=True),
         ("input.dll", "ReadControllerPacketEvent"): read_packet_event,
         ("input.dll", "ReadControllerPacketEvents"): read_packet_events,
         ("input.dll", "ReadControllerButtonEvents"): read_button_events,

@@ -27,7 +27,7 @@ missing code that a title would execute immediately.
 | Kernel and OS services | 15% | 24% | 3.6 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries and per-thread and aggregate process timing accounting independent of virtual idle time, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section and shared/exclusive SRW condition waits with notification/expiry and untimed mode-preserving reacquisition, value-based address waits with FIFO single/all notification and fixed virtual deadlines, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion, ambiguous seek results, fixed-time metadata queries and stable canonical file identity with legacy and extended handle metadata), heap, bounded flat enumeration and read-only virtual file mapping with independent view lifetime, and a deterministic relative clock with fixed-epoch UTC FILETIME and Gregorian calendar snapshots |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
-| Input and peripherals | 3% | 17% | 0.5 | scripted controllers with buttons, triggers, sticks, coherent revision-tagged connection/raw snapshots and independent bounded guest-readable full-packet and timestamped press/release FIFOs with checked single and batch reads and overflow accounting, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
+| Input and peripherals | 3% | 18% | 0.5 | scripted controllers with buttons, triggers, sticks, coherent independently revision-tagged raw and calibrated connection snapshots and bounded guest-readable raw/filtered full-packet and timestamped press/release FIFOs with checked single and batch reads and overflow accounting, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
@@ -2604,6 +2604,33 @@ GPU remains 34% after reassessment: this extends the existing
 synthetic input assembler and fragment paths, not the underlying
 hardware command processor or shader pipeline. Weighted total remains
 38.62% (38.6% displayed); no real GPU or commercial title was run.
+
+### Independent calibrated packet history review
+
+The filtered controller view now has an independent revision, last-change
+tick and bounded FIFO of immutable full packets. Script updates use the
+calibration in force at the time, and changing calibration first applies
+due script events before recording a possible visible calibrated change.
+Motion suppressed by calibration may change only the raw revision;
+calibration may change only the filtered revision. A hidden disconnected
+latch becomes visible on connection with the current configuration.
+Single and batch reads retain the raw packet ABI and validation rules
+but drain only the filtered FIFO.
+
+Seven [filtered packet tests](../tests/test_input_filtered_packets.py)
+contrast 4,096 seeded four-slot updates against independent raw and
+rational-calibration ledgers, checking every slot in both streams.
+They also cover same-tick order, calibration-only revisions, suppressed
+motion, hidden latches, overflow and uint64 wrapping, maximum batches,
+invalid spans, failed sinks and a self-authored PE that reads current
+filtered state and drains three snapshots across all four engines.
+
+Input rises from 17% to 18% on reassessment: calibrated state now
+supports its own coherent revision and history, rather than only
+a current-state transform. Weighted estimate increases from 38.62%
+to 38.65% (38.6% displayed).
+No host-device integration, hardware calibration or commercial title
+was tested.
 
 ## Related work: decomp.dev
 

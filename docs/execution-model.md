@@ -2189,8 +2189,10 @@ See [Intel SDM, MOVLPS/MOVHPS/MOVLPD/MOVHPD/MOVHLPS/MOVLHPS](https://www.intel.c
   optional calibrated view for one of the four slots: left/right stick
   thresholds are 0..32766, and the shared trigger threshold is 0..254.
   All three start at zero and the configuration persists across disconnects.
-  An invalid index or threshold returns 0 without changing configuration;
-  a valid configuration returns 1 even for a disconnected slot.
+  An invalid index or threshold returns 0 without changing configuration
+  or advancing the timeline; a valid configuration returns 1 even for
+  a disconnected slot. Due scripted changes are applied using the old
+  configuration before recording a new calibration at the current tick.
   `GetControllerFilteredState(index, pointer)` writes a separate 16-byte
   snapshot in the existing state layout, or returns 0 for a disconnected
   slot or invalid index/output span. Values at or inside each threshold
@@ -2199,9 +2201,29 @@ See [Intel SDM, MOVLPS/MOVHPS/MOVLPD/MOVHPD/MOVHLPS/MOVLHPS](https://www.intel.c
   upward). Stick axes are independent, not radial: negative magnitudes
   use endpoint 32768 and positive magnitudes 32767; triggers use 255.
   Zero thresholds reproduce raw state exactly. Button masks, raw
-  `GetControllerState` results, event queues and virtual motors are
-  unchanged. Invalid output validation does not advance the timeline.
+  `GetControllerState` results, raw packet and button queues and virtual
+  motors are unchanged by calibration itself. Invalid output validation does not advance the timeline.
   These are synthetic endpoints, not hardware calibration or XInput.
+- `GetControllerFilteredPacket(index, pointer)` returns a separate
+  coherent 40-byte calibrated snapshot in the same header and payload
+  layout as the raw packet. Its revision and last-change tick start at
+  zero and advance only when visible **calibrated** bytes or connection
+  change. Raw motion within a dead zone can therefore advance only
+  the raw revision; changing calibration can advance only the
+  calibrated revision. Duplicate or no-effect changes and hidden
+  latches do not emit events; reconnection uses the current calibration.
+  Every scripted update and valid calibration change records at most
+  one filtered transition at its original or current guest tick.
+  `ReadControllerFilteredPacketEvent(index, pointer)`,
+  `ReadControllerFilteredPacketEvents(index, pointer, capacity)` and
+  `GetControllerFilteredPacketEventStats(index, pointer)` drain or
+  inspect an independent per-slot FIFO of up to 256 immutable snapshots.
+  The same uint64 revision/tick wrapping, saturating overflow counts,
+  checked complete writable spans, batch capacity and no-dequeue-on-
+  failed-write rules apply. Disconnected snapshots and queues can be
+  queried. Raw packets, button events and motor output are unaffected
+  by draining the filtered stream; later calibration never changes
+  previously recorded bytes. No physical input or XInput is used.
 - `ReadControllerButtonEvent(index, pointer)` dequeues the oldest unread
   effective button transition into a checked writable 16-byte record
   (little-endian u64 guest tick, u32 newly pressed bits, u32 newly released
