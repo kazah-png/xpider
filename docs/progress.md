@@ -27,7 +27,7 @@ missing code that a title would execute immediately.
 | Kernel and OS services | 15% | 20% | 3.0 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries and per-thread and aggregate process timing accounting independent of virtual idle time, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section and shared/exclusive SRW condition waits with notification/expiry and untimed mode-preserving reacquisition, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion and ambiguous seek results), heap and bounded flat enumeration, and a deterministic clock |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 3% | 0.2 | explicit read-only virtual files; no XVD, packaging or virtual disks |
-| Input and peripherals | 3% | 16% | 0.5 | scripted controllers with buttons, triggers, sticks and bounded guest-readable timestamped press/release FIFOs with overflow accounting, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
+| Input and peripherals | 3% | 16% | 0.5 | scripted controllers with buttons, triggers, sticks, coherent revision-tagged connection/raw snapshots and bounded guest-readable timestamped press/release FIFOs with overflow accounting, virtual dual-motor output with bounded transition capture; no host hooks or physical force feedback |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
@@ -1900,6 +1900,27 @@ Kernel/service coverage remains 20%: the aggregate query reuses existing
 cooperative accounting and does not introduce another process, native
 parallelism, or separate kernel execution. The weighted estimate stays
 36.93% (36.9% displayed); no commercial title execution is demonstrated.
+
+### Controller packet revision review
+
+GetControllerPacket returns one checked raw snapshot with a per-slot
+64-bit wrapping revision, last-change tick and connection flag. It
+counts each effective visible input or connection change once after
+merging the update fields. Hidden changes latch for reconnect, but
+do not count while disconnected. Same-tick transitions count separately,
+even when the next poll sees the original raw state. Filtered views,
+motor output and button FIFO consumption are independent.
+
+Six [packet tests](../tests/test_input_packet.py) include a seeded
+2,048-update differential trace over all four slots (8,192 checked
+snapshots), same-tick reversals, disconnect/reconnect, revision and
+timestamp wrap, checked output spans and a self-authored PE reading
+three connected/disconnected snapshots in the guest.
+
+Input/peripheral coverage remains 16%: this adds change tracking
+to the existing scripted device, not another peripheral or a physical
+input interface. The weighted estimate stays 36.93% (36.9% displayed);
+no commercial title execution has been demonstrated.
 
 ## Related work: decomp.dev
 

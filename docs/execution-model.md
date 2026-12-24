@@ -1780,6 +1780,23 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   u8 triggers, four s16 axes, two reserved bytes) and returns 1, and
   `GetControllerButtons(index)` returns the mask alone. An unknown or
   disconnected controller and unreadable guest memory return 0.
+- `GetControllerPacket(index, pointer)` writes a coherent 40-byte
+  raw snapshot: little-endian u64 revision, u64 last-change guest tick,
+  u32 connected flag (0 or 1), reserved zero DWORD, and the existing
+  16-byte raw state layout (all zero while disconnected). All four
+  slots start at revision and tick zero; slot zero starts connected.
+  A script line or explicit device update increments the slot's
+  revision once when its visible raw state or connection changes,
+  even if a later line changes it back before the next poll.
+  Duplicate updates, hidden changes during disconnection, dead-zone
+  configuration, motor output and button-event draining do not
+  advance it. The revision and original event timestamp wrap to
+  their low 64 bits. Same-tick lines are distinct updates in file
+  order. Successful queries return 1 for any valid slot, including
+  disconnected slots, and do not consume button records. Invalid
+  index or unwritable full output returns 0 before advancing the
+  timeline. The snapshot reports that changes occurred, not their
+  entire history; it is not an XInput packet.
 - `SetControllerDeadZones(index, left, right, trigger)` configures an
   optional calibrated view for one of the four slots: left/right stick
   thresholds are 0..32766, and the shared trigger threshold is 0..254.

@@ -20,6 +20,7 @@ from .memory import MemoryFault
 
 MAX_CONTROLLERS = 4
 STATE_BYTES = 16
+PACKET_BYTES = 24 + STATE_BYTES
 VIBRATION_BYTES = 4
 VIBRATION_MAX = 0xFFFF
 MAX_VIBRATION_EVENTS = 256
@@ -180,6 +181,8 @@ class InputDevice:
         self._button_events = [deque(maxlen=MAX_BUTTON_EVENTS) for _ in range(MAX_CONTROLLERS)]
         self._button_dropped = [0] * MAX_CONTROLLERS
         self._dead_zones = [(0, 0, 0)] * MAX_CONTROLLERS
+        self._packet_revision = [0] * MAX_CONTROLLERS
+        self._packet_tick = [0] * MAX_CONTROLLERS
 
     def _set_connection(self, index: int, connected: bool, tick: int) -> None:
         self.connected[index] = connected
@@ -193,8 +196,10 @@ class InputDevice:
         tick = int(self.now())
         self._sync_to(tick)
         previous = self._visible_buttons(index)
+        previous_packet = self._visible_packet_state(index)
         self._set_connection(index, bool(connected), tick)
         self._record_buttons(index, previous, tick)
+        self._record_packet(index, previous_packet, tick)
         return True
 
     def apply(self, index: int, changes) -> bool:
@@ -209,6 +214,7 @@ class InputDevice:
         if any(key not in _CHANGE_KEYS for key in changes):
             return False
         previous = self._visible_buttons(index)
+        previous_packet = self._visible_packet_state(index)
         state = self.states[index]
         for key, value in changes.items():
             if key == "connected":
@@ -230,7 +236,31 @@ class InputDevice:
         # A change set is one observable transition, regardless of the
         # order of connection and button fields within the scripted line.
         self._record_buttons(index, previous, tick)
+        self._record_packet(index, previous_packet, tick)
         return True
+
+    def _visible_packet_state(self, index: int):
+        if not self.connected[index]:
+            return None
+        state = self.states[index]
+        return (state.buttons & 0xFFFFFFFF, state.left_trigger & 0xFF,
+                state.right_trigger & 0xFF, state.left_x, state.left_y,
+                state.right_x, state.right_y)
+
+    def _record_packet(self, index: int, previous, tick: int) -> None:
+        if previous != self._visible_packet_state(index):
+            self._packet_revision[index] = (self._packet_revision[index] + 1) & _MAX_U64
+            self._packet_tick[index] = tick & _MAX_U64
+
+    def packet(self, index: int) -> bytes | None:
+        """Return a coherent raw snapshot, including a disconnected slot."""
+        if not self._valid_index(index):
+            return None
+        self.sync()
+        visible = self.connected[index]
+        header = struct.pack("<QQII", self._packet_revision[index],
+                             self._packet_tick[index], int(visible), 0)
+        return header + (self.states[index].packed() if visible else bytes(STATE_BYTES))
 
     def _visible_buttons(self, index: int) -> int:
         return self.states[index].buttons & 0xFFFFFFFF if self.connected[index] else 0
@@ -374,7 +404,7 @@ INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
                  "GetControllerButtons", "SetControllerVibration",
                  "GetControllerVibration", "ReadControllerButtonEvent",
                  "GetControllerButtonEventStats", "SetControllerDeadZones",
-                 "GetControllerFilteredState")
+                 "GetControllerFilteredState", "GetControllerPacket")
 
 
 def input_services(device: InputDevice, memory):
@@ -429,6 +459,16 @@ def input_services(device: InputDevice, memory):
             return 0
         return 1
 
+    def get_controller_packet(index=0, pointer=0, *_rest):
+        if not device._valid_index(index) or not pointer or memory is None:
+            return 0
+        try:
+            memory.check_write(pointer, PACKET_BYTES)
+            memory.write(pointer, device.packet(index))
+        except MemoryFault:
+            return 0
+        return 1
+
     def read_button_event(index=0, pointer=0, *_rest):
         if not device._valid_index(index) or not pointer or memory is None:
             return 0
@@ -451,6 +491,7 @@ def input_services(device: InputDevice, memory):
         return 1
 
     return {
+        ("input.dll", "GetControllerPacket"): get_controller_packet,
         ("input.dll", "SetControllerDeadZones"): set_controller_dead_zones,
         ("input.dll", "GetControllerFilteredState"): get_controller_filtered_state,
         ("input.dll", "ReadControllerButtonEvent"): read_button_event,

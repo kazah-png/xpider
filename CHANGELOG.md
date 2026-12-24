@@ -59,6 +59,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Synthetic controller packets report connection, raw input, a
+  per-slot wrapping revision and original last-change tick in one
+  checked snapshot. Transient analogue changes and disconnect/
+  reconnect cycles remain detectable between polls.
+
 - Cooperative GetProcessTimes snapshots sum dispatch time of every
   synthetic thread, including closed workers, with the same checked
   FILETIME outputs as GetThreadTimes. Process exit is recorded only
