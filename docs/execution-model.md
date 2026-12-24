@@ -992,7 +992,8 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   instance offset, instance count),
   `48` DRAW_VERTICES(vertex offset, first vertex, vertex count, color),
   `49` DRAW_TEXTURED_VERTICES(vertex offset, first vertex, vertex count),
-  `50` DRAW_INDEXED_SHADED(vertex offset, index offset, index count)
+  `50` DRAW_INDEXED_SHADED(vertex offset, index offset, index count),
+  `51` SET_BASE_VERTEX(signed DWORD offset)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -1432,13 +1433,18 @@ See [Intel's optimization manual, §6.4.11](https://cdrdv2-public.intel.com/8216
   Segments shorter than three indices produce no triangles. Triangle
   lists require a count divisible by three, line lists require pairs,
   and point lists consume one index per point. All draws require a positive count
-  of at most 4096, and all non-restart indices must be below 4096 even
-  in an incomplete segment. Both byte spans must fit and be readable
-  inside VRAM; unaligned offsets are permitted in the synthetic model.
-  The entire index and vertex span is snapshotted and validated before
-  drawing any primitives. Rejected state commands preserve the previous
-  state, which persists across draws, binds and render targets. Both
-  indexed paths use the same assembler. Nonindexed draws ignore it.
+  of at most 4096. `SET_BASE_VERTEX(offset)` interprets one command word
+  as a signed 32-bit offset (initially zero) and adds it to each unsigned
+  **non-restart** index in mathematical integers, without DWORD wrapping.
+  The raw restart marker is recognized before addition. Every effective
+  index must be in [0, 4095], even in an incomplete segment.
+  Both byte spans must fit and be readable inside VRAM; unaligned offsets
+  are permitted in the synthetic model. The entire index span and vertex
+  prefix through the highest effective index are snapshotted and validated
+  before drawing any primitives. Rejected state commands preserve the
+  previous state, which persists across draws, binds and render targets.
+  Solid, textured, shaded and both instanced indexed paths use the same
+  rebasing and assembler. Consecutive nonindexed draws ignore base vertex.
   The command values are synthetic, not a hardware input-assembly API.
 - CLEAR covers the whole target, as a D3D clear does; every other draw clips to
   the framebuffer intersected with the viewport and with the scissor rectangle

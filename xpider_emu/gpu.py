@@ -74,6 +74,7 @@ CMD_DRAW_TEXTURED_INSTANCED = 47
 CMD_DRAW_VERTICES = 48
 CMD_DRAW_TEXTURED_VERTICES = 49
 CMD_DRAW_INDEXED_SHADED = 50
+CMD_SET_BASE_VERTEX = 51
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -170,6 +171,7 @@ class GpuDevice:
         self.scissor = (0, 0, FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT)
         self.cull = CULL_NONE
         self.index_width = 4
+        self.base_vertex = 0
         self.primitive_topology = TOPOLOGY_TRIANGLES
         self.primitive_restart = False
         self.depth_compare = _COMPARISONS[DEPTH_LESS]
@@ -1009,6 +1011,13 @@ class GpuDevice:
         self.index_width = width
         return True
 
+    def set_base_vertex(self, word: int) -> bool:
+        """Decode a signed DWORD offset applied to non-restart indices."""
+        if type(word) is not int or not 0 <= word <= 0xFFFFFFFF:
+            return False
+        self.base_vertex = word - (1 << 32) if word & (1 << 31) else word
+        return True
+
     def set_primitive_topology(self, mode: int, restart: int) -> bool:
         """Choose indexed triangles, strips, points or lines; restart is strip-only."""
         if (type(mode) is not int or mode not in (TOPOLOGY_TRIANGLES, TOPOLOGY_STRIP,
@@ -1038,9 +1047,17 @@ class GpuDevice:
         indices = [int.from_bytes(raw[at:at + width], "little")
                    for at in range(0, len(raw), width)]
         cut = (1 << (width * 8)) - 1 if self.primitive_restart else None
-        highest = max((i for i in indices if i != cut), default=-1)
-        if highest >= MAX_VERTICES:
-            return None
+        # Recognize the raw restart marker before rebasing. Compute the
+        # effective index in unbounded arithmetic; never wrap to a DWORD.
+        highest = -1
+        for position, index in enumerate(indices):
+            if index == cut:
+                continue
+            effective = index + self.base_vertex
+            if not 0 <= effective < MAX_VERTICES:
+                return None
+            indices[position] = effective
+            highest = max(highest, effective)
         size = (highest + 1) * stride
         if vertex_offset + size > VRAM_SIZE:
             return None
@@ -1550,6 +1567,7 @@ class GpuDevice:
         CMD_DRAW_VERTICES: (5, "draw_vertices", True),
         CMD_DRAW_TEXTURED_VERTICES: (4, "draw_textured_vertices", True),
         CMD_DRAW_INDEXED_SHADED: (4, "draw_indexed_shaded", True),
+        CMD_SET_BASE_VERTEX: (2, "set_base_vertex", True),
         CMD_FENCE: (2, None, False),
     }
 
