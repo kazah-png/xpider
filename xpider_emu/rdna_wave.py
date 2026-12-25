@@ -462,6 +462,14 @@ BINARY_U32 = {
     V_SUBREV_NC_U32: lambda a, b: b - a,
 }
 VOP2_OPS = frozenset((V_CNDMASK_B32, *BINARY_U32, *FLOAT_BINARY, *FLOAT_SELECTION))
+# gfx1030 promotes these VOP2 opcodes by 256 in VOP3A. CNDMASK is
+# deliberately excluded: its e64 form has an explicit third mask source.
+VOP3_BINARY = {256 + op: op for op in (
+    V_ADD_F32, V_SUB_F32, V_SUBREV_F32, V_MUL_F32, V_MIN_F32, V_MAX_F32,
+    V_MIN_I32, V_MAX_I32, V_MIN_U32, V_MAX_U32,
+    V_LSHRREV_B32, V_ASHRREV_I32, V_LSHLREV_B32,
+    V_AND_B32, V_OR_B32, V_XOR_B32, V_ADD_NC_U32, V_SUB_NC_U32, V_SUBREV_NC_U32,
+)}
 
 
 def _signed24(value: int) -> int:
@@ -627,7 +635,8 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             op, dst = (word >> 16) & 0x3FF, word & 0xFF
             # Integer and selected FP32 operations use unmodified VOP3A.
             # Never ignore ABS, OP_SEL, CLAMP, OMOD or NEG.
-            if ((op not in TERNARY_U32 and op not in FLOAT_TERNARY)
+            if ((op not in TERNARY_U32 and op not in FLOAT_TERNARY
+                 and op not in VOP3_BINARY)
                     or dst >= VGPR_COUNT or word & 0xFF00):
                 raise WaveProgramError("unsupported VOP3A operation or modifier")
             if index == len(words):
@@ -637,7 +646,10 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             if operands & 0xF8000000:
                 raise WaveProgramError("unsupported VOP3A operand modifier")
             src0, src1, src2 = ((operands >> shift) & 0x1FF for shift in (0, 9, 18))
-            selectors = (src0, src1, src2)
+            binary = op in VOP3_BINARY
+            if binary and src2:
+                raise WaveProgramError("nonzero unused VOP3A source")
+            selectors = (src0, src1) if binary else (src0, src1, src2)
             if any(not (src < SGPR_COUNT or src in (EXEC_LO, VCC_LO, LITERAL)
                         or 128 <= src <= 208 or src in FLOAT_INLINE
                         or VGPR_SELECTOR_BASE <= src < VGPR_SELECTOR_BASE + VGPR_COUNT)
@@ -655,7 +667,9 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                     raise WaveProgramError("missing VOP3A literal")
                 literal = words[index]
                 index += 1
-            result[pc] = _Instruction("ternary", op, dst, src0, src1, literal, index, src2)
+            result[pc] = _Instruction("binary-e64" if binary else "ternary",
+                                      VOP3_BINARY[op] if binary else op,
+                                      dst, src0, src1, literal, index, src2)
             continue
         branch = word & SOPP_MASK
         if branch in BRANCH_OPS:
@@ -1050,16 +1064,18 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
         elif op == V_CNDMASK_B32:
             values = tuple(b if vcc & (1 << lane) else a
                            for lane, (a, b) in enumerate(zip(left, registers[src1])))
-        elif op in FLOAT_SELECTION:
-            operation = FLOAT_SELECTION[op]
-            values = tuple(operation(a, b) for a, b in zip(left, registers[src1]))
-        elif op in FLOAT_BINARY:
-            operation = FLOAT_BINARY[op]
-            values = tuple(_float_bits(operation(_float32(a), _float32(b)))
-                           for a, b in zip(left, registers[src1]))
         else:
-            operation = BINARY_U32[op]
-            values = tuple(operation(a, b) & MASK32 for a, b in zip(left, registers[src1]))
+            right = vector_source(src1, literal) if kind == "binary-e64" else registers[src1]
+            if op in FLOAT_SELECTION:
+                operation = FLOAT_SELECTION[op]
+                values = tuple(operation(a, b) for a, b in zip(left, right))
+            elif op in FLOAT_BINARY:
+                operation = FLOAT_BINARY[op]
+                values = tuple(_float_bits(operation(_float32(a), _float32(b)))
+                               for a, b in zip(left, right))
+            else:
+                operation = BINARY_U32[op]
+                values = tuple(operation(a, b) & MASK32 for a, b in zip(left, right))
         registers[dst] = tuple(new if exec_mask & (1 << lane) else old
                                for lane, (old, new) in enumerate(zip(registers[dst], values)))
     raise WaveProgramError("wave instruction budget exhausted")

@@ -1692,6 +1692,17 @@ remain restricted to the separate virtual reservation arena.
   VCC and inactive destinations, accept supported scalar, VGPR, inline
   and literal sources, and reject out-of-subset operands. No modifiers,
   DPP or SDWA are added.
+  Nineteen existing two-source operations also accept their public
+  gfx1030 e64 VOP3A encodings (VOP2 opcode + 256): FP32 add, subtract,
+  reverse subtract, multiply, minimum and maximum; signed/unsigned
+  dword minimum/maximum; three reverse shifts, AND/OR/XOR, and the
+  three no-carry add/subtract forms. Either operand independently
+  selects a supported VGPR, SGPR, EXEC_LO/VCC_LO, inline constant or
+  one shared literal dword. The unused third source field must be
+  zero in this subset, and all modifiers remain rejected. Both
+  encodings use the same lane ALU and preserve EXEC, VCC, SCC and
+  inactive destinations. The explicit-mask e64 CNDMASK is not part
+  of this binary subset.
   The first three-source VOP3A subset uses 64-bit instruction words with
   up to one following literal dword. It includes `V_MAD_I32_I24`,
   `V_MAD_U32_U24` (multiply low signed/unsigned 24-bit values, add a

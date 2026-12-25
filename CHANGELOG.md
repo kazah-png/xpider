@@ -99,6 +99,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The wave decoder accepts nineteen unmodified binary VOP3A e64 forms
+  with independently selected sources, including two scalar sources
+  or a shared literal. Integer and FP32 results use the same lane
+  ALU as e32; unused SRC2, modifiers and invalid branch boundaries
+  are rejected. Six tests include independent lane comparisons and
+  a synthetic guest-rendered gradient through all four CPU backends.
+
 - Signed stereo output-matrix envelopes through SetVoiceOutputMatrixRamp.
   Four Q16.16 coefficients interpolate in output-frame time from the
   original endpoints, with exact signed midpoint rounding, independent
