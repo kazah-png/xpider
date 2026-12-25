@@ -136,6 +136,7 @@ V_SAD_HI_U8 = 347
 V_SAD_U16 = 348
 V_SAD_U32 = 349
 V_CNDMASK_B32 = 1
+V_CNDMASK_E64 = 256 + V_CNDMASK_B32
 V_MOV_B32 = 1
 V_READFIRSTLANE_B32 = 2
 V_CVT_F32_I32 = 5
@@ -462,8 +463,8 @@ BINARY_U32 = {
     V_SUBREV_NC_U32: lambda a, b: b - a,
 }
 VOP2_OPS = frozenset((V_CNDMASK_B32, *BINARY_U32, *FLOAT_BINARY, *FLOAT_SELECTION))
-# gfx1030 promotes these VOP2 opcodes by 256 in VOP3A. CNDMASK is
-# deliberately excluded: its e64 form has an explicit third mask source.
+# gfx1030 promotes these VOP2 opcodes by 256 in VOP3A. CNDMASK
+# uses an explicit third mask source and follows its own decode path.
 VOP3_BINARY = {256 + op: op for op in (
     V_ADD_F32, V_SUB_F32, V_SUBREV_F32, V_MUL_F32, V_MIN_F32, V_MAX_F32,
     V_MIN_I32, V_MAX_I32, V_MIN_U32, V_MAX_U32,
@@ -635,9 +636,12 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             op, dst = (word >> 16) & 0x3FF, word & 0xFF
             # Integer and selected FP32 operations use unmodified VOP3A.
             # Never ignore ABS, OP_SEL, CLAMP, OMOD or NEG.
+            compare = op in COMPARE_OPS
+            select = op == V_CNDMASK_E64
+            valid_dest = (dst < SGPR_COUNT or dst == VCC_LO) if compare else dst < VGPR_COUNT
             if ((op not in TERNARY_U32 and op not in FLOAT_TERNARY
-                 and op not in VOP3_BINARY)
-                    or dst >= VGPR_COUNT or word & 0xFF00):
+                 and op not in VOP3_BINARY and not compare and not select)
+                    or not valid_dest or word & 0xFF00):
                 raise WaveProgramError("unsupported VOP3A operation or modifier")
             if index == len(words):
                 raise WaveProgramError("missing VOP3A operand word")
@@ -647,9 +651,11 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                 raise WaveProgramError("unsupported VOP3A operand modifier")
             src0, src1, src2 = ((operands >> shift) & 0x1FF for shift in (0, 9, 18))
             binary = op in VOP3_BINARY
-            if binary and src2:
+            if (binary or compare) and src2:
                 raise WaveProgramError("nonzero unused VOP3A source")
-            selectors = (src0, src1) if binary else (src0, src1, src2)
+            if select and not (src2 < SGPR_COUNT or src2 == VCC_LO):
+                raise WaveProgramError("unsupported VOP3A mask source")
+            selectors = (src0, src1) if binary or compare else (src0, src1, src2)
             if any(not (src < SGPR_COUNT or src in (EXEC_LO, VCC_LO, LITERAL)
                         or 128 <= src <= 208 or src in FLOAT_INLINE
                         or VGPR_SELECTOR_BASE <= src < VGPR_SELECTOR_BASE + VGPR_COUNT)
@@ -667,8 +673,9 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                     raise WaveProgramError("missing VOP3A literal")
                 literal = words[index]
                 index += 1
-            result[pc] = _Instruction("binary-e64" if binary else "ternary",
-                                      VOP3_BINARY[op] if binary else op,
+            kind = ("compare-e64" if compare else "select-e64" if select
+                    else "binary-e64" if binary else "ternary")
+            result[pc] = _Instruction(kind, VOP3_BINARY[op] if binary else op,
                                       dst, src0, src1, literal, index, src2)
             continue
         branch = word & SOPP_MASK
@@ -1038,13 +1045,17 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
             scalar_registers[dst] = registers[src0 - VGPR_SELECTOR_BASE][lane]
             continue
         left = vector_source(src0, literal)
-        if kind == "compare":
-            updates_exec = op - CMPX_OPCODE_OFFSET in COMPARE_OPS
+        if kind in ("compare", "compare-e64"):
+            wide = kind == "compare-e64"
+            updates_exec = not wide and op - CMPX_OPCODE_OFFSET in COMPARE_OPS
             predicate = op - CMPX_OPCODE_OFFSET if updates_exec else op
-            mask = sum(1 << lane for lane, (a, b) in enumerate(zip(left, registers[src1]))
+            right = vector_source(src1, literal) if wide else registers[src1]
+            mask = sum(1 << lane for lane, (a, b) in enumerate(zip(left, right))
                        if exec_mask & (1 << lane) and _compare(predicate, a, b))
             if updates_exec:
                 exec_mask = mask
+            elif wide and dst != VCC_LO:
+                scalar_registers[dst] = mask
             else:
                 vcc = mask
             continue
@@ -1061,6 +1072,10 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
             values = tuple(operation(a, b, c) & MASK32
                            for a, b, c in zip(left, vector_source(src1, literal),
                                               vector_source(src2, literal)))
+        elif kind == "select-e64":
+            mask = scalar_source(src2, literal)
+            values = tuple(b if mask & (1 << lane) else a for lane, (a, b)
+                           in enumerate(zip(left, vector_source(src1, literal))))
         elif op == V_CNDMASK_B32:
             values = tuple(b if vcc & (1 << lane) else a
                            for lane, (a, b) in enumerate(zip(left, registers[src1])))

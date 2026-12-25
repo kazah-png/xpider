@@ -128,9 +128,9 @@ class BinaryE64Tests(unittest.TestCase):
                 execute_wave32(words(0xBF820001, first, second, END))
             with self.assertRaisesRegex(WaveProgramError, "instruction boundary"):
                 execute_wave32(words(0xBF820002, *binary(op, 0, 255, 255), 123, END))
-        # e64 CNDMASK is not merely a binary opcode, and the neighboring
-        # operations must not silently enter the supported subset.
-        for op in (1, 2, 6, 9, 21, 23, 25, 30, 36, 40):
+        # Neighboring operations must not silently enter the supported subset.
+        # CNDMASK has its own explicit mask selector tests.
+        for op in (2, 6, 9, 21, 23, 25, 30, 36, 40):
             with self.assertRaises(WaveProgramError):
                 execute_wave32(words(*binary(op, 0, 256, 257), END))
 

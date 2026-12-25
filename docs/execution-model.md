@@ -1761,8 +1761,26 @@ remain restricted to the separate virtual reservation arena.
   one shared literal dword. The unused third source field must be
   zero in this subset, and all modifiers remain rejected. Both
   encodings use the same lane ALU and preserve EXEC, VCC, SCC and
-  inactive destinations. The explicit-mask e64 CNDMASK is not part
-  of this binary subset.
+  inactive destinations.
+  The unmodified e64 VOP3A comparisons also cover the same sixteen
+  FP32 and eight signed/eight unsigned dword predicates (the VOPC
+  opcode is unchanged). Either data source uses the bounded scalar,
+  vector, inline or shared literal selector space. SRC2 must be zero.
+  The destination is a supported SGPR or VCC_LO, not a vector register:
+  the new 32-bit mask contains only matching **active** lanes and clears
+  inactive bits. A compare writing an SGPR preserves VCC, EXEC and SCC;
+  an explicit VCC destination replaces VCC only. CMPX e64, EXEC
+  destinations and all comparison modifiers remain outside this subset.
+  `V_CNDMASK_B32_e64` (opcode 257) takes two independently selected
+  data operands and a third mask source naming a supported SGPR or
+  VCC_LO (not EXEC, an immediate or a VGPR). It selects the second
+  value on each set mask bit, updates active destinations only, and
+  preserves VCC, EXEC and SCC. The same two-distinct-scalar-source
+  limit applies across all three selectors and repeated literal use
+  consumes one dword. Independent masks can be retained across later
+  comparisons and EXEC changes, then consumed without replacing VCC.
+  These are the public gfx1030 encodings described in the AMD ISA,
+  sections 12.7 and 12.9.1, checked against LLVM disassembly.
   The first three-source VOP3A subset uses 64-bit instruction words with
   up to one following literal dword. It includes `V_MAD_I32_I24`,
   `V_MAD_U32_U24` (multiply low signed/unsigned 24-bit values, add a
