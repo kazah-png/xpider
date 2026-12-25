@@ -1315,6 +1315,7 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
         kind = third == 0x00 ? (int)XPIDER_VEC_PSHUFB :
                third == 0x04 ? (int)XPIDER_VEC_PMADDUBSW :
                third >= 0x1C && third <= 0x1E ? (int)(XPIDER_VEC_ABS8 + third - 0x1C) :
+               third >= 0x08 && third <= 0x0B ? (int)(XPIDER_VEC_SIGN8 + third - 0x08) :
                horizontal_kind(third);
         if (kind < 0) return -1;
         if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
@@ -1561,6 +1562,9 @@ static uint64_t madd_unsigned_signed_bytes(uint64_t left, uint64_t right) {
 static void xmm_apply_saturate(xpider_cpu *cpu, unsigned reg, unsigned kind,
                                const uint64_t *source);
 
+static void xmm_apply_sign_round(xpider_cpu *cpu, unsigned reg, unsigned kind,
+                                 const uint64_t *source);
+
 static void horizontal_int_lane(const uint64_t *target, const uint64_t *source,
                                 unsigned kind, uint64_t *out);
 
@@ -1594,6 +1598,12 @@ static void xmm_apply_lanes(xpider_cpu *cpu, unsigned reg, unsigned kind,
         return;
     }
     switch (kind) {
+        case XPIDER_VEC_SIGN8:
+        case XPIDER_VEC_SIGN16:
+        case XPIDER_VEC_SIGN32:
+        case XPIDER_VEC_MULHRSW:
+            xmm_apply_sign_round(cpu, reg, kind, source);
+            return;
         case XPIDER_VEC_ABS8:
         case XPIDER_VEC_ABS16:
         case XPIDER_VEC_ABS32:
@@ -2873,10 +2883,12 @@ static uint64_t lane_op(uint64_t a, uint64_t b, unsigned bits, int operation) {
     case LANE_MUL_HI_U:
         return (uint64_t)((a * b) >> bits) & mask;
     case LANE_MULHRSW:
-        value = ((sa * sb) >> (bits - 2));
-        value = (value + 1) >> 1;
-        if (value < limit_low) value = limit_low;
-        if (value > limit_high) value = limit_high;
+        /* Round a signed word product toward +infinity at the midpoint,
+         * then retain the low word. In particular -32768 * -32768
+         * produces 0x8000, not signed saturation to 0x7fff. Use explicit
+         * floor division to avoid implementation-defined signed shifts. */
+        value = signed_word(a) * signed_word(b) + 16384;
+        value = value < 0 ? -((-value + 32767) / 32768) : value / 32768;
         return (uint64_t)value & mask;
     case LANE_MIN_S: return sa < sb ? a : b;
     case LANE_MAX_S: return sa > sb ? a : b;
@@ -2939,6 +2951,17 @@ static void xmm_apply_saturate(xpider_cpu *cpu, unsigned reg, unsigned kind,
     uint64_t result[2];
     lane_combine(cpu->xmm[reg], source, 2, (kind & 1u) ? 16u : 8u,
                  operations[kind >> 1], result);
+    cpu->xmm[reg][0] = result[0];
+    cpu->xmm[reg][1] = result[1];
+}
+
+/* Share the same lane calculation with direct VEX execution. */
+static void xmm_apply_sign_round(xpider_cpu *cpu, unsigned reg, unsigned kind,
+                                 const uint64_t *source) {
+    uint64_t result[2];
+    unsigned bits = kind == XPIDER_VEC_MULHRSW ? 16u : 8u << (kind - XPIDER_VEC_SIGN8);
+    int operation = kind == XPIDER_VEC_MULHRSW ? LANE_MULHRSW : LANE_SIGN;
+    lane_combine(cpu->xmm[reg], source, 2, bits, operation, result);
     cpu->xmm[reg][0] = result[0];
     cpu->xmm[reg][1] = result[1];
 }

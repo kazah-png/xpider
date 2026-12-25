@@ -21,6 +21,8 @@ FORMS = ((1,16,False,False,"phaddw"), (2,32,False,False,"phaddd"),
          (6,32,True,False,"phsubd"), (7,16,True,True,"phsubsw"),
          (0,8,False,False,"pshufb"), (0x1c,8,False,False,"pabsb"),
          (0x1d,16,False,False,"pabsw"), (0x1e,32,False,False,"pabsd"),
+         (8,8,False,False,"psignb"), (9,16,False,False,"psignw"),
+         (10,32,False,False,"psignd"), (11,16,False,False,"pmulhrsw"),
          (4,16,False,True,"pmaddubsw"))
 
 
@@ -30,6 +32,18 @@ def result(form,a,b):
         width=bits//8
         return b"".join(abs(int.from_bytes(b[i:i+width],"little",signed=True)).to_bytes(width,"little")
                         for i in range(0,16,width))
+    if opcode in (8,9,10,11):
+        width=bits//8
+        values=[]
+        for i in range(0,16,width):
+            left=int.from_bytes(a[i:i+width],"little",signed=True)
+            right=int.from_bytes(b[i:i+width],"little",signed=True)
+            if opcode==11:
+                value=(left*right+16384)//32768
+            else:
+                value=left if right>0 else -left if right<0 else 0
+            values.append((value % (1<<bits)).to_bytes(width,"little"))
+        return b"".join(values)
     if opcode == 0:
         return bytes(0 if selector >= 128 else a[selector % 16]
                      for selector in b)
@@ -209,10 +223,10 @@ class HorizontalArithmeticTests(unittest.TestCase):
 
     @unittest.skipUnless(codegen.available(),"native block emitter unavailable")
     def test_ir_strict_horizontal_kind_and_operand_fields(self):
-        for kind in range(96,107):
+        for kind in range(96,111):
             raw=codegen.xmm_alu(kind,9,src=15)
             mem=codegen.xmm_alu(kind,9,base=0)
-            for bad in ((*raw[:4],95<<16),(*raw[:4],107<<16),(*raw[:4],112<<16),
+            for bad in ((*raw[:4],95<<16),(*raw[:4],111<<16),(*raw[:4],112<<16),
                         (raw[0],16,*raw[2:]),(raw[0],raw[1],16,*raw[3:]),
                         (raw[0]|codegen.WIDTH_32,*raw[1:]),(*raw[:3],1,raw[4]),
                         (*mem[:4],mem[4]|0x4000)):
@@ -265,6 +279,61 @@ class HorizontalArithmeticTests(unittest.TestCase):
                         self.assertEqual(cpu.run(1000),len(batch)*9+1)
                         self.assertEqual(cpu.memory.read(OUTPUT,len(batch)*48),
                                          b"".join(result(form,a,b)*3 for a,b in batch))
+                        self.assertEqual(cpu.flags,flags)
+                    finally:
+                        if cpu.native_runner is not None: cpu.native_runner.close()
+
+    def test_psign_every_byte_pair(self):
+        form=next(f for f in FORMS if f[0]==8)
+        vectors=[(bytes([a])*16,bytes(range(b,b+16)))
+                 for a in range(256) for b in range(0,256,16)]
+        for backend in ("interpreter","jit","native","block"):
+            if backend=="native" and load_library() is None: continue
+            if backend=="block" and not codegen.available(): continue
+            for start in range(0,len(vectors),64):
+                batch=vectors[start:start+64]
+                cpu=cpu_for(encoded(8,batch),b"".join(a+b for a,b in batch))
+                flags=dict(cpu.flags); select(cpu,backend)
+                try:
+                    self.assertEqual(cpu.run(1000),len(batch)*9+1)
+                    self.assertEqual(cpu.memory.read(OUTPUT,len(batch)*48),
+                                     b"".join(result(form,a,b)*2+result(form,b,b) for a,b in batch))
+                    self.assertEqual(cpu.flags,flags)
+                finally:
+                    if cpu.native_runner is not None: cpu.native_runner.close()
+
+    def test_signed_minima_and_rounded_multiply_boundaries(self):
+        cases=[
+            (9,struct.pack("<8h",-32768,32767,1,-1,2,-2,7,-7),
+             struct.pack("<8h",-1,-32768,0,0,1,-1,-1,32767),
+             struct.pack("<8h",-32768,-32767,0,0,2,2,-7,-7)),
+            (10,struct.pack("<4i",-2147483648,2147483647,-1,2),
+             struct.pack("<4i",-1,-2147483648,0,1),
+             struct.pack("<4i",-2147483648,-2147483647,0,2)),
+            (11,struct.pack("<8h",-32768,1,-1,3,-3,-32768,32767,0),
+             struct.pack("<8h",-32768,16384,16384,16384,16384,32767,32767,-32768),
+             struct.pack("<8h",-32768,1,0,2,-1,-32767,32766,0)),
+        ]
+        for opcode,a,b,expected in cases:
+            form=next(f for f in FORMS if f[0]==opcode)
+            self.assertEqual(result(form,a,b),expected)
+            for backend in ("interpreter","jit","native","block"):
+                if backend=="native" and load_library() is None: continue
+                if backend=="block" and not codegen.available(): continue
+                for wide in (False,True):
+                    # Check the three-source VEX form as well as the new
+                    # two-source legacy operation, including the upper lane.
+                    code=(bytes((0xc4,0xe2,0x71|4,opcode,0xc2,0xf4))
+                          if wide else bytes((0x66,0x0f,0x38,opcode,0xc2,0xf4)))
+                    cpu=cpu_for(code,b"")
+                    for i,value in ((0,a),(1,a),(2,b)):
+                        cpu.xmm[f"xmm{i}"]=int.from_bytes(value,"little")
+                        cpu.ymm_high[i]=int.from_bytes(value,"little")
+                    flags=dict(cpu.flags); select(cpu,backend)
+                    try:
+                        self.assertEqual(cpu.run(10),2)
+                        self.assertEqual(cpu.xmm["xmm0"].to_bytes(16,"little"),expected)
+                        self.assertEqual(cpu.ymm_high[0].to_bytes(16,"little"),expected if wide else a)
                         self.assertEqual(cpu.flags,flags)
                     finally:
                         if cpu.native_runner is not None: cpu.native_runner.close()

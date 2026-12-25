@@ -220,6 +220,21 @@ half cleared for VEX.128. The unused encoded VEX.vvvv must be all ones;
 other values are rejected before attempting a memory read.
 See [Intel SDM, PABSB/W/D](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 
+Legacy PSIGNB/W/D (`66 0F 38 08/09/0A`) and PMULHRSW
+(`66 0F 38 0B`) now run in all four engines. PSIGN uses each source
+lane's sign to negate, zero or retain the corresponding original
+destination lane; negation wraps to the lane width. PMULHRSW forms
+signed word products, rounds by taking floor((product + 16384) /
+32768) and retains the low 16 bits, including 0x8000 for two
+signed-minimum operands. The direct VEX native form previously
+saturated this unique positive overflow and now shares the same
+non-saturating calculation. VEX.vvvv supplies the first operand
+and r/m the second; 128-bit VEX clears the upper half. Legacy forms
+check the entire m128 source under the existing relaxed alignment
+model, retain flags and upper halves and ignore REX.W. MMX and
+hardware alignment exceptions remain outside this subset.
+See [Intel SDM, PSIGNB/W/D and PMULHRSW](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+
 ## AVX / VEX arithmetic
 
 - XMM registers hold the low 128 bits and the upper YMM halves are stored

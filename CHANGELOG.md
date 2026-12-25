@@ -6,6 +6,13 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Legacy PSIGNB/W/D and PMULHRSW now compile in the Python JIT and
+  both native engines. Native VPMULHRSW no longer saturates the
+  signed-minimum pair: the rounded result wraps to 0x8000, matching
+  the interpreter and actual SSSE3/AVX2 instructions. Explicit floor
+  division gives the same positive-direction midpoint rule for
+  negative products without relying on signed right shifts.
+
 - Guest heap release now retains ownership records and does not unmap a
   replacement region if trusted setup removed or replaced the original
   mapping. Duplicate memory-service imports are all bound.

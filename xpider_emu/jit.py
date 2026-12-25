@@ -672,7 +672,7 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
             return None
         return length, _nop, False
     if mandatory == 0x66 and second == 0x38:
-        if length >= len(window) or window[length] not in (0, 1, 2, 3, 4, 5, 6, 7, 0x1C, 0x1D, 0x1E):
+        if length >= len(window) or window[length] not in (*range(12), 0x1C, 0x1D, 0x1E):
             return None
         third = window[length]
         decoded = _decode_modrm(window, length + 1, rex)
@@ -1903,6 +1903,10 @@ def _sse_ssse3(opcode, reg, operand, next_rip):
             cpu.xmm[name] = cpu._xmm_pshufb(cpu.xmm[name], source)
         elif opcode == 4:
             cpu.xmm[name] = cpu._xmm_pmaddubsw(cpu.xmm[name], source)
+        elif opcode in (8, 9, 10):
+            cpu.xmm[name] = cpu._xmm_psign(cpu.xmm[name], source, 8 << (opcode - 8))
+        elif opcode == 11:
+            cpu.xmm[name] = cpu._xmm_pmulhrsw(cpu.xmm[name], source)
         elif opcode in (0x1C, 0x1D, 0x1E):
             cpu.xmm[name] = cpu._packed_abs(source, 8 << (opcode - 0x1C))
         else:
