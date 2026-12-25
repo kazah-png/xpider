@@ -91,6 +91,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Indexed perspective-textured multisampling for triangle lists, strips
+  and fans, with both index widths, signed base vertex, restart cuts and
+  optional vertex tint. Complete batch staging shares colour and D32/S8
+  sample state across primitives. Eight tests compare 72 assembled batches
+  (336 sample planes), ordered blend/stencil, input aliases, late errors,
+  ring splits and a two-triangle guest resolve.
+
 - Explicit virtual files and directory handles now retain their canonical
   names for GetFinalPathNameByHandleW, independently of access and current
   directory. The normalized DOS and driveless forms have checked UTF-16

@@ -98,6 +98,7 @@ CMD_DRAW_MULTISAMPLE_TRIANGLE = 64
 CMD_CLEAR_MULTISAMPLE_DEPTH_STENCIL = 65
 CMD_DRAW_MULTISAMPLE_TRIANGLE_Z = 66
 CMD_DRAW_MULTISAMPLE_TEXTURED_TRIANGLE = 67
+CMD_DRAW_MULTISAMPLE_TEXTURED_INDEXED = 68
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -196,6 +197,7 @@ WRAP_BORDER = 3
 MAX_COMMAND_WORDS = 4096
 MAX_VERTICES = 4096
 MAX_INDICES = 4096
+MAX_MULTISAMPLE_INDICES = 256  # explicit sample work has a smaller batch budget
 MAX_INSTANCES = 64
 INSTANCE_BYTES = 8
 LAYERED_INSTANCE_BYTES = 12
@@ -724,21 +726,24 @@ class GpuDevice:
                     (coords[4], coords[5], z2, color))
         return self._draw_multisample_depth_geometry(offset, depth_offset, samples, vertices)
 
+    def _can_draw_multisample_texture(self, offset, depth_offset, samples, shaded):
+        return (self._valid_sample_span(offset, samples)
+                and self._valid_sample_depth_span(depth_offset, samples)
+                and type(shaded) is int and shaded in (0, 1)
+                and self._can_sample_texture(
+                    check_readable=True,
+                    target_spans=((offset, samples * FRAMEBUFFER_BYTES),
+                                  (depth_offset, samples * DEPTH_STENCIL_READBACK_BYTES))))
+
     def draw_multisample_textured_triangle(self, offset: int, depth_offset: int, samples: int,
                                            vertex_offset: int, shaded: int) -> bool:
         """Draw three explicit textured or vertex-tinted records per sample."""
-        if (not self._valid_sample_span(offset, samples)
-                or not self._valid_sample_depth_span(depth_offset, samples)
-                or type(shaded) is not int or shaded not in (0, 1)):
+        if not self._can_draw_multisample_texture(offset, depth_offset, samples, shaded):
             return False
         stride = TEXTURED_SHADED_VERTEX_BYTES if shaded else TEXTURED_VERTEX_BYTES
         size = 3 * stride
         if (type(vertex_offset) is not int or vertex_offset % 4
                 or not 0 <= vertex_offset <= VRAM_SIZE - size):
-            return False
-        if not self._can_sample_texture(check_readable=True,
-                                        target_spans=((offset, samples * FRAMEBUFFER_BYTES),
-                                                      (depth_offset, samples * DEPTH_STENCIL_READBACK_BYTES))):
             return False
         try:
             raw = self.memory.read(VRAM_BASE + vertex_offset, size)
@@ -750,7 +755,34 @@ class GpuDevice:
         return self._draw_multisample_depth_geometry(offset, depth_offset, samples,
                                                       vertices, textured=True)
 
+    def draw_multisample_textured_indexed(self, offset: int, depth_offset: int, samples: int,
+                                          vertex_offset: int, index_offset: int,
+                                          index_count: int, shaded: int) -> bool:
+        """Draw a bounded indexed triangle list, strip or fan into sample planes."""
+        if (self.primitive_topology not in (TOPOLOGY_TRIANGLES, TOPOLOGY_STRIP, TOPOLOGY_FAN)
+                or type(index_count) is not int or not 1 <= index_count <= MAX_MULTISAMPLE_INDICES
+                or type(vertex_offset) is not int or vertex_offset % 4
+                or not self._can_draw_multisample_texture(offset, depth_offset, samples, shaded)):
+            return False
+        stride = TEXTURED_SHADED_VERTEX_BYTES if shaded else TEXTURED_VERTEX_BYTES
+        geometry = self._indexed_geometry(vertex_offset, index_offset, index_count, stride)
+        if geometry is None:
+            return False
+        raw_vertices, primitives = geometry
+        vertices = self._decode_textured_vertices(raw_vertices, shaded=bool(shaded))
+        if vertices is None:
+            return False
+        # Both inputs have been snapshotted, including if they alias a
+        # destination. Resolve indices before changing either sample span.
+        triangles = [tuple(vertices[index] for index in primitive) for primitive in primitives]
+        return self._draw_multisample_depth_batch(offset, depth_offset, samples,
+                                                   triangles, textured=True)
+
     def _draw_multisample_depth_geometry(self, offset, depth_offset, samples, vertices, *, textured=False):
+        return self._draw_multisample_depth_batch(offset, depth_offset, samples,
+                                                   (vertices,), textured=textured)
+
+    def _draw_multisample_depth_batch(self, offset, depth_offset, samples, triangles, *, textured):
         if (not self._valid_sample_span(offset, samples)
                 or not self._valid_sample_depth_span(depth_offset, samples)):
             return False
@@ -771,6 +803,17 @@ class GpuDevice:
         if any(stencil > STENCIL_MAX for _, stencil in struct.iter_unpack("<II", old_depths)):
             return False
         colors, records = bytearray(old_colors), bytearray(old_depths)
+        for vertices in triangles:
+            self._rasterize_multisample_primitive(samples, vertices, colors, records, textured=textured)
+        # Both complete write spans are already checked and disjoint. The
+        # whole batch shares staged destinations, preserving primitive order.
+        if records != old_depths:
+            self.memory.write(depth_address, bytes(records))
+        if colors != old_colors:
+            self.memory.write(color_address, bytes(colors))
+        return True
+
+    def _rasterize_multisample_primitive(self, samples, vertices, colors, records, *, textured):
         first, second, third = vertices
         ax, ay, z0 = first[:3]
         bx, by, z1 = second[:3]
@@ -824,12 +867,6 @@ class GpuDevice:
 
         for plane, sample in enumerate(_SAMPLE_POSITIONS[samples]):
             self._rasterize(*coords, shade, sample_scale=8, sample=sample)
-        # Both complete write spans are already checked and disjoint.
-        if records != old_depths:
-            self.memory.write(depth_address, bytes(records))
-        if colors != old_colors:
-            self.memory.write(color_address, bytes(colors))
-        return True
 
     def _depth_index(self, x: int, y: int) -> int:
         return y * FRAMEBUFFER_WIDTH + x
@@ -2160,6 +2197,7 @@ class GpuDevice:
         CMD_CLEAR_MULTISAMPLE_DEPTH_STENCIL: (5, "clear_multisample_depth_stencil", True),
         CMD_DRAW_MULTISAMPLE_TRIANGLE_Z: (14, "draw_multisample_triangle_z", True),
         CMD_DRAW_MULTISAMPLE_TEXTURED_TRIANGLE: (6, "draw_multisample_textured_triangle", True),
+        CMD_DRAW_MULTISAMPLE_TEXTURED_INDEXED: (8, "draw_multisample_textured_indexed", True),
         CMD_READ_DEPTH_STENCIL: (2, "read_depth_stencil", True),
         CMD_GENERATE_TEXTURE_MIPS: (5, "generate_texture_mips", True),
         CMD_SET_TEXTURE_LOD: (2, "set_texture_lod", True),

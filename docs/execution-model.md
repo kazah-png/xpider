@@ -1558,7 +1558,9 @@ remain restricted to the separate virtual reservation arena.
   `64` DRAW_MULTISAMPLE_TRIANGLE(plane offset, sample count, x0, y0, x1, y1, x2, y2, color),
   `65` CLEAR_MULTISAMPLE_DEPTH_STENCIL(depth offset, sample count, depth, stencil),
   `66` DRAW_MULTISAMPLE_TRIANGLE_Z(colour offset, depth offset, sample count, x0, y0, z0, x1, y1, z1, x2, y2, z2, color),
-  `67` DRAW_MULTISAMPLE_TEXTURED_TRIANGLE(colour offset, depth offset, sample count, vertex offset, shaded)
+  `67` DRAW_MULTISAMPLE_TEXTURED_TRIANGLE(colour offset, depth offset, sample count, vertex offset, shaded),
+  `68` DRAW_MULTISAMPLE_TEXTURED_INDEXED(colour offset, depth offset, sample count,
+  vertex offset, index offset, index count, shaded)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -1977,8 +1979,25 @@ remain restricted to the separate virtual reservation arena.
   surfaces are staged exactly as in the solid depth route. The explicit
   colour resolve can then average the shaded samples. This is a
   synthetic single-triangle route, not multisample texture descriptors,
-  executable shaders, indexed or instanced sample draws, or driver
-  integration.
+  executable shaders or driver integration.
+- `DRAW_MULTISAMPLE_TEXTURED_INDEXED` draws a batch through the same
+  sample fragment path. It accepts triangle lists, triangle strips and
+  triangle fans (no points or lines in this route), both packed index
+  widths, signed base vertex and strip/fan restart cuts. List counts
+  must be divisible by three; the explicit sample work has a smaller
+  limit of 256 index words (including cuts) per draw, with the existing
+  4,096-vertex limit and four-byte-aligned vertex offset. The complete
+  index stream and vertex prefix through the highest effective index
+  are snapshotted and checked, including positive w on unused prefix
+  records. Degenerate strip records still advance strip parity; a cut
+  restarts the primitive sequence. Texture and both sample spans are
+  checked even for an empty or clipped assembled sequence. All assembled
+  triangles run in primitive order against the same staged colour and
+  D32/S8 planes: later fragments see prior depth, stencil and blend
+  results. No input aliases can change subsequently read vertices or
+  indices, and no part of an invalid batch is published. This does not
+  add indexed point/line multisampling, instanced sample draws,
+  hardware resource binding, shader execution or scheduling.
 - `SET_DEPTH_STENCIL_ATTACHMENT(slot)` selects one of four persistent
   64x64 pairs of private synthetic depth/stencil planes (slots 0–3).
   Slot 0 is bound by default, preserving the original shared-plane behavior.
