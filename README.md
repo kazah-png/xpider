@@ -104,6 +104,19 @@ The synthetic GPU can also render a frame outside the guest:
 [docs/gpu-sample.png](docs/gpu-sample.png) with the same command encoding the
 guest uses.
 
+`python scripts/render_multisample_comparison.py` renders the same synthetic
+perspective-textured triangle twice (identical texture, bilinear filtering
+and background), using pixel centres on the left and four independently
+evaluated samples with equal-weight RGBA resolution on the right. The top
+row shows both complete 64×64 frames enlarged 3×; the bottom row shows the
+same 16×16 crop enlarged 12× with no display interpolation.
+
+![Centre-sampled and four-sample synthetic texture comparison](docs/gpu-multisample.png)
+
+The 88 partially covered pixels in the right frame are checked independently
+against the subpixel coverage oracle. This is a deterministic synthetic
+rasterization fixture, not a game screenshot or a hardware capture.
+
 `--experimental-kernelx` opts into `kernelx.dll!GetConsoleType` for both `check-pe` and `run-pe`. `--win32-tls` likewise opts into synthetic `TlsAlloc`, `TlsFree`, `TlsSetValue` and `TlsGetValue` services, and `--win32-threads` enables cooperative synthetic threads behind `CreateThread`, with `--win32-sync` adding synthetic events, critical sections, SRW locks, condition variables and blocking waits and `--gpu` mapping a synthetic 2D video device, while `--vfs-dir` exposes an explicitly chosen directory as read-only guest files and `--win32-memory` adds bounded virtual-memory and default/private process-heap services, while `--win32-clock` provides a deterministic timer built on the instruction counter; values, threads, video memory and files live in the runtime; neither flag is enabled by default and neither adds general Windows or Xbox API support. It follows the behavior of the [SlimEra reference](https://github.com/XWine1/SlimEra) and returns the Xbox One console-type constant. The Python service registry also supports an explicitly bound `GetCommandLineW` with synthetic guest data; it never exposes the host command line. These experiments do not implement the rest of KernelX or establish Xbox compatibility. The reference's license is included in `third_party/SlimEra.LICENSE`.
 
 For controlled Python callers, `create_pe_cpu(image, files={"left/a": b"one", "right/a": b"two"}, file_tree=True)`

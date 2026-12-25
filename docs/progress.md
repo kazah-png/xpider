@@ -3707,6 +3707,24 @@ heap objects and process heap enumeration. Weighted development
 rises from 42.34% to 42.49% (42.5% displayed). These are synthetic
 bounded handles/arenas, not Windows heap internals or title compatibility.
 
+### Multisample comparison evidence
+
+The [reproducible comparison](gpu-multisample.png) shows an identical
+perspective-textured triangle with bilinear filtering over an opaque
+background, first at pixel centres and then at four explicit sample
+positions. The picture contains both entire frames and the same
+nearest-neighbour edge crop, not hand-drawn antialiasing. Two
+[regressions](../tests/test_multisample_comparison.py) check all 4,096
+centre coverage decisions, 16,384 individual sample memberships,
+all four resolved channels per pixel and each pixel in the 408×408
+comparison. There are 22 pixels with one covered sample, 44 with two,
+and 22 with three. Regenerate with
+`python scripts/render_multisample_comparison.py`.
+
+GPU remains 43% and weighted development remains 42.49% (42.5%
+displayed). This makes existing synthetic coverage inspectable without
+adding hardware functionality or demonstrating game compatibility.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

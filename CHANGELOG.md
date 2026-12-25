@@ -91,6 +91,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Reproducible centre-sampled versus four-sample textured triangle
+  comparison. Both complete frames and exact nearest-neighbour crops
+  come from the synthetic GPU; the regression checks every sample's
+  coverage, all resolved RGBA components and every display pixel.
+
 - Explicit virtual trees now support a bounded metadata-only directory
   handle using CreateFileW with FILE_FLAG_BACKUP_SEMANTICS and OPEN_EXISTING.
   Directory identities follow file IDs without renumbering them; legacy,
