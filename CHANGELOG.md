@@ -69,6 +69,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Opt-in synthetic main-module identity services: GetModuleHandleW,
+  non-owning GetModuleHandleExW and GetModuleFileNameW use the same
+  fixed names and actual mapped base as the PEB. Checked UTF-16 names,
+  exact output records and truncation/last-error behavior are tested
+  at preferred and relocated bases without any real module loading.
+
 - Public gfx1030 GLOBAL_ATOMIC_CMPSWAP and its X2 form consume complete
   replacement and comparison groups in the bounded mutable window.
   They conditionally replace a full word and optionally return the prior

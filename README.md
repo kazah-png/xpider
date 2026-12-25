@@ -5,7 +5,7 @@
 # Xpider: experimental x86-64 foundation
 
 [![Tests](https://github.com/kazah-png/xpider/actions/workflows/tests.yml/badge.svg)](https://github.com/kazah-png/xpider/actions/workflows/tests.yml)
-[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-39.9%25%20estimated-orange)](docs/progress.md)
+[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-40.1%25%20estimated-orange)](docs/progress.md)
 
 This project is an early research foundation for a future emulator. **It is not yet a functional Xbox One or Xbox Series X emulator and cannot run games for either console.** It runs synthetic programs and a minimal compiler-built test and can inspect certain 64-bit PE32+ files. Successfully inspecting a file does not mean it can be executed.
 
@@ -17,7 +17,7 @@ The badge shows a weighted planning estimate, not a compatibility measure. See [
 
 Nothing below is enabled by default: a flag only makes the runtime resolve the
 imports a fixture actually uses, and every service keeps its own limits.
-`--win32-all` turns on the six `--win32-*` sets together; the KernelX
+`--win32-all` turns on the seven `--win32-*` sets together; the KernelX
 experiment, the GPU and the virtual file system stay separate.
 
 | Flag | Enables | Limits |
@@ -29,6 +29,7 @@ experiment, the GPU and the virtual file system stay separate.
 | `--win32-memory` | `VirtualAlloc`, `VirtualFree` | 16 MiB heap, 64 KiB granularity, always read/write |
 | `--win32-clock` | `GetTickCount`, `GetTickCount64`, `QueryPerformanceCounter`/`Frequency`, `GetSystemTime[AsFileTime/PreciseAsFileTime]`, `Sleep` | fixed-epoch UTC and relative time derived from the instruction counter |
 | `--win32-environment` | `GetCommandLineW`, `GetEnvironmentVariableW`, `ExpandEnvironmentStringsW`, `GetEnvironmentStringsW`, `FreeEnvironmentStringsW`, `SetEnvironmentVariableW` | bounded synthetic process data; no host environment |
+| `--win32-module` | `GetModuleHandleW`, `GetModuleHandleExW`, `GetModuleFileNameW` | non-owning identity of the single synthetic main PE; no DLL loading |
 | `--env NAME=VALUE` | initial guest environment entry (repeatable) | combined startup strings fit 4 KiB; no inheritance |
 | `--gpu` | video memory and the device API | synthetic 2D device with points, lines and triangles, not RDNA2 |
 | `--framebuffer PNG` | the rendered frame as an RGBA PNG file | needs `--gpu`; 64x64, no window |

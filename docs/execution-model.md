@@ -850,6 +850,42 @@ See [Intel SDM, PMADDUBSW](https://www.intel.com/content/www/us/en/developer/art
   boundaries; if every unfinished thread is blocked and no deadlines remain,
   the run stops with a deadlock error rather than spinning the blocked call.
 
+## Synthetic main module queries
+
+- With `--win32-module` (included in `--win32-all`), the guest can
+  retrieve the identity of the one mapped PE. The fixed synthetic
+  path `Xpider\fixture.exe` and basename `fixture.exe` are the same
+  constants used for the loader list and image path in ProcessParameters;
+  a caller-supplied command line does not alter them.
+  [GetModuleHandleW](https://learn.microsoft.com/windows/win32/api/libloaderapi/nf-libloaderapi-getmodulehandlew)
+  accepts a null name or either exact case-folded synthetic name and
+  returns the actual (possibly relocated) nonzero image base. The
+  lookup reads up to 260 UTF-16 code units including NUL. No path search,
+  DLL names, aliases from unrelated directories, extension inference,
+  real loader or host process is consulted. Missing names return 0/126,
+  invalid strings 0/87.
+- [GetModuleHandleExW](https://learn.microsoft.com/windows/win32/api/libloaderapi/nf-libloaderapi-getmodulehandleexw)
+  accepts only UNCHANGED_REFCOUNT (2) or UNCHANGED_REFCOUNT|FROM_ADDRESS (6)
+  in the low DWORD. The latter resolves addresses inside the declared
+  image extent, not the service arena, stack or any other module.
+  It writes one checked eight-byte handle, returns 1 for success or
+  0 for failure; a valid output receives zero on failure. Invalid
+  flags or output 87, missing module/address 126. Name input is read
+  before publishing the result, including when it overlaps the output.
+  PIN and reference-counting forms are not implemented.
+- [GetModuleFileNameW](https://learn.microsoft.com/windows/win32/api/libloaderapi/nf-libloaderapi-getmodulefilenamew)
+  accepts zero or that same image-base handle. The capacity uses the
+  low DWORD in UTF-16 code units. A sufficient capacity writes the
+  terminated synthetic path and returns its length without NUL. A short
+  nonzero capacity writes at most capacity-1 code units and the NUL,
+  returns capacity and sets optional last error 122; zero capacity
+  returns 0/122 without writing. Only the exact output span is checked
+  and no suffix is changed. Invalid output returns 0/87, unknown
+  handles 0/126. Successful untruncated queries preserve last error.
+  A nonzero image base is required by this opt-in service.
+  These are synthetic data queries only: no DLL loading, symbol resolution,
+  reference counting, unloading or host paths are provided.
+
 ## Explicit process environment
 
 - With `--win32-environment`, `GetCommandLineW()` returns the same

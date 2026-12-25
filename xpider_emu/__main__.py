@@ -14,6 +14,7 @@ from .progress import main as progress_main
 from .tracing import MAX_TRACE_STEPS, run_with_trace
 from .tls import describe_tls, parse_tls
 from .clock import clock_service_placeholders
+from .module_info import module_service_placeholders
 from .environment import environment_service_placeholders, explicit_environment
 from .audio import (BYTES_PER_FRAME, CHANNELS, SAMPLE_RATE,
                     audio_service_placeholders)
@@ -131,10 +132,11 @@ def check_pe(path: Path, load_base: int | None = None, *,
              win32_sync: bool = False, gpu: bool = False,
              vfs_dir: Path | None = None, win32_memory: bool = False,
              win32_clock: bool = False, audio: bool = False,
-             input_device: bool = False, win32_environment: bool = False) -> int:
+             input_device: bool = False, win32_environment: bool = False,
+             win32_module: bool = False) -> int:
     services = resolve_services(experimental_kernelx, win32_tls, win32_threads,
                                 win32_sync, gpu, vfs_dir is not None, win32_memory,
-                                win32_clock, audio, input_device, win32_environment)
+                                win32_clock, audio, input_device, win32_environment, win32_module)
     image = read_pe(path)
     report = preflight(image, services, load_base=load_base,
                        return_from_entry=return_from_entry,
@@ -163,6 +165,7 @@ def expand_win32(args) -> None:
         args.win32_memory = True
         args.win32_clock = True
         args.win32_environment = True
+        args.win32_module = True
 
 
 def validate_run_limit(max_steps: int, trace: bool) -> None:
@@ -182,7 +185,8 @@ def resolve_services(experimental_kernelx: bool, win32_tls: bool,
                      win32_sync: bool = False, gpu: bool = False,
                      files: bool = False, win32_memory: bool = False,
                      win32_clock: bool = False, audio: bool = False,
-                     input_device: bool = False, win32_environment: bool = False):
+                     input_device: bool = False, win32_environment: bool = False,
+                     win32_module: bool = False):
     """Merge the explicitly requested synthetic service sets."""
     services = {}
     if experimental_kernelx:
@@ -207,6 +211,8 @@ def resolve_services(experimental_kernelx: bool, win32_tls: bool,
         services.update(input_service_placeholders())
     if win32_environment:
         services.update(environment_service_placeholders())
+    if win32_module:
+        services.update(module_service_placeholders())
     return services or None
 
 
@@ -222,7 +228,8 @@ def run_pe(path: Path, max_steps: int, load_base: int | None = None,
            audio_wav: Path | None = None, input_device: bool = False,
            input_script: Path | None = None, jit: bool = False,
            jit_stats: bool = False, backend: str = "interpreter",
-           win32_environment: bool = False, environment=None) -> int:
+           win32_environment: bool = False, environment=None,
+           win32_module: bool = False) -> int:
     validate_run_limit(max_steps, trace)
     if framebuffer is not None and not gpu:
         raise ValueError("--framebuffer requires --gpu")
@@ -235,7 +242,7 @@ def run_pe(path: Path, max_steps: int, load_base: int | None = None,
     files = load_directory(vfs_dir) if vfs_dir is not None else None
     services = resolve_services(experimental_kernelx, False, win32_threads,
                                 win32_sync, gpu, files is not None, win32_memory,
-                                win32_clock, audio, input_device, win32_environment)
+                                win32_clock, audio, input_device, win32_environment, win32_module)
     image = read_pe(path)
     cpu = create_pe_cpu(image, services, load_base=load_base,
                         return_from_entry=return_from_entry,
@@ -245,6 +252,7 @@ def run_pe(path: Path, max_steps: int, load_base: int | None = None,
                         win32_sync=win32_sync, gpu=gpu, files=files,
                         win32_memory=win32_memory, win32_clock=win32_clock,
                         win32_environment=win32_environment, environment=environment,
+                        win32_module=win32_module,
                         audio=audio, input_device=input_device,
                         input_script=input_events, jit=jit,
                         backend=backend)
@@ -362,6 +370,8 @@ def main(argv: list[str] | None = None) -> int:
                        help="enable deterministic GetTickCount/GetTickCount64/QPC/Sleep")
     check.add_argument("--win32-environment", action="store_true",
                        help="enable explicit process environment and GetCommandLineW")
+    check.add_argument("--win32-module", action="store_true",
+                       help="enable queries of the synthetic main PE module")
     check.add_argument("--win32-memory", action="store_true",
                        help="enable a synthetic VirtualAlloc/VirtualFree guest heap")
     check.add_argument("--vfs-dir", type=Path, metavar="DIR",
@@ -395,6 +405,8 @@ def main(argv: list[str] | None = None) -> int:
                        help="enable deterministic GetTickCount/GetTickCount64/QPC/Sleep")
     run.add_argument("--win32-environment", action="store_true",
                        help="enable explicit process environment and GetCommandLineW")
+    run.add_argument("--win32-module", action="store_true",
+                       help="enable queries of the synthetic main PE module")
     run.add_argument("--win32-memory", action="store_true",
                        help="enable a synthetic VirtualAlloc/VirtualFree guest heap")
     run.add_argument("--vfs-dir", type=Path, metavar="DIR",
@@ -462,6 +474,7 @@ def main(argv: list[str] | None = None) -> int:
                           win32_memory=args.win32_memory,
                           win32_clock=args.win32_clock,
                           win32_environment=args.win32_environment,
+                          win32_module=args.win32_module,
                           audio=args.audio,
                           framebuffer=args.framebuffer,
                           audio_wav=args.audio_wav,
@@ -482,6 +495,7 @@ def main(argv: list[str] | None = None) -> int:
                             win32_memory=args.win32_memory,
                           win32_clock=args.win32_clock,
                           win32_environment=args.win32_environment,
+                          win32_module=args.win32_module,
                           audio=args.audio,
                           input_device=args.input)
         return inspect_pe(args.path, args.imports, args.unwind, args.exports)

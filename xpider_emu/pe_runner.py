@@ -14,6 +14,8 @@ from .host_services import HostServiceCPU, StackArgumentService
 from .input import INPUT_SYMBOLS, InputDevice, input_services, input_service_placeholders
 from .jit import BlockJit
 from .memory import Memory
+from .module_info import (MODULE_PATH, MODULE_BASENAME, MODULE_SYMBOLS,
+                          module_service_placeholders, module_services)
 from .seh import SEH_BASE, SEH_SIZE, dispatch_fault
 from .startup_data import encode_utf16, map_startup_data
 from .vfs import (FILE_SYMBOLS, VirtualFiles, file_service_placeholders,
@@ -48,7 +50,7 @@ PROCESS_STRINGS_BASE = PROCESS_PARAMS_BASE + PROCESS_PARAMS_SIZE
 PROCESS_STRINGS_SIZE = 0x1000
 PROCESS_EXTRA_BASE = PROCESS_STRINGS_BASE + PROCESS_STRINGS_SIZE
 PROCESS_EXTRA_SIZE = 0x1000
-DEFAULT_COMMAND_LINE = "Xpider\\fixture.exe"
+DEFAULT_COMMAND_LINE = MODULE_PATH
 TLS_BLOCK_BASE = 0x7FFD80010000
 LOADER_STUB_BASE = 0x7FFC00000000
 DLL_PROCESS_ATTACH = 1
@@ -92,8 +94,8 @@ def _install_loader_list(memory: Memory, image: PEImage,
 
     entry = LDR_BASE + LDR_ENTRY_OFFSET
     strings = LDR_BASE + LDR_STRING_OFFSET
-    full_name = "Xpider\\fixture.exe".encode("utf-16-le") + b"\0\0"
-    base_name = "fixture.exe".encode("utf-16-le") + b"\0\0"
+    full_name = MODULE_PATH.encode("utf-16-le") + b"\0\0"
+    base_name = MODULE_BASENAME.encode("utf-16-le") + b"\0\0"
     memory.write(strings, full_name + base_name)
 
     # PEB_LDR_DATA: length, Initialized, SsHandle and three list heads.
@@ -126,7 +128,7 @@ def _install_process_parameters(memory: Memory, command_line: str, environment):
     """
     data = map_startup_data(memory, PROCESS_STRINGS_BASE, command_line, environment,
                             max_payload_bytes=PROCESS_STRINGS_SIZE)
-    image_path = encode_utf16("Xpider\\fixture.exe", "image path") + bytes(2)
+    image_path = encode_utf16(MODULE_PATH, "image path") + bytes(2)
     current_directory = encode_utf16("C:\\Xpider", "current directory") + bytes(2)
     memory.map(PROCESS_EXTRA_BASE, PROCESS_EXTRA_SIZE, "rw")
     image_address = PROCESS_EXTRA_BASE
@@ -220,6 +222,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                   win32_memory: bool = False,
                   win32_clock: bool = False,
                   win32_environment: bool = False,
+                  win32_module: bool = False,
                   environment=None,
                   audio: bool = False,
                   input_device: bool = False,
@@ -249,6 +252,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     defaults to the module name and is never read from the host. An optional
     explicit environment mapping populates the same startup block. Opt-in
     win32_environment resolves explicit command-line and environment services.
+    win32_module exposes non-owning queries of the one synthetic PE module.
     With ``win32_tls`` enabled, dynamic TLS indexes belong to the runtime
     and stored values are selected by the currently scheduled thread.
     The optional file mapping is flat by default; ``file_tree=True`` retains
@@ -338,6 +342,9 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     if win32_environment:
         for key, callback in environment_service_placeholders().items():
             registry.setdefault(key, callback)
+    if win32_module:
+        for key, callback in module_service_placeholders().items():
+            registry.setdefault(key, callback)
     patches = {}
     callbacks = []
     occupied = set()
@@ -352,6 +359,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     memory_addresses = {}
     clock_addresses = {}
     environment_addresses = {}
+    module_addresses = {}
     for module in imports:
         for symbol in module.symbols:
             key = (module.name.casefold(), symbol.name if symbol.name is not None else symbol.ordinal)
@@ -398,6 +406,9 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
             if (module.name.casefold() == "kernel32.dll"
                     and symbol.name in ENVIRONMENT_SYMBOLS):
                 environment_addresses.setdefault(symbol.name, []).append(address)
+            if (module.name.casefold() == "kernel32.dll"
+                    and symbol.name in MODULE_SYMBOLS):
+                module_addresses.setdefault(symbol.name, []).append(address)
     if callbacks and load_base < SERVICE_BASE + SERVICE_SIZE and SERVICE_BASE < load_base + image.size_of_image:
         raise PEExecutionError("service region overlaps the image")
 
@@ -589,6 +600,11 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                                                   set_last_error=last_error_setter,
                                                   environment_pointer=PROCESS_PARAMS_BASE + 0x80).items():
             for address in environment_addresses.get(key[1], ()):
+                cpu.replace_service(address, callback)
+    if win32_module:
+        for key, callback in module_services(memory, load_base, image.size_of_image,
+                                             set_last_error=last_error_setter).items():
+            for address in module_addresses.get(key[1], ()):
                 cpu.replace_service(address, callback)
     if win32_memory:
         heap = GuestHeap(memory)
