@@ -2688,8 +2688,28 @@ remain restricted to the separate virtual reservation arena.
   getter checks the complete writable span before synchronization and
   writes exactly 16 bytes. Invalid handles, sizes, coefficients or
   spans return 0 without advancing the clock or modifying state;
-  success returns 1. This is immediate synthetic routing, not a
+  success returns 1. The immediate setter also cancels only the
+  matrix envelope. This is synthetic stereo routing, not a
   multichannel spatial processor or a native audio API.
+- `SetVoiceOutputMatrixRamp(handle, address, size, frames)` uses the
+  same signed four-coefficient record as the immediate setter. Size
+  (16) and duration (0..480,000 output frames) are low DWORDs.
+  After synchronization the next output frame uses the reached
+  matrix; the frame at the end of the duration uses the target.
+  Each of the four intermediate signed Q16.16 coefficients is
+  interpolated from the original endpoints and rounded to nearest,
+  ties away from zero (including negative midpoints). Rounding a
+  coefficient never feeds back into the slope. The resulting matrix
+  is used with the independently evaluated master/channel gains,
+  with the same single sample rounding and final mix clipping as
+  immediate routing. The envelope follows the output clock even
+  during idle, pause, start delay, stop or buffer transition; bulk
+  capture skips advance it directly. Re-targeting starts at the
+  current quantized matrix, a zero duration or equal target settles
+  immediately, and release discards the envelope. GetVoiceOutputMatrix
+  observes the current coefficients. Invalid pointer, handle, size,
+  coefficient or duration fails before synchronization; valid
+  requests snapshot the complete input and return one.
 - `SetVoiceVolumeRamp(handle, target, frames)` schedules one linear
   master-gain transition over 0..480,000 output frames (up to ten seconds).
   Target and duration use the low DWORD; the target is clamped as for

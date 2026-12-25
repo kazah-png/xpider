@@ -69,7 +69,8 @@ class AudioVoice:
     __slots__ = ("handle", "pcm", "frames", "loop", "volume", "channel_volumes", "position",
                  "active", "paused", "pending", "source_rate", "phase",
                  "resampling_mode", "loop_start", "loop_end", "loop_remaining", "volume_ramp",
-                 "channel_volume_ramp", "output_matrix", "start_delay", "consumed_frames", "completed_buffers",
+                 "channel_volume_ramp", "output_matrix", "output_matrix_ramp", "start_delay",
+                 "consumed_frames", "completed_buffers",
                  "tag", "completions", "completion_dropped")
 
     def __init__(self, handle: int) -> None:
@@ -85,6 +86,7 @@ class AudioVoice:
         self.start_delay = 0
         self.channel_volumes = (VOLUME_UNITY, VOLUME_UNITY)
         self.output_matrix = OUTPUT_MATRIX_IDENTITY
+        self.output_matrix_ramp = None
         self.position = 0
         self.active = False
         self.paused = False
@@ -342,16 +344,25 @@ class AudioDevice:
         return True
 
     def set_output_matrix(self, handle: int, coefficients) -> bool:
-        """Set a signed Q16.16 stereo matrix in output-row order LL, LR, RL, RR."""
+        """Set a signed Q16.16 stereo matrix and cancel its pending envelope."""
+        return self.set_output_matrix_ramp(handle, coefficients, 0)
+
+    def set_output_matrix_ramp(self, handle: int, coefficients, frames: int) -> bool:
+        """Ramp LL, LR, RL, RR over output frames, independently of other gains."""
         voice = self.voices.get(handle) if type(handle) is int else None
-        if voice is None or not isinstance(coefficients, (tuple, list)) or len(coefficients) != 4:
+        if (voice is None or not isinstance(coefficients, (tuple, list)) or len(coefficients) != 4
+                or type(frames) is not int or not 0 <= frames <= MAX_VOLUME_RAMP_FRAMES):
             return False
         matrix = tuple(coefficients)
         if any(type(x) is not int or not -VOLUME_UNITY <= x <= VOLUME_UNITY
                for x in matrix):
             return False
         self.sync()
-        voice.output_matrix = matrix
+        if frames == 0 or voice.output_matrix == matrix:
+            voice.output_matrix = matrix
+            voice.output_matrix_ramp = None
+        else:
+            voice.output_matrix_ramp = (voice.output_matrix, matrix, frames, 0)
         return True
 
     def get_output_matrix(self, handle: int) -> tuple[int, int, int, int] | None:
@@ -529,6 +540,14 @@ class AudioDevice:
     def _ramp_gain(start: int, target: int, duration: int, elapsed: int) -> int:
         return (start * (duration - elapsed) + target * elapsed + duration // 2) // duration
 
+    @staticmethod
+    def _ramp_matrix_coefficient(start: int, target: int, duration: int, elapsed: int) -> int:
+        # Coefficients can be negative, unlike the unsigned gain envelopes.
+        # Round the signed interpolated value to nearest, ties away from zero.
+        weighted = start * (duration - elapsed) + target * elapsed
+        magnitude = (abs(weighted) + duration // 2) // duration
+        return -magnitude if weighted < 0 else magnitude
+
     def _advance(self, voice: AudioVoice, output_frames: int) -> None:
         # Gain automation uses the output clock, independently of the source
         # cursor. Bulk jumps (including skipped capture frames) use the same
@@ -553,6 +572,17 @@ class AudioDevice:
                     self._ramp_gain(start, target, duration, elapsed)
                     for start, target in zip(starts, targets))
                 voice.channel_volume_ramp = (starts, targets, duration, elapsed)
+        if voice.output_matrix_ramp is not None:
+            starts, targets, duration, elapsed = voice.output_matrix_ramp
+            elapsed += output_frames
+            if elapsed >= duration:
+                voice.output_matrix = targets
+                voice.output_matrix_ramp = None
+            else:
+                voice.output_matrix = tuple(
+                    self._ramp_matrix_coefficient(start, target, duration, elapsed)
+                    for start, target in zip(starts, targets))
+                voice.output_matrix_ramp = (starts, targets, duration, elapsed)
         # Only the portion of a bulk advance after the gate opens can
         # consume PCM. The gate itself elapses even while paused or idle.
         delayed = min(voice.start_delay, output_frames)
@@ -736,6 +766,7 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "SubmitF32Buffer", "QueueF32Buffer", "SubmitMonoF32Buffer", "QueueMonoF32Buffer",
                  "SetVoiceVolume", "SetVoiceVolumeRamp", "SetVoiceChannelVolumes",
                  "SetVoiceChannelVolumeRamp", "SetVoiceOutputMatrix", "GetVoiceOutputMatrix",
+                 "SetVoiceOutputMatrixRamp",
                  "SetVoicePaused", "SetVoiceSampleRate",
                  "SetVoiceResamplingMode", "SetVoiceLoopRegion", "SetVoiceStartDelay", "VoicePosition",
                  "FramesRendered", "GetVoiceState",
@@ -829,6 +860,17 @@ def audio_services(device: AudioDevice, memory):
         except MemoryFault:
             return 0
         return int(device.set_output_matrix(handle, coefficients))
+
+    def set_voice_output_matrix_ramp(handle=0, pointer=0, size=0, frames=0, *_rest):
+        if (not matrix_span(handle, pointer, size) or type(frames) is not int
+                or not 0 <= frames <= COUNTER_MAX
+                or (frames & 0xFFFFFFFF) > MAX_VOLUME_RAMP_FRAMES):
+            return 0
+        try:
+            coefficients = OUTPUT_MATRIX_LAYOUT.unpack(memory.read(pointer, OUTPUT_MATRIX_LAYOUT.size))
+        except MemoryFault:
+            return 0
+        return int(device.set_output_matrix_ramp(handle, coefficients, frames & 0xFFFFFFFF))
 
     def get_voice_output_matrix(handle=0, pointer=0, size=0, *_rest):
         if not matrix_span(handle, pointer, size):
@@ -963,6 +1005,7 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "SetVoiceChannelVolumes"): set_voice_channel_volumes,
         ("audio.dll", "SetVoiceChannelVolumeRamp"): set_voice_channel_volume_ramp,
         ("audio.dll", "SetVoiceOutputMatrix"): set_voice_output_matrix,
+        ("audio.dll", "SetVoiceOutputMatrixRamp"): set_voice_output_matrix_ramp,
         ("audio.dll", "GetVoiceOutputMatrix"): get_voice_output_matrix,
         ("audio.dll", "SetVoicePaused"): set_voice_paused,
         ("audio.dll", "SetVoiceSampleRate"): set_voice_sample_rate,

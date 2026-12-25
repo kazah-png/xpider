@@ -99,6 +99,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Signed stereo output-matrix envelopes through SetVoiceOutputMatrixRamp.
+  Four Q16.16 coefficients interpolate in output-frame time from the
+  original endpoints, with exact signed midpoint rounding, independent
+  master/channel envelopes and checked snapshot import.
+  Seven numerical tests compare two-voice mixes, retargeting, pauses,
+  bulk capture skips, exact guest records and authored PE calls.
+
 - Explicit multisample D32/S8 resolution into a shader-readable
   64x64 snapshot. Select sample-zero, minimum or maximum depth, and
   independently select first/paired stencil or bitwise OR/AND.
