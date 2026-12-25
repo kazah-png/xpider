@@ -146,7 +146,7 @@ class BC1Tests(unittest.TestCase):
         state=(device.texture_levels,device.texture,device.texture_format,device.texture_level,device.texture_lod_fraction)
         for args in ((VRAM_SIZE-8,5,1,16,TEXTURE_BC1),(VRAM_SIZE-8,1,5,8,TEXTURE_BC1),
                      (VRAM_SIZE-7,1,1,8,TEXTURE_BC1),(VRAM_SIZE-8,1,1,7,TEXTURE_BC1),
-                     (VRAM_SIZE-8,1,1,9,TEXTURE_BC1),(VRAM_SIZE-8,1,1,8,10),
+                     (VRAM_SIZE-8,1,1,9,TEXTURE_BC1),(VRAM_SIZE-8,1,1,8,15),
                      (VRAM_SIZE-24,1,1,8,TEXTURE_BC1)):
             self.assertFalse(device.set_texture_format(*args))
         self.assertFalse(device.set_texture_format_mips(VRAM_SIZE-8,2,2,2,TEXTURE_BC1))

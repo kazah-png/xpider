@@ -181,7 +181,7 @@ class BCChannelTests(unittest.TestCase):
                          (VRAM_SIZE-size+1,1,1,size,fmt),
                          (VRAM_SIZE-size,1,1,size-1,fmt),
                          (VRAM_SIZE-size,1,1,size+1,fmt),
-                         (VRAM_SIZE-size,1,1,size,10),
+                         (VRAM_SIZE-size,1,1,size,15),
                          (VRAM_SIZE-size*3,1,1,size,fmt)):
                 self.assertFalse(gpu.set_texture_format(*args))
             self.assertFalse(gpu.set_texture_format_mips(VRAM_SIZE-size,2,2,2,fmt))

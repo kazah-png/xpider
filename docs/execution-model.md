@@ -1812,7 +1812,9 @@ See [Intel SDM, PSIGNB/W/D and PMULHRSW](https://www.intel.com/content/www/us/en
   (eight bytes per 4x4 color block), 6 BC2 and 7 BC3
   (sixteen bytes per 4x4 color-and-alpha block), 8 BC4_UNORM
   (eight bytes per 4x4 red block) and 9 BC5_UNORM (sixteen bytes per
-  4x4 red-and-green block).
+  4x4 red-and-green block). IDs 10 RGBA8_SRGB, 11 BGRA8_SRGB,
+  12 BC1_SRGB, 13 BC2_SRGB and 14 BC3_SRGB have the same encoded
+  layouts as their corresponding non-sRGB formats.
   Colour offsets and pitches must be multiples of the texel size;
   D32/S8 offsets and pitches require DWORD alignment (the snapshot
   command uses this alignment). For uncompressed formats, each visible row
@@ -1825,7 +1827,7 @@ See [Intel SDM, PSIGNB/W/D and PMULHRSW](https://www.intel.com/content/www/us/en
   blend modes. Feedback checks use the actual encoded byte sizes.
   Invalid packets leave format, levels and fractional selection intact;
   an older texture bind restores RGBA8. Render targets and
-  GENERATE_TEXTURE_MIPS remain RGBA8, with no sRGB, compressed render
+  GENERATE_TEXTURE_MIPS remain RGBA8, with no sRGB render-target conversion, compressed render
   targets, compressed mip generation, hardware layouts or native surface
   descriptors.
 - BC1 stores an eight-byte little-endian block per 4x4 logical texels:
@@ -1862,8 +1864,8 @@ See [Intel SDM, PSIGNB/W/D and PMULHRSW](https://www.intel.com/content/www/us/en
   They use the same logical block addressing, exact encoded spans and
   packed mip rules as BC1, with sixteen-byte aligned offsets and pitches.
   All decoded components reach the shared sampler and fragment tests;
-  there is no hardware descriptor, encoder, premultiplied variant, sRGB
-  conversion or claim about physical sampler precision.
+  there is no hardware descriptor, encoder, premultiplied variant or
+  claim about physical sampler precision.
 - BC4_UNORM uses the same eight-byte endpoint and selector layout as the
   BC3 alpha block for red. BC5_UNORM places a second independent block
   for green immediately after red. Each component chooses its own
@@ -1877,6 +1879,23 @@ See [Intel SDM, PSIGNB/W/D and PMULHRSW](https://www.intel.com/content/www/us/en
   consumes the entire encoded block, including both BC5 components
   before swizzling. No SNORM, sRGB, hardware descriptor or actual GPU
   interpolation precision is implied.
+- The five sRGB variants first decode each tap using its ordinary byte
+  or block palette. Each decoded R/G/B byte c is normalized by 255,
+  then converted using the inverse [sRGB transfer function](https://www.w3.org/Graphics/Color/srgb):
+  divide the normalized component by 12.92 up to 0.04045, otherwise
+  raise (c/255 + 0.055)/1.055 to the power 2.4. Quantize the resulting
+  linear channel to the nearest byte (half rounds upward) before swizzle,
+  bilinear/trilinear interpolation, vertex modulation and fragment
+  tests. The 256-value lookup table uses exact integer comparisons
+  against half-byte thresholds, rather than host floating point. Alpha
+  is unchanged; the synthetic border is already a linear RGBA value.
+  Thus, blending black and white taps equally with the existing bilinear
+  floor produces linear byte 127, not an sRGB midtone decoded afterwards.
+  Pitch, mip and array layouts, full encoded-span checks, live contents
+  and feedback rules remain identical to the base formats. This is a
+  quantized synthetic linear-byte sampler: it does not model hardware
+  BC decode or filter precision, encode framebuffer output to sRGB,
+  generate gamma-correct mips, or support an sRGB display pipeline.
 - A D32/S8 texture reads the full eight-byte little-endian record and uses
   its first DWORD as an unsigned normalized depth; the stencil DWORD
   is ignored. The default unfiltered tap quantizes depth to the nearest

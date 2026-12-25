@@ -18,7 +18,8 @@ from xpider_emu.pe_runner import create_pe_cpu
 BIND, LAYER = 59, 60
 
 # Independent format layout: texel/block edge and byte count.
-LAYOUTS = ((1,4),(1,4),(1,1),(1,2),(1,8),(4,8),(4,16),(4,16),(4,8),(4,16))
+LAYOUTS = ((1,4),(1,4),(1,1),(1,2),(1,8),(4,8),(4,16),(4,16),(4,8),(4,16),
+           (1,4),(1,4),(4,8),(4,16),(4,16))
 
 
 def chain_layout(width,height,levels,fmt):
@@ -43,7 +44,7 @@ class TextureArrayTests(unittest.TestCase):
     def test_packed_layer_offsets_for_all_formats_and_odd_mips(self):
         mem=Memory(); mem.map(VRAM_BASE,VRAM_SIZE,"rw")
         gpu=GpuDevice(mem)
-        for fmt,(width,height),layers in itertools.product(range(10),((7,9),(1,13),(17,1)),(1,3,16)):
+        for fmt,(width,height),layers in itertools.product(range(15),((7,9),(1,13),(17,1)),(1,3,16)):
             count=max(width,height).bit_length()
             chain,stride=chain_layout(width,height,count,fmt)
             self.assertTrue(gpu.set_texture_array(TEXTURE_OFFSET,width,height,count,fmt,layers))
@@ -63,7 +64,7 @@ class TextureArrayTests(unittest.TestCase):
 
     def test_selected_layer_matches_separate_texture_for_both_raster_paths(self):
         rng=random.Random(60031)
-        for fmt in range(10):
+        for fmt in range(15):
             actual_mem,ref_mem=make_memory(),make_memory()
             actual,ref=GpuDevice(actual_mem),GpuDevice(ref_mem)
             _,stride=chain_layout(7,9,4,fmt)
@@ -125,7 +126,7 @@ class TextureArrayTests(unittest.TestCase):
                        (TEXTURE_OFFSET,4,4,3,9,True),(TEXTURE_OFFSET,4,4,3,9,1.0),
                        (TEXTURE_OFFSET+1,4,4,3,9,2),(TEXTURE_OFFSET,4,4,4,9,2),
                        (TEXTURE_OFFSET,0,4,1,9,1),(TEXTURE_OFFSET,4,257,1,9,1),
-                       (TEXTURE_OFFSET,4,4,1,10,2),(VRAM_SIZE-16,4,4,1,9,2),
+                       (TEXTURE_OFFSET,4,4,1,15,2),(VRAM_SIZE-16,4,4,1,9,2),
                        (TEXTURE_OFFSET,256,256,1,0,16)):
             self.assertFalse(gpu.set_texture_array(*params),params)
             self.assertEqual(state(gpu),before)

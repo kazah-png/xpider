@@ -99,7 +99,7 @@ class TextureFormatTests(unittest.TestCase):
         state = (device.texture_levels, device.texture, device.texture_format,
                  device.texture_level, device.texture_lod_fraction)
         for args in ((VRAM_SIZE-3, 2, 1, 2, TEXTURE_RG8),
-                     (VRAM_SIZE-3, 2, 1, 2, 10),
+                     (VRAM_SIZE-3, 2, 1, 2, 15),
                      (VRAM_SIZE-3, 2, 1, 3, TEXTURE_R8)):
             self.assertFalse(device.set_texture_format_mips(*args))
         for args in ((VRAM_SIZE-3, 1, 1, 2, TEXTURE_RG8),

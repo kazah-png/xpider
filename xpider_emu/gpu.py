@@ -130,9 +130,48 @@ TEXTURE_BC2 = 6
 TEXTURE_BC3 = 7
 TEXTURE_BC4_UNORM = 8
 TEXTURE_BC5_UNORM = 9
+TEXTURE_RGBA8_SRGB = 10
+TEXTURE_BGRA8_SRGB = 11
+TEXTURE_BC1_SRGB = 12
+TEXTURE_BC2_SRGB = 13
+TEXTURE_BC3_SRGB = 14
+_SRGB_BASE_FORMATS = {
+    TEXTURE_RGBA8_SRGB: TEXTURE_RGBA8,
+    TEXTURE_BGRA8_SRGB: TEXTURE_BGRA8,
+    TEXTURE_BC1_SRGB: TEXTURE_BC1,
+    TEXTURE_BC2_SRGB: TEXTURE_BC2,
+    TEXTURE_BC3_SRGB: TEXTURE_BC3,
+}
 # (square block edge in logical texels, bytes per stored block, alignment).
 _TEXTURE_LAYOUTS = ((1, 4, 4), (1, 4, 4), (1, 1, 1), (1, 2, 2), (1, 8, 4), (4, 8, 8),
                     (4, 16, 16), (4, 16, 16), (4, 8, 8), (4, 16, 16))
+_TEXTURE_LAYOUTS += tuple(_TEXTURE_LAYOUTS[fmt]
+                          for fmt in _SRGB_BASE_FORMATS.values())
+
+
+def _srgb_linear_byte(encoded: int) -> int:
+    """Inverse sRGB transfer, rounded once to the nearest linear byte.
+
+    The low branch applies to byte values 0..10 (encoded/255 <= 0.04045).
+    For the other bytes the normalized value is ((200*c+2805)/53805)**(12/5).
+    Compare its fifth power to each half-byte threshold using integers, so
+    neither host libm rounding nor floating-point execution enters the table.
+    """
+    if encoded <= 10:
+        return (encoded * 100 + 646) // 1292
+    numerator = (200 * encoded + 2805) ** 12 * 510 ** 5
+    denominator = 53805 ** 12
+    lo, hi = 0, 255
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if numerator >= denominator * (2 * mid + 1) ** 5:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+_SRGB_LINEAR_BYTES = tuple(_srgb_linear_byte(c) for c in range(256))
 SWIZZLE_R, SWIZZLE_G, SWIZZLE_B, SWIZZLE_A = range(4)
 SWIZZLE_ZERO, SWIZZLE_ONE = 4, 5
 _SWIZZLE_IDENTITY = (SWIZZLE_R, SWIZZLE_G, SWIZZLE_B, SWIZZLE_A)
@@ -987,27 +1026,34 @@ class GpuDevice:
         edge, bpp, _ = _TEXTURE_LAYOUTS[self.texture_format]
         address = VRAM_BASE + offset + (v // edge) * pitch + (u // edge) * bpp
         data = self.memory.read(address, bpp)
-        if self.texture_format == TEXTURE_BC1:
+        format_id = _SRGB_BASE_FORMATS.get(self.texture_format, self.texture_format)
+        if format_id == TEXTURE_BC1:
             rgba = self._bc_color_texel(data, u % edge, v % edge)
-        elif self.texture_format in (TEXTURE_BC2, TEXTURE_BC3):
-            rgba = self._bc_alpha_texel(data, u % edge, v % edge, self.texture_format)
-        elif self.texture_format in (TEXTURE_BC4_UNORM, TEXTURE_BC5_UNORM):
+        elif format_id in (TEXTURE_BC2, TEXTURE_BC3):
+            rgba = self._bc_alpha_texel(data, u % edge, v % edge, format_id)
+        elif format_id in (TEXTURE_BC4_UNORM, TEXTURE_BC5_UNORM):
             pixel = 4 * (v % edge) + u % edge
             r = self._bc_unorm_channel(data[:8], pixel)
             g = (self._bc_unorm_channel(data[8:], pixel)
-                 if self.texture_format == TEXTURE_BC5_UNORM else 0)
+                 if format_id == TEXTURE_BC5_UNORM else 0)
             rgba = 0xFF000000 | r | (g << 8)
-        elif self.texture_format == TEXTURE_BGRA8:
+        elif format_id == TEXTURE_BGRA8:
             b, g, r, a = data
             rgba = r | (g << 8) | (b << 16) | (a << 24)
-        elif self.texture_format in (TEXTURE_R8, TEXTURE_RG8):
+        elif format_id in (TEXTURE_R8, TEXTURE_RG8):
             rgba = 0xFF000000 | int.from_bytes(data, "little")
-        elif self.texture_format == TEXTURE_D32S8:
+        elif format_id == TEXTURE_D32S8:
             # The full eight-byte record was read, but its stencil DWORD
             # is not sampled. Compare before bilinear or mip filtering.
             rgba = self._depth_texel(int.from_bytes(data[:4], "little"))
         else:
             rgba = int.from_bytes(data, "little")
+        if format_id != self.texture_format:
+            # Convert only the decoded colour components. Alpha and the
+            # synthetic linear border colour never enter the transfer curve.
+            rgba = (rgba & 0xFF000000) | sum(
+                _SRGB_LINEAR_BYTES[(rgba >> shift) & 255] << shift
+                for shift in (0, 8, 16))
         # Always read the encoded texel, even if all four selectors are
         # constants. The selection applies to decoded components, not to
         # storage byte order, and it precedes filtering and alpha discard.
