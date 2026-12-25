@@ -307,6 +307,15 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
 - VEX 0F 38/3A additions include VPMOVSX/ZX, VPABS, VPMIN/MAX, VPMULDQ,
   VPMULLD, VPCMPEQQ/GTQ, VPACKUSDW, VROUNDPS/PD/SS/SD, VPEXTR/VPINSR,
   VPERMIL and VPERM2F128, plus the is4 variable blends.
+- VPTEST (128 and 256 bits) reduces the entire pair of source vectors
+  into ZF (no intersecting bits) and CF (second source is a subset of the
+  first). VTESTPS and VTESTPD perform the same reductions over just the
+  sign bit of each 32-bit or 64-bit lane; payloads are not interpreted as
+  floating-point numbers. All three clear the modeled PF, SF and OF,
+  preserve both complete vector registers (including the high halves for
+  VEX.128), and check the full unaligned memory operand before publishing
+  flags. VEX.vvvv must be encoded as 1111b; VEX.W is ignored for VPTEST
+  but must be zero for VTESTPS/PD. See the [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 - VEX scalar arithmetic clears the unused destination bits, while VMOVSS/SD
   and the scalar conversions copy their upper bits from the vvvv source.
 - VZEROUPPER clears every upper half; VZEROALL clears the complete YMM

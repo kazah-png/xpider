@@ -2560,13 +2560,18 @@ class CPU:
                     left, source, bits)
                 self._write_vector(reg, result, bits)
                 return
-            if opcode == 0x17:
-                if bits != 128:
-                    raise UnsupportedInstruction(
-                        f"VPTEST requires 128 bits at {start:#x}")
+            if opcode in (0x0E, 0x0F, 0x17):
+                # VPTEST examines every bit; VTESTPS/PD only examine signs.
+                # Neither source is written, even in the 128-bit forms.
+                if vvvv != 0 or (opcode != 0x17 and rex & 8):
+                    raise UnsupportedInstruction(f"reserved vector test encoding at {start:#x}")
                 _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, 128, aligned=False)
-                destination = self.xmm[f"xmm{reg}"]
+                source = self._read_vex_operand(rm, bits, aligned=False)
+                destination = self._read_vector(reg, bits)
+                if opcode != 0x17:
+                    lane_bits = 32 if opcode == 0x0E else 64
+                    source &= sum(1 << (i + lane_bits - 1)
+                                  for i in range(0, bits, lane_bits))
                 self.flags["zf"] = (destination & source) == 0
                 self.flags["cf"] = (source & ~destination) == 0
                 self.flags["pf"] = self.flags["sf"] = self.flags["of"] = False

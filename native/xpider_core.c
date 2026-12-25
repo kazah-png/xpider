@@ -4034,6 +4034,29 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
     if (vex.map == 1 && opcode == 0x70 && vex.pp >= 1)
         return run_vex_shuffle(cpu, &vex);
     if (vex.map == 2 && vex.pp == 1
+            && (opcode == 0x0E || opcode == 0x0F || opcode == 0x17)) {
+        /* VPTEST checks all bits; VTESTPS/PD check only lane signs.
+         * All forms are read-only and publish flags after a full read. */
+        uint64_t overlap = 0, outside = 0;
+        uint64_t mask = opcode == 0x0E ? UINT64_C(0x8000000080000000)
+                        : opcode == 0x0F ? UINT64_C(0x8000000000000000)
+                        : UINT64_MAX;
+        if (vex.vvvv != 0 || (opcode != 0x17 && (vex.rex & 8))) return -1;
+        if (!decode_modrm(cpu, vex.rex, &reg, &op)) return 0;
+        if (!read_vec_operand(cpu, &op, vex.bits, 0, cpu->rip, source)) return 0;
+        read_vec(cpu, reg, vex.bits, left);
+        for (index = 0; index < words; index++) {
+            overlap |= source[index] & left[index] & mask;
+            outside |= source[index] & ~left[index] & mask;
+        }
+        set_flag(cpu, XPIDER_FLAG_ZF, overlap == 0);
+        set_flag(cpu, XPIDER_FLAG_CF, outside == 0);
+        set_flag(cpu, XPIDER_FLAG_PF, 0);
+        set_flag(cpu, XPIDER_FLAG_SF, 0);
+        set_flag(cpu, XPIDER_FLAG_OF, 0);
+        return 1;
+    }
+    if (vex.map == 2 && vex.pp == 1
             && (opcode == 0x00 || opcode == 0x1C || opcode == 0x1D
                 || opcode == 0x1E || opcode == 0x2B)) {
         /* The 0F38 map: VPSHUFB, VPABSB/W/D and VPACKUSDW. */

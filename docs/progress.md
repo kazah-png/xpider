@@ -3981,6 +3981,26 @@ first ordered instancing path for explicit sample attachments: GPU
 moves from 45% to 46%, weighted estimate 43.32% to 43.57%. It is not
 native hardware scheduling or commercial-game compatibility.
 
+### AVX read-only vector bit-test review
+
+VPTEST now handles the full 256-bit register or memory operand instead of
+rejecting VEX.L=1. VTESTPS/PD add both vector widths and examine only
+lane sign bits, not numerical floating-point values. All six forms check
+reserved fields before data access (VPTEST accepts either W bit; the
+floating forms require W=0), preserve even the upper half of the source
+registers, and publish flags only after a successful complete read.
+The native core now handles these directly; the flag-changing VEX
+encodings still cross a fallback boundary in the two block engines.
+
+The regression uses an independent per-bit set oracle for 1,656
+register, memory and aliased tests per engine, with the same 1,656 flag
+results checked on real AVX hardware by GNU assembly. Additional cases
+check ignored W, rejected vvvv/W, exact unaligned RIP-relative reads,
+one-byte-short faults without changed flags, and SETcc after each test.
+These are bounded additions to the existing SIMD subset, not a fully
+implemented AVX architecture or wider block compilation. CPU remains
+37%, recompiler 98%, and the weighted estimate remains 43.57%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

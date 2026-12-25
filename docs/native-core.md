@@ -168,6 +168,13 @@ successive low XMM lanes without restarting at its destination's
 128-bit boundary. The reserved VEX.vvvv field is checked before any
 data read.
 
+VPTEST, VTESTPS and VTESTPD now run directly in the native core, at
+both vector lengths. They reduce independent qwords into two accumulated
+bitwise tests (all bits or the lane sign mask), publish the five modeled
+flags only after the full source read, and never write either vector.
+The Python block and emitted block engines still use their fallback
+boundary for these flag-setting VEX instructions.
+
 ## Contract
 
 `native/xpider_core.h` is the ABI the Python runtime speaks:
