@@ -86,6 +86,7 @@ CMD_SET_TEXTURE_ARRAY = 59
 CMD_SET_TEXTURE_LAYER = 60
 CMD_DRAW_TEXTURED_ARRAY_INSTANCED = 61
 CMD_DRAW_TEXTURED_ARRAY_SHADED_INSTANCED = 62
+CMD_RESOLVE_COLOR_RECT = 63
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -310,6 +311,39 @@ class GpuDevice:
             start = (sy + line) * stride + sx * PIXEL_BYTES
             self.memory.write(self._pixel_address(dx, dy + line),
                               snapshot[start:start + row_bytes])
+        return True
+
+    def resolve_color_rect(self, source: int, samples: int, sx: int, sy: int,
+                           dx: int, dy: int, width: int, height: int) -> bool:
+        """Resolve equally weighted RGBA8 sample planes into the bound target."""
+        if (type(samples) is not int or samples not in (2, 4, 8)
+                or not self._valid_target_offset(source)
+                or source > VRAM_SIZE - samples * FRAMEBUFFER_BYTES
+                or not all(type(v) is int for v in (sx, sy, dx, dy, width, height))
+                or width <= 0 or height <= 0
+                or not (0 <= sx <= FRAMEBUFFER_WIDTH - width
+                        and 0 <= dx <= FRAMEBUFFER_WIDTH - width
+                        and 0 <= sy <= FRAMEBUFFER_HEIGHT - height
+                        and 0 <= dy <= FRAMEBUFFER_HEIGHT - height)):
+            return False
+        # The source contains complete, consecutive sample-major surfaces.
+        # Read all planes before touching the destination, including when a
+        # target overlaps the source. This also checks every encoded byte.
+        try:
+            snapshot = self.memory.read(VRAM_BASE + source, samples * FRAMEBUFFER_BYTES)
+            self.memory.check_write(VRAM_BASE + self.target_offset, FRAMEBUFFER_BYTES)
+        except MemoryFault:
+            return False
+        stride = FRAMEBUFFER_WIDTH * PIXEL_BYTES
+        row_bytes = width * PIXEL_BYTES
+        planes = tuple(memoryview(snapshot)[i * FRAMEBUFFER_BYTES:(i + 1) * FRAMEBUFFER_BYTES]
+                       for i in range(samples))
+        for line in range(height):
+            start = (sy + line) * stride + sx * PIXEL_BYTES
+            rows = (plane[start:start + row_bytes] for plane in planes)
+            resolved = bytes((sum(channel) + samples // 2) // samples
+                             for channel in zip(*rows))
+            self.memory.write(self._pixel_address(dx, dy + line), resolved)
         return True
 
     def set_color_mask(self, channels: int) -> bool:
@@ -1908,6 +1942,7 @@ class GpuDevice:
         CMD_SET_TEXTURE_MIPS: (5, "set_texture_mips", True),
         CMD_SET_TEXTURE_LEVEL: (2, "set_texture_level", True),
         CMD_COPY_COLOR_RECT: (8, "copy_color_rect", True),
+        CMD_RESOLVE_COLOR_RECT: (9, "resolve_color_rect", True),
         CMD_READ_DEPTH_STENCIL: (2, "read_depth_stencil", True),
         CMD_GENERATE_TEXTURE_MIPS: (5, "generate_texture_mips", True),
         CMD_SET_TEXTURE_LOD: (2, "set_texture_lod", True),

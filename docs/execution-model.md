@@ -1464,7 +1464,8 @@ This does not advertise complete SSE4.1 or AVX2 support.
   `61` DRAW_TEXTURED_ARRAY_INSTANCED(vertex offset, index offset, index count,
   instance offset, instance count),
   `62` DRAW_TEXTURED_ARRAY_SHADED_INSTANCED(vertex offset, index offset, index count,
-  instance offset, instance count)
+  instance offset, instance count),
+  `63` RESOLVE_COLOR_RECT(source offset, sample count, sx, sy, dx, dy, width, height)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -1790,6 +1791,23 @@ This does not advertise complete SSE4.1 or AVX2 support.
   blend, texture and colour-mask state, including transparent source pixels;
   depth and stencil arrays are untouched. It is a synthetic colour copy,
   not a multisample resolve or a hardware DMA command.
+- `RESOLVE_COLOR_RECT` resolves a same-size rectangle from two, four or
+  eight consecutive 64x64 RGBA8 sample planes at an explicit aligned VRAM
+  offset into the current colour target. The layout is sample-major: every
+  plane is exactly 16 KiB, with the same row-major pixel coordinates as a
+  normal target. Each output component is the equally weighted mean of the
+  corresponding sample bytes, rounded to the nearest byte (half up),
+  including alpha. No implicit alpha weighting or sRGB transfer occurs.
+  Both rectangles must fit entirely; the complete source span must be
+  readable and the full destination target writable before any bytes are
+  written. Source snapshots permit in-place and partially overlapping
+  resolves; pixels outside the rectangle and all draw/depth/stencil state
+  remain unchanged. As with colour copy, viewport, scissor, colour mask,
+  alpha testing and blend state do not affect the transfer. Guest code may
+  fill the planes directly or bind and draw to them separately. This is
+  an explicit synthetic resolve, not automatic multisample rasterization:
+  there are no per-sample coverage tests, sample positions, depth/stencil
+  samples, hardware descriptors or driver integration.
 - `SET_DEPTH_STENCIL_ATTACHMENT(slot)` selects one of four persistent
   64x64 pairs of private synthetic depth/stencil planes (slots 0–3).
   Slot 0 is bound by default, preserving the original shared-plane behavior.
