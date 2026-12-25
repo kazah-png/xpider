@@ -292,7 +292,13 @@ def _decode_one(reader):
                 raise DecoderError("NOP requires opcode extension /0")
             return codegen.operation(codegen.NOP)
         if second == 0x38 and operand_size and not code_segment:
-            kind = codegen.XMM_MAP38_KINDS.get(reader.byte())
+            third = reader.byte()
+            if third == 0x17:
+                operand, field = _modrm(reader, rex)
+                if operand.is_register:
+                    return codegen.xmm_ptest(field, src=operand.register)
+                return codegen.xmm_ptest(field, **_address_fields(operand, reader))
+            kind = codegen.XMM_MAP38_KINDS.get(third)
             if kind is None:
                 raise DecoderError("unsupported 66 0F 38 operation")
             operand, field = _modrm(reader, rex)

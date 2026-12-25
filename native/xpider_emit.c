@@ -145,6 +145,8 @@
 #define OP_XMM_HALF_STORE 67u
 #define OP_XMM_DUP_REG 68u
 #define OP_XMM_DUP_MEM 69u
+#define OP_XMM_PTEST_REG 70u
+#define OP_XMM_PTEST_MEM 71u
 #define OP_NOP 24u
 #define OP_TEST_REG 25u
 #define OP_STORE_IMM 26u
@@ -1048,6 +1050,28 @@ static int emit_operation(struct emitter *e, const uint64_t *op,
         emit_access_check(e);
         if (!add_patch(e, e->size)) return 0;
         emit_u32(e, 0);
+        emit_count_one(e);
+        return 1;
+    }
+    if (id == OP_XMM_PTEST_REG || id == OP_XMM_PTEST_MEM) {
+        int memory = id == OP_XMM_PTEST_MEM;
+        if (op[0] != id || op[1] >= 16 || op[2] >= 16) return 0;
+        if (memory) {
+            if ((op[4] & ~UINT64_C(0x33F)) || !emit_address(e, op)) return 0;
+        } else {
+            if (op[3] != 0 || op[4] != 0) return 0;
+            emit_mov_immediate(e, 1, HOST_ADDRESS, src);
+        }
+        /* Unlike neutral vector helpers, PTEST overwrites the modeled flags.
+         * Save live flags for the fault path; after a complete source read
+         * install the helper's new flags before the very next operation. */
+        emit_save_flags_for_call(e);
+        emit_immediate_memory_arguments(e, dst, memory);
+        emit_call(e, (const void *)&xpider_xmm_ptest);
+        emit_access_check(e);
+        if (!add_patch(e, e->size)) return 0;
+        emit_u32(e, 0);
+        emit_flags_from_core(e, 0);
         emit_count_one(e);
         return 1;
     }

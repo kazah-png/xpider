@@ -1320,6 +1320,12 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
         uint8_t third;
         int kind;
         if (!fetch8(cpu, &third)) return 0;
+        if (third == 0x17) {
+            if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+            return xpider_xmm_ptest(cpu,
+                op.kind == OP_REG ? (uint64_t)op.reg : address_of(cpu, &op, cpu->rip),
+                (unsigned)reg, op.kind != OP_REG);
+        }
         kind = third == 0x00 ? (int)XPIDER_VEC_PSHUFB :
                third == 0x04 ? (int)XPIDER_VEC_PMADDUBSW :
                third >= 0x1C && third <= 0x1E ? (int)(XPIDER_VEC_ABS8 + third - 0x1C) :
@@ -1776,6 +1782,27 @@ static void packed_widen(const uint64_t *source, unsigned kind,
         if (sign_extend && (value & sign)) value |= ~src_mask;
         out[dst_pos / 64] |= (value & dst_mask) << (dst_pos % 64);
     }
+}
+
+int xpider_xmm_ptest(xpider_cpu *cpu, uint64_t operand,
+                    unsigned reg, uint64_t memory) {
+    uint64_t low, high, a, b;
+    if (cpu == NULL || reg >= 16 || memory > 1) return 0;
+    if (memory) {
+        if (!load16(cpu, operand, 1, &low, &high)) return 0;
+    } else {
+        if (operand >= 16) return 0;
+        low = cpu->xmm[operand][0];
+        high = cpu->xmm[operand][1];
+    }
+    a = cpu->xmm[reg][0];
+    b = cpu->xmm[reg][1];
+    set_flag(cpu, XPIDER_FLAG_ZF, ((a & low) | (b & high)) == 0);
+    set_flag(cpu, XPIDER_FLAG_CF, ((~a & low) | (~b & high)) == 0);
+    set_flag(cpu, XPIDER_FLAG_PF, 0);
+    set_flag(cpu, XPIDER_FLAG_SF, 0);
+    set_flag(cpu, XPIDER_FLAG_OF, 0);
+    return 1;
 }
 
 int xpider_xmm_alu(xpider_cpu *cpu, uint64_t operand,

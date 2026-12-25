@@ -248,6 +248,9 @@ XPIDER_API int xpider_xmm_move(xpider_cpu *cpu, uint64_t operand,
     ((kind) >= XPIDER_VEC_WIDEN_FIRST && (kind) <= XPIDER_VEC_WIDEN_LAST))
 XPIDER_API int xpider_xmm_alu(xpider_cpu *cpu, uint64_t operand,
                               unsigned reg, uint64_t mode);
+/* PTEST is flag-changing and reads an aligned m128 or an XMM register. */
+XPIDER_API int xpider_xmm_ptest(xpider_cpu *cpu, uint64_t operand,
+                                unsigned reg, uint64_t memory);
 /* Immediate SSE2 register shift; explicit kind and unmasked imm8 count. */
 #define XPIDER_SHIFT_R16 0u
 #define XPIDER_SHIFT_A16 1u

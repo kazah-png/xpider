@@ -1152,11 +1152,8 @@ class CPU:
             # PTEST sets ZF when the AND is zero and CF when the source is a
             # subset of the destination.
             _, reg, rm = self._modrm(rex)
-            source = self._read_xmm_operand(rm, aligned=False)
-            destination = self.xmm[f"xmm{reg}"]
-            self.flags["zf"] = (destination & source) == 0
-            self.flags["cf"] = (source & ~destination) == 0
-            self.flags["pf"] = self.flags["sf"] = self.flags["of"] = False
+            source = self._read_xmm_operand(rm, aligned=True)
+            self._ptest(reg, source)
             return
         if opcode in (0x1C, 0x1D, 0x1E):
             # PABSB/PABSW/PABSD take signed lane magnitudes.
@@ -1570,6 +1567,13 @@ class CPU:
             low = value & MASK64
             return low | (low << 64)
         return CPU._xmm_shuffle_dwords(value, 0xF5 if kind else 0xA0)
+
+    def _ptest(self, reg: int, source: int) -> None:
+        """Publish the five modeled PTEST flags without modifying either vector."""
+        destination = self.xmm[f"xmm{reg}"]
+        self.flags["zf"] = (destination & source) == 0
+        self.flags["cf"] = (source & ~destination) == 0
+        self.flags["pf"] = self.flags["sf"] = self.flags["of"] = False
 
     def _read_xmm_operand(self, operand: tuple[str, int], *, aligned: bool) -> int:
         if operand[0] == "reg":

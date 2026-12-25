@@ -718,6 +718,15 @@ are legacy register/memory ALU records, not emitted VEX operations;
 the Python JIT and direct native core also execute their 128/256-bit
 VEX counterparts.
 
+Legacy PTEST uses separate register and memory IR operations (70/71),
+rather than a kind in the flag-neutral packed ALU range. Its native
+helper checks an aligned m128 or reads an XMM register, then replaces
+only the modeled flags. The emitter exits the neutral-access flag
+group before this call, saves the live host flags for the fault path,
+and loads the new guest flags after a successful read; the next
+conditional move, SETcc or Jcc sees the result, even if a flag-neutral
+vector access intervenes. Neither XMM nor upper YMM state changes.
+
 ## What to build next
 
 Coverage is no longer the problem: the fixture executes 99.8% of its

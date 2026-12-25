@@ -97,6 +97,8 @@ XMM_HALF_LOAD = 66
 XMM_HALF_STORE = 67
 XMM_DUP_REG = 68
 XMM_DUP_MEM = 69
+XMM_PTEST_REG = 70
+XMM_PTEST_MEM = 71
 XMM_UNPACK_KINDS = {0x60: 0, 0x61: 1, 0x62: 2, 0x6C: 3,
                     0x68: 4, 0x69: 5, 0x6A: 6, 0x6D: 7}
 XMM_PACK_KINDS = {0x63: 0, 0x67: 1, 0x6B: 2}
@@ -105,7 +107,8 @@ XMM_OPERATIONS = (XMM_MOVE_REG, XMM_LOAD, XMM_STORE, XMM_ALU_REG, XMM_ALU_MEM,
                   XMM_UNPACK_REG, XMM_UNPACK_MEM, XMM_INSERT_WORD_REG, XMM_INSERT_WORD_MEM,
                   XMM_EXTRACT_WORD, XMM_BYTE_MASK, XMM_DWORD_MASK, XMM_QWORD_MASK,
                   XMM_FP_SHUFFLE_REG, XMM_FP_SHUFFLE_MEM,
-                  XMM_HALF_REG, XMM_HALF_LOAD, XMM_HALF_STORE, XMM_DUP_REG, XMM_DUP_MEM)
+                  XMM_HALF_REG, XMM_HALF_LOAD, XMM_HALF_STORE, XMM_DUP_REG, XMM_DUP_MEM,
+                  XMM_PTEST_REG, XMM_PTEST_MEM)
 XMM_SHUFFLE_KINDS = {0x66: 0, 0xF3: 1, 0xF2: 2}
 XMM_SHIFT_KINDS = {
     (0x71, 2): 0, (0x71, 4): 1, (0x71, 6): 2,
@@ -341,6 +344,13 @@ def xmm_duplicate(kind, dst, src=None, **address):
             raise ValueError("register duplication has no memory address")
         plain = operation(XMM_DUP_REG, dst, src)
     return (*plain[:4], plain[4] | (kind << ADDRESS_KIND_SHIFT))
+
+
+def xmm_ptest(dst, src=None, **address):
+    """Read two vectors, with a legacy aligned memory form, and set flags."""
+    if src is None:
+        return memory_operation(XMM_PTEST_MEM, dst, **address)
+    return operation(XMM_PTEST_REG, dst, src)
 
 
 def xmm_alu(kind, dst, src=None, **address):

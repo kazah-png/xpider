@@ -676,7 +676,7 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
             return None
         return length, _nop, False
     if mandatory == 0x66 and second == 0x38:
-        if length >= len(window) or window[length] not in (*range(12), 0x1C, 0x1D, 0x1E,
+        if length >= len(window) or window[length] not in (*range(12), 0x17, 0x1C, 0x1D, 0x1E,
                                                       *PACKED_WIDEN_SIZES, 0x28, 0x29, 0x2B, 0x37, *range(0x38, 0x41)):
             return None
         third = window[length]
@@ -684,6 +684,8 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
         if decoded is None:
             return None
         length, reg, operand = decoded
+        if third == 0x17:
+            return length, _sse_ptest(reg, operand, address + length), False
         if third in PACKED_WIDEN_SIZES:
             return length, _sse_widen(third, reg, operand, address + length), False
         if third in (0x28, 0x29, 0x2B, 0x37):
@@ -1904,6 +1906,15 @@ def _decode_sse(window, address, length, rex, width, mandatory, second):
     if store:
         return length, _sse_store(reg, operand, scalar, aligned, next_rip), False
     return length, _sse_load(reg, operand, scalar, aligned, next_rip), False
+
+
+def _sse_ptest(reg, operand, next_rip):
+    def handler(cpu):
+        cpu.rip = next_rip
+        source = _vector_read(cpu, operand, next_rip, True)
+        cpu._ptest(reg, source)
+        return False
+    return handler
 
 
 def _sse_ssse3(opcode, reg, operand, next_rip):

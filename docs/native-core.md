@@ -168,6 +168,13 @@ successive low XMM lanes without restarting at its destination's
 128-bit boundary. The reserved VEX.vvvv field is checked before any
 data read.
 
+Legacy PTEST has a separate checked native helper. It reads a full
+aligned m128 or an XMM source, computes intersection and subset tests
+across both qwords, and writes the modeled flags without modifying any
+vector bits. The emitted block installs those flags immediately after
+a successful helper call; on a failed access it retains the live
+pre-instruction flags.
+
 VPTEST, VTESTPS and VTESTPD now run directly in the native core, at
 both vector lengths. They reduce independent qwords into two accumulated
 bitwise tests (all bits or the lane sign mask), publish the five modeled

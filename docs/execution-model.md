@@ -307,6 +307,12 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
 - VEX 0F 38/3A additions include VPMOVSX/ZX, VPABS, VPMIN/MAX, VPMULDQ,
   VPMULLD, VPCMPEQQ/GTQ, VPACKUSDW, VROUNDPS/PD/SS/SD, VPEXTR/VPINSR,
   VPERMIL and VPERM2F128, plus the is4 variable blends.
+- Legacy SSE4.1 PTEST (`66 0F 38 17 /r`) checks two XMM sources,
+  sets the five modeled flags as for VPTEST, and leaves both entire
+  vector registers unchanged. The legacy m128 source must be aligned
+  to 16 bytes (Intel SDM Type 4 exception rules); misalignment or a
+  short/inaccessible span faults before any flag update. REX.W is
+  ignored; both Python and native block engines compile this form.
 - VPTEST (128 and 256 bits) reduces the entire pair of source vectors
   into ZF (no intersecting bits) and CF (second source is a subset of the
   first). VTESTPS and VTESTPD perform the same reductions over just the
