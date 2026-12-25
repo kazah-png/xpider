@@ -74,6 +74,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Tree-only GetFullPathNameW merges the selected synthetic directory
+  with accepted relative paths, including missing targets. It returns
+  a bounded canonical UTF-16 path and optional file-part pointer,
+  checking both output spans before copying and leaving them intact
+  on a short capacity or invalid input.
+
 - Public gfx1030 global INC and DEC atomics now accept both dword
   and qword forms with optional prior-value returns. An unsigned
   inclusive limit controls wrapping, including full-width carry and

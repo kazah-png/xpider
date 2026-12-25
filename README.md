@@ -112,7 +112,10 @@ basenames. Named metadata and immediate-child enumeration include inferred
 directories; file handles still expose only the supplied read-only bytes.
 In tree mode, GetCurrentDirectoryW and SetCurrentDirectoryW query or change
 the process's inferred directory within `C:\Xpider`, with consistent relative
-path lookup and PEB metadata. The CLI's `--vfs-dir` remains flat and the tree does not traverse the host.
+path lookup and PEB metadata. GetFullPathNameW resolves those same canonical
+paths (including missing leaves) with checked UTF-16 output and an optional
+file-part pointer. The CLI's `--vfs-dir` remains flat and the tree does not
+traverse the host.
 
 With `--win32-environment` the guest can read the command line and query or expand explicitly supplied environment entries (for example `--env MODE=test`). It can also enumerate the explicit variables through independently owned, read-only UTF-16 blocks (up to 32 live copies, released with `FreeEnvironmentStringsW`). `SetEnvironmentVariableW` creates, replaces or deletes only synthetic variables, updating lookup, expansion and the PEB pointer while preserving earlier owned copies. No variables are inherited. For a manually registered standalone service instead, create a `CommandLineW` binding and pass it as `kernelx_services(command_line=binding)` when creating the CPU. Before running the CPU, map the desired data with `map_startup_data(cpu.memory, address, command_line=...)` and call `binding.bind(startup, cpu.memory)` with the returned descriptor. The data is read-only and belongs to the guest; this does not create a Windows or Xbox process environment block.
 

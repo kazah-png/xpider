@@ -1078,6 +1078,25 @@ See [Intel SDM, PSHUFB](https://www.intel.com/content/www/us/en/developer/articl
   Boolean result as applicable and preserve last error on success.
   The relative path state is process-wide even with cooperative threads.
   No drive-switching, per-drive state or host traversal is provided.
+- [GetFullPathNameW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfullpathnamew)
+  is also tree-only. It resolves the accepted relative or synthetic-root
+  path against the same directory context, using canonical case-folded
+  components, backslashes and the fixed root spelling. Both input and
+  output are limited to 259 UTF-16 code units before the terminator.
+  The lexical operation does not require the target or its parent to
+  exist. A known directory (including the root) returns a null file-part
+  value; otherwise the optional eight-byte pointer receives the address
+  of the last component inside the output, in UTF-16 byte offsets.
+  This is a bounded synthetic subset, not Windows's general path
+  normalizer: no additional drive state, dot/parent traversal, short
+  names or long-path namespace. The original guest lookup restrictions
+  do not change. The low DWORD capacity determines the size result:
+  insufficient capacity returns the required units including NUL and
+  leaves both outputs untouched; successful copies exclude NUL in their
+  returned length and preserve last error. The input is snapshotted;
+  the actual output string and optional pointer record must be writable
+  and disjoint before either is changed. Invalid input or output reports
+  87 and returns zero. Nothing reads, resolves or changes the host path.
 - [`kernel32!CreateFileW`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)
   resolves a guest path to its base name (full canonical relative path
   in tree mode) and reads all seven Win64

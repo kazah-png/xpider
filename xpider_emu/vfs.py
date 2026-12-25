@@ -195,6 +195,24 @@ class VirtualFiles:
         """The deterministic synthetic DOS path, independent of the host."""
         return TREE_ROOT + ("\\" + self._current_directory if self._current_directory else "")
 
+    def full_path(self, name: str) -> tuple[bytes, int | None]:
+        """Resolve a bounded DOS path and optional leaf byte offset.
+
+        The lexical result uses the same canonical identities as file
+        lookups. A missing leaf is allowed; known directories have no
+        file part. No host lookup or directory mutation is involved.
+        """
+        if not self._tree:
+            raise ValueError("full paths require an explicit virtual tree")
+        canonical = self._resolve_tree_path(name)
+        absolute = TREE_ROOT + ("\\" + canonical if canonical else "")
+        data = absolute.encode("utf-16-le") + bytes(2)
+        if len(data) > 2 * CURRENT_DIRECTORY_UNITS:
+            raise ValueError("absolute virtual path is too long")
+        leaf_offset = (None if canonical in self._directories else
+                       len(absolute[:absolute.rfind("\\")+1].encode("utf-16-le")))
+        return data, leaf_offset
+
     def change_directory(self, name: str, *, publish=None) -> int:
         """Select an existing inferred directory; publish before committing."""
         if not self._tree:
@@ -748,6 +766,36 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             return fail(ERROR_INVALID_PARAMETER)
         return units - 1
 
+    def get_full_path_name(pointer=0, capacity=0, output=0, file_part=0, *_rest):
+        if not pointer:
+            return fail(ERROR_INVALID_PARAMETER)
+        # Snapshot the input before publishing either output, which may
+        # deliberately reuse the input buffer.
+        name = _read_utf16(memory, pointer, CURRENT_DIRECTORY_UNITS)
+        if name is None:
+            return fail(ERROR_INVALID_PARAMETER)
+        try:
+            data, leaf_offset = table.full_path(name)
+        except ValueError:
+            return fail(ERROR_INVALID_PARAMETER)
+        units = len(data) // 2
+        if (capacity & 0xFFFFFFFF) < units:
+            return units
+        if not output or (file_part and output < file_part + 8
+                          and file_part < output + len(data)):
+            return fail(ERROR_INVALID_PARAMETER)
+        try:
+            memory.check_write(output, len(data))
+            if file_part:
+                memory.check_write(file_part, 8)
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        memory.write(output, data)
+        if file_part:
+            value = 0 if leaf_offset is None else output + leaf_offset
+            memory.write(file_part, struct.pack("<Q", value))
+        return units - 1
+
     def publish_current_directory(data):
         if current_directory_record is None:
             return True
@@ -806,11 +854,12 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         callbacks.update({
             ("kernel32.dll", "GetCurrentDirectoryW"): get_current_directory,
             ("kernel32.dll", "SetCurrentDirectoryW"): set_current_directory,
+            ("kernel32.dll", "GetFullPathNameW"): get_full_path_name,
         })
     return callbacks
 
 
-FILE_TREE_SYMBOLS = ("GetCurrentDirectoryW", "SetCurrentDirectoryW")
+FILE_TREE_SYMBOLS = ("GetCurrentDirectoryW", "SetCurrentDirectoryW", "GetFullPathNameW")
 FILE_SYMBOLS = ("CreateFileW", "ReadFile", "SetFilePointer", "SetFilePointerEx",
                 "GetFileSize", "GetFileSizeEx", "GetFileAttributesW",
                 "GetFileAttributesExW", "GetFileTime", "GetFileInformationByHandle",
