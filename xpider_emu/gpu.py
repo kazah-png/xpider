@@ -22,6 +22,13 @@ FRAMEBUFFER_WIDTH = 64
 FRAMEBUFFER_HEIGHT = 64
 PIXEL_BYTES = 4
 FRAMEBUFFER_BYTES = FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT * PIXEL_BYTES
+# Explicit synthetic sample positions, in eighths of a pixel. Plane order
+# matches these tuples; this is not a hardware sample-pattern descriptor.
+_SAMPLE_POSITIONS = {
+    2: ((2, 2), (6, 6)),
+    4: ((2, 2), (6, 2), (2, 6), (6, 6)),
+    8: tuple((x, y) for y in (2, 6) for x in (1, 3, 5, 7)),
+}
 
 CMD_NOP = 0
 CMD_CLEAR = 1
@@ -87,6 +94,7 @@ CMD_SET_TEXTURE_LAYER = 60
 CMD_DRAW_TEXTURED_ARRAY_INSTANCED = 61
 CMD_DRAW_TEXTURED_ARRAY_SHADED_INSTANCED = 62
 CMD_RESOLVE_COLOR_RECT = 63
+CMD_DRAW_MULTISAMPLE_TRIANGLE = 64
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -313,12 +321,16 @@ class GpuDevice:
                               snapshot[start:start + row_bytes])
         return True
 
+    @classmethod
+    def _valid_sample_span(cls, offset: int, samples: int) -> bool:
+        return (type(samples) is int and samples in _SAMPLE_POSITIONS
+                and cls._valid_target_offset(offset)
+                and offset <= VRAM_SIZE - samples * FRAMEBUFFER_BYTES)
+
     def resolve_color_rect(self, source: int, samples: int, sx: int, sy: int,
                            dx: int, dy: int, width: int, height: int) -> bool:
         """Resolve equally weighted RGBA8 sample planes into the bound target."""
-        if (type(samples) is not int or samples not in (2, 4, 8)
-                or not self._valid_target_offset(source)
-                or source > VRAM_SIZE - samples * FRAMEBUFFER_BYTES
+        if (not self._valid_sample_span(source, samples)
                 or not all(type(v) is int for v in (sx, sy, dx, dy, width, height))
                 or width <= 0 or height <= 0
                 or not (0 <= sx <= FRAMEBUFFER_WIDTH - width
@@ -579,8 +591,8 @@ class GpuDevice:
         return left, top, right - left, bottom - top
 
     def _rasterize(self, x0: int, y0: int, x1: int, y1: int,
-                   x2: int, y2: int, shade) -> None:
-        """Walk the triangle and call ``shade(x, y, w0, w1, w2, area)``."""
+                   x2: int, y2: int, shade, *, sample_scale=2, sample=(1, 1)) -> None:
+        """Walk the triangle; edge weights sum to sample_scale squared times area."""
         area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)
         if area == 0:
             return
@@ -597,9 +609,9 @@ class GpuDevice:
         right = min(clip_right - 1, max(x0, x1, x2))
         top = max(clip_top, min(y0, y1, y2))
         bottom = min(clip_bottom - 1, max(y0, y1, y2))
-        ax, ay = x0 * 2, y0 * 2
-        bx, by = x1 * 2, y1 * 2
-        cx, cy = x2 * 2, y2 * 2
+        ax, ay = x0 * sample_scale, y0 * sample_scale
+        bx, by = x1 * sample_scale, y1 * sample_scale
+        cx, cy = x2 * sample_scale, y2 * sample_scale
         # In positive winding on a y-down screen, upward and horizontal
         # rightward edges include samples exactly on the edge. The opposite
         # directed edge excludes them, so adjacent triangles shade once.
@@ -610,9 +622,9 @@ class GpuDevice:
         min1 = edge_minimum(cx - bx, cy - by)
         min2 = edge_minimum(ax - cx, ay - cy)
         for y in range(top, bottom + 1):
-            py = y * 2 + 1
+            py = y * sample_scale + sample[1]
             for x in range(left, right + 1):
-                px = x * 2 + 1
+                px = x * sample_scale + sample[0]
                 w0 = (bx - ax) * (py - ay) - (by - ay) * (px - ax)
                 w1 = (cx - bx) * (py - by) - (cy - by) * (px - bx)
                 w2 = (ax - cx) * (py - cy) - (ay - cy) * (px - cx)
@@ -629,6 +641,40 @@ class GpuDevice:
         """
         self._rasterize(x0, y0, x1, y1, x2, y2,
                         lambda x, y, w0, w1, w2, area: self._write_pixel(x, y, color))
+
+    def draw_multisample_triangle(self, offset: int, samples: int,
+                                  x0: int, y0: int, x1: int, y1: int,
+                                  x2: int, y2: int, color: int) -> bool:
+        """Rasterise a solid triangle independently at each synthetic sample."""
+        if (not self._valid_sample_span(offset, samples)
+                or not all(type(v) is int and 0 <= v <= DEPTH_MAX
+                           for v in (x0, y0, x1, y1, x2, y2, color))):
+            return False
+        # The command carries signed DWORD coordinates and a raw RGBA word.
+        coords = tuple(v - (1 << 32) if v & (1 << 31) else v
+                       for v in (x0, y0, x1, y1, x2, y2))
+        address = VRAM_BASE + offset
+        size = samples * FRAMEBUFFER_BYTES
+        try:
+            self.memory.read(address, size)
+            self.memory.check_write(address, size)
+        except MemoryFault:
+            return False
+        if not self._color_bits:
+            return True
+        # Keep the ordinary colour target binding unchanged. Each plane
+        # uses the shared top-left rule and raw colour mask, but evaluates
+        # the edge functions at its own position rather than at the centre.
+        previous = self.target_offset
+        try:
+            for i, sample in enumerate(_SAMPLE_POSITIONS[samples]):
+                self.target_offset = offset + i * FRAMEBUFFER_BYTES
+                self._rasterize(*coords,
+                                lambda x, y, *_weights: self._write_pixel(x, y, color),
+                                sample_scale=8, sample=sample)
+        finally:
+            self.target_offset = previous
+        return True
 
     def _depth_index(self, x: int, y: int) -> int:
         return y * FRAMEBUFFER_WIDTH + x
@@ -1943,6 +1989,7 @@ class GpuDevice:
         CMD_SET_TEXTURE_LEVEL: (2, "set_texture_level", True),
         CMD_COPY_COLOR_RECT: (8, "copy_color_rect", True),
         CMD_RESOLVE_COLOR_RECT: (9, "resolve_color_rect", True),
+        CMD_DRAW_MULTISAMPLE_TRIANGLE: (10, "draw_multisample_triangle", True),
         CMD_READ_DEPTH_STENCIL: (2, "read_depth_stencil", True),
         CMD_GENERATE_TEXTURE_MIPS: (5, "generate_texture_mips", True),
         CMD_SET_TEXTURE_LOD: (2, "set_texture_lod", True),

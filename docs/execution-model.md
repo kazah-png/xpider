@@ -1465,7 +1465,8 @@ This does not advertise complete SSE4.1 or AVX2 support.
   instance offset, instance count),
   `62` DRAW_TEXTURED_ARRAY_SHADED_INSTANCED(vertex offset, index offset, index count,
   instance offset, instance count),
-  `63` RESOLVE_COLOR_RECT(source offset, sample count, sx, sy, dx, dy, width, height)
+  `63` RESOLVE_COLOR_RECT(source offset, sample count, sx, sy, dx, dy, width, height),
+  `64` DRAW_MULTISAMPLE_TRIANGLE(plane offset, sample count, x0, y0, x1, y1, x2, y2, color)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -1804,10 +1805,24 @@ This does not advertise complete SSE4.1 or AVX2 support.
   resolves; pixels outside the rectangle and all draw/depth/stencil state
   remain unchanged. As with colour copy, viewport, scissor, colour mask,
   alpha testing and blend state do not affect the transfer. Guest code may
-  fill the planes directly or bind and draw to them separately. This is
-  an explicit synthetic resolve, not automatic multisample rasterization:
-  there are no per-sample coverage tests, sample positions, depth/stencil
-  samples, hardware descriptors or driver integration.
+  fill the planes directly or bind and draw to them separately. It also
+  consumes the planes written by DRAW_MULTISAMPLE_TRIANGLE.
+- `DRAW_MULTISAMPLE_TRIANGLE` draws a solid triangle into the same
+  explicit two-, four- or eight-plane layout. Its six coordinates are
+  signed DWORDs in integer pixel units; the color is a raw RGBA word.
+  For each plane the shared top-left rasterizer tests coverage at a
+  fixed sample position in eighths of a pixel: two samples (2,2),(6,6);
+  four samples (2,2),(6,2),(2,6),(6,6); eight samples x=1,3,5,7 for y=2
+  followed by y=6. Plane order follows those positions. Winding, culling,
+  viewport/scissor clipping and channel masks use the ordinary solid
+  triangle rules. Degenerate triangles draw nothing. All sample planes
+  must be readable and writable before rasterization, even with zero
+  color mask. Uncovered samples and masked channels retain their bytes;
+  no implicit clearing or resolving occurs. The regular target selection,
+  depth and stencil planes and other draw state stay unchanged. These are
+  first bounded solid-color sample positions, not hardware patterns;
+  shaded/textured sample coverage, per-sample depth/stencil, standard
+  multisample resource binding and GPU scheduling are not implemented.
 - `SET_DEPTH_STENCIL_ATTACHMENT(slot)` selects one of four persistent
   64x64 pairs of private synthetic depth/stencil planes (slots 0–3).
   Slot 0 is bound by default, preserving the original shared-plane behavior.
