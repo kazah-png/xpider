@@ -69,6 +69,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- An optional unittest runner appends per-run Markdown results when
+  GITHUB_STEP_SUMMARY is set, including successes, skips, failures and
+  errors. A failing suite, unexpected success or empty discovery exits
+  nonzero. The existing CI command remains unchanged.
+
 - Opt-in synthetic main-module identity services: GetModuleHandleW,
   non-owning GetModuleHandleExW and GetModuleFileNameW use the same
   fixed names and actual mapped base as the PEB. Checked UTF-16 names,

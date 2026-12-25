@@ -3083,6 +3083,22 @@ model is unchanged. Weighted development progress rises from 39.91%
 to 40.06% (40.1% displayed), not a commercial-title compatibility
 measure.
 
+### Test result reporting review
+
+An optional reporting runner produces per-run counts for a Markdown
+summary directly from one verbose unittest run. The matrix still uses
+the original command; the runner can be adopted in its unit-test step.
+Seven [runner tests](../tests/test_ci_summary.py) cover successful and
+skipped tests, expected and unexpected results, subtest and class
+fixture reports, discovery errors, empty discovery and optional summary
+output. A failing suite still exits nonzero. See
+[the metrics documentation](metrics.md#how-much-is-tested).
+
+All subsystem completion values are unchanged. The weighted estimate
+remains 40.06% (40.1% displayed): a reporting change makes validation
+easier to inspect but adds no emulated capability. Counts from different
+jobs are not a combined compatibility percentage.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

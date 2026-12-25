@@ -121,6 +121,19 @@ the 1,023 tests passed on at least one of the two systems; no single
 platform passed every test. Skips reflect platform/toolchain requirements,
 not a measured percentage of commercial software compatibility.
 
+For a Markdown report from an individual
+checkout, run `python -m scripts.run_tests` after building the native core.
+This optional runner performs the same unittest discovery once, retains
+verbose test IDs and tracebacks in the log, and appends the reported counts
+to the file named by `GITHUB_STEP_SUMMARY` when that variable is set.
+Failures, errors and unexpected successes still exit nonzero; an empty
+discovery fails too. Passed counts are explicit success callbacks rather
+than differences of totals, so subtest and fixture outcomes do not inflate
+them. The current workflow still uses the original unittest command;
+the reporting runner is ready to use in its unit-test step. Each report
+describes one run, not combined platform coverage or the outcome of
+hardware comparisons and packaging.
+
 Run `python -m unittest discover -s tests -v` after building the native
 core to obtain the counts for a current checkout. The differential suites
 include `tests/test_native.py` (programs run on all three engines and
