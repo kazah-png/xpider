@@ -1452,21 +1452,38 @@ remain restricted to the separate virtual reservation arena.
   the bytes are identical. These IDs are scoped to this guest table,
   not permanent or host disk identities. Link count is 1.
 - [`GetFileInformationByHandleEx`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getfileinformationbyhandleex)
-  supports three read-only fixed record classes, using their Win64
+  supports four read-only fixed record classes, using their Win64
   layouts: FileBasicInfo (0, 40 bytes: four fixed timestamps including
   change time, file/directory attributes and zero padding), FileStandardInfo
   (1, 24 bytes: allocation and EOF lengths both equal the supplied
   byte count (zero for directories), link count 1, delete-pending zero,
-  directory flag 1 for directories and 0 for files, zero padding), FileIdInfo (18, 24 bytes: 64-bit volume serial
+  directory flag 1 for directories and 0 for files, zero padding),
+  FileAttributeTagInfo (9, eight bytes: attributes and zero reparse tag),
+  FileIdInfo (18, 24 bytes: 64-bit volume serial
   and a 128-bit little-endian representation of the same file index).
   The class and buffer size use their low DWORDs. The declared size
   must hold the full record; only that record's span is written, not
-  the unused capacity. Invalid output, insufficient size and other
-  classes fail with ERROR_INVALID_PARAMETER; a nonfile/nondirectory or closed
+  the unused capacity. Invalid output, insufficient size and unsupported
+  classes fail with ERROR_INVALID_PARAMETER for fixed records; a nonfile/nondirectory or closed
   handle returns ERROR_INVALID_HANDLE. Both calls return 1 on success,
   0 on failure; success preserves optional last error. Neither changes
   a cursor, allocates a handle nor reads host metadata. Allocation length
   is a property of the byte-backed synthetic file, not a disk layout.
+- FileNameInfo (2) is available for live file/directory handles in the
+  explicit tree, including metadata-only handles. Its
+  [FILE_NAME_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_name_info)
+  record is a DWORD giving the UTF-16 byte length followed by that exact
+  nonterminated name. It uses the same canonical driveless value as
+  GetFinalPathNameByHandleW volume-name-none, e.g. `\Xpider\asset`.
+  It remains valid across cwd changes and supports the full bounded
+  tree depth rather than the 260-WCHAR lexical path limit. On a
+  capacity of at least four bytes but less than the whole record, it
+  writes only the required name byte length, returns zero and sets
+  ERROR_MORE_DATA (234). Shorter capacity or an inaccessible actual
+  write span fails with 87 without writing anything. A successful
+  call leaves last error, unused capacity, file positions and
+  enumeration cursors unchanged. Flat mode has no canonical parent
+  namespace and does not provide this class.
 - The same extended information API accepts FileFullDirectoryInfo (14)
   and FileFullDirectoryRestartInfo (15) on listable handles in the explicit
   immutable tree. It returns as many complete immediate child records in
@@ -1490,6 +1507,18 @@ remain restricted to the separate virtual reservation arena.
   FindFirstFile searches are independent. No dot entries, allocation
   geometry, extended attributes, file ID in the FileIndex field, mutable
   tree, host listing or backup privilege is introduced.
+- FileIdExtdDirectoryInfo (19) and FileIdExtdDirectoryRestartInfo (20)
+  follow the same checked directory batching, but use the
+  [FILE_ID_EXTD_DIR_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_extd_dir_info)
+  layout. Its 88-byte prefix is the full directory prefix plus a
+  zero DWORD reparse tag and a 16-byte identity matching FileIdInfo
+  for the named child. The UTF-16 leaf immediately follows, with
+  the same relative eight-byte record alignment and final exact end.
+  The two layouts use one cursor per directory handle, so switching
+  classes continues at the next child and either restart class
+  rewinds that shared cursor only after a successful publication.
+  Neither layout creates child handles or reveals host identity.
+  See also the [record alignment specification](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fscc/36172f0b-8dce-435a-8748-859978d632f8).
 - `GetFileType` reports FILE_TYPE_DISK (1) for the virtual file and
   directory handle types, including metadata-only handles. Unknown,
   closed, search and mapping handles return FILE_TYPE_UNKNOWN (0)

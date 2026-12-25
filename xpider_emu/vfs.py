@@ -29,10 +29,14 @@ FILE_ATTRIBUTE_NORMAL = 0x80
 VIRTUAL_VOLUME_SERIAL = 1
 FILE_BASIC_INFO = 0
 FILE_STANDARD_INFO = 1
+FILE_NAME_INFO = 2
+FILE_ATTRIBUTE_TAG_INFO = 9
 FILE_FULL_DIRECTORY_INFO = 14
 FILE_FULL_DIRECTORY_RESTART_INFO = 15
 FILE_FULL_DIRECTORY_HEADER = struct.Struct("<II6QIII")
 FILE_ID_INFO = 18
+FILE_ID_EXTD_DIRECTORY_INFO = 19
+FILE_ID_EXTD_DIRECTORY_RESTART_INFO = 20
 GENERIC_READ = 0x80000000
 FILE_READ_ATTRIBUTES = 0x80
 FILE_LIST_DIRECTORY = 1
@@ -59,6 +63,7 @@ ERROR_NOT_ENOUGH_MEMORY = 8
 ERROR_NO_MORE_FILES = 18
 ERROR_INSUFFICIENT_BUFFER = 122
 ERROR_NEGATIVE_SEEK = 131
+ERROR_MORE_DATA = 234
 ERROR_DIRECTORY = 267
 ERROR_INVALID_ADDRESS = 487
 ERROR_FILE_INVALID = 1006
@@ -322,8 +327,8 @@ class VirtualFiles:
                 entries.append((leaf, len(data), FILE_ATTRIBUTE_READONLY))
         return sorted(entries)
 
-    def directory_information(self, handle, capacity, *, restart=False, publish):
-        """Publish a bounded batch of complete FILE_FULL_DIR_INFO records."""
+    def directory_information(self, handle, capacity, *, restart=False, extended=False, publish):
+        """Publish complete full or extended-ID records from one per-handle cursor."""
         entry = self._handles.get(handle)
         if entry is None:
             return ERROR_INVALID_HANDLE
@@ -343,7 +348,14 @@ class VirtualFiles:
         for leaf, size, attributes in entries[cursor:]:
             name = leaf.encode("utf-16-le")
             record = FILE_FULL_DIRECTORY_HEADER.pack(
-                0, 0, *([FILETIME_EPOCH]*4), size, size, attributes, len(name), 0) + name
+                0, 0, *([FILETIME_EPOCH]*4), size, size, attributes, len(name), 0)
+            if extended:
+                # The identity is the same 128-bit value as FileIdInfo on
+                # a handle for this child, not the enumeration ordinal.
+                child = "\\".join(part for part in (entry.canonical_name, leaf) if part)
+                indexes = self._directory_indexes if attributes == FILE_ATTRIBUTE_DIRECTORY else self._file_indexes
+                record += bytes(4) + indexes[child].to_bytes(16, "little")
+            record += name
             start = (len(records)+7) & ~7
             if start + len(record) > capacity:
                 break
@@ -508,6 +520,16 @@ class VirtualFiles:
             # No disk clusters, sparse extents or pending deletes.
             # A directory has no byte stream; its synthetic extent is zero.
             return struct.pack("<QQIBB2x", size, size, 1, 0, int(entry.directory)), 0
+        if info_class == FILE_ATTRIBUTE_TAG_INFO:
+            return struct.pack("<II", attr, 0), 0
+        if info_class == FILE_NAME_INFO:
+            # Flat lookup intentionally collapses parent names and has no
+            # canonical volume-relative namespace to report.
+            path, error = self.final_path(handle, VOLUME_NAME_NONE)
+            if error:
+                return None, error
+            name = path[:-2]
+            return struct.pack("<I", len(name)) + name, 0
         if info_class == FILE_ID_INFO:
             return struct.pack("<Q", VIRTUAL_VOLUME_SERIAL) + index.to_bytes(16, "little"), 0
         return None, ERROR_INVALID_PARAMETER
@@ -823,9 +845,19 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         record, error = table.information(handle, info_class)
         if error:
             return fail(error)
-        if not output or (capacity is not None and capacity < len(record)):
+        if not output:
             return fail(ERROR_INVALID_PARAMETER)
-        # Write only the fixed record, never the unneeded buffer suffix.
+        if capacity is not None and capacity < len(record):
+            if info_class != FILE_NAME_INFO or capacity < 4:
+                return fail(ERROR_INVALID_PARAMETER)
+            # FILE_NAME_INFO publishes the required byte length on a
+            # short buffer. This subset never writes a partial name.
+            try:
+                memory.write(output, record[:4])
+            except MemoryFault:
+                return fail(ERROR_INVALID_PARAMETER)
+            return fail(ERROR_MORE_DATA)
+        # Write only the actual record, never the unused buffer suffix.
         try:
             memory.write(output, record)
         except MemoryFault:
@@ -838,12 +870,15 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
     def get_file_information_ex(handle=0, info_class=0, output=0, capacity=0, *_rest):
         info_class &= 0xFFFFFFFF
         capacity &= 0xFFFFFFFF
-        if info_class in (FILE_FULL_DIRECTORY_INFO, FILE_FULL_DIRECTORY_RESTART_INFO):
+        if info_class in (FILE_FULL_DIRECTORY_INFO, FILE_FULL_DIRECTORY_RESTART_INFO,
+                          FILE_ID_EXTD_DIRECTORY_INFO, FILE_ID_EXTD_DIRECTORY_RESTART_INFO):
             if type(output) is not int or not 0 < output < 1 << 64:
                 return fail(ERROR_INVALID_PARAMETER)
             try:
                 error = table.directory_information(
-                    handle, capacity, restart=info_class == FILE_FULL_DIRECTORY_RESTART_INFO,
+                    handle, capacity,
+                    restart=info_class in (FILE_FULL_DIRECTORY_RESTART_INFO, FILE_ID_EXTD_DIRECTORY_RESTART_INFO),
+                    extended=info_class in (FILE_ID_EXTD_DIRECTORY_INFO, FILE_ID_EXTD_DIRECTORY_RESTART_INFO),
                     publish=lambda record: memory.write(output, record))
             except MemoryFault:
                 return fail(ERROR_INVALID_PARAMETER)

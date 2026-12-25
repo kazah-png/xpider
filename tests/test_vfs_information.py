@@ -30,6 +30,8 @@ def expected_extended(cls, size, index):
         return STAMP*4 + struct.pack("<I", 1) + bytes(4)
     if cls == 1:
         return struct.pack("<QQI", size, size, 1) + bytes(4)
+    if cls == 9:
+        return struct.pack("<II", 1, 0)
     if cls == 18:
         return struct.pack("<Q", SERIAL) + index.to_bytes(16, "little")
     raise AssertionError(cls)
@@ -53,7 +55,7 @@ class FileInformationTests(unittest.TestCase):
         self.assertEqual(self.call(LEGACY, self.handle, OUT+1), 1)
         self.assertEqual(self.memory.read(OUT, 104),
                          b"!"+expected_legacy(4, 1)+b"!"*51)
-        for cls in (0, 1, 18):
+        for cls in (0, 1, 9, 18):
             record = expected_extended(cls, 4, 1)
             for capacity in (len(record), len(record)+11, 0xffffffff):
                 self.memory.write(OUT, b"!"*104)
@@ -70,7 +72,7 @@ class FileInformationTests(unittest.TestCase):
                 self.assertNotEqual(h, self.handle)
                 self.assertEqual(self.call(LEGACY, h, OUT), 1)
                 self.assertEqual(self.memory.read(OUT, 52), expected_legacy(size, index))
-                for cls in (0, 1, 18):
+                for cls in (0, 1, 9, 18):
                     record = expected_extended(cls, size, index)
                     self.assertEqual(self.call(EXTENDED, h, cls, OUT, len(record)), 1)
                     self.assertEqual(self.memory.read(OUT, len(record)), record)
@@ -105,7 +107,7 @@ class FileInformationTests(unittest.TestCase):
         for handle in (0, INVALID_HANDLE, search, mapping, closed):
             self.assertEqual(self.call(LEGACY, handle, OUT), 0)
             self.assertEqual(self.errors[-1], 6)
-            for cls in (0, 1, 18):
+            for cls in (0, 1, 9, 18):
                 self.assertEqual(self.call(EXTENDED, handle, cls, OUT, 40), 0)
                 self.assertEqual(self.errors[-1], 6)
         self.assertEqual(self.memory.read(OUT, 104), b"!"*104)
@@ -115,10 +117,10 @@ class FileInformationTests(unittest.TestCase):
             self.assertEqual(self.call(LEGACY, self.handle, pointer), 0)
             self.assertEqual(self.errors[-1], 87)
         for cls in range(30):
-            if cls not in (0, 1, 18):
+            if cls not in (0, 1, 9, 18):
                 self.assertEqual(self.call(EXTENDED, self.handle, cls, OUT, 104), 0)
                 self.assertEqual(self.errors[-1], 87)
-        for cls in (0, 1, 18):
+        for cls in (0, 1, 9, 18):
             size = len(expected_extended(cls, 4, 1))
             for length in (0, size-1, 1<<32):
                 self.assertEqual(self.call(EXTENDED, self.handle, cls, OUT, length), 0)

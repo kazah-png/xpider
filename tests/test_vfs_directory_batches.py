@@ -184,7 +184,7 @@ class DirectoryBatchTests(unittest.TestCase):
         self.assertEqual(self.query(h,RESTART,0x6000,0xffffffff),1)
 
 
-def guest():
+def guest(identity=False):
     names=("CreateFileW","GetFileInformationByHandleEx","CloseHandle")
     iat={name:0x20d0+i*8 for i,name in enumerate(names)}
     code=bytearray.fromhex("48 83 ec 38")
@@ -196,8 +196,8 @@ def guest():
     emit("48 c7 44 24 20 03 00 00 00 48 c7 44 24 28 00 00 00 02 48 c7 44 24 30 00 00 00 00")
     rel("ff 15",iat[names[0]])
     emit("48 89 c3")
-    for cls,addr,size,status in ((FULL,0x3000,70,0x3180),(FULL,0x3050,200,0x3184),
-                                 (FULL,0x3120,70,0x3188),(RESTART,0x3120,70,0x318c)):
+    for cls,addr,size,status in ((FULL,0x3000,70,0x3180),(19 if identity else FULL,0x3050,200,0x3184),
+                                 (FULL,0x3120,70,0x3188),(20 if identity else RESTART,0x3120,90 if identity else 70,0x318c)):
         emit("48 89 d9 48 ba");code.extend(struct.pack("<Q",0xdeadbeef00000000|cls))
         rel("4c 8d 05",addr)
         emit("49 b9");code.extend(struct.pack("<Q",0xabad1dea00000000|size))
