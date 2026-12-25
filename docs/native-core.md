@@ -150,6 +150,13 @@ The three legacy PABSB/W/D forms use the same unsigned-magnitude helper
 as VPABSB/W/D, including signed-minimum lanes. Reserved VEX.vvvv
 encodings now fail before a source operand is read.
 
+The eight legacy SSE4.1 integer extrema and PMULLD use the same
+native lane helper as their VEX counterparts. The direct VEX word
+min/max forms no longer fall back. The register and memory forms
+share one checked packed ALU path; a full source read occurs before
+the XMM result is published, and legacy high YMM and flags remain
+unchanged.
+
 ## Contract
 
 `native/xpider_core.h` is the ABI the Python runtime speaks:

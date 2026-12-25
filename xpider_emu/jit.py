@@ -672,13 +672,18 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
             return None
         return length, _nop, False
     if mandatory == 0x66 and second == 0x38:
-        if length >= len(window) or window[length] not in (*range(12), 0x1C, 0x1D, 0x1E):
+        if length >= len(window) or window[length] not in (*range(12), 0x1C, 0x1D, 0x1E, *range(0x38, 0x41)):
             return None
         third = window[length]
         decoded = _decode_modrm(window, length + 1, rex)
         if decoded is None:
             return None
         length, reg, operand = decoded
+        if 0x38 <= third <= 0x40:
+            kind = (("min_s", 8), ("min_s", 32), ("min_u", 16), ("min_u", 32),
+                    ("max_s", 8), ("max_s", 32), ("max_u", 16), ("max_u", 32),
+                    ("mul", 32))[third - 0x38]
+            return length, _sse_lanewise(kind, reg, operand, address + length), False
         return length, _sse_ssse3(third, reg, operand, address + length), False
     if mandatory == 0xF3 and second in (0xB8, 0xBC, 0xBD):
         decoded = _decode_modrm(window, length, rex)

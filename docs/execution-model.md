@@ -235,6 +235,20 @@ model, retain flags and upper halves and ignore REX.W. MMX and
 hardware alignment exceptions remain outside this subset.
 See [Intel SDM, PSIGNB/W/D and PMULHRSW](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 
+Legacy SSE4.1 `66 0F 38 38..40` (PMINSB/SD/UW/UD,
+PMAXSB/SD/UW/UD and PMULLD) now runs directly in the Python JIT,
+native interpreter and emitted blocks as well as the Python interpreter.
+Each extremum selects the original signed byte/dword or unsigned
+word/dword lane; PMULLD retains the low 32 bits of each product,
+including signed-minimum and wrap cases. Both operands are read before
+the result is written. Memory forms consume a complete m128 under
+the existing relaxed alignment model; legacy flags and high YMM halves
+are unchanged and REX.W is ignored. The native VEX forms share the
+same arithmetic, including newly direct VPMINUW and VPMAXUW in both
+widths, with the usual upper-half clearing for 128-bit VEX. See
+[Intel SDM, packed integer MIN/MAX and PMULLD](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+This does not advertise complete SSE4.1 or AVX2 support.
+
 ## AVX / VEX arithmetic
 
 - XMM registers hold the low 128 bits and the upper YMM halves are stored

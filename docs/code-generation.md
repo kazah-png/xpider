@@ -687,7 +687,7 @@ local result before writing either half. Exact m128 spans, ignored
 REX.W, flag preservation and untouched upper YMM halves follow the
 legacy model. The same helper handles both VEX widths in the direct
 core; VEX execution does not use this legacy IR. Register and memory
-IR fields remain strictly checked, including reserved kind 107.
+IR fields remain strictly checked, including reserved kinds beyond each supported range.
 PMADDUBSW shares a qword helper with the direct VEX path, multiplying
 unsigned first-operand bytes by signed second-operand bytes, summing
 pairs and clamping only the final words. PSHUFB snapshots the entire
@@ -699,6 +699,15 @@ PABSB/W/D ignore the original destination and use the shared native
 magnitude helper on each source qword, preserving the unsigned magnitude
 of the signed minimum. The direct VEX forms use the same helper and
 reject the reserved vvvv field before reading their source.
+
+Kinds 107–110 cover PSIGNB/W/D and PMULHRSW. The first legacy
+SSE4.1 ALU group adds kinds 129–137 in opcode order
+(`66 0F 38 38..40`), crossing to the next mode byte range without
+reusing the reserved kind 128 or moving the separate bit-4 memory
+flag. The helper validates the widened mode and exact kind range;
+the emitter uses the same checked register or memory IR and preserves
+flags. The native lane arithmetic is shared with the direct VEX
+forms. This extends coverage, not register allocation.
 
 ## What to build next
 

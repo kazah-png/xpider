@@ -1316,6 +1316,7 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
                third == 0x04 ? (int)XPIDER_VEC_PMADDUBSW :
                third >= 0x1C && third <= 0x1E ? (int)(XPIDER_VEC_ABS8 + third - 0x1C) :
                third >= 0x08 && third <= 0x0B ? (int)(XPIDER_VEC_SIGN8 + third - 0x08) :
+               third >= 0x38 && third <= 0x40 ? (int)(XPIDER_VEC_SSE41_FIRST + third - 0x38) :
                horizontal_kind(third);
         if (kind < 0) return -1;
         if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
@@ -1565,6 +1566,9 @@ static void xmm_apply_saturate(xpider_cpu *cpu, unsigned reg, unsigned kind,
 static void xmm_apply_sign_round(xpider_cpu *cpu, unsigned reg, unsigned kind,
                                  const uint64_t *source);
 
+static void xmm_apply_sse41(xpider_cpu *cpu, unsigned reg, unsigned kind,
+                            const uint64_t *source);
+
 static void horizontal_int_lane(const uint64_t *target, const uint64_t *source,
                                 unsigned kind, uint64_t *out);
 
@@ -1595,6 +1599,10 @@ static void xmm_apply_lanes(xpider_cpu *cpu, unsigned reg, unsigned kind,
         horizontal_int_lane(cpu->xmm[reg], source, kind, out);
         cpu->xmm[reg][0] = out[0];
         cpu->xmm[reg][1] = out[1];
+        return;
+    }
+    if (kind >= XPIDER_VEC_SSE41_FIRST && kind <= XPIDER_VEC_SSE41_LAST) {
+        xmm_apply_sse41(cpu, reg, kind - XPIDER_VEC_SSE41_FIRST, source);
         return;
     }
     switch (kind) {
@@ -1722,7 +1730,7 @@ int xpider_xmm_alu(xpider_cpu *cpu, uint64_t operand,
     unsigned kind = (unsigned)(mode & ~((uint64_t)XPIDER_VEC_MEMORY));
     uint64_t low, high;
     if (cpu == NULL || reg >= 16 || !XPIDER_VEC_VALID(kind)
-            || (mode & ~(uint64_t)127u)) return 0;
+            || (mode & ~(uint64_t)255u)) return 0;
     if (mode & XPIDER_VEC_MEMORY) {
         if (!load16(cpu, operand, 0, &low, &high)) return 0;
     } else {
@@ -2966,6 +2974,21 @@ static void xmm_apply_sign_round(xpider_cpu *cpu, unsigned reg, unsigned kind,
     cpu->xmm[reg][1] = result[1];
 }
 
+/* 66 0F 38 38..40: the same lane arithmetic as the VEX forms, but
+ * the legacy destination supplies the left operand and preserves YMM high. */
+static void xmm_apply_sse41(xpider_cpu *cpu, unsigned reg, unsigned kind,
+                            const uint64_t *source) {
+    static const unsigned bits[] = {8, 32, 16, 32, 8, 32, 16, 32, 32};
+    static const int operations[] = {
+        LANE_MIN_S, LANE_MIN_S, LANE_MIN_U, LANE_MIN_U,
+        LANE_MAX_S, LANE_MAX_S, LANE_MAX_U, LANE_MAX_U, LANE_MUL_LO
+    };
+    uint64_t result[2];
+    lane_combine(cpu->xmm[reg], source, 2, bits[kind], operations[kind], result);
+    cpu->xmm[reg][0] = result[0];
+    cpu->xmm[reg][1] = result[1];
+}
+
 /* ---- VEX structural forms: unpacks, blends, permutes, inserts -------- */
 
 static void unpack_lane(const uint64_t *target, const uint64_t *source,
@@ -3843,6 +3866,8 @@ static const struct lane_form LANE_FORMS[] = {
     {2, 0x3D, 32, LANE_MAX_S},       /* VPMAXSD */
     {2, 0x38, 8, LANE_MIN_S},        /* VPMINSB */
     {2, 0x3C, 8, LANE_MAX_S},        /* VPMAXSB */
+    {2, 0x3A, 16, LANE_MIN_U},       /* VPMINUW */
+    {2, 0x3E, 16, LANE_MAX_U},       /* VPMAXUW */
     {2, 0x3B, 32, LANE_MIN_U},       /* VPMINUD */
     {2, 0x3F, 32, LANE_MAX_U},       /* VPMAXUD */
     {2, 0x0A, 32, LANE_SIGN},        /* VPSIGND */
