@@ -84,6 +84,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- First floating three-source RDNA 2 VOP3A operation, `V_FMA_F32`.
+  Exact integer accumulation followed by one FP32 round-to-nearest-even
+  handles cancellation, subnormals, signed zeros, infinities and canonical
+  NaNs without double rounding. Register aliases, inline/scalar/shared
+  literals, EXEC and VCC use the existing bounded wave model. No modifiers
+  or hardware FP modes. Seven new tests include 7,973 rational-oracle
+  triples and a guest-rendered gradient on all four backend selections.
+
 - The opt-in guest heap exposes `VirtualQuery` for its own committed
   regions and unmapped pages inside the fixed arena. It returns the
   48-byte x64 record, with 4 KiB query-page rounding, remaining region

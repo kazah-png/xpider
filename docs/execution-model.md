@@ -1478,11 +1478,18 @@ See [Intel SDM, PABSB/W/D](https://www.intel.com/content/www/us/en/developer/art
   `V_SAD_HI_U8` shifts the byte-difference sum left by 16 before
   adding the third source. The result always wraps at 32 bits:
   there is no per-halfword saturation or separate low-half carry mask.
+  `V_FMA_F32` (opcode 331) is the first floating three-source operation.
+  It forms the exact finite product and addend at a common integer
+  binary scale and rounds the final value once to FP32, not through an
+  intermediate binary32 or binary64 product/sum. The existing synthetic
+  round-to-nearest-even mode retains subnormals, canonicalizes NaNs,
+  preserves the correct zero sign and handles infinities and overflow.
+  It does not expose programmable hardware FP modes or exception flags.
   All three source fields can select
   the bounded VGPR/SGPR file, EXEC_LO/VCC_LO, supported inline constants
   or a shared literal dword; at most two distinct scalar values can be
-  read (inline constants are exempt). Only unmodified integer forms are
-  decoded; ABS, OP_SEL, CLAMP, OMOD and NEG are rejected. Both operand
+  read (inline constants are exempt). Only the listed unmodified integer
+  and FP32 forms are decoded; ABS, OP_SEL, CLAMP, OMOD and NEG are rejected. Both operand
   and literal words are not branch targets. EXEC and VCC/SCC behavior is
   unchanged; aliased sources are read before writing active lanes.
   The opcodes follow the [AMD RDNA 2 ISA, sections 6.2 and 12.12](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf)

@@ -183,7 +183,7 @@ class TernaryWaveTests(unittest.TestCase):
             with self.assertRaisesRegex(WaveProgramError, "instruction boundary"):
                 execute_wave32(words(0xBF820002, *ternary(op, 0, 256, 257, 255), 123, END))
         with self.assertRaises(WaveProgramError):
-            execute_wave32(words(*ternary(331, 0, 256, 257, 258), END))  # FMA not implemented
+            execute_wave32(words(*ternary(332, 0, 256, 257, 258), END))  # FP64 FMA not implemented
 
     def test_branch_over_complete_96_bit_instruction(self):
         code = words(0xBF820003, *ternary(328, 0, 256, 128, 255), 16, END)

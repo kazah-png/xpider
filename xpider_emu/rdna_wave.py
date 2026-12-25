@@ -118,6 +118,7 @@ V_MAD_I32_I24 = 322
 V_MAD_U32_U24 = 323
 V_BFE_U32 = 328
 V_BFI_B32 = 330
+V_FMA_F32 = 331
 V_LERP_U8 = 333
 V_ALIGNBIT_B32 = 334
 V_ALIGNBYTE_B32 = 335
@@ -235,6 +236,63 @@ def _float_bits(value: float) -> int:
         return struct.unpack("<I", struct.pack("<f", value))[0]
     except OverflowError:
         return 0xFF800000 if value < 0 else 0x7F800000
+
+
+def _finite_significand(bits: int) -> tuple[int, int]:
+    """Return a signed integer significand and binary scale for finite FP32."""
+    exponent = (bits >> 23) & 0xFF
+    significand = bits & 0x7FFFFF
+    if exponent:
+        significand |= 1 << 23
+    return (-significand if bits & 0x80000000 else significand,
+            max(1, exponent) - 150)
+
+
+def _fma_f32(a: int, b: int, c: int) -> int:
+    """One exact product-plus-sum, rounded once in the fixed wave FP mode."""
+    magnitudes = tuple(bits & 0x7FFFFFFF for bits in (a, b, c))
+    infinity = 0x7F800000
+    nan = 0x7FC00000
+    product_sign = (a ^ b) & 0x80000000
+    if any(value > infinity for value in magnitudes):
+        return nan
+    if infinity in magnitudes[:2]:
+        if 0 in magnitudes[:2] or (magnitudes[2] == infinity
+                                   and product_sign != (c & 0x80000000)):
+            return nan
+        return product_sign | infinity
+    if magnitudes[2] == infinity:
+        return c
+    sa, ea = _finite_significand(a)
+    sb, eb = _finite_significand(b)
+    sc, ec = _finite_significand(c)
+    # 2**-298 is the smallest possible finite product scale. Accumulating
+    # at that scale cannot lose a low bit even across extreme cancellation.
+    exact = (sa * sb << (ea + eb + 298)) + (sc << (ec + 298))
+    if not exact:
+        # Exact cancellation is +0 in round-to-nearest; two zero terms
+        # of the same negative sign produce -0 instead.
+        return product_sign & c & 0x80000000 if (sa == 0 or sb == 0) and sc == 0 else 0
+    sign = 0x80000000 if exact < 0 else 0
+    magnitude = abs(exact)
+    highest = magnitude.bit_length() - 1 - 298
+    unit = max(-149, highest - 23)
+    shift = unit + 298
+    significand, remainder = divmod(magnitude, 1 << shift)
+    half = 1 << (shift - 1)
+    if remainder > half or (remainder == half and significand & 1):
+        significand += 1
+    if not significand:
+        return sign
+    if significand == 1 << 24:
+        significand >>= 1
+        unit += 1
+    exponent = unit + significand.bit_length() - 1
+    if exponent > 127:
+        return sign | infinity
+    if exponent < -126:
+        return sign | significand
+    return sign | ((exponent + 127) << 23) | (significand & 0x7FFFFF)
 
 
 def _float_to_int(bits: int, low: int, high: int) -> int:
@@ -487,9 +545,10 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             continue
         if word & VOP3A_MASK == VOP3A_ENCODING:
             op, dst = (word >> 16) & 0x3FF, word & 0xFF
-            # This subset accepts unmodified integer VOP3A operations only.
-            # ABS, OP_SEL, CLAMP, OMOD and NEG are not silently ignored.
-            if op not in TERNARY_U32 or dst >= VGPR_COUNT or word & 0xFF00:
+            # Integer operations and the first fused FP32 operation use
+            # unmodified VOP3A. Never ignore ABS, OP_SEL, CLAMP, OMOD or NEG.
+            if ((op not in TERNARY_U32 and op != V_FMA_F32)
+                    or dst >= VGPR_COUNT or word & 0xFF00):
                 raise WaveProgramError("unsupported VOP3A operation or modifier")
             if index == len(words):
                 raise WaveProgramError("missing VOP3A operand word")
@@ -904,7 +963,7 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
         elif kind == "unary-bits":
             values = tuple(UNARY_BITS[op](a) for a in left)
         elif kind == "ternary":
-            operation = TERNARY_U32[op]
+            operation = _fma_f32 if op == V_FMA_F32 else TERNARY_U32[op]
             values = tuple(operation(a, b, c) & MASK32
                            for a, b, c in zip(left, vector_source(src1, literal),
                                               vector_source(src2, literal)))
