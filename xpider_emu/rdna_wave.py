@@ -122,10 +122,13 @@ V_FMA_F32 = 331
 V_LERP_U8 = 333
 V_ALIGNBIT_B32 = 334
 V_ALIGNBYTE_B32 = 335
+V_MIN3_F32 = 337
 V_MIN3_I32 = 338
 V_MIN3_U32 = 339
+V_MAX3_F32 = 340
 V_MAX3_I32 = 341
 V_MAX3_U32 = 342
+V_MED3_F32 = 343
 V_MED3_I32 = 344
 V_MED3_U32 = 345
 V_SAD_U8 = 346
@@ -156,6 +159,8 @@ V_ADD_F32 = 3
 V_SUB_F32 = 4
 V_SUBREV_F32 = 5
 V_MUL_F32 = 8
+V_MIN_F32 = 15
+V_MAX_F32 = 16
 V_MIN_I32 = 17
 V_MAX_I32 = 18
 V_MIN_U32 = 19
@@ -295,6 +300,81 @@ def _fma_f32(a: int, b: int, c: int) -> int:
     return sign | ((exponent + 127) << 23) | (significand & 0x7FFFFF)
 
 
+def _is_nan_f32(bits: int) -> bool:
+    return (bits & 0x7FFFFFFF) > 0x7F800000
+
+
+def _order_key_f32(bits: int) -> int:
+    """Order non-NaN encodings, negative values reversed, including signed zeros."""
+    return bits ^ (MASK32 if bits & 0x80000000 else 0x80000000)
+
+
+def _extremum_f32(a: int, b: int, *, maximum: bool) -> int:
+    """RDNA2 IEEE-style selection in the fixed synthetic FP32 subset.
+
+    Unlike arithmetic's canonical NaN, a selected input is returned as
+    its exact bits. Quiet a signalling NaN before considering the numeric
+    operand; quiet NaNs do not win over a number. The documented signed
+    zero choice follows the order of the raw non-NaN keys.
+    """
+    for value in (a, b):
+        if _is_nan_f32(value) and not value & 0x400000:
+            return value | 0x400000
+    if _is_nan_f32(a):
+        return b
+    if _is_nan_f32(b):
+        return a
+    left, right = _order_key_f32(a), _order_key_f32(b)
+    if maximum:
+        return a if left >= right else b
+    return a if left < right else b
+
+
+def _min_f32(a: int, b: int) -> int:
+    return _extremum_f32(a, b, maximum=False)
+
+
+def _max_f32(a: int, b: int) -> int:
+    return _extremum_f32(a, b, maximum=True)
+
+
+def _min3_f32(a: int, b: int, c: int) -> int:
+    return _min_f32(_min_f32(a, b), c)
+
+
+def _max3_f32(a: int, b: int, c: int) -> int:
+    return _max_f32(_max_f32(a, b), c)
+
+
+def _med3_f32(a: int, b: int, c: int) -> int:
+    if any(_is_nan_f32(bits) for bits in (a, b, c)):
+        return _min3_f32(a, b, c)
+    top = _max3_f32(a, b, c)
+
+    def equal(value):
+        # Numeric equality, not raw bit equality: opposite zero signs
+        # are equal for the median's documented tie selection.
+        return top == value or not ((top | value) & 0x7FFFFFFF)
+
+    if equal(a):
+        return _max_f32(b, c)
+    if equal(b):
+        return _max_f32(a, c)
+    return _max_f32(a, b)
+
+
+FLOAT_SELECTION = {
+    V_MIN_F32: _min_f32,
+    V_MAX_F32: _max_f32,
+}
+FLOAT_TERNARY = {
+    V_FMA_F32: _fma_f32,
+    V_MIN3_F32: _min3_f32,
+    V_MAX3_F32: _max3_f32,
+    V_MED3_F32: _med3_f32,
+}
+
+
 def _float_to_int(bits: int, low: int, high: int) -> int:
     value = _float32(bits)
     if math.isnan(value):
@@ -381,7 +461,7 @@ BINARY_U32 = {
     V_SUB_NC_U32: operator.sub,
     V_SUBREV_NC_U32: lambda a, b: b - a,
 }
-VOP2_OPS = frozenset((V_CNDMASK_B32, *BINARY_U32, *FLOAT_BINARY))
+VOP2_OPS = frozenset((V_CNDMASK_B32, *BINARY_U32, *FLOAT_BINARY, *FLOAT_SELECTION))
 
 
 def _signed24(value: int) -> int:
@@ -545,9 +625,9 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             continue
         if word & VOP3A_MASK == VOP3A_ENCODING:
             op, dst = (word >> 16) & 0x3FF, word & 0xFF
-            # Integer operations and the first fused FP32 operation use
-            # unmodified VOP3A. Never ignore ABS, OP_SEL, CLAMP, OMOD or NEG.
-            if ((op not in TERNARY_U32 and op != V_FMA_F32)
+            # Integer and selected FP32 operations use unmodified VOP3A.
+            # Never ignore ABS, OP_SEL, CLAMP, OMOD or NEG.
+            if ((op not in TERNARY_U32 and op not in FLOAT_TERNARY)
                     or dst >= VGPR_COUNT or word & 0xFF00):
                 raise WaveProgramError("unsupported VOP3A operation or modifier")
             if index == len(words):
@@ -963,13 +1043,16 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
         elif kind == "unary-bits":
             values = tuple(UNARY_BITS[op](a) for a in left)
         elif kind == "ternary":
-            operation = _fma_f32 if op == V_FMA_F32 else TERNARY_U32[op]
+            operation = FLOAT_TERNARY[op] if op in FLOAT_TERNARY else TERNARY_U32[op]
             values = tuple(operation(a, b, c) & MASK32
                            for a, b, c in zip(left, vector_source(src1, literal),
                                               vector_source(src2, literal)))
         elif op == V_CNDMASK_B32:
             values = tuple(b if vcc & (1 << lane) else a
                            for lane, (a, b) in enumerate(zip(left, registers[src1])))
+        elif op in FLOAT_SELECTION:
+            operation = FLOAT_SELECTION[op]
+            values = tuple(operation(a, b) for a, b in zip(left, registers[src1]))
         elif op in FLOAT_BINARY:
             operation = FLOAT_BINARY[op]
             values = tuple(_float_bits(operation(_float32(a), _float32(b)))

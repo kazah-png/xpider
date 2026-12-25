@@ -1622,6 +1622,13 @@ remain restricted to the separate virtual reservation arena.
   round-to-nearest-even mode retains subnormals, canonicalizes NaNs,
   preserves the correct zero sign and handles infinities and overflow.
   It does not expose programmable hardware FP modes or exception flags.
+  The unmodified `V_MIN3_F32`, `V_MAX3_F32` and `V_MED3_F32`
+  (opcodes 337, 340 and 343) share the bit-selecting FP32 min/max
+  rules of VOP2 (below). The three-source minima and maxima compose
+  the two-source operations in source order. The median takes the
+  nested minimum when any source is NaN, otherwise removes the first
+  numerically equal maximum and takes the maximum of the other two.
+  Opposite zero signs compare equal in that median tie test.
   All three source fields can select
   the bounded VGPR/SGPR file, EXEC_LO/VCC_LO, supported inline constants
   or a shared literal dword; at most two distinct scalar values can be
@@ -1637,7 +1644,19 @@ remain restricted to the separate virtual reservation arena.
   `V_SUBREV_F32` and `V_MUL_F32`. Float inline selectors 240–247
   supply signed 0.5, 1, 2 and 4 as their raw binary32 bits. Arithmetic
   uses a fixed synthetic mode: nearest-even rounding, preserved subnormals,
-  canonical quiet NaN and signed infinity on overflow. Integer conversions
+  canonical quiet NaN and signed infinity on overflow. The bit-selection
+  instructions `V_MIN_F32` and `V_MAX_F32` (VOP2 opcodes 15 and 16)
+  are an explicit exception to arithmetic NaN canonicalization. They
+  follow the IEEE_MODE selection branches in the public
+  [RDNA 2 ISA §12.7](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf):
+  a signalling NaN is selected and quieted, preserving its payload
+  and sign (first source wins if both signal); otherwise a quiet NaN
+  loses to a numeric value and two quiet NaNs select the second.
+  Minimum selects negative zero and maximum positive zero when their
+  signs differ. Non-NaN values are compared by exact encoded order,
+  retaining subnormals and the chosen source word. This fixed synthetic
+  selection rule does not expose a programmable IEEE_MODE register or
+  FP exceptions. Integer conversions
   from FP32 truncate toward zero, saturate to the destination range and
   map NaN to zero. The VOP1 `V_TRUNC_F32`, `V_CEIL_F32`,
   `V_RNDNE_F32` and `V_FLOOR_F32` forms return integral FP32
