@@ -80,6 +80,11 @@ class Memory:
         """Return sorted, half-open mapped ranges without exposing their data."""
         return tuple(sorted((region.start, region.end) for region in self._regions))
 
+    def owns_mapping(self, address: int, size: int, token: object) -> bool:
+        """Check exact extent and identity without returning the memory contents."""
+        return any(region.start == address and len(region.data) == size
+                   and region.token is token for region in self._regions)
+
     def unmap(self, address: int, size: int, *, token: object | None = None) -> None:
         """Unmap exactly one complete region, optionally checking its identity.
 

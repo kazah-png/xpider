@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Guest heap release now retains ownership records and does not unmap a
+  replacement region if trusted setup removed or replaced the original
+  mapping. Duplicate memory-service imports are all bound.
+
+
 - PABSB/W/D now compile in the Python JIT and both native engines.
   Legacy forms share the existing VEX magnitude helper and retain
   unsigned signed-minimum magnitudes. VPABSB/W/D reject reserved
@@ -78,6 +83,12 @@ All notable changes to Xpider are documented here.
   roles.
 
 ### Added
+
+- The opt-in guest heap exposes `VirtualQuery` for its own committed
+  regions and unmapped pages inside the fixed arena. It returns the
+  48-byte x64 record, with 4 KiB query-page rounding, remaining region
+  length, allocation identity and checked guest output. No host memory
+  or general process address-space queries are supported.
 
 - Two layered textured instanced draws accept 12-byte dx/dy/layer
   records, retaining the current LOD and original layer selection.

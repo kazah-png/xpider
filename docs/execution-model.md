@@ -1036,6 +1036,24 @@ See [Intel SDM, PABSB/W/D](https://www.intel.com/content/www/us/en/developer/art
 - At most 256 regions are live at once and the total never exceeds the
   reserve. Protection flags are accepted but every page is read/write: there
   are no guard pages, no paging, no sharing and no `PAGE_*` changes.
+- `VirtualQuery` under the same flag is restricted to the fixed heap
+  arena. It rounds the address down to a synthetic 4 KiB page (allocation
+  rounding remains 64 KiB). The 48-byte x64
+  [memory information record](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-memory_basic_information)
+  uses the queried page as BaseAddress and the remaining byte extent of
+  that allocation or free run. Adjacent allocations stay distinct.
+  Live heap allocations report MEM_COMMIT, PAGE_READWRITE and MEM_PRIVATE;
+  free pages report MEM_FREE and zero for other undefined fields.
+  PartitionId and padding are zero. Bytes outside the 48-byte record are
+  untouched, even if a larger SIZE_T length is supplied. Short buffers,
+  stale ownership, unrelated mappings and addresses outside the
+  arena return zero (last error 87 when thread errors are enabled);
+  success returns 48 and preserves last error. A partially occupied
+  page is never described as free; free runs stop before the next
+  external mapping. Replaced/stale allocation tokens fail queries and
+  release without altering the replacement. This is a bounded guest
+  model, not a query of PE, stack, file views, other processes, host
+  mappings or physical memory, and it does not add protection changes.
 - The heap is ordinary guest memory: the CPU can execute from it only if a
   caller maps permissions that way, and the runtime never backs it with host
   memory beyond the guest regions themselves.

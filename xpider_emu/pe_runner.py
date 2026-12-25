@@ -404,7 +404,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                 file_addresses[symbol.name] = address
             if (module.name.casefold() == "kernel32.dll"
                     and symbol.name in MEMORY_SYMBOLS):
-                memory_addresses[symbol.name] = address
+                memory_addresses.setdefault(symbol.name, []).append(address)
             if (module.name.casefold() == "kernel32.dll"
                     and symbol.name in CLOCK_SYMBOLS):
                 clock_addresses[symbol.name] = address
@@ -614,9 +614,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     if win32_memory:
         heap = GuestHeap(memory)
         cpu.heap = heap
-        for key, callback in memory_services(heap).items():
-            address = memory_addresses.get(key[1])
-            if address is not None:
+        for key, callback in memory_services(heap, set_last_error=last_error_setter).items():
+            for address in memory_addresses.get(key[1], ()):
                 cpu.replace_service(address, callback)
     file_close = None
     if files is not None:
