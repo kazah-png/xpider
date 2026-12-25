@@ -45,12 +45,18 @@ class Memory:
         self._max_region_size = max_region_size
         self._max_total_size = max_total_size
         self._mapped_size = 0
+        self._mapping_revision = 0
         self._write_hooks: list = []
 
     @property
     def mapped_size(self) -> int:
         """Return total mapped guest bytes without exposing mappings."""
         return self._mapped_size
+
+    @property
+    def mapping_revision(self) -> int:
+        """Monotonic identity for mapping and permission changes, not writes."""
+        return self._mapping_revision
 
     def map(self, address: int, size: int, permissions: str = "rw", data: bytes = b"") -> object:
         if (not isinstance(address, int) or isinstance(address, bool)
@@ -74,6 +80,7 @@ class Memory:
         region = _Region(address, contents, permissions)
         self._regions.append(region)
         self._mapped_size += size
+        self._mapping_revision += 1
         return region.token
 
     def mapped_ranges(self) -> tuple[tuple[int, int], ...]:
@@ -102,8 +109,26 @@ class Memory:
                     raise ValueError("mapping ownership mismatch")
                 del self._regions[index]
                 self._mapped_size -= len(region.data)
+                self._mapping_revision += 1
                 return
         raise ValueError("no exact matching mapping")
+
+    def protect_data(self, address: int, size: int, permissions: str, *, token: object) -> str:
+        """Change one owned non-executable region between r and rw in place."""
+        if (type(address) is not int or type(size) is not int
+                or address < 0 or size <= 0 or address + size > 1 << 64
+                or permissions not in ("r", "rw")):
+            raise ValueError("invalid data protection range or permissions")
+        for region in self._regions:
+            if region.start == address and len(region.data) == size:
+                if region.token is not token or region.permissions not in ("r", "rw"):
+                    raise ValueError("data mapping ownership or permissions mismatch")
+                old = region.permissions
+                if old != permissions:
+                    region.permissions = permissions
+                    self._mapping_revision += 1
+                return old
+        raise ValueError("no exact matching data mapping")
 
     def _locate(self, address: int, size: int, permission: str) -> tuple[_Region, int]:
         if (not isinstance(address, int) or isinstance(address, bool)

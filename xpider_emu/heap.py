@@ -24,7 +24,10 @@ MEM_DECOMMIT = 0x4000
 MEM_RELEASE = 0x8000
 MEM_FREE = 0x10000
 MEM_PRIVATE = 0x20000
+PAGE_READONLY = 2
 PAGE_READWRITE = 4
+DATA_PERMISSIONS = {PAGE_READONLY: "r", PAGE_READWRITE: "rw"}
+DATA_PROTECT = {v: k for k, v in DATA_PERMISSIONS.items()}
 QUERY_PAGE_SIZE = 0x1000
 QUERY_RECORD = struct.Struct("<QQI4xQIII4x")
 ERROR_INVALID_PARAMETER = 87
@@ -153,6 +156,29 @@ class GuestHeap:
         self._free = merged
         return 1
 
+    def protect(self, address, size, protection, old_pointer) -> int:
+        """Change a whole committed heap allocation, returning old DWORD out of line."""
+        if (type(address) is not int or type(size) is not int
+                or type(protection) is not int or protection not in DATA_PERMISSIONS
+                or type(old_pointer) is not int or not 0 < old_pointer <= (1 << 64)-4):
+            return 0
+        entry = self._live.get(address)
+        if entry is None or entry[1] is None or size != entry[0]:
+            return 0
+        extent, token = entry
+        # The result cannot be inside the allocation whose writability
+        # changes. Validate it before altering any mapping or output.
+        if address < old_pointer + 4 and old_pointer < address + extent:
+            return 0
+        try:
+            self.memory.check_write(old_pointer, 4)
+            old = self.memory.protect_data(address, extent, DATA_PERMISSIONS[protection],
+                                           token=token)
+        except (MemoryFault, ValueError):
+            return 0
+        self.memory.write(old_pointer, struct.pack("<I", DATA_PROTECT[old]))
+        return 1
+
     def query(self, address: int) -> bytes | None:
         """Return a 48-byte x64 record within this synthetic heap only."""
         if type(address) is not int or not HEAP_BASE <= address < HEAP_BASE + HEAP_SIZE:
@@ -167,7 +193,10 @@ class GuestHeap:
                 else:
                     if not self.memory.owns_mapping(base, size, token):
                         return None
-                    state, protect = MEM_COMMIT, PAGE_READWRITE
+                    protect = DATA_PROTECT.get(self.memory.permissions_at(base))
+                    if protect is None:
+                        return None
+                    state = MEM_COMMIT
                 return QUERY_RECORD.pack(page, base, PAGE_READWRITE,
                                          base + size - page, state,
                                          protect, MEM_PRIVATE)
@@ -240,7 +269,11 @@ def memory_services(heap: GuestHeap, *, set_last_error=None, process_heap=None):
                 pass
         return fail()
 
+    def virtual_protect(address=0, size=0, new_protection=0, old_pointer=0, *_rest):
+        return heap.protect(address, size, dword(new_protection), old_pointer) or fail()
+
     callbacks = {
+        ("kernel32.dll", "VirtualProtect"): virtual_protect,
         ("kernel32.dll", "VirtualAlloc"): virtual_alloc,
         ("kernel32.dll", "VirtualFree"): virtual_free,
         ("kernel32.dll", "VirtualQuery"): virtual_query,
@@ -253,7 +286,7 @@ def memory_services(heap: GuestHeap, *, set_last_error=None, process_heap=None):
     return callbacks
 
 
-MEMORY_SYMBOLS = ("VirtualAlloc", "VirtualFree", "VirtualQuery") + PROCESS_HEAP_SYMBOLS + SYSTEM_SYMBOLS
+MEMORY_SYMBOLS = ("VirtualAlloc", "VirtualFree", "VirtualQuery", "VirtualProtect") + PROCESS_HEAP_SYMBOLS + SYSTEM_SYMBOLS
 
 
 def memory_service_placeholders():

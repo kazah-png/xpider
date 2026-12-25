@@ -99,6 +99,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Whole-allocation VirtualProtect under the synthetic memory flag supports
+  read-only/read-write data transitions with exact old-protection DWORD
+  output. VirtualQuery distinguishes original allocation protection from
+  current protection. Native and emitted engines refresh their mirrors on
+  allocation identity/permission changes, including same-sized replacements.
+  Seven tests cover permissions, lifetimes, checked outputs, page records
+  and actual guest stores through all four execution paths.
+
 - The wave decoder accepts nineteen unmodified binary VOP3A e64 forms
   with independently selected sources, including two scalar sources
   or a shared literal. Integer and FP32 results use the same lane

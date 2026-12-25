@@ -1151,12 +1151,31 @@ return slot is zero. Unknown process handles fail with error 6.
   and [VirtualFree](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualfree).
   This model intentionally does not commit individual pages or subranges
   (the memory engine maps each full region). Only PAGE_READWRITE is
-  accepted for explicit requests; no executable, guard, shared, reset or
-  protection-changing support is added. Legacy zero allocation/protection
+  accepted for explicit allocation requests; no executable, guard, shared
+  or reset flags are supported. Data protection changes are separate. Legacy zero allocation/protection
   flags and zero release flags retain the older synthetic fixture
   convention. Explicit flags are DWORDs and size/address are full-width.
   Invalid or unavailable requests return zero (last error 87 when thread
   errors are enabled), not the full Windows error taxonomy.
+- `VirtualProtect` now changes a **whole committed allocation** between
+  PAGE_READONLY (2) and PAGE_READWRITE (4), preserving all bytes and
+  allocation identity. It takes the original allocation base and exact
+  committed granule-rounded extent (not partial pages or spans across
+  allocations). The new protection consumes a DWORD; the old protection
+  is written as exactly four bytes to a valid, disjoint guest output
+  span. A stale/foreign token, uncommitted reservation, wrong extent,
+  unsupported protection or invalid output fails before changing either
+  the mapping or result. Success returns 1 and preserves last error;
+  failure returns 0 with synthetic error 87 when thread errors are enabled.
+  Repeat commit preserves both bytes and current protection; decommit
+  drops backing, and recommit starts zero-filled and read/write.
+  This deliberately bounded part of the public
+  [VirtualProtect contract](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualprotect)
+  is for data only: there is no executable or guard-page transition,
+  process-heap protection or host-memory change. Native and block
+  mirrors refresh on a monotonic mapping revision (including identity
+  replacement at the same address and changes of permissions), not
+  merely an altered list of intervals.
 - At most 256 reservations are live and their total extent never exceeds
   the arena. Only committed regions consume the backing-memory quota.
   A reservation does not become available to another allocation merely
@@ -1168,7 +1187,9 @@ return slot is zero. Unknown process handles fail with error 6.
   [memory information record](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-memory_basic_information)
   uses the queried page as BaseAddress and the remaining byte extent of
   that allocation or free run. Adjacent allocations stay distinct.
-  Committed allocations report MEM_COMMIT, PAGE_READWRITE and MEM_PRIVATE;
+  Committed allocations report MEM_COMMIT, original PAGE_READWRITE
+  AllocationProtect, current PAGE_READWRITE or PAGE_READONLY Protect,
+  and MEM_PRIVATE;
   reserved allocations report MEM_RESERVE, PAGE_READWRITE as AllocationProtect,
   zero current Protect and MEM_PRIVATE. Free pages report MEM_FREE and zero
   for other undefined fields.
@@ -1181,10 +1202,10 @@ return slot is zero. Unknown process handles fail with error 6.
   external mapping. Replaced/stale allocation tokens fail queries and
   release without altering the replacement. This is a bounded guest
   model, not a query of PE, stack, file views, other processes, host
-  mappings or physical memory, and it does not add protection changes.
-- The heap is ordinary guest memory: the CPU can execute from it only if a
-  caller maps permissions that way, and the runtime never backs it with host
-  memory beyond the guest regions themselves.
+  mappings or physical memory.
+- The heap is ordinary non-executable guest data; neither allocation nor
+  data protection requests grant execute permission. The runtime never
+  exposes host memory beyond the guest mappings themselves.
 
 ### Default and private process heaps
 

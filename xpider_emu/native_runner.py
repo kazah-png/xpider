@@ -6,7 +6,7 @@ each instruction it does not implement back to the Python interpreter one step
 at a time. Guest-visible behavior therefore stays the interpreter's: the same
 flags, the same timestamp on every executed instruction, the same faults.
 
-The mirror is rebuilt whenever the guest maps or unmaps a region. Writes made
+The mirror is rebuilt whenever the guest maps, unmaps or reprotects a region. Writes made
 by Python code (device services, imported callbacks, fallback steps) are
 tracked with the memory write hook and pushed in before the next segment.
 """
@@ -40,7 +40,7 @@ class NativeRunner:
             raise RuntimeError("the native core is not built")
         self.core = None
         self.regions = []
-        self._ranges = ()
+        self._mapping_revision = -1
         self._dirty = []
         self._writing = False
         self._hooked = False
@@ -80,7 +80,7 @@ class NativeRunner:
             if not self.core.map_span(start, end, data, permissions):
                 raise RuntimeError(f"native core rejected the span at {start:#x}")
             self.regions.append(region)
-        self._ranges = ranges
+        self._mapping_revision = self.cpu.memory.mapping_revision
         self._dirty.clear()
         self._sync_registers()
 
@@ -162,7 +162,7 @@ class NativeRunner:
 
     # -- execution -------------------------------------------------------
     def _refresh(self) -> None:
-        if self.cpu.memory.mapped_ranges() != self._ranges:
+        if self.cpu.memory.mapping_revision != self._mapping_revision:
             self._rebuild()
 
     def _hand_back(self) -> None:
