@@ -128,7 +128,8 @@ XMM_COUNT_SHIFT_KINDS = {0xD1: 72, 0xE1: 73, 0xF1: 74,
 XMM_HORIZONTAL_KINDS = {0x01: 96, 0x02: 97, 0x03: 98,
                         0x05: 99, 0x06: 100, 0x07: 101}
 XMM_PMADDUBSW = 102
-XMM_SSSE3_KINDS = {**XMM_HORIZONTAL_KINDS, 0x04: XMM_PMADDUBSW}
+XMM_PSHUFB = 103
+XMM_SSSE3_KINDS = {**XMM_HORIZONTAL_KINDS, 0x00: XMM_PSHUFB, 0x04: XMM_PMADDUBSW}
 
 # The source width of a widening load, as it travels in the address word.
 WIDTH_BITS = {8: 0, 16: 1, 32: 2, 64: 3}

@@ -678,17 +678,22 @@ upper YMM halves are untouched.
 
 Six SSSE3 horizontal packed integer operations extend the existing
 packed ALU kinds with 96–101 (PHADDW/D/SW and PHSUBW/D/SW in that
-order), and kind 102 covers PMADDUBSW (`66 0F 38 04`). The 66 0F 38 decoder maps those seven encodings to the
+order), kind 102 covers PMADDUBSW (`66 0F 38 04`), and kind 103
+covers PSHUFB (`66 0F 38 00`). The decoder maps those eight encodings to the
 register/memory ALU IR; bit 4 remains the separate memory-source flag.
 The shared native lane helper computes both original groups into a
 local result before writing either half. Exact m128 spans, ignored
 REX.W, flag preservation and untouched upper YMM halves follow the
 legacy model. The same helper handles both VEX widths in the direct
 core; VEX execution does not use this legacy IR. Register and memory
-IR fields remain strictly checked, including reserved kind 103.
+IR fields remain strictly checked, including reserved kind 104.
 PMADDUBSW shares a qword helper with the direct VEX path, multiplying
 unsigned first-operand bytes by signed second-operand bytes, summing
-pairs and clamping only the final words.
+pairs and clamping only the final words. PSHUFB snapshots the entire
+original data and mask lane before replacing the result; each byte
+selects from all sixteen data bytes via its mask's low four bits, or
+becomes zero when bit 7 is set. The same helper handles VPSHUFB
+with VEX.vvvv as data and ModRM r/m as control, independently per lane.
 
 ## What to build next
 

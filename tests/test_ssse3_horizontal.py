@@ -1,4 +1,4 @@
-"""Horizontal and mixed-sign SSSE3 arithmetic with a host oracle."""
+"""Horizontal and mixed-sign SSSE3 arithmetic and byte shuffles with host oracles."""
 import itertools
 import platform
 import random
@@ -19,11 +19,14 @@ from xpider_emu.native import load_library
 FORMS = ((1,16,False,False,"phaddw"), (2,32,False,False,"phaddd"),
          (3,16,False,True,"phaddsw"), (5,16,True,False,"phsubw"),
          (6,32,True,False,"phsubd"), (7,16,True,True,"phsubsw"),
-         (4,16,False,True,"pmaddubsw"))
+         (0,8,False,False,"pshufb"), (4,16,False,True,"pmaddubsw"))
 
 
 def result(form,a,b):
     opcode,bits,subtract,saturate,_ = form
+    if opcode == 0:
+        return bytes(0 if selector >= 128 else a[selector % 16]
+                     for selector in b)
     if opcode == 4:
         # First operand unsigned; second signed (never reversed). Sum
         # adjacent products before saturation, without saturating products.
@@ -118,6 +121,33 @@ class HorizontalArithmeticTests(unittest.TestCase):
             finally:
                 if cpu.native_runner is not None: cpu.native_runner.close()
 
+    def test_pshufb_all_mask_bytes_in_every_position(self):
+        # Rotating all 256 controls across every output position exercises
+        # each ignored bit, high-bit zeroing and both source qwords.
+        data = bytes(range(17, 33))
+        vectors = [(data, bytes((control + 23*i) % 256 for i in range(16)))
+                   for control in range(256)]
+        form = next(f for f in FORMS if f[0] == 0)
+        for backend in ("interpreter","jit","native","block"):
+            if backend=="native" and load_library() is None: continue
+            if backend=="block" and not codegen.available(): continue
+            for start in range(0,len(vectors),64):
+                batch = vectors[start:start+64]
+                expected = b"".join(result(form,a,b)*2+result(form,b,b) for a,b in batch)
+                cpu = cpu_for(encoded(0,batch),b"".join(a+b for a,b in batch))
+                flags = dict(cpu.flags)
+                select(cpu,backend)
+                try:
+                    self.assertEqual(cpu.run(1000),len(batch)*9+1)
+                    self.assertEqual(cpu.memory.read(OUTPUT,len(expected)),expected)
+                    self.assertEqual(cpu.flags,flags)
+                    self.assertEqual((cpu.ymm_high[9],cpu.ymm_high[15]),(HIGH,HIGH))
+                    if backend=="jit": self.assertEqual(cpu.jit_runner.fallbacks,0)
+                    elif backend=="native": self.assertEqual(cpu.native_runner.fallbacks,0)
+                    elif backend=="block": self.assertEqual(cpu.native_runner.fallbacks,1)
+                finally:
+                    if cpu.native_runner is not None: cpu.native_runner.close()
+
     def test_interpreter_and_python_jit(self):
         for backend in ("interpreter","jit"): self.check_backend(backend)
 
@@ -173,10 +203,10 @@ class HorizontalArithmeticTests(unittest.TestCase):
 
     @unittest.skipUnless(codegen.available(),"native block emitter unavailable")
     def test_ir_strict_horizontal_kind_and_operand_fields(self):
-        for kind in range(96,103):
+        for kind in range(96,104):
             raw=codegen.xmm_alu(kind,9,src=15)
             mem=codegen.xmm_alu(kind,9,base=0)
-            for bad in ((*raw[:4],95<<16),(*raw[:4],103<<16),(*raw[:4],112<<16),
+            for bad in ((*raw[:4],95<<16),(*raw[:4],104<<16),(*raw[:4],112<<16),
                         (raw[0],16,*raw[2:]),(raw[0],raw[1],16,*raw[3:]),
                         (raw[0]|codegen.WIDTH_32,*raw[1:]),(*raw[:3],1,raw[4]),
                         (*mem[:4],mem[4]|0x4000)):

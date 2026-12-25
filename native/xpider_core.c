@@ -1312,7 +1312,8 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
         uint8_t third;
         int kind;
         if (!fetch8(cpu, &third)) return 0;
-        kind = third == 0x04 ? (int)XPIDER_VEC_PMADDUBSW : horizontal_kind(third);
+        kind = third == 0x00 ? (int)XPIDER_VEC_PSHUFB :
+               third == 0x04 ? (int)XPIDER_VEC_PMADDUBSW : horizontal_kind(third);
         if (kind < 0) return -1;
         if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
         return xpider_xmm_alu(cpu,
@@ -1561,6 +1562,10 @@ static void xmm_apply_saturate(xpider_cpu *cpu, unsigned reg, unsigned kind,
 static void horizontal_int_lane(const uint64_t *target, const uint64_t *source,
                                 unsigned kind, uint64_t *out);
 
+static void pshufb_lane(uint64_t source_low, uint64_t source_high,
+                        uint64_t mask_low, uint64_t mask_high,
+                        uint64_t *out_low, uint64_t *out_high);
+
 static void xmm_apply_lanes(xpider_cpu *cpu, unsigned reg, unsigned kind,
                             uint64_t low, uint64_t high) {
     unsigned bits, half_index, shift;
@@ -1585,6 +1590,14 @@ static void xmm_apply_lanes(xpider_cpu *cpu, unsigned reg, unsigned kind,
         return;
     }
     switch (kind) {
+        case XPIDER_VEC_PSHUFB: {
+            uint64_t out[2];
+            pshufb_lane(cpu->xmm[reg][0], cpu->xmm[reg][1], low, high,
+                        &out[0], &out[1]);
+            cpu->xmm[reg][0] = out[0];
+            cpu->xmm[reg][1] = out[1];
+            return;
+        }
         case XPIDER_VEC_PMADDUBSW:
             cpu->xmm[reg][0] = madd_unsigned_signed_bytes(cpu->xmm[reg][0], low);
             cpu->xmm[reg][1] = madd_unsigned_signed_bytes(cpu->xmm[reg][1], high);
@@ -2704,9 +2717,9 @@ static int run_vex_shuffle(xpider_cpu *cpu, const struct vex_prefix *vex) {
 
 /* Byte shuffle, absolute value and the packing forms, all inside one 128-bit
  * lane so the 256-bit versions reuse the 128-bit rules. */
-static uint64_t pshufb_lane(uint64_t source_low, uint64_t source_high,
-                            uint64_t mask_low, uint64_t mask_high,
-                            uint64_t *out_low, uint64_t *out_high) {
+static void pshufb_lane(uint64_t source_low, uint64_t source_high,
+                        uint64_t mask_low, uint64_t mask_high,
+                        uint64_t *out_low, uint64_t *out_high) {
     uint64_t source[2];
     uint64_t mask[2];
     uint64_t result[2] = {0, 0};
@@ -2725,7 +2738,6 @@ static uint64_t pshufb_lane(uint64_t source_low, uint64_t source_high,
     }
     *out_low = result[0];
     *out_high = result[1];
-    return 0;
 }
 
 static uint64_t abs_lanes(uint64_t value, unsigned lane_bits) {
@@ -3896,8 +3908,8 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
         if (opcode == 0x00) {
             read_vec(cpu, (int)vex.vvvv, vex.bits, left);
             for (index = 0; index < words; index += 2) {
-                pshufb_lane(source[index], source[index + 1], left[index],
-                            left[index + 1], &out[0], &out[1]);
+                pshufb_lane(left[index], left[index + 1], source[index],
+                            source[index + 1], &out[0], &out[1]);
                 result[index] = out[0];
                 result[index + 1] = out[1];
             }

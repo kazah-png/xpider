@@ -197,6 +197,18 @@ register and memory forms now compile, keep flags and upper YMM halves,
 and check the full m128 span under the relaxed alignment model.
 See [Intel SDM, PMADDUBSW](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 
+Legacy PSHUFB (`66 0F 38 00`) now runs in all four engines. The
+original destination holds data and ModRM r/m supplies the control bytes:
+for each of sixteen results, bit 7 of the control selects zero, and
+otherwise the low four bits select a byte from the original full data
+lane. Bits 4–6 have no effect. Register and memory aliases consume the
+original operands; exact m128 spans, relaxed alignment, flags and upper
+YMM preservation follow the legacy model. Direct native VPSHUFB now
+uses the correct operands: VEX.vvvv supplies data and ModRM r/m supplies
+controls. The 256-bit form treats the halves independently and the
+128-bit VEX form clears the upper half. MMX remains unsupported.
+See [Intel SDM, PSHUFB](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+
 ## AVX / VEX arithmetic
 
 - XMM registers hold the low 128 bits and the upper YMM halves are stored

@@ -672,14 +672,14 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
             return None
         return length, _nop, False
     if mandatory == 0x66 and second == 0x38:
-        if length >= len(window) or window[length] not in (1, 2, 3, 4, 5, 6, 7):
+        if length >= len(window) or window[length] not in (0, 1, 2, 3, 4, 5, 6, 7):
             return None
         third = window[length]
         decoded = _decode_modrm(window, length + 1, rex)
         if decoded is None:
             return None
         length, reg, operand = decoded
-        return length, _sse_horizontal(third, reg, operand, address + length), False
+        return length, _sse_ssse3(third, reg, operand, address + length), False
     if mandatory == 0xF3 and second in (0xB8, 0xBC, 0xBD):
         decoded = _decode_modrm(window, length, rex)
         if decoded is None:
@@ -1890,7 +1890,7 @@ def _decode_sse(window, address, length, rex, width, mandatory, second):
     return length, _sse_load(reg, operand, scalar, aligned, next_rip), False
 
 
-def _sse_horizontal(opcode, reg, operand, next_rip):
+def _sse_ssse3(opcode, reg, operand, next_rip):
     bits = 32 if opcode in (2, 6) else 16
     subtract = opcode >= 5
     saturate = opcode in (3, 7)
@@ -1899,7 +1899,9 @@ def _sse_horizontal(opcode, reg, operand, next_rip):
         cpu.rip = next_rip
         source = _vector_read(cpu, operand, next_rip, False)
         name = f"xmm{reg}"
-        if opcode == 4:
+        if opcode == 0:
+            cpu.xmm[name] = cpu._xmm_pshufb(cpu.xmm[name], source)
+        elif opcode == 4:
             cpu.xmm[name] = cpu._xmm_pmaddubsw(cpu.xmm[name], source)
         else:
             cpu.xmm[name] = cpu._xmm_horizontal(cpu.xmm[name], source, bits,

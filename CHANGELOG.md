@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Direct native VPSHUFB now treats VEX.vvvv as data and ModRM r/m as
+  the mask in both vector widths. Legacy PSHUFB register and memory
+  forms also run in the Python JIT and both native execution engines.
+  Every mask byte is covered; GNU SSSE3/AVX2 oracles verify operand order.
+
 - PMADDUBSW and VPMADDUBSW now interpret the first operand as unsigned
   bytes and the second as signed, matching the native VEX path and
   actual SSSE3/AVX2 hardware. Legacy register and memory forms are now

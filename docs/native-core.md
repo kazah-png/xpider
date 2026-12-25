@@ -143,6 +143,9 @@ existing VEX upper-half rules. GNU SSSE3 and AVX2 hardware oracles
 compare lane results independently of the emulator. PMADDUBSW now
 also runs directly and in emitted legacy blocks; its unsigned-by-signed
 pair helper is shared with the existing VEX native implementation.
+PSHUFB now uses a shared full-lane byte shuffle helper in the direct
+core and emitted blocks. VPSHUFB's direct native operand order is
+corrected to use the first source as data and the second as control.
 
 ## Contract
 
