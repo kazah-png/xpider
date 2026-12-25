@@ -1680,7 +1680,8 @@ remain restricted to the separate virtual reservation arena.
   sample count, vertex offset, index offset, index count, instance offset,
   instance count, shaded),
   `71` DRAW_MULTISAMPLE_SHADED_INDEXED(colour offset, depth offset, sample count,
-  vertex offset, index offset, index count)
+  vertex offset, index offset, index count),
+  `72` SET_MULTISAMPLE_COVERAGE(sample mask, alpha-to-coverage enable)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -2184,6 +2185,26 @@ remain restricted to the separate virtual reservation arena.
   Primitive order shares staged sample records; ordinary framebuffer and
   private depth/stencil remain separate. This does not add point/line
   multisampling, hardware descriptors or shader execution.
+- `SET_MULTISAMPLE_COVERAGE` changes the shared mask for all six
+  explicit sample draw commands. The mask is a DWORD in 0..255; bit i
+  enables sample plane i (bits beyond the current sample count are
+  ignored, not lost from state). The second DWORD is strictly 0 or 1.
+  Default state is mask 255, alpha-to-coverage off. When enabled, the
+  final source alpha byte A selects a deterministic prefix of
+  floor((A*N+127)/255) planes for sample count N, independently at
+  each sample. Intersect that prefix with geometric coverage and the
+  explicit mask. Solid paths use the raw colour's alpha; shaded and
+  textured paths use the interpolated or filtered/tinted alpha after
+  the ordinary alpha comparison. The decision precedes depth/stencil
+  tests and any colour blend or channel mask, so suppressed samples
+  cannot change even stencil fail/depth-fail counters. Mask zero
+  still checks full input and destination spans and existing stencil
+  records. Invalid fields leave the coverage state unchanged. This
+  affects neither ordinary single-centre draws nor clears, copies,
+  colour or depth/stencil resolves. Resolved samples remain equally
+  weighted, including untouched planes. The fixed prefix is a
+  deliberately synthetic rule, not a hardware alpha-to-coverage
+  pattern, sample-mask shader output or standard GPU API.
 - `RESOLVE_DEPTH_STENCIL` exports the complete two/four/eight
   sample-major D32/S8 planes to one row-major 64x64 snapshot (32 KiB,
   the same eight-byte record layout used by READ_DEPTH_STENCIL).

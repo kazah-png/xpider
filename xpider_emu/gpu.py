@@ -102,6 +102,7 @@ CMD_DRAW_MULTISAMPLE_TEXTURED_INDEXED = 68
 CMD_RESOLVE_DEPTH_STENCIL = 69
 CMD_DRAW_MULTISAMPLE_TEXTURED_ARRAY_INSTANCED = 70
 CMD_DRAW_MULTISAMPLE_SHADED_INDEXED = 71
+CMD_SET_MULTISAMPLE_COVERAGE = 72
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -249,6 +250,8 @@ class GpuDevice:
         self.alpha_compare = operator.gt  # legacy nonzero-alpha rule
         self.alpha_reference = 0
         self._color_bits = _PIXEL_MASK
+        self.sample_mask = 0xff
+        self.alpha_to_coverage = False
         self.filter = FILTER_NEAREST
         self.wrap_u = self.wrap_v = WRAP_CLAMP
         self.border_color = 0  # decoded RGBA, before swizzle
@@ -438,6 +441,22 @@ class GpuDevice:
         self.alpha_compare = _COMPARISONS[comparison]
         self.alpha_reference = reference
         return True
+
+    def set_multisample_coverage(self, mask: int, alpha_to_coverage: int) -> bool:
+        """Select explicit sample lanes and optional deterministic alpha coverage."""
+        if (type(mask) is not int or not 0 <= mask <= 0xff
+                or type(alpha_to_coverage) is not int or alpha_to_coverage not in (0, 1)):
+            return False
+        self.sample_mask = mask
+        self.alpha_to_coverage = bool(alpha_to_coverage)
+        return True
+
+    def _coverage_count(self, source: int, samples: int) -> int:
+        # Fixed, non-rotating prefix: nearest integer to alpha * N / 255.
+        # Source alpha is observed before blending and the colour write mask.
+        if not self.alpha_to_coverage:
+            return samples
+        return (((source >> 24) & 0xff) * samples + 127) // 255
 
     def _alpha_passes(self, texel: int) -> bool:
         return self.alpha_compare((texel >> 24) & 0xFF, self.alpha_reference)
@@ -684,6 +703,8 @@ class GpuDevice:
         previous = self.target_offset
         try:
             for i, sample in enumerate(_SAMPLE_POSITIONS[samples]):
+                if not self.sample_mask & (1 << i) or i >= self._coverage_count(color, samples):
+                    continue
                 self.target_offset = offset + i * FRAMEBUFFER_BYTES
                 self._rasterize(*coords,
                                 lambda x, y, *_weights: self._write_pixel(x, y, color),
@@ -969,6 +990,8 @@ class GpuDevice:
                 source = first[3]
             if (textured or affine) and not self._alpha_passes(source):
                 return
+            if plane >= self._coverage_count(source, samples):
+                return
             index = plane * pixels + self._depth_index(x, y)
             at = index * DEPTH_STENCIL_RECORD_BYTES
             stored, old = struct.unpack_from("<II", records, at)
@@ -983,6 +1006,8 @@ class GpuDevice:
                 struct.pack_into("<I", colors, at, (result & mask) | (previous & ~mask))
 
         for plane, sample in enumerate(_SAMPLE_POSITIONS[samples]):
+            if not self.sample_mask & (1 << plane):
+                continue
             self._rasterize(*coords, shade, sample_scale=8, sample=sample)
 
     def _depth_index(self, x: int, y: int) -> int:
@@ -2318,6 +2343,7 @@ class GpuDevice:
         CMD_RESOLVE_DEPTH_STENCIL: (6, "resolve_depth_stencil", True),
         CMD_DRAW_MULTISAMPLE_TEXTURED_ARRAY_INSTANCED: (10, "draw_multisample_textured_array_instanced", True),
         CMD_DRAW_MULTISAMPLE_SHADED_INDEXED: (7, "draw_multisample_shaded_indexed", True),
+        CMD_SET_MULTISAMPLE_COVERAGE: (3, "set_multisample_coverage", True),
         CMD_READ_DEPTH_STENCIL: (2, "read_depth_stencil", True),
         CMD_GENERATE_TEXTURE_MIPS: (5, "generate_texture_mips", True),
         CMD_SET_TEXTURE_LOD: (2, "set_texture_lod", True),
