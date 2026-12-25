@@ -52,6 +52,8 @@ BUTTON_BITS = {
 TRIGGER_MAX = 0xFF
 STICK_MIN = -0x8000
 STICK_MAX = 0x7FFF
+CALIBRATION_BYTES = 24
+_DEFAULT_CALIBRATION = ((0, TRIGGER_MAX),) * 2 + ((0, -STICK_MIN),) * 4
 _AXES = ("lt", "rt", "lx", "ly", "rx", "ry")
 _CHANGE_KEYS = frozenset(("buttons", "connected", *_AXES))
 
@@ -79,18 +81,21 @@ class ControllerState:
                 + b"\x00\x00")
 
 
-def _dead_zone(value: int, threshold: int, limit: int) -> int:
-    magnitude = abs(value)
+def _axis_calibration(value: int, calibration: tuple[int, int], limit: int) -> int:
+    threshold, saturation = calibration
+    # Positive and negative stick endpoints are asymmetric. In the default
+    # range, 32768 is reachable only by negative values.
+    saturation = min(saturation, limit)
+    magnitude = min(abs(value), saturation)
     if magnitude <= threshold:
         return 0
-    span = limit - threshold
+    span = saturation - threshold
     scaled = ((magnitude - threshold) * limit + span // 2) // span
     return -scaled if value < 0 else scaled
 
 
-def _stick_dead_zone(value: int, threshold: int) -> int:
-    # Preserve both asymmetric signed endpoints, including -32768.
-    return _dead_zone(value, threshold, -STICK_MIN if value < 0 else STICK_MAX)
+def _stick_calibration(value: int, calibration: tuple[int, int]) -> int:
+    return _axis_calibration(value, calibration, -STICK_MIN if value < 0 else STICK_MAX)
 
 
 def parse_buttons(text: str) -> int:
@@ -187,7 +192,7 @@ class InputDevice:
         self._unread_vibration_dropped = 0
         self._button_events = [deque(maxlen=MAX_BUTTON_EVENTS) for _ in range(MAX_CONTROLLERS)]
         self._button_dropped = [0] * MAX_CONTROLLERS
-        self._dead_zones = [(0, 0, 0)] * MAX_CONTROLLERS
+        self._calibrations = [_DEFAULT_CALIBRATION] * MAX_CONTROLLERS
         self._packet_revision = [0] * MAX_CONTROLLERS
         self._packet_tick = [0] * MAX_CONTROLLERS
         self._packet_events = [deque(maxlen=MAX_PACKET_EVENTS) for _ in range(MAX_CONTROLLERS)]
@@ -539,15 +544,39 @@ class InputDevice:
                 or type(right) is not int or not 0 <= right < STICK_MAX
                 or type(trigger) is not int or not 0 <= trigger < TRIGGER_MAX):
             return False
+        return self.set_axis_calibration(
+            index, ((trigger, TRIGGER_MAX),) * 2
+            + ((left, -STICK_MIN),) * 2 + ((right, -STICK_MIN),) * 2)
+
+    def set_axis_calibration(self, index: int, calibration) -> bool:
+        """Replace all six threshold/saturation pairs as one checked record."""
+        if (not self._valid_index(index) or not isinstance(calibration, (tuple, list))
+                or len(calibration) != 6):
+            return False
+        for axis, pair in enumerate(calibration):
+            positive_limit = TRIGGER_MAX if axis < 2 else STICK_MAX
+            maximum = TRIGGER_MAX if axis < 2 else -STICK_MIN
+            if (not isinstance(pair, (tuple, list)) or len(pair) != 2
+                    or any(type(v) is not int for v in pair)):
+                return False
+            threshold, saturation = pair
+            if not (0 <= threshold < min(saturation, positive_limit)
+                    and saturation <= maximum):
+                return False
+        snapshot = tuple(tuple(pair) for pair in calibration)
         # Due script transitions use the calibration in force before this
         # service. The new configuration then changes only the filtered
         # stream at the current guest tick; hidden latches remain hidden.
         tick = int(self.now())
         self._sync_to(tick)
         previous = self._visible_filtered_packet_state(index)
-        self._dead_zones[index] = (left, right, trigger)
+        self._calibrations[index] = snapshot
         self._record_filtered_packet(index, previous, tick)
         return True
+
+    def axis_calibration(self, index: int):
+        """Read configuration, also for disconnected slots, without polling."""
+        return self._calibrations[index] if self._valid_index(index) else None
 
     def filtered_state(self, index: int) -> ControllerState | None:
         """Return a separate calibrated snapshot without changing raw state."""
@@ -561,15 +590,15 @@ class InputDevice:
         if not self.connected[index]:
             return None
         state = self.states[index]
-        left, right, trigger = self._dead_zones[index]
+        lt, rt, lx, ly, rx, ry = self._calibrations[index]
         return ControllerState(
             buttons=state.buttons,
-            left_trigger=_dead_zone(state.left_trigger, trigger, TRIGGER_MAX),
-            right_trigger=_dead_zone(state.right_trigger, trigger, TRIGGER_MAX),
-            left_x=_stick_dead_zone(state.left_x, left),
-            left_y=_stick_dead_zone(state.left_y, left),
-            right_x=_stick_dead_zone(state.right_x, right),
-            right_y=_stick_dead_zone(state.right_y, right),
+            left_trigger=_axis_calibration(state.left_trigger, lt, TRIGGER_MAX),
+            right_trigger=_axis_calibration(state.right_trigger, rt, TRIGGER_MAX),
+            left_x=_stick_calibration(state.left_x, lx),
+            left_y=_stick_calibration(state.left_y, ly),
+            right_x=_stick_calibration(state.right_x, rx),
+            right_y=_stick_calibration(state.right_y, ry),
         )
 
     def packed(self, index: int):
@@ -583,6 +612,7 @@ INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
                  "ReadControllerVibrationEvent", "ReadControllerVibrationEvents",
                  "GetControllerVibrationEventStats",
                  "GetControllerButtonEventStats", "SetControllerDeadZones",
+                 "SetControllerAxisCalibration", "GetControllerAxisCalibration",
                  "GetControllerFilteredState", "GetControllerPacket",
                  "ReadControllerPacketEvent", "GetControllerPacketEventStats",
                  "ReadControllerPacketEvents", "ReadControllerButtonEvents",
@@ -654,6 +684,31 @@ def input_services(device: InputDevice, memory):
 
     def set_controller_dead_zones(index=0, left=0, right=0, trigger=0, *_rest):
         return int(device.set_dead_zones(index, left, right, trigger))
+
+    def calibration_args(index, pointer, size):
+        return (device._valid_index(index) and type(pointer) is int
+                and 0 < pointer <= _MAX_U64 and type(size) is int
+                and size == CALIBRATION_BYTES and memory is not None)
+
+    def set_axis_calibration(index=0, pointer=0, size=0, *_rest):
+        if not calibration_args(index, pointer, size):
+            return 0
+        try:
+            values = struct.unpack("<12H", memory.read(pointer, CALIBRATION_BYTES))
+        except MemoryFault:
+            return 0
+        return int(device.set_axis_calibration(index, tuple(
+            (values[i], values[i+1]) for i in range(0, 12, 2))))
+
+    def get_axis_calibration(index=0, pointer=0, size=0, *_rest):
+        if not calibration_args(index, pointer, size):
+            return 0
+        try:
+            memory.write(pointer, struct.pack("<12H", *(
+                v for pair in device.axis_calibration(index) for v in pair)))
+        except MemoryFault:
+            return 0
+        return 1
 
     def get_controller_filtered_state(index=0, pointer=0, *_rest):
         if not device._valid_index(index) or not pointer or memory is None:
@@ -759,6 +814,8 @@ def input_services(device: InputDevice, memory):
         ("input.dll", "ReadControllerButtonEvents"): read_button_events,
         ("input.dll", "GetControllerPacketEventStats"): get_packet_event_stats,
         ("input.dll", "SetControllerDeadZones"): set_controller_dead_zones,
+        ("input.dll", "SetControllerAxisCalibration"): set_axis_calibration,
+        ("input.dll", "GetControllerAxisCalibration"): get_axis_calibration,
         ("input.dll", "GetControllerFilteredState"): get_controller_filtered_state,
         ("input.dll", "ReadControllerButtonEvent"): read_button_event,
         ("input.dll", "GetControllerButtonEventStats"): get_button_event_stats,

@@ -3146,6 +3146,29 @@ remain restricted to the separate virtual reservation arena.
   `GetControllerState` results, raw packet and button queues and virtual
   motors are unchanged by calibration itself. Invalid output validation does not advance the timeline.
   These are synthetic endpoints, not hardware calibration or XInput.
+- `SetControllerAxisCalibration(index, pointer, size)` replaces the
+  calibrated view with six independent threshold/saturation pairs. The
+  24-byte little-endian record is twelve u16 values (threshold, saturation
+  for LT, RT, LX, LY, RX, RY, in that order). For triggers, saturation is
+  1..255 and threshold is less than saturation. For sticks, saturation
+  is 1..32768 and threshold is less than the smaller of saturation and
+  32767. All magnitudes at/below threshold become zero; magnitudes at/above
+  saturation (clamped to the signed endpoint for the current sign) reach
+  the full output endpoint. In between, the remaining interval is
+  linearly rescaled, rounding magnitudes nearest with ties upward.
+  The default pairs are (0,255) for triggers, (0,32768) for sticks;
+  the latter preserves the asymmetric signed endpoints. The legacy
+  three-threshold setter replaces all six pairs and restores default
+  saturation. `GetControllerAxisCalibration(index, pointer, size)`
+  returns the exact current record even when disconnected, without
+  synchronizing the timeline. Both require size exactly 24, a valid
+  slot and the complete unaligned accessible record, and return 1 for
+  success or 0 on failure; invalid records do not advance guest time.
+  The setter snapshots and validates every pair before applying due
+  script events and replacing the configuration. Only changes to the
+  visible calibrated bytes can publish a new filtered packet; raw
+  history, buttons and motors are unaffected. No radial curve or host
+  calibration is provided.
 - `GetControllerFilteredPacket(index, pointer)` returns a separate
   coherent 40-byte calibrated snapshot in the same header and payload
   layout as the raw packet. Its revision and last-change tick start at

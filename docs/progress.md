@@ -27,7 +27,7 @@ missing code that a title would execute immediately.
 | Kernel and OS services | 15% | 36% | 5.4 | KernelX experiment, cooperative threads with consistent TEB and process identity queries, explicit exit/status queries and per-thread and aggregate process timing accounting independent of virtual idle time, counted guest suspension/resume, sync with finite waits, abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section and shared/exclusive SRW condition waits with notification/expiry and untimed mode-preserving reacquisition, value-based address waits with FIFO single/all notification and fixed virtual deadlines, typed handle closure, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval), and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion, ambiguous seek results, fixed-time metadata queries and stable canonical file/directory identity with legacy and extended handle metadata and typed file queries), heap with distinct unbacked whole reservations, commit/decommit/release and checked x64 reserved/committed/free page queries restricted to its own fixed arena with whole-committed-allocation read-only/read-write data protection and live native mirror refresh, plus independent default process heap with an opaque PEB handle, aligned allocation, exact requested sizes, checked reallocation and free, bounded private heap creation/destruction with nonrecycled handles and checked enumeration, fixed system info and one-processor topology with processor/group counts and checked affinity and variable-size core/node/package/group records coherent with synthetic CPUID and allocation geometry, bounded flat or explicit-tree enumeration and read-only virtual file mapping with independent view lifetime, plus process-wide current directory selection, checked canonical lexical and handle-relative full-path queries (including a reopenable synthetic DOS alias) and PEB metadata within the explicit synthetic root, and a deterministic relative clock with fixed-epoch UTC FILETIME and Gregorian calendar snapshots with checked bidirectional guest-record conversion, and explicit process environment lookup, percent expansion, owned block enumeration and bounded mutation with a coherent PEB pointer, UTF-16 sizing and no host inheritance, and non-owning main module identity and name/address queries with checked UTF-16 output and last error |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 4% | 0.2 | explicit immutable flat files and bounded relative directory trees with distinct path identities, immediate-child search and directory metadata; no XVD, packaging or virtual disks |
-| Input and peripherals | 3% | 18% | 0.5 | scripted controllers with buttons, triggers, sticks, coherent independently revision-tagged raw and calibrated connection snapshots and bounded guest-readable raw/filtered full-packet and timestamped press/release FIFOs with checked single and batch reads and overflow accounting, virtual dual-motor output with independent bounded host capture and guest-readable transition FIFO; no host hooks or physical force feedback |
+| Input and peripherals | 3% | 19% | 0.6 | scripted controllers with buttons, triggers, sticks, jointly checked independent threshold/saturation calibration for six axes and exact readable configuration, coherent independently revision-tagged raw and calibrated connection snapshots and bounded guest-readable raw/filtered full-packet and timestamped press/release FIFOs with checked single and batch reads and overflow accounting, virtual dual-motor output with independent bounded host capture and guest-readable transition FIFO; no host hooks or physical force feedback |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
@@ -4000,6 +4000,29 @@ one-byte-short faults without changed flags, and SETcc after each test.
 These are bounded additions to the existing SIMD subset, not a fully
 implemented AVX architecture or wider block compilation. CPU remains
 37%, recompiler 98%, and the weighted estimate remains 43.57%.
+
+### Independent controller calibration review
+
+The filtered input view now accepts and returns a checked 24-byte record
+with independent inner threshold and outer saturation for each trigger
+and stick axis. The remaining interval scales to the full output range,
+preserving signed stick asymmetry, deterministic rounding and the default
+raw-equivalent view. The older three-threshold service restores the standard
+outer endpoints. Configuration is independent per controller and readable
+while disconnected; a rejected record changes neither state nor the pending
+timeline. A valid change applies already due scripted events using the old
+calibration, then records only a visible filtered-byte change.
+
+The regression covers 18,432 axis observations against an independent
+rational oracle (including every trigger value and extreme signed
+thresholds), and 2,048 seeded mixed operations over four slots with
+independent raw and filtered packet ledgers. Separate cases check hidden
+latches, old/new calibration boundaries, exact record size, read/write
+permissions, malformed final pairs, and a guest PE round trip across all
+four engines. This adds independent saturation and queryable calibration,
+not a new physical controller, radial response, XInput or title support.
+Input moves from 18% to 19%, so the weighted estimate moves from 43.57%
+to 43.60%.
 
 ## Related work: decomp.dev
 
