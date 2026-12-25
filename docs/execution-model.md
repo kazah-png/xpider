@@ -987,8 +987,24 @@ See [Intel SDM, PMADDUBSW](https://www.intel.com/content/www/us/en/developer/art
   chosen directory into guest-visible read-only files; `create_pe_cpu` accepts
   the same contents as a mapping. The runtime never reads a path on its own and
   never writes anything back.
+- The default Python mapping and CLI loader retain the flat base-name
+  model. Controlled Python callers can opt in to an explicit logical tree:
+  `create_pe_cpu(image, files={"left/a": b"one", "right/a": b"two"}, file_tree=True)`
+  (or `VirtualFiles(..., tree=True)`). The two names are different files
+  and retain independent canonical identities. Only the provided bytes
+  exist: directories are inferred from prefixes, never read from disk.
+  The root is `.` for named attributes; paths may be relative with one
+  leading `./`, accept either separator, and use Python case folding, not
+  Windows ordinal collation. Up to eight components including the file
+  name and up to 259 UTF-16 code units per component before and after
+  folding are accepted. Duplicate canonical files, file/directory
+  conflicts, empty components, other dot components, drive/absolute/UNC
+  names, control characters, wildcards in stored names and trailing
+  spaces/periods are rejected. There are no explicit empty directories
+  except the root, symlinks, drive state, or directory handles.
 - [`kernel32!CreateFileW`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)
-  resolves a guest path to its base name and reads all seven Win64
+  resolves a guest path to its base name (full canonical relative path
+  in tree mode) and reads all seven Win64
   arguments (including three stack slots). This subset accepts
   `OPEN_EXISTING` only, access `GENERIC_READ` or zero, share-mask bits
   0–2 (accepted but not enforced), null security/template pointers and
@@ -1032,7 +1048,9 @@ See [Intel SDM, PMADDUBSW](https://www.intel.com/content/www/us/en/developer/art
   the same. A failed seek leaves the cursor unchanged.
 - `GetFileAttributesW` queries a mapped name before opening it, including
   empty files, and returns `FILE_ATTRIBUTE_READONLY` or
-  `INVALID_FILE_ATTRIBUTES`. `GetFileAttributesExW` supports
+  `INVALID_FILE_ATTRIBUTES`. In tree mode named directories instead
+  return [FILE_ATTRIBUTE_DIRECTORY](https://learn.microsoft.com/windows/win32/fileio/file-attribute-constants)
+  (0x10) and have zero extent. `GetFileAttributesExW` supports
   `GetFileExInfoStandard` only and writes a 36-byte
   [WIN32_FILE_ATTRIBUTE_DATA](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/ns-fileapi-win32_file_attribute_data)
   record with the length and fixed synthetic timestamps (1970-01-01
@@ -1082,13 +1100,18 @@ See [Intel SDM, PMADDUBSW](https://www.intel.com/content/www/us/en/developer/art
   opening any data file. The base-name pattern is case-folded and supports
   `*` (zero or more characters), `?` (one case-folded character), and
   `*.*` (all files); brackets are literal. This is a bounded glob subset:
-  paths still collapse to a base name, and DOS wildcard edge cases are
-  not implemented. Patterns and returned canonical names must fit a
+  flat paths collapse to a base name, and DOS wildcard edge cases are
+  not implemented. Tree mode resolves the parent exactly and applies
+  the pattern only to immediate child names, including directories with
+  directory attributes and zero extent. No recursive glob or implicit
+  dot entries are created; `dir/*` lists that directory, `dir` matches
+  the directory entry in the root. See
+  [FindFirstFileW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findfirstfilew). Patterns and returned canonical names must fit a
   NUL-terminated 260-WCHAR field; longer or unrepresentable names are
   omitted from enumeration, not truncated. Results are ordered by
   canonical name and written to a 592-byte Win64
   [WIN32_FIND_DATAW](https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ns-minwinbase-win32_find_dataw)
-  record with read-only attributes, length, the same fixed timestamps, zero reserved
+  record with file or directory attributes, length, the same fixed timestamps, zero reserved
   fields and no alternate name. Each search keeps an independent cursor.
   The first call returns a search handle or INVALID_HANDLE; the next
   call returns 1 for a match or 0 for exhaustion/rejection without writing
@@ -1127,6 +1150,8 @@ See [Intel SDM, PMADDUBSW](https://www.intel.com/content/www/us/en/developer/art
   use the calling thread's TEB-backed last-error slot. The existing
   synthetic return values, checked pointers and immutable data remain:
   missing names or unmatched patterns report 2 (FILE_NOT_FOUND);
+  tree mode missing parents report 3 (PATH_NOT_FOUND), malformed paths
+  report 87, and directory opens report 5;
   a full search table reports 4 (TOO_MANY_OPEN_FILES); metadata-only
   reads/seeks report 5 (ACCESS_DENIED); unknown, closed or wrong-kind
   handles report 6 (INVALID_HANDLE); exhaustion of the monotonic handle
@@ -1140,8 +1165,9 @@ See [Intel SDM, PMADDUBSW](https://www.intel.com/content/www/us/en/developer/art
   object exists. These are bounded synthetic errors, not a complete
   Windows filesystem or security model. Other runtime configurations
   retain the previous return-only behaviour.
-- Limits: 32 files, 16 MiB each and 64 MiB in total. There are no directories,
-  no writes, no deletion and no sharing or locking semantics.
+- Limits: 32 files, 16 MiB each and 64 MiB in total. The explicit tree
+  has at most 225 inferred directories including its root. The CLI
+  remains flat. No writes, deletion, sharing or locking semantics.
 
 ## Synthetic services
 

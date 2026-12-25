@@ -226,7 +226,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                   input_script=None,
                   jit: bool = False,
                   backend: str = "interpreter",
-                  files=None) -> HostServiceCPU:
+                  files=None, file_tree: bool = False) -> HostServiceCPU:
     """Map a PE using explicitly registered services and optional relocation.
 
     This is deliberately restricted to test programs: no operating system,
@@ -251,7 +251,14 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     win32_environment resolves explicit command-line and environment services.
     With ``win32_tls`` enabled, dynamic TLS indexes belong to the runtime
     and stored values are selected by the currently scheduled thread.
+    The optional file mapping is flat by default; ``file_tree=True`` retains
+    bounded relative paths and derives directories from those explicit bytes.
+    It does not recursively read a host directory.
     """
+    if type(file_tree) is not bool:
+        raise ValueError("file_tree must be boolean")
+    if file_tree and files is None:
+        files = {}
     if not image.entry_point_rva:
         raise PEExecutionError("PE has no entry point")
     if not isinstance(return_from_entry, bool):
@@ -592,7 +599,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                 cpu.replace_service(address, callback)
     file_close = None
     if files is not None:
-        table = VirtualFiles(files)
+        table = VirtualFiles(files, tree=file_tree)
         cpu.files = table
         file_callbacks = file_services(table, memory, set_last_error=last_error_setter)
         file_close = file_callbacks[("kernel32.dll", "CloseHandle")]

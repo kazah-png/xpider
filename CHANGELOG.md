@@ -69,6 +69,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Opt-in explicit virtual file trees retain relative path identities and
+  infer directories from caller-supplied bytes. Named attributes and
+  immediate-child searches distinguish directories and files. Reject
+  ambiguous canonical paths and bound depth, component lengths and
+  inventory size; the legacy flat CLI and API defaults remain unchanged.
+
 - BC2 and BC3 extend compressed textures with independent explicit and
   interpolated alpha, mandatory four-color RGB palettes, sixteen-byte
   block layouts and the existing shared sampler and fragment tests.

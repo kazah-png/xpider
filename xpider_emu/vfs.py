@@ -24,6 +24,7 @@ INVALID_HANDLE = 0xFFFFFFFFFFFFFFFF
 MAX_FILE_POSITION = (1 << 63) - 1
 FILE_HANDLE_BASE = 0x20000
 FILE_ATTRIBUTE_READONLY = 1
+FILE_ATTRIBUTE_DIRECTORY = 0x10
 FILE_ATTRIBUTE_NORMAL = 0x80
 VIRTUAL_VOLUME_SERIAL = 1
 FILE_BASIC_INFO = 0
@@ -34,9 +35,11 @@ OPEN_EXISTING = 3
 FILE_SHARE_MASK = 7
 INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
 MAX_SEARCHES = 32
+MAX_TREE_DEPTH = 8
 FIND_NAME_UNITS = 260
 FIND_DATA_SIZE = 592
 ERROR_FILE_NOT_FOUND = 2
+ERROR_PATH_NOT_FOUND = 3
 ERROR_TOO_MANY_OPEN_FILES = 4
 ERROR_ACCESS_DENIED = 5
 ERROR_NOT_ENOUGH_MEMORY = 8
@@ -54,9 +57,9 @@ VIEW_BASE = 0x7FF800000000
 VIEW_SIZE = 64 * 1024 * 1024
 
 
-def _attribute_record(size: int) -> bytes:
+def _attribute_record(size: int, attributes: int = FILE_ATTRIBUTE_READONLY) -> bytes:
     """Immutable synthetic metadata shared by all virtual file queries."""
-    return struct.pack("<IQQQII", FILE_ATTRIBUTE_READONLY,
+    return struct.pack("<IQQQII", attributes,
                        FILETIME_EPOCH, FILETIME_EPOCH, FILETIME_EPOCH,
                        size >> 32, size & 0xFFFFFFFF)
 
@@ -67,6 +70,35 @@ def normalize_name(name: str) -> str:
     if name.startswith("\\\\?\\"):
         name = name[4:]
     return name.rsplit("\\", 1)[-1].casefold()
+
+
+def _tree_path(name: str, *, search: bool = False) -> str:
+    """Canonical relative path in the explicit tree, never a host path."""
+    if not isinstance(name, str) or not name:
+        raise ValueError("empty virtual path")
+    name = name.replace("/", "\\")
+    if not search and name == ".":
+        return ""
+    if name.startswith(".\\"):
+        name = name[2:]
+    parts = name.split("\\")
+    if len(parts) > MAX_TREE_DEPTH:
+        raise ValueError("virtual path is too deep")
+    canonical = []
+    for i, part in enumerate(parts):
+        forbidden = '<>:"|' if search and i == len(parts)-1 else '<>:"|*?'
+        if (not part or part in (".", "..") or part.endswith((".", " "))
+                or any(c in forbidden or ord(c) < 32 for c in part)):
+            raise ValueError("invalid virtual path component")
+        folded = part.casefold()
+        try:
+            if (len(part.encode("utf-16-le")) >= 2 * FIND_NAME_UNITS
+                    or len(folded.encode("utf-16-le")) >= 2 * FIND_NAME_UNITS):
+                raise ValueError("virtual path component is too long")
+        except UnicodeEncodeError as exc:
+            raise ValueError("invalid virtual path text") from exc
+        canonical.append(folded)
+    return "\\".join(canonical)
 
 
 @dataclass
@@ -80,8 +112,12 @@ class _FileHandle:
 class VirtualFiles:
     """Read-only files provided by the caller, opened through handles."""
 
-    def __init__(self, files: Mapping[str, bytes] | None = None) -> None:
+    def __init__(self, files: Mapping[str, bytes] | None = None, *, tree: bool = False) -> None:
+        if type(tree) is not bool:
+            raise ValueError("tree mode must be boolean")
+        self._tree = tree
         self._contents: dict[str, bytes] = {}
+        self._directories: set[str] = {""} if tree else set()
         total = 0
         for name, data in (files or {}).items():
             if not isinstance(name, str) or not name:
@@ -96,7 +132,15 @@ class VirtualFiles:
                 raise ValueError("files exceed the total size limit")
             if len(self._contents) >= MAX_FILES:
                 raise ValueError("too many files")
-            self._contents[normalize_name(name)] = data
+            canonical = _tree_path(name) if tree else normalize_name(name)
+            if tree:
+                if not canonical or canonical in self._contents:
+                    raise ValueError("duplicate virtual file or root entry")
+                parts = canonical.split("\\")
+                self._directories.update("\\".join(parts[:i]) for i in range(1, len(parts)))
+            self._contents[canonical] = data
+        if self._directories.intersection(self._contents):
+            raise ValueError("virtual file conflicts with a directory")
         # Stable identities for the immutable canonical names, not handles
         # or content hashes. Different names with equal bytes remain distinct.
         self._file_indexes = {name: i for i, name in enumerate(sorted(self._contents), 1)}
@@ -115,8 +159,14 @@ class VirtualFiles:
         self._next_handle += 1
         return handle
 
+    def _canonical(self, name: str) -> str:
+        return _tree_path(name) if self._tree else normalize_name(name)
+
     def open(self, name: str, *, readable: bool = True) -> int:
-        name = normalize_name(name)
+        try:
+            name = self._canonical(name)
+        except ValueError:
+            return INVALID_HANDLE
         data = self._contents.get(name)
         if data is None:
             return INVALID_HANDLE
@@ -126,12 +176,32 @@ class VirtualFiles:
         return handle
 
     def find_first(self, pattern: str) -> tuple[int, bytes | None]:
-        """Start a bounded search of the flat mapped namespace."""
+        """Start a bounded search of the mapped namespace."""
         handle, record, _ = self.find_first_checked(pattern)
         return handle, record
 
     def find_first_checked(self, pattern: str) -> tuple[int, bytes | None, int]:
-        pattern = normalize_name(pattern)
+        if self._tree:
+            try:
+                full = _tree_path(pattern, search=True)
+            except ValueError:
+                return INVALID_HANDLE, None, ERROR_INVALID_PARAMETER
+            parent, _, pattern = full.rpartition("\\")
+            if parent not in self._directories:
+                return INVALID_HANDLE, None, ERROR_PATH_NOT_FOUND
+            entries = []
+            for name in self._directories:
+                directory, _, leaf = name.rpartition("\\")
+                if name and directory == parent:
+                    entries.append((leaf, 0, FILE_ATTRIBUTE_DIRECTORY))
+            for name, data in self._contents.items():
+                directory, _, leaf = name.rpartition("\\")
+                if directory == parent:
+                    entries.append((leaf, len(data), FILE_ATTRIBUTE_READONLY))
+        else:
+            pattern = normalize_name(pattern)
+            entries = [(name, len(data), FILE_ATTRIBUTE_READONLY)
+                       for name, data in self._contents.items()]
         if not pattern:
             return INVALID_HANDLE, None, ERROR_INVALID_PARAMETER
         if len(self._searches) >= MAX_SEARCHES:
@@ -145,7 +215,7 @@ class VirtualFiles:
         # The common Win32 all-files expression includes extensionless files.
         pattern = "*" if pattern == "*.*" else pattern.replace("[", "[[]")
         matches = deque()
-        for name, data in sorted(self._contents.items()):
+        for name, size, attributes in sorted(entries):
             if not name or "\0" in name or not fnmatchcase(name, pattern):
                 continue
             try:
@@ -156,7 +226,7 @@ class VirtualFiles:
                 continue
             # 44-byte fixed header, WCHAR[260] name, WCHAR[14] alternate
             # name. Synthetic fixed timestamps, no reserved values or short names.
-            record = _attribute_record(len(data)) + struct.pack("<8x520s28x", encoded)
+            record = _attribute_record(size, attributes) + struct.pack("<8x520s28x", encoded)
             matches.append(record)
         if not matches:
             return INVALID_HANDLE, None, ERROR_FILE_NOT_FOUND
@@ -256,8 +326,25 @@ class VirtualFiles:
 
     def named_size(self, name: str) -> int | None:
         """Query a file by name without allocating a handle."""
-        data = self._contents.get(normalize_name(name))
-        return len(data) if data is not None else None
+        info, error = self.named_information(name)
+        if error or info[0] == FILE_ATTRIBUTE_DIRECTORY:
+            return None
+        return info[1]
+
+    def named_information(self, name: str) -> tuple[tuple[int, int] | None, int]:
+        """Resolve attributes and extent without allocating a file handle."""
+        try:
+            name = self._canonical(name)
+        except ValueError:
+            return None, ERROR_INVALID_PARAMETER
+        if name in self._directories:
+            return (FILE_ATTRIBUTE_DIRECTORY, 0), 0
+        data = self._contents.get(name)
+        if data is not None:
+            return (FILE_ATTRIBUTE_READONLY, len(data)), 0
+        if self._tree and name.rpartition("\\")[0] not in self._directories:
+            return None, ERROR_PATH_NOT_FOUND
+        return None, ERROR_FILE_NOT_FOUND
 
     def create_mapping(self, handle: int, size: int) -> tuple[int, int]:
         """Retain immutable file bytes independently of the source handle."""
@@ -376,8 +463,11 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None):
         name = _read_utf16(memory, name_pointer)
         if name is None:
             return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
-        if table.named_size(name) is None:
-            return fail(ERROR_FILE_NOT_FOUND, INVALID_HANDLE)
+        info, error = table.named_information(name)
+        if error:
+            return fail(error, INVALID_HANDLE)
+        if info[0] == FILE_ATTRIBUTE_DIRECTORY:
+            return fail(ERROR_ACCESS_DENIED, INVALID_HANDLE)
         handle = table.open(name, readable=access == GENERIC_READ)
         return (fail(ERROR_NOT_ENOUGH_MEMORY, INVALID_HANDLE)
                 if handle == INVALID_HANDLE else handle)
@@ -476,26 +566,26 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None):
             return fail(ERROR_INVALID_PARAMETER)
         return 1
 
-    def named_size(name_pointer):
+    def named_information(name_pointer):
         if not name_pointer:
             return None, ERROR_INVALID_PARAMETER
         name = _read_utf16(memory, name_pointer)
         if name is None:
             return None, ERROR_INVALID_PARAMETER
-        size = table.named_size(name)
-        return (None, ERROR_FILE_NOT_FOUND) if size is None else (size, 0)
+        return table.named_information(name)
 
     def get_file_attributes(name_pointer=0, *_rest):
-        _, error = named_size(name_pointer)
-        return fail(error, INVALID_FILE_ATTRIBUTES) if error else FILE_ATTRIBUTE_READONLY
+        info, error = named_information(name_pointer)
+        return fail(error, INVALID_FILE_ATTRIBUTES) if error else info[0]
 
     def get_file_attributes_ex(name_pointer=0, level=0, output=0, *_rest):
         if level & 0xFFFFFFFF or not output:
             return fail(ERROR_INVALID_PARAMETER)
-        size, error = named_size(name_pointer)
+        info, error = named_information(name_pointer)
         if error:
             return fail(error)
-        record = _attribute_record(size)
+        attributes, size = info
+        record = _attribute_record(size, attributes)
         try:
             memory.write(output, record)
         except MemoryFault:
