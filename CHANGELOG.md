@@ -99,6 +99,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Explicit multisample D32/S8 resolution into a shader-readable
+  64x64 snapshot. Select sample-zero, minimum or maximum depth, and
+  independently select first/paired stencil or bitwise OR/AND.
+  Full-span validation and source snapshots cover aliases, unreadable
+  /unwritable surfaces and malformed late stencil words. Seven tests
+  compare 72 whole images and guest depth-texture comparisons.
+
 - The Win32 memory opt-in now exposes ten fixed system and topology
   queries, consistent with the guest CPUID and heap page/granularity
   constants. Exact x64 SYSTEM_INFO, PROCESSOR_NUMBER, affinity and

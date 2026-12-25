@@ -99,6 +99,7 @@ CMD_CLEAR_MULTISAMPLE_DEPTH_STENCIL = 65
 CMD_DRAW_MULTISAMPLE_TRIANGLE_Z = 66
 CMD_DRAW_MULTISAMPLE_TEXTURED_TRIANGLE = 67
 CMD_DRAW_MULTISAMPLE_TEXTURED_INDEXED = 68
+CMD_RESOLVE_DEPTH_STENCIL = 69
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -111,6 +112,9 @@ _COMPARISONS = (
     lambda _incoming, _stored: True,
 )
 STENCIL_MAX = 0xFF
+RESOLVE_DEPTH_SAMPLE_ZERO, RESOLVE_DEPTH_MIN, RESOLVE_DEPTH_MAX = range(3)
+(RESOLVE_STENCIL_SAMPLE_ZERO, RESOLVE_STENCIL_DEPTH_SAMPLE,
+ RESOLVE_STENCIL_OR, RESOLVE_STENCIL_AND) = range(4)
 _STENCIL_OPERATIONS = (
     lambda old, _ref: old,
     lambda _old, _ref: 0,
@@ -489,10 +493,7 @@ class GpuDevice:
     def read_depth_stencil(self, offset: int) -> bool:
         """Export the bound pair as row-major little-endian D32/S8 records."""
         size = DEPTH_STENCIL_READBACK_BYTES
-        if (type(offset) is not int or offset % 4
-                or not FRAMEBUFFER_BYTES <= offset <= VRAM_SIZE - size
-                or (offset < self.target_offset + FRAMEBUFFER_BYTES
-                    and self.target_offset < offset + size)):
+        if not self._valid_depth_span(offset, size):
             return False
         # The export must not overwrite the display or the active colour
         # target. A single checked write publishes the complete snapshot;
@@ -689,14 +690,58 @@ class GpuDevice:
             self.target_offset = previous
         return True
 
-    def _valid_sample_depth_span(self, offset: int, samples: int) -> bool:
-        if type(samples) is not int or samples not in _SAMPLE_POSITIONS:
-            return False
-        size = samples * DEPTH_STENCIL_READBACK_BYTES
+    def _valid_depth_span(self, offset: int, size: int) -> bool:
         return (type(offset) is int and offset % 4 == 0
                 and FRAMEBUFFER_BYTES <= offset <= VRAM_SIZE - size
                 and not (offset < self.target_offset + FRAMEBUFFER_BYTES
                          and self.target_offset < offset + size))
+
+    def _valid_sample_depth_span(self, offset: int, samples: int) -> bool:
+        return (type(samples) is int and samples in _SAMPLE_POSITIONS
+                and self._valid_depth_span(offset, samples * DEPTH_STENCIL_READBACK_BYTES))
+
+    def resolve_depth_stencil(self, source: int, samples: int, destination: int,
+                              depth_mode: int, stencil_mode: int) -> bool:
+        """Resolve explicit sample-major D32/S8 planes to one row-major snapshot."""
+        size = DEPTH_STENCIL_READBACK_BYTES
+        if (not self._valid_sample_depth_span(source, samples)
+                or not self._valid_depth_span(destination, size)
+                or type(depth_mode) is not int or depth_mode not in (
+                    RESOLVE_DEPTH_SAMPLE_ZERO, RESOLVE_DEPTH_MIN, RESOLVE_DEPTH_MAX)
+                or type(stencil_mode) is not int or stencil_mode not in (
+                    RESOLVE_STENCIL_SAMPLE_ZERO, RESOLVE_STENCIL_DEPTH_SAMPLE,
+                    RESOLVE_STENCIL_OR, RESOLVE_STENCIL_AND)):
+            return False
+        try:
+            snapshot = self.memory.read(VRAM_BASE + source, samples * size)
+            self.memory.check_write(VRAM_BASE + destination, size)
+        except MemoryFault:
+            return False
+        # Check every source record, even those excluded by the selection
+        # modes. Snapshot all planes before any write, including aliases.
+        records = tuple(struct.iter_unpack("<II", snapshot))
+        if any(stencil > STENCIL_MAX for _, stencil in records):
+            return False
+        pixels = FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT
+        resolved = bytearray(size)
+        for pixel in range(pixels):
+            depth, stencil = records[pixel]
+            depth_stencil = stencil
+            for plane in range(1, samples):
+                candidate, other = records[plane * pixels + pixel]
+                # Strict comparison retains the first sample on a tie.
+                if ((depth_mode == RESOLVE_DEPTH_MIN and candidate < depth)
+                        or (depth_mode == RESOLVE_DEPTH_MAX and candidate > depth)):
+                    depth, depth_stencil = candidate, other
+                if stencil_mode == RESOLVE_STENCIL_OR:
+                    stencil |= other
+                elif stencil_mode == RESOLVE_STENCIL_AND:
+                    stencil &= other
+            if stencil_mode == RESOLVE_STENCIL_DEPTH_SAMPLE:
+                stencil = depth_stencil
+            struct.pack_into("<II", resolved, pixel * DEPTH_STENCIL_RECORD_BYTES, depth, stencil)
+        self.memory.write(VRAM_BASE + destination, bytes(resolved))
+        return True
 
     def clear_multisample_depth_stencil(self, offset: int, samples: int,
                                        depth: int, stencil: int) -> bool:
@@ -2198,6 +2243,7 @@ class GpuDevice:
         CMD_DRAW_MULTISAMPLE_TRIANGLE_Z: (14, "draw_multisample_triangle_z", True),
         CMD_DRAW_MULTISAMPLE_TEXTURED_TRIANGLE: (6, "draw_multisample_textured_triangle", True),
         CMD_DRAW_MULTISAMPLE_TEXTURED_INDEXED: (8, "draw_multisample_textured_indexed", True),
+        CMD_RESOLVE_DEPTH_STENCIL: (6, "resolve_depth_stencil", True),
         CMD_READ_DEPTH_STENCIL: (2, "read_depth_stencil", True),
         CMD_GENERATE_TEXTURE_MIPS: (5, "generate_texture_mips", True),
         CMD_SET_TEXTURE_LOD: (2, "set_texture_lod", True),

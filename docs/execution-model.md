@@ -1618,7 +1618,9 @@ remain restricted to the separate virtual reservation arena.
   `66` DRAW_MULTISAMPLE_TRIANGLE_Z(colour offset, depth offset, sample count, x0, y0, z0, x1, y1, z1, x2, y2, z2, color),
   `67` DRAW_MULTISAMPLE_TEXTURED_TRIANGLE(colour offset, depth offset, sample count, vertex offset, shaded),
   `68` DRAW_MULTISAMPLE_TEXTURED_INDEXED(colour offset, depth offset, sample count,
-  vertex offset, index offset, index count, shaded)
+  vertex offset, index offset, index count, shaded),
+  `69` RESOLVE_DEPTH_STENCIL(source offset, sample count, destination offset,
+  depth mode, stencil mode)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -2056,6 +2058,24 @@ remain restricted to the separate virtual reservation arena.
   indices, and no part of an invalid batch is published. This does not
   add indexed point/line multisampling, instanced sample draws,
   hardware resource binding, shader execution or scheduling.
+- `RESOLVE_DEPTH_STENCIL` exports the complete two/four/eight
+  sample-major D32/S8 planes to one row-major 64x64 snapshot (32 KiB,
+  the same eight-byte record layout used by READ_DEPTH_STENCIL).
+  Depth mode 0 selects sample zero, 1 selects the minimum unsigned
+  D32, and 2 selects the maximum D32; equal extrema retain the
+  earliest sample. Stencil mode 0 selects sample zero, 1 selects the
+  stencil paired with the selected depth, 2 bitwise ORs all samples
+  and 3 bitwise ANDs all samples. These are explicit synthetic modes,
+  not an implicit hardware or API resolve. The entire source is
+  readable and every stencil DWORD must hold only its low byte,
+  even in planes unused by a selection. The complete destination
+  span must be writable (not readable); both offsets are four-byte
+  aligned and exclude the display and ordinary bound colour target.
+  Source/destination aliases are allowed: the complete source is
+  snapshotted before publishing one resolved record plane. Draw
+  state, ordinary private depth/stencil attachments and colour target
+  binding are unchanged. The resulting snapshot can be bound as a
+  D32/S8 texture for grayscale or raw per-tap depth comparisons.
 - `SET_DEPTH_STENCIL_ATTACHMENT(slot)` selects one of four persistent
   64x64 pairs of private synthetic depth/stencil planes (slots 0–3).
   Slot 0 is bound by default, preserving the original shared-plane behavior.
