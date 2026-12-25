@@ -1093,7 +1093,7 @@ See [Intel SDM, PSIGNB/W/D and PMULHRSW](https://www.intel.com/content/www/us/en
   conflicts, empty components, other dot components, drive/absolute/UNC
   input mapping names, control characters, wildcards in stored names and trailing
   spaces/periods are rejected. There are no explicit empty directories
-  except the root, symlinks, drive state, or directory handles.
+  except the root, symlinks or drive state.
 - Tree mode additionally resolves
   [GetCurrentDirectoryW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getcurrentdirectory)
   and [SetCurrentDirectoryW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setcurrentdirectory).
@@ -1151,8 +1151,20 @@ See [Intel SDM, PSIGNB/W/D and PMULHRSW](https://www.intel.com/content/www/us/en
   DWORD arguments use their low 32 bits. Missing files, write access,
   creation/truncation modes, overlapped I/O flags and other unsupported
   options return `INVALID_HANDLE` without allocating a handle.
-  Zero-access handles can query this synthetic size and close but cannot
+  Zero-access file handles can query this synthetic size and close but cannot
   read or seek; there is no security descriptor or host permission model.
+  In explicit tree mode only, a directory (including the root) can also
+  be opened with FILE_FLAG_BACKUP_SEMANTICS (0x02000000) combined with
+  the listed attributes, OPEN_EXISTING and desired access 0,
+  FILE_READ_ATTRIBUTES or GENERIC_READ. There are at most 32 directory
+  handles, with distinct non-recycled handles and stable metadata
+  identities. This flag is only an opt-in to a synthetic metadata object:
+  it does not grant privileges, access host paths or add backup/restore.
+  File opens using that flag and any write access remain unsupported.
+  Directory read, seek, byte-size and mapping requests fail with error 5;
+  named and handle metadata expose zero extent. Directory GetFileTime
+  requires FILE_READ_ATTRIBUTES or GENERIC_READ. CloseHandle releases
+  the handle; FindClose accepts only search handles.
   [`ReadFile`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-readfile)
   consumes all five Win64 arguments. Only a null OVERLAPPED pointer
   is accepted, the requested length uses its low DWORD, and a writable
@@ -1197,7 +1209,8 @@ See [Intel SDM, PSIGNB/W/D and PMULHRSW](https://www.intel.com/content/www/us/en
   names, invalid pointers and unsupported information levels fail without
   changing the output, allocating handles or moving any cursor.
 - [`GetFileTime`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfiletime)
-  accepts a readable virtual file handle and three optional eight-byte
+  accepts a readable virtual file handle or a directory handle opened with
+  attribute access and three optional eight-byte
   FILETIME output pointers. All requested spans must be writable and
   disjoint before any is written; null outputs are omitted, including
   all three at once. Each result is the same fixed FILETIME
@@ -1210,10 +1223,11 @@ See [Intel SDM, PSIGNB/W/D and PMULHRSW](https://www.intel.com/content/www/us/en
   No host file times, access-time updates or SetFileTime are provided.
 - [`GetFileInformationByHandle`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfileinformationbyhandle)
   writes a 52-byte `BY_HANDLE_FILE_INFORMATION` record for either a
-  readable or metadata-only virtual file handle. Attributes and three
+  readable or metadata-only virtual file/directory handle. Attributes and three
   timestamps match the named queries. One synthetic volume (serial 1)
   has a nonzero file index for each canonical name: the one-based
-  ordinal in the immutable sorted name inventory. Reopening or using
+  ordinal in the immutable sorted file inventory. Directories receive
+  their own sorted ordinals after all file IDs (root first). Reopening or using
   another spelling/path that normalizes to the same name preserves
   identity; different canonical names retain distinct indexes even if
   the bytes are identical. These IDs are scoped to this guest table,
@@ -1221,19 +1235,24 @@ See [Intel SDM, PSIGNB/W/D and PMULHRSW](https://www.intel.com/content/www/us/en
 - [`GetFileInformationByHandleEx`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getfileinformationbyhandleex)
   supports three read-only fixed record classes, using their Win64
   layouts: FileBasicInfo (0, 40 bytes: four fixed timestamps including
-  change time, read-only attributes and zero padding), FileStandardInfo
+  change time, file/directory attributes and zero padding), FileStandardInfo
   (1, 24 bytes: allocation and EOF lengths both equal the supplied
-  byte count, link count 1, delete-pending and directory flags both
-  zero, zero padding), FileIdInfo (18, 24 bytes: 64-bit volume serial
+  byte count (zero for directories), link count 1, delete-pending zero,
+  directory flag 1 for directories and 0 for files, zero padding), FileIdInfo (18, 24 bytes: 64-bit volume serial
   and a 128-bit little-endian representation of the same file index).
   The class and buffer size use their low DWORDs. The declared size
   must hold the full record; only that record's span is written, not
   the unused capacity. Invalid output, insufficient size and other
-  classes fail with ERROR_INVALID_PARAMETER; a nonfile or closed
+  classes fail with ERROR_INVALID_PARAMETER; a nonfile/nondirectory or closed
   handle returns ERROR_INVALID_HANDLE. Both calls return 1 on success,
   0 on failure; success preserves optional last error. Neither changes
   a cursor, allocates a handle nor reads host metadata. Allocation length
   is a property of the byte-backed synthetic file, not a disk layout.
+- `GetFileType` reports FILE_TYPE_DISK (1) for the virtual file and
+  directory handle types, including metadata-only handles. Unknown,
+  closed, search and mapping handles return FILE_TYPE_UNKNOWN (0)
+  with optional last error 6; success preserves last error. This
+  is a type label only, not a physical disk or volume query.
 - `FindFirstFileW(pattern, output)`, `FindNextFileW(search, output)`
   and `FindClose(search)` enumerate the same virtual contents without
   opening any data file. The base-name pattern is case-folded and supports
@@ -1290,9 +1309,9 @@ See [Intel SDM, PSIGNB/W/D and PMULHRSW](https://www.intel.com/content/www/us/en
   synthetic return values, checked pointers and immutable data remain:
   missing names or unmatched patterns report 2 (FILE_NOT_FOUND);
   tree mode missing parents report 3 (PATH_NOT_FOUND), malformed paths
-  report 87, and directory opens report 5;
-  a full search table reports 4 (TOO_MANY_OPEN_FILES); metadata-only
-  reads/seeks report 5 (ACCESS_DENIED); unknown, closed or wrong-kind
+  report 87, and directory opens without the explicit flag report 5;
+  a full search or directory-handle table reports 4 (TOO_MANY_OPEN_FILES);
+  metadata-only reads/seeks and directory byte-stream operations report 5 (ACCESS_DENIED); unknown, closed or wrong-kind
   handles report 6 (INVALID_HANDLE); exhaustion of the monotonic handle
   namespace reports 8 (NOT_ENOUGH_MEMORY); an exhausted search reports
   18 (NO_MORE_FILES); unsupported arguments, bad output spans or

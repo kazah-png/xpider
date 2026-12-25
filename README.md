@@ -5,7 +5,7 @@
 # Xpider: experimental x86-64 foundation
 
 [![Tests](https://github.com/kazah-png/xpider/actions/workflows/tests.yml/badge.svg)](https://github.com/kazah-png/xpider/actions/workflows/tests.yml)
-[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-40.9%25%20estimated-orange)](docs/progress.md)
+[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-41.0%25%20estimated-orange)](docs/progress.md)
 
 This project is an early research foundation for a future emulator. **It is not yet a functional Xbox One or Xbox Series X emulator and cannot run games for either console.** It runs synthetic programs and a minimal compiler-built test and can inspect certain 64-bit PE32+ files. Successfully inspecting a file does not mean it can be executed.
 
@@ -110,6 +110,8 @@ For controlled Python callers, `create_pe_cpu(image, files={"left/a": b"one", "r
 retains a bounded, explicit relative directory tree instead of collapsing
 basenames. Named metadata and immediate-child enumeration include inferred
 directories; file handles still expose only the supplied read-only bytes.
+A directory can be opened for metadata with FILE_FLAG_BACKUP_SEMANTICS;
+its identity is distinct from file identities and it has no byte stream.
 In tree mode, GetCurrentDirectoryW and SetCurrentDirectoryW query or change
 the process's inferred directory within `C:\Xpider`, with consistent relative
 path lookup and PEB metadata. GetFullPathNameW resolves those same canonical

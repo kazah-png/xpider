@@ -31,6 +31,10 @@ FILE_BASIC_INFO = 0
 FILE_STANDARD_INFO = 1
 FILE_ID_INFO = 18
 GENERIC_READ = 0x80000000
+FILE_READ_ATTRIBUTES = 0x80
+FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+FILE_TYPE_DISK = 1
+MAX_DIRECTORY_HANDLES = 32
 OPEN_EXISTING = 3
 FILE_SHARE_MASK = 7
 INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
@@ -110,6 +114,7 @@ class _FileHandle:
     readable: bool
     file_index: int
     position: int = 0
+    directory: bool = False
 
 
 class VirtualFiles:
@@ -148,6 +153,10 @@ class VirtualFiles:
         # Stable identities for the immutable canonical names, not handles
         # or content hashes. Different names with equal bytes remain distinct.
         self._file_indexes = {name: i for i, name in enumerate(sorted(self._contents), 1)}
+        # Keep the established file IDs; directories get distinct ordinals
+        # after them, sorted by canonical path (the root sorts first).
+        self._directory_indexes = {
+            name: i for i, name in enumerate(sorted(self._directories), len(self._file_indexes)+1)}
         self._handles: dict[int, _FileHandle] = {}
         self._searches: dict[int, deque[bytes]] = {}
         self._next_handle = FILE_HANDLE_BASE
@@ -245,6 +254,29 @@ class VirtualFiles:
             self._handles[handle] = _FileHandle(data, readable, self._file_indexes[name])
         return handle
 
+    def open_directory(self, name: str, *, read_attributes: bool = False) -> tuple[int, int]:
+        """Open an existing inferred directory as a metadata object only."""
+        if not self._tree:
+            return INVALID_HANDLE, ERROR_INVALID_PARAMETER
+        try:
+            canonical = self._resolve_tree_path(name)
+        except ValueError:
+            return INVALID_HANDLE, ERROR_INVALID_PARAMETER
+        if canonical not in self._directories:
+            if canonical in self._contents:
+                return INVALID_HANDLE, ERROR_DIRECTORY
+            parent = canonical.rpartition("\\")[0]
+            error = ERROR_FILE_NOT_FOUND if parent in self._directories else ERROR_PATH_NOT_FOUND
+            return INVALID_HANDLE, error
+        if sum(entry.directory for entry in self._handles.values()) >= MAX_DIRECTORY_HANDLES:
+            return INVALID_HANDLE, ERROR_TOO_MANY_OPEN_FILES
+        handle = self._allocate_handle()
+        if handle == INVALID_HANDLE:
+            return handle, ERROR_NOT_ENOUGH_MEMORY
+        self._handles[handle] = _FileHandle(
+            b"", read_attributes, self._directory_indexes[canonical], directory=True)
+        return handle, 0
+
     def find_first(self, pattern: str) -> tuple[int, bytes | None]:
         """Start a bounded search of the mapped namespace."""
         handle, record, _ = self.find_first_checked(pattern)
@@ -322,18 +354,19 @@ class VirtualFiles:
     def find_close(self, handle: int) -> int:
         return int(self._searches.pop(handle, None) is not None)
 
-    def handle_error(self, handle: int, *, require_readable: bool = False) -> int:
+    def handle_error(self, handle: int, *, require_readable: bool = False,
+                     allow_directory: bool = False) -> int:
         entry = self._handles.get(handle)
         if entry is None:
             return ERROR_INVALID_HANDLE
-        if require_readable and not entry.readable:
+        if require_readable and (not entry.readable or (entry.directory and not allow_directory)):
             return ERROR_ACCESS_DENIED
         return 0
 
     def read(self, handle: int, size: int, *, advance: bool = True) -> bytes | None:
         """Return at most size bytes; optionally preview without moving the cursor."""
         entry = self._handles.get(handle)
-        if entry is None or not entry.readable or size < 0:
+        if entry is None or entry.directory or not entry.readable or size < 0:
             return None
         chunk = entry.data[entry.position:entry.position + size]
         if advance:
@@ -369,8 +402,16 @@ class VirtualFiles:
         return new_position, 0
 
     def size(self, handle: int) -> int | None:
+        size, _ = self.size_checked(handle)
+        return size
+
+    def size_checked(self, handle: int) -> tuple[int | None, int]:
         entry = self._handles.get(handle)
-        return len(entry.data) if entry is not None else None
+        if entry is None:
+            return None, ERROR_INVALID_HANDLE
+        if entry.directory:
+            return None, ERROR_ACCESS_DENIED
+        return len(entry.data), 0
 
     def information(self, handle: int, info_class: int | None = None) -> tuple[bytes | None, int]:
         """Return a synthetic handle metadata record, including metadata-only opens."""
@@ -378,18 +419,19 @@ class VirtualFiles:
         if entry is None:
             return None, ERROR_INVALID_HANDLE
         size, index = len(entry.data), entry.file_index
+        attr = FILE_ATTRIBUTE_DIRECTORY if entry.directory else FILE_ATTRIBUTE_READONLY
         if info_class is None:
-            attributes = _attribute_record(size)
+            attributes = _attribute_record(size, attr)
             return (attributes[:28] + struct.pack("<I", VIRTUAL_VOLUME_SERIAL)
                     + attributes[28:] + struct.pack("<III", 1, index >> 32,
                                                     index & 0xFFFFFFFF)), 0
         if info_class == FILE_BASIC_INFO:
             return struct.pack("<QQQQI4x", *([FILETIME_EPOCH] * 4),
-                               FILE_ATTRIBUTE_READONLY), 0
+                               attr), 0
         if info_class == FILE_STANDARD_INFO:
-            # The virtual backing store is exactly the supplied bytes:
-            # no disk clusters, sparse extents, directories or pending deletes.
-            return struct.pack("<QQIBB2x", size, size, 1, 0, 0), 0
+            # No disk clusters, sparse extents or pending deletes.
+            # A directory has no byte stream; its synthetic extent is zero.
+            return struct.pack("<QQIBB2x", size, size, 1, 0, int(entry.directory)), 0
         if info_class == FILE_ID_INFO:
             return struct.pack("<Q", VIRTUAL_VOLUME_SERIAL) + index.to_bytes(16, "little"), 0
         return None, ERROR_INVALID_PARAMETER
@@ -520,16 +562,22 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             set_last_error(code)
         return result
     def create_file(name_pointer, access, share, security, disposition, flags, template):
-        # Only the synchronous, existing-file, read-only subset is modelled.
+        # Only synchronous, existing-file read access and explicitly
+        # requested virtual-directory metadata are modelled.
         # DWORD arguments live in the low half of their ABI slots.
         access &= 0xFFFFFFFF
         share &= 0xFFFFFFFF
         disposition &= 0xFFFFFFFF
         flags &= 0xFFFFFFFF
-        if (not name_pointer or access not in (0, GENERIC_READ)
+        backup = bool(flags & FILE_FLAG_BACKUP_SEMANTICS)
+        base_flags = flags & ~FILE_FLAG_BACKUP_SEMANTICS
+        valid_access = access in (0, GENERIC_READ) or (
+            table._tree and backup and access == FILE_READ_ATTRIBUTES)
+        if (not name_pointer or not valid_access
                 or share & ~FILE_SHARE_MASK or security or template
                 or disposition != OPEN_EXISTING
-                or flags not in (0, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY)):
+                or (backup and not table._tree)
+                or base_flags not in (0, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY)):
             return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
         name = _read_utf16(memory, name_pointer)
         if name is None:
@@ -538,7 +586,13 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         if error:
             return fail(error, INVALID_HANDLE)
         if info[0] == FILE_ATTRIBUTE_DIRECTORY:
-            return fail(ERROR_ACCESS_DENIED, INVALID_HANDLE)
+            if not backup:
+                return fail(ERROR_ACCESS_DENIED, INVALID_HANDLE)
+            handle, error = table.open_directory(name, read_attributes=bool(access))
+            return fail(error, INVALID_HANDLE) if error else handle
+        # The new flag is scoped to directory metadata in the explicit tree.
+        if backup:
+            return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
         handle = table.open(name, readable=access == GENERIC_READ)
         return (fail(ERROR_NOT_ENOUGH_MEMORY, INVALID_HANDLE)
                 if handle == INVALID_HANDLE else handle)
@@ -597,9 +651,9 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         return low_result
 
     def get_file_size(handle=0, high_pointer=0, *_rest):
-        size = table.size(handle)
-        if size is None:
-            return fail(ERROR_INVALID_HANDLE, 0xFFFFFFFF)
+        size, error = table.size_checked(handle)
+        if error:
+            return fail(error, 0xFFFFFFFF)
         if high_pointer:
             try:
                 memory.write(high_pointer, (size >> 32).to_bytes(4, "little"))
@@ -626,9 +680,9 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         return 1
 
     def get_file_size_ex(handle=0, output=0, *_rest):
-        size = table.size(handle)
-        if size is None:
-            return fail(ERROR_INVALID_HANDLE)
+        size, error = table.size_checked(handle)
+        if error:
+            return fail(error)
         if not output:
             return fail(ERROR_INVALID_PARAMETER)
         try:
@@ -644,6 +698,10 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         if name is None:
             return None, ERROR_INVALID_PARAMETER
         return table.named_information(name)
+
+    def get_file_type(handle=0, *_rest):
+        error = table.handle_error(handle)
+        return fail(error) if error else FILE_TYPE_DISK
 
     def get_file_attributes(name_pointer=0, *_rest):
         info, error = named_information(name_pointer)
@@ -664,7 +722,7 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         return 1
 
     def get_file_time(handle=0, creation=0, access=0, modified=0, *_rest):
-        error = table.handle_error(handle, require_readable=True)
+        error = table.handle_error(handle, require_readable=True, allow_directory=True)
         if error:
             return fail(error)
         # Each requested FILETIME is optional. Validate all distinct
@@ -837,6 +895,7 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         ("kernel32.dll", "SetFilePointerEx"): set_file_pointer_ex,
         ("kernel32.dll", "GetFileSize"): get_file_size,
         ("kernel32.dll", "GetFileSizeEx"): get_file_size_ex,
+        ("kernel32.dll", "GetFileType"): get_file_type,
         ("kernel32.dll", "GetFileAttributesW"): get_file_attributes,
         ("kernel32.dll", "GetFileAttributesExW"): get_file_attributes_ex,
         ("kernel32.dll", "GetFileTime"): get_file_time,
@@ -861,7 +920,7 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
 
 FILE_TREE_SYMBOLS = ("GetCurrentDirectoryW", "SetCurrentDirectoryW", "GetFullPathNameW")
 FILE_SYMBOLS = ("CreateFileW", "ReadFile", "SetFilePointer", "SetFilePointerEx",
-                "GetFileSize", "GetFileSizeEx", "GetFileAttributesW",
+                "GetFileSize", "GetFileSizeEx", "GetFileType", "GetFileAttributesW",
                 "GetFileAttributesExW", "GetFileTime", "GetFileInformationByHandle",
                 "GetFileInformationByHandleEx", "FindFirstFileW", "FindNextFileW",
                 "FindClose", "CreateFileMappingW", "MapViewOfFile",

@@ -91,6 +91,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Explicit virtual trees now support a bounded metadata-only directory
+  handle using CreateFileW with FILE_FLAG_BACKUP_SEMANTICS and OPEN_EXISTING.
+  Directory identities follow file IDs without renumbering them; legacy,
+  Basic, Standard and Id records agree with named attributes. Read, seek,
+  byte-size and mapping requests reject directory handles. GetFileType
+  recognises virtual files/directories and rejects searches, mappings and
+  closed handles. No host paths, access-control or backup operations.
+
 - Synthetic `SetVoiceOutputMatrix` and `GetVoiceOutputMatrix` expose
   a checked four-coefficient stereo output matrix (signed Q16.16,
   identity by default). Route the normalized and resampled inputs
