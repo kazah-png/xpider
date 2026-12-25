@@ -72,9 +72,11 @@ GLOBAL_STORE_WIDTHS = {GLOBAL_STORE_BYTE: 1, GLOBAL_STORE_SHORT: 2,
                        GLOBAL_STORE_DWORD: 4, GLOBAL_STORE_DWORDX2: 8,
                        GLOBAL_STORE_DWORDX3: 12, GLOBAL_STORE_DWORDX4: 16}
 # Public gfx1030 dword and qword global atomics, no scalar base or cache
-# modifiers. Map to the shared integer atomic ALU (exchange uses op 45).
+# modifiers. Map to the shared integer atomic ALU (exchange uses op 45,
+# compare/exchange op 48 with global's reversed operand order).
 GLOBAL_ATOMIC_ALU = {
     0xDCC08000: (4, 45),  # SWAP
+    0xDCC48000: (4, 48),  # CMPSWAP
     0xDCC88000: (4, 0),  # ADD
     0xDCCC8000: (4, 1),  # SUB
     0xDCD48000: (4, 5),  # SMIN
@@ -85,6 +87,7 @@ GLOBAL_ATOMIC_ALU = {
     0xDCE88000: (4, 10),  # OR
     0xDCEC8000: (4, 11),  # XOR
     0xDD408000: (8, 45),  # SWAP_X2
+    0xDD448000: (8, 48),  # CMPSWAP_X2
     0xDD488000: (8, 0),  # ADD_X2
     0xDD4C8000: (8, 1),  # SUB_X2
     0xDD548000: (8, 5),  # SMIN_X2
@@ -414,9 +417,10 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             addr, data, saddr, dst = ((operands >> shift) & 0xFF
                                       for shift in (0, 8, 16, 24))
             returning = bool(global_op & GLOBAL_ATOMIC_GLC)
-            width, _ = GLOBAL_ATOMIC_ALU[global_op & ~GLOBAL_ATOMIC_GLC]
+            width, alu = GLOBAL_ATOMIC_ALU[global_op & ~GLOBAL_ATOMIC_GLC]
             count = width // 4
-            if (addr + 1 >= VGPR_COUNT or data + count > VGPR_COUNT
+            source_count = 2 * count if alu == 48 else count
+            if (addr + 1 >= VGPR_COUNT or data + source_count > VGPR_COUNT
                     or saddr != GLOBAL_SADDR_OFF
                     or (dst + count > VGPR_COUNT if returning else dst != 0)):
                 raise WaveProgramError("unsupported global atomic operand")
@@ -677,6 +681,7 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
                     raise WaveProgramError("unaligned or out-of-range global atomic address")
                 addresses.append((lane, address))
             sources = registers[src1:src1 + count]
+            compare_sources = registers[src1 + count:src1 + 2 * count] if alu == 48 else ()
             returned = ([list(registers[dst + i]) for i in range(count)]
                         if op & GLOBAL_ATOMIC_GLC else None)
             # Explicit deterministic single-wave ordering; no hardware
@@ -684,7 +689,14 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
             for lane, address in addresses:
                 data = sum(source[lane] << (32*i) for i, source in enumerate(sources))
                 old = int.from_bytes(global_data[address:address + width], "little")
-                new = _atomic_alu(alu, old, data, 0, bits=8*width)
+                if alu == 48:
+                    # Global DATA contains replacement followed by comparison;
+                    # DS_CMPST uses the opposite order. Both are full words.
+                    comparison = sum(source[lane] << (32*i)
+                                     for i, source in enumerate(compare_sources))
+                    new = _atomic_alu(alu, old, comparison, data, bits=8*width)
+                else:
+                    new = _atomic_alu(alu, old, data, 0, bits=8*width)
                 global_data[address:address + width] = new.to_bytes(width, "little")
                 if returned is not None:
                     for i in range(count):

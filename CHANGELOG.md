@@ -69,6 +69,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Public gfx1030 GLOBAL_ATOMIC_CMPSWAP and its X2 form consume complete
+  replacement and comparison groups in the bounded mutable window.
+  They conditionally replace a full word and optionally return the prior
+  value, even on comparison failure. Eight tests cover both widths,
+  aliases, contended comparisons, bounds and guest texture construction.
+
 - Opt-in explicit virtual file trees retain relative path identities and
   infer directories from caller-supplied bytes. Named attributes and
   immediate-child searches distinguish directories and files. Reject

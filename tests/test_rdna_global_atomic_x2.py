@@ -162,7 +162,7 @@ class GlobalQwordAtomicTests(unittest.TestCase):
                     with self.assertRaisesRegex(WaveProgramError,"mutable"):
                         execute_wave32(code,global_data=data)
                 self.assertEqual(execute_wave32_mutable(code,global_data=bytes(8)),bytes(8))
-        for unsupported in (0xDD448000,0xDD508000,0xDD708000,0xDD748000):
+        for unsupported in (0xDD508000,0xDD708000,0xDD748000):
             with self.assertRaises(WaveProgramError):
                 execute_wave32_mutable(words(unsupported,0x007D0406,END),global_data=bytes(8))
 

@@ -1520,14 +1520,23 @@ See [Intel SDM, PMADDUBSW](https://www.intel.com/content/www/us/en/developer/art
   and a third renders 64 pixels from two-dword stores, two texels per lane.
   Ring tests cover partial commands. There is still no hardware address
   translation, coherency, multiple waves or hardware scheduling.
-- The mutable dispatch additionally supports ten public gfx1030 integer
+- The mutable dispatch additionally supports eleven public gfx1030 integer
   global atomic operations in both dword and qword (`_X2`) widths:
-  SWAP, ADD, SUB, SMIN, UMIN, SMAX, UMAX, AND, OR and XOR. The returning
+  SWAP, CMPSWAP, ADD, SUB, SMIN, UMIN, SMAX, UMAX, AND, OR and XOR. The returning
   form sets GLC and writes the immediately preceding memory value to VDST;
   the nonreturning form requires zero in that unused field. Both use a
   two-VGPR 64-bit window-relative address and signed 12-bit offset with
   SADDR=off. The dword form uses one data VGPR and the qword form uses two
   consecutive VGPRs, low word first, for both data and optional return.
+  CMPSWAP and CMPSWAP_X2 instead consume two or four consecutive data
+  VGPRs: replacement first, comparison second (each qword low first),
+  the opposite ordering from LDS compare/store. Compare all bits of the
+  old word to the comparison; on equality replace the whole word,
+  otherwise keep it unchanged. Either way, GLC returns the immediately
+  preceding word, with the same one- or two-register destination extent.
+  This operand order follows the global atomic description in
+  [AMD's CDNA2 ISA §12.16](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/instinct-mi200-cdna2-instruction-set-architecture.pdf)
+  and the RDNA 2 ISA's corresponding global/buffer and LDS distinction.
   Complete register groups are checked. Other cache flags, scalar addressing
   and all unsupported opcodes are rejected during decoding, including
   unreachable instructions. All active complete word spans must be in range
@@ -1545,7 +1554,7 @@ See [Intel SDM, PMADDUBSW](https://www.intel.com/content/www/us/en/developer/art
   The encodings follow [RDNA 2 ISA §9](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf)
   and have been checked with LLVM gfx1030 disassembly, not executed on
   a physical GPU. No cross-wave arbitration, cache coherence,
-  compare/swap, conditional subtract, bounded increment/decrement or
+  conditional subtract, bounded increment/decrement or
   floating-point atomic family is claimed.
 - `SET_RENDER_TARGET(offset)` binds the display at zero or a disjoint 64x64
   RGBA colour target at a four-byte-aligned offset inside readable, writable
