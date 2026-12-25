@@ -1041,15 +1041,43 @@ See [Intel SDM, PSHUFB](https://www.intel.com/content/www/us/en/developer/articl
   (or `VirtualFiles(..., tree=True)`). The two names are different files
   and retain independent canonical identities. Only the provided bytes
   exist: directories are inferred from prefixes, never read from disk.
-  The root is `.` for named attributes; paths may be relative with one
-  leading `./`, accept either separator, and use Python case folding, not
+  Stored paths are relative with one optional leading `./`, accept
+  either separator, and use Python case folding, not
   Windows ordinal collation. Up to eight components including the file
   name and up to 259 UTF-16 code units per component before and after
   folding are accepted. Duplicate canonical files, file/directory
   conflicts, empty components, other dot components, drive/absolute/UNC
-  names, control characters, wildcards in stored names and trailing
+  input mapping names, control characters, wildcards in stored names and trailing
   spaces/periods are rejected. There are no explicit empty directories
   except the root, symlinks, drive state, or directory handles.
+- Tree mode additionally resolves
+  [GetCurrentDirectoryW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getcurrentdirectory)
+  and [SetCurrentDirectoryW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setcurrentdirectory).
+  The initial synthetic DOS root is `C:\Xpider`. Relative file lookup,
+  named metadata and immediate-child search use the process's selected
+  directory; `.` refers to that directory. The precise synthetic root
+  (case-folded, either separator) is the only accepted absolute prefix,
+  including the root with a final separator. Other drives, UNC, device
+  paths, parent components and nested trailing separators still fail.
+  Path component and combined eight-component bounds still apply.
+  Setting the directory requires an existing inferred directory and
+  an absolute canonical string of at most 259 UTF-16 code units.
+  A file name reports 267 (DIRECTORY), missing directory 3
+  (PATH_NOT_FOUND), invalid input 87 (INVALID_PARAMETER).
+  The caller-provided inventory must still contain only relative names.
+  No host current directory is read or changed. Existing handles and
+  pending searches retain their snapshot/identity when the directory changes.
+  The process parameters' CurrentDirectory.DosPath uses a fixed
+  520-byte buffer in tree mode with a checked pointer, length and
+  maximum length. Set snapshots its input and validates the bound
+  record and complete destination span before publishing and changing
+  the internal directory. It zeros the unused buffer suffix.
+  Get returns the number of UTF-16 units excluding the terminator on
+  success; a zero or short capacity returns the required size including
+  the terminator without writing. Both use the low DWORD capacity or
+  Boolean result as applicable and preserve last error on success.
+  The relative path state is process-wide even with cooperative threads.
+  No drive-switching, per-drive state or host traversal is provided.
 - [`kernel32!CreateFileW`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)
   resolves a guest path to its base name (full canonical relative path
   in tree mode) and reads all seven Win64

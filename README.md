@@ -5,7 +5,7 @@
 # Xpider: experimental x86-64 foundation
 
 [![Tests](https://github.com/kazah-png/xpider/actions/workflows/tests.yml/badge.svg)](https://github.com/kazah-png/xpider/actions/workflows/tests.yml)
-[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-40.1%25%20estimated-orange)](docs/progress.md)
+[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-40.2%25%20estimated-orange)](docs/progress.md)
 
 This project is an early research foundation for a future emulator. **It is not yet a functional Xbox One or Xbox Series X emulator and cannot run games for either console.** It runs synthetic programs and a minimal compiler-built test and can inspect certain 64-bit PE32+ files. Successfully inspecting a file does not mean it can be executed.
 
@@ -110,7 +110,9 @@ For controlled Python callers, `create_pe_cpu(image, files={"left/a": b"one", "r
 retains a bounded, explicit relative directory tree instead of collapsing
 basenames. Named metadata and immediate-child enumeration include inferred
 directories; file handles still expose only the supplied read-only bytes.
-The CLI's `--vfs-dir` remains flat and the tree does not traverse the host.
+In tree mode, GetCurrentDirectoryW and SetCurrentDirectoryW query or change
+the process's inferred directory within `C:\Xpider`, with consistent relative
+path lookup and PEB metadata. The CLI's `--vfs-dir` remains flat and the tree does not traverse the host.
 
 With `--win32-environment` the guest can read the command line and query or expand explicitly supplied environment entries (for example `--env MODE=test`). It can also enumerate the explicit variables through independently owned, read-only UTF-16 blocks (up to 32 live copies, released with `FreeEnvironmentStringsW`). `SetEnvironmentVariableW` creates, replaces or deletes only synthetic variables, updating lookup, expansion and the PEB pointer while preserving earlier owned copies. No variables are inherited. For a manually registered standalone service instead, create a `CommandLineW` binding and pass it as `kernelx_services(command_line=binding)` when creating the CPU. Before running the CPU, map the desired data with `map_startup_data(cpu.memory, address, command_line=...)` and call `binding.bind(startup, cpu.memory)` with the returned descriptor. The data is read-only and belongs to the guest; this does not create a Windows or Xbox process environment block.
 

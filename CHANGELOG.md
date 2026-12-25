@@ -74,6 +74,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Explicit virtual trees share a process-wide current directory within
+  `C:\Xpider`. GetCurrentDirectoryW and SetCurrentDirectoryW implement
+  checked UTF-16 queries and changes; relative lookups and PEB directory
+  metadata agree, with no host path or writable-storage access.
+
 - BC4_UNORM and BC5_UNORM extend synthetic block-compressed views with
   independently selected red and green palettes. They share the BC3
   byte interpolation, preserve zero missing components and opaque

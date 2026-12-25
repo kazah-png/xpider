@@ -18,7 +18,8 @@ from .module_info import (MODULE_PATH, MODULE_BASENAME, MODULE_SYMBOLS,
                           module_service_placeholders, module_services)
 from .seh import SEH_BASE, SEH_SIZE, dispatch_fault
 from .startup_data import encode_utf16, map_startup_data
-from .vfs import (FILE_SYMBOLS, VirtualFiles, file_service_placeholders,
+from .vfs import (FILE_SYMBOLS, FILE_TREE_SYMBOLS, TREE_ROOT, CURRENT_DIRECTORY_UNITS,
+                  VirtualFiles, file_service_placeholders,
                   file_services)
 from .sync import SYNC_SYMBOLS, EventTable, event_services, sync_service_placeholders
 from .threads import (CLIENT_PROCESS_OFFSET, CLIENT_THREAD_OFFSET, LAST_ERROR_OFFSET,
@@ -50,6 +51,7 @@ PROCESS_STRINGS_BASE = PROCESS_PARAMS_BASE + PROCESS_PARAMS_SIZE
 PROCESS_STRINGS_SIZE = 0x1000
 PROCESS_EXTRA_BASE = PROCESS_STRINGS_BASE + PROCESS_STRINGS_SIZE
 PROCESS_EXTRA_SIZE = 0x1000
+PROCESS_DIRECTORY_ADDRESS = PROCESS_EXTRA_BASE + len(MODULE_PATH.encode("utf-16-le")) + 2
 DEFAULT_COMMAND_LINE = MODULE_PATH
 TLS_BLOCK_BASE = 0x7FFD80010000
 LOADER_STUB_BASE = 0x7FFC00000000
@@ -119,7 +121,7 @@ def _install_loader_list(memory: Memory, image: PEImage,
     put(PEB_BASE + 0x18, LDR_BASE)                     # PEB.Ldr
 
 
-def _install_process_parameters(memory: Memory, command_line: str, environment):
+def _install_process_parameters(memory: Memory, command_line: str, environment, *, file_tree=False):
     """Publish RTL_USER_PROCESS_PARAMETERS with the synthetic command line.
 
     Only the fields test code reads are filled in: the command line, the image
@@ -129,10 +131,10 @@ def _install_process_parameters(memory: Memory, command_line: str, environment):
     data = map_startup_data(memory, PROCESS_STRINGS_BASE, command_line, environment,
                             max_payload_bytes=PROCESS_STRINGS_SIZE)
     image_path = encode_utf16(MODULE_PATH, "image path") + bytes(2)
-    current_directory = encode_utf16("C:\\Xpider", "current directory") + bytes(2)
+    current_directory = encode_utf16(TREE_ROOT, "current directory") + bytes(2)
     memory.map(PROCESS_EXTRA_BASE, PROCESS_EXTRA_SIZE, "rw")
     image_address = PROCESS_EXTRA_BASE
-    current_address = image_address + len(image_path)
+    current_address = PROCESS_DIRECTORY_ADDRESS
     memory.write(image_address, image_path + current_directory)
 
     def put(address: int, value: int, size: int = 8) -> None:
@@ -147,6 +149,8 @@ def _install_process_parameters(memory: Memory, command_line: str, environment):
     put(PROCESS_PARAMS_BASE + 0x04, 0x100, 4)     # Length
     unicode_string(PROCESS_PARAMS_BASE + 0x38, current_address,
                    len(current_directory) - 2)    # CurrentDirectory.DosPath
+    if file_tree:
+        put(PROCESS_PARAMS_BASE + 0x3A, CURRENT_DIRECTORY_UNITS * 2, 2)
     unicode_string(PROCESS_PARAMS_BASE + 0x50, 0, 0)  # DllPath is empty
     unicode_string(PROCESS_PARAMS_BASE + 0x60, image_address,
                    len(image_path) - 2)           # ImagePathName
@@ -257,6 +261,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     and stored values are selected by the currently scheduled thread.
     The optional file mapping is flat by default; ``file_tree=True`` retains
     bounded relative paths and derives directories from those explicit bytes.
+    It adds current-directory queries and changes within the synthetic root.
     It does not recursively read a host directory.
     """
     if type(file_tree) is not bool:
@@ -331,7 +336,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         for key, callback in input_service_placeholders().items():
             registry.setdefault(key, callback)
     if files is not None:
-        for key, callback in file_service_placeholders().items():
+        for key, callback in file_service_placeholders(tree=file_tree).items():
             registry.setdefault(key, callback)
     if win32_memory:
         for key, callback in memory_service_placeholders().items():
@@ -395,7 +400,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                     and symbol.name in INPUT_SYMBOLS):
                 input_addresses[symbol.name] = address
             if (module.name.casefold() == "kernel32.dll"
-                    and symbol.name in FILE_SYMBOLS):
+                    and symbol.name in FILE_SYMBOLS + FILE_TREE_SYMBOLS):
                 file_addresses[symbol.name] = address
             if (module.name.casefold() == "kernel32.dll"
                     and symbol.name in MEMORY_SYMBOLS):
@@ -451,7 +456,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
             "experimental stack or process block overlaps the image") from exc
     _install_thread_environment(memory, load_base)
     _install_loader_list(memory, image, load_base)
-    startup = _install_process_parameters(memory, command_line, environment)
+    startup = _install_process_parameters(memory, command_line, environment, file_tree=file_tree)
     start = load_base + image.entry_point_rva
     detach_address = None
     if tls is not None:
@@ -617,7 +622,9 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     if files is not None:
         table = VirtualFiles(files, tree=file_tree)
         cpu.files = table
-        file_callbacks = file_services(table, memory, set_last_error=last_error_setter)
+        file_callbacks = file_services(table, memory, set_last_error=last_error_setter,
+                                       current_directory_record=(PROCESS_PARAMS_BASE + 0x38,
+                                                                 PROCESS_DIRECTORY_ADDRESS) if file_tree else None)
         file_close = file_callbacks[("kernel32.dll", "CloseHandle")]
         for key, callback in file_callbacks.items():
             if key[1] == "CreateFileW":

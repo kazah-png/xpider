@@ -36,6 +36,8 @@ FILE_SHARE_MASK = 7
 INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
 MAX_SEARCHES = 32
 MAX_TREE_DEPTH = 8
+TREE_ROOT = "C:\\Xpider"
+CURRENT_DIRECTORY_UNITS = 260
 FIND_NAME_UNITS = 260
 FIND_DATA_SIZE = 592
 ERROR_FILE_NOT_FOUND = 2
@@ -45,6 +47,7 @@ ERROR_ACCESS_DENIED = 5
 ERROR_NOT_ENOUGH_MEMORY = 8
 ERROR_NO_MORE_FILES = 18
 ERROR_NEGATIVE_SEEK = 131
+ERROR_DIRECTORY = 267
 ERROR_INVALID_ADDRESS = 487
 ERROR_FILE_INVALID = 1006
 ERROR_MAPPED_ALIGNMENT = 1132
@@ -116,6 +119,7 @@ class VirtualFiles:
         if type(tree) is not bool:
             raise ValueError("tree mode must be boolean")
         self._tree = tree
+        self._current_directory = ""
         self._contents: dict[str, bytes] = {}
         self._directories: set[str] = {""} if tree else set()
         total = 0
@@ -159,8 +163,56 @@ class VirtualFiles:
         self._next_handle += 1
         return handle
 
+    def _resolve_tree_path(self, name: str, *, search: bool = False) -> str:
+        """Resolve only within the explicitly supplied synthetic root."""
+        if not isinstance(name, str) or not name:
+            raise ValueError("empty virtual path")
+        name = name.replace("/", "\\")
+        root = TREE_ROOT.casefold()
+        if name.casefold() in (root, root + "\\"):
+            if search:
+                raise ValueError("the root has no parent search")
+            return ""
+        if name[:len(TREE_ROOT)+1].casefold() == root + "\\":
+            # Only this exact root prefix is recognised, never another
+            # drive, UNC path, device namespace or parent traversal.
+            relative = name[len(TREE_ROOT)+1:]
+            if not relative or relative == "." or relative.startswith(".\\"):
+                raise ValueError("invalid rooted virtual path")
+            return _tree_path(relative, search=search)
+        relative = _tree_path(name, search=search)
+        parts = [part for part in (self._current_directory, relative) if part]
+        full = "\\".join(parts)
+        if full and len(full.split("\\")) > MAX_TREE_DEPTH:
+            raise ValueError("virtual path is too deep")
+        return full
+
     def _canonical(self, name: str) -> str:
-        return _tree_path(name) if self._tree else normalize_name(name)
+        return self._resolve_tree_path(name) if self._tree else normalize_name(name)
+
+    @property
+    def current_directory(self) -> str:
+        """The deterministic synthetic DOS path, independent of the host."""
+        return TREE_ROOT + ("\\" + self._current_directory if self._current_directory else "")
+
+    def change_directory(self, name: str, *, publish=None) -> int:
+        """Select an existing inferred directory; publish before committing."""
+        if not self._tree:
+            return ERROR_INVALID_PARAMETER
+        try:
+            canonical = self._resolve_tree_path(name)
+        except ValueError:
+            return ERROR_INVALID_PARAMETER
+        if canonical not in self._directories:
+            return ERROR_DIRECTORY if canonical in self._contents else ERROR_PATH_NOT_FOUND
+        absolute = TREE_ROOT + ("\\" + canonical if canonical else "")
+        data = absolute.encode("utf-16-le") + bytes(2)
+        if len(data) > 2 * CURRENT_DIRECTORY_UNITS:
+            return ERROR_INVALID_PARAMETER
+        if publish is not None and not publish(data):
+            return ERROR_INVALID_PARAMETER
+        self._current_directory = canonical
+        return 0
 
     def open(self, name: str, *, readable: bool = True) -> int:
         try:
@@ -183,7 +235,7 @@ class VirtualFiles:
     def find_first_checked(self, pattern: str) -> tuple[int, bytes | None, int]:
         if self._tree:
             try:
-                full = _tree_path(pattern, search=True)
+                full = self._resolve_tree_path(pattern, search=True)
             except ValueError:
                 return INVALID_HANDLE, None, ERROR_INVALID_PARAMETER
             parent, _, pattern = full.rpartition("\\")
@@ -442,7 +494,8 @@ def _read_utf16(memory, address: int, limit: int = MAX_PATH_CODE_UNITS) -> str |
         return None
 
 
-def file_services(table: VirtualFiles, memory, *, set_last_error=None):
+def file_services(table: VirtualFiles, memory, *, set_last_error=None,
+                  current_directory_record=None):
     """Return virtual file services, with optional per-thread error reporting."""
     def fail(code, result=0):
         if set_last_error is not None:
@@ -682,10 +735,54 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None):
     def unmap_view_of_file(address=0, *_rest):
         return 1 if table.unmap_view(memory, address) else fail(ERROR_INVALID_ADDRESS)
 
+    def get_current_directory(capacity=0, output=0, *_rest):
+        data = table.current_directory.encode("utf-16-le") + bytes(2)
+        units = len(data) // 2
+        if (capacity & 0xFFFFFFFF) < units:
+            return units
+        if not output:
+            return fail(ERROR_INVALID_PARAMETER)
+        try:
+            memory.write(output, data)
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        return units - 1
+
+    def publish_current_directory(data):
+        if current_directory_record is None:
+            return True
+        record, buffer = current_directory_record
+        capacity = CURRENT_DIRECTORY_UNITS * 2
+        if record < buffer + capacity and buffer < record + 16:
+            return False
+        prior = table.current_directory.encode("utf-16-le") + bytes(2)
+        expected = struct.pack("<HH4xQ", len(prior)-2, capacity, buffer)
+        try:
+            if memory.read(record, 16) != expected:
+                return False
+            memory.check_write(record, 2)
+            memory.check_write(buffer, capacity)
+        except MemoryFault:
+            return False
+        # Both disjoint spans were checked, and the callback never changes
+        # the caller's PEB pointer or capacity. Clear the unused suffix.
+        memory.write(buffer, data.ljust(capacity, b"\0"))
+        memory.write(record, (len(data)-2).to_bytes(2, "little"))
+        return True
+
+    def set_current_directory(pointer=0, *_rest):
+        if not pointer:
+            return fail(ERROR_INVALID_PARAMETER)
+        name = _read_utf16(memory, pointer, CURRENT_DIRECTORY_UNITS)
+        if name is None:
+            return fail(ERROR_INVALID_PARAMETER)
+        error = table.change_directory(name, publish=publish_current_directory)
+        return fail(error) if error else 1
+
     def close_handle(handle=0, *_rest):
         return 1 if table.close(handle) else fail(ERROR_INVALID_HANDLE)
 
-    return {
+    callbacks = {
         ("kernel32.dll", "CreateFileW"): create_file,
         ("kernel32.dll", "ReadFile"): read_file,
         ("kernel32.dll", "SetFilePointer"): set_file_pointer,
@@ -705,8 +802,15 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None):
         ("kernel32.dll", "UnmapViewOfFile"): unmap_view_of_file,
         ("kernel32.dll", "CloseHandle"): close_handle,
     }
+    if table._tree:
+        callbacks.update({
+            ("kernel32.dll", "GetCurrentDirectoryW"): get_current_directory,
+            ("kernel32.dll", "SetCurrentDirectoryW"): set_current_directory,
+        })
+    return callbacks
 
 
+FILE_TREE_SYMBOLS = ("GetCurrentDirectoryW", "SetCurrentDirectoryW")
 FILE_SYMBOLS = ("CreateFileW", "ReadFile", "SetFilePointer", "SetFilePointerEx",
                 "GetFileSize", "GetFileSizeEx", "GetFileAttributesW",
                 "GetFileAttributesExW", "GetFileTime", "GetFileInformationByHandle",
@@ -715,9 +819,10 @@ FILE_SYMBOLS = ("CreateFileW", "ReadFile", "SetFilePointer", "SetFilePointerEx",
                 "UnmapViewOfFile", "CloseHandle")
 
 
-def file_service_placeholders():
+def file_service_placeholders(*, tree=False):
     """Return placeholder callbacks so preflight can resolve the imports."""
-    return {("kernel32.dll", name): (lambda *_args: 0) for name in FILE_SYMBOLS}
+    return {("kernel32.dll", name): (lambda *_args: 0)
+            for name in FILE_SYMBOLS + (FILE_TREE_SYMBOLS if tree else ())}
 
 
 def load_directory(directory, limit: int = MAX_TOTAL_BYTES) -> dict[str, bytes]:
