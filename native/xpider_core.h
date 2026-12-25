@@ -223,11 +223,14 @@ XPIDER_API int xpider_xmm_move(xpider_cpu *cpu, uint64_t operand,
 #define XPIDER_VEC_HORIZONTAL_LAST 101u
 #define XPIDER_VEC_PMADDUBSW 102u
 #define XPIDER_VEC_PSHUFB 103u
+#define XPIDER_VEC_ABS8 104u
+#define XPIDER_VEC_ABS16 105u
+#define XPIDER_VEC_ABS32 106u
 #define XPIDER_VEC_MEMORY 16u
 #define XPIDER_VEC_VALID(kind) ((kind) <= XPIDER_VEC_EQ16 || \
     ((kind) >= XPIDER_VEC_GT8 && (kind) <= XPIDER_VEC_LAST) || \
     ((kind) >= XPIDER_VEC_SAT_FIRST && (kind) <= XPIDER_VEC_COUNT_SHIFT_LAST) || \
-    ((kind) >= XPIDER_VEC_HORIZONTAL_FIRST && (kind) <= XPIDER_VEC_PSHUFB))
+    ((kind) >= XPIDER_VEC_HORIZONTAL_FIRST && (kind) <= XPIDER_VEC_ABS32))
 XPIDER_API int xpider_xmm_alu(xpider_cpu *cpu, uint64_t operand,
                               unsigned reg, uint64_t mode);
 /* Immediate SSE2 register shift; explicit kind and unmasked imm8 count. */

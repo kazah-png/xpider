@@ -1313,7 +1313,9 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
         int kind;
         if (!fetch8(cpu, &third)) return 0;
         kind = third == 0x00 ? (int)XPIDER_VEC_PSHUFB :
-               third == 0x04 ? (int)XPIDER_VEC_PMADDUBSW : horizontal_kind(third);
+               third == 0x04 ? (int)XPIDER_VEC_PMADDUBSW :
+               third >= 0x1C && third <= 0x1E ? (int)(XPIDER_VEC_ABS8 + third - 0x1C) :
+               horizontal_kind(third);
         if (kind < 0) return -1;
         if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
         return xpider_xmm_alu(cpu,
@@ -1566,6 +1568,8 @@ static void pshufb_lane(uint64_t source_low, uint64_t source_high,
                         uint64_t mask_low, uint64_t mask_high,
                         uint64_t *out_low, uint64_t *out_high);
 
+static uint64_t abs_lanes(uint64_t value, unsigned lane_bits);
+
 static void xmm_apply_lanes(xpider_cpu *cpu, unsigned reg, unsigned kind,
                             uint64_t low, uint64_t high) {
     unsigned bits, half_index, shift;
@@ -1590,6 +1594,13 @@ static void xmm_apply_lanes(xpider_cpu *cpu, unsigned reg, unsigned kind,
         return;
     }
     switch (kind) {
+        case XPIDER_VEC_ABS8:
+        case XPIDER_VEC_ABS16:
+        case XPIDER_VEC_ABS32:
+            bits = 8u << (kind - XPIDER_VEC_ABS8);
+            cpu->xmm[reg][0] = abs_lanes(low, bits);
+            cpu->xmm[reg][1] = abs_lanes(high, bits);
+            return;
         case XPIDER_VEC_PSHUFB: {
             uint64_t out[2];
             pshufb_lane(cpu->xmm[reg][0], cpu->xmm[reg][1], low, high,
@@ -3902,6 +3913,7 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
                 || opcode == 0x1E || opcode == 0x2B)) {
         /* The 0F38 map: VPSHUFB, VPABSB/W/D and VPACKUSDW. */
         uint64_t out[2];
+        if (opcode >= 0x1C && opcode <= 0x1E && vex.vvvv != 0) return -1;
         if (!decode_modrm(cpu, vex.rex, &reg, &op)) return 0;
         next_rip = cpu->rip;
         if (!read_vec_operand(cpu, &op, vex.bits, 0, next_rip, source)) return 0;

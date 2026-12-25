@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- PABSB/W/D now compile in the Python JIT and both native engines.
+  Legacy forms share the existing VEX magnitude helper and retain
+  unsigned signed-minimum magnitudes. VPABSB/W/D reject reserved
+  VEX.vvvv encodings before attempting to read their source.
+
 - Direct native VPSHUFB now treats VEX.vvvv as data and ModRM r/m as
   the mask in both vector widths. Legacy PSHUFB register and memory
   forms also run in the Python JIT and both native execution engines.

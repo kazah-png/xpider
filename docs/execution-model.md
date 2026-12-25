@@ -209,6 +209,17 @@ controls. The 256-bit form treats the halves independently and the
 128-bit VEX form clears the upper half. MMX remains unsupported.
 See [Intel SDM, PSHUFB](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 
+Legacy PABSB/W/D (`66 0F 38 1C/1D/1E`) now compile as well.
+The source is the complete ModRM r/m operand, not the old destination.
+Each signed byte, word or dword becomes its unsigned magnitude in the
+same lane width, including the minimum signed value (whose bit pattern
+does not change). Legacy register and memory forms preserve flags and
+upper YMM halves and retain the existing relaxed alignment model.
+VPABSB/W/D share the operation at both VEX widths, with the upper
+half cleared for VEX.128. The unused encoded VEX.vvvv must be all ones;
+other values are rejected before attempting a memory read.
+See [Intel SDM, PABSB/W/D](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+
 ## AVX / VEX arithmetic
 
 - XMM registers hold the low 128 bits and the upper YMM halves are stored

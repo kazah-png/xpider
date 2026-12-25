@@ -146,6 +146,9 @@ pair helper is shared with the existing VEX native implementation.
 PSHUFB now uses a shared full-lane byte shuffle helper in the direct
 core and emitted blocks. VPSHUFB's direct native operand order is
 corrected to use the first source as data and the second as control.
+The three legacy PABSB/W/D forms use the same unsigned-magnitude helper
+as VPABSB/W/D, including signed-minimum lanes. Reserved VEX.vvvv
+encodings now fail before a source operand is read.
 
 ## Contract
 

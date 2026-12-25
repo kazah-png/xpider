@@ -152,7 +152,7 @@ class SaturatingArithmeticTests(unittest.TestCase):
     @unittest.skipUnless(codegen.available(), "native block emitter unavailable")
     def test_raw_saturation_ir_rejects_bad_fields(self):
         raw = codegen.xmm_alu(64, 0, src=1)
-        for malformed in ((*raw[:4], 104 << 16), (*raw[:4], 80 << 16),
+        for malformed in ((*raw[:4], 107 << 16), (*raw[:4], 80 << 16),
                           (raw[0], 16, *raw[2:]), (raw[0], raw[1], 16, *raw[3:]),
                           (raw[0] | codegen.WIDTH_32, *raw[1:]),
                           (*raw[:3], 1, raw[4])):

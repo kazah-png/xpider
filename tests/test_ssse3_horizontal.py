@@ -19,11 +19,17 @@ from xpider_emu.native import load_library
 FORMS = ((1,16,False,False,"phaddw"), (2,32,False,False,"phaddd"),
          (3,16,False,True,"phaddsw"), (5,16,True,False,"phsubw"),
          (6,32,True,False,"phsubd"), (7,16,True,True,"phsubsw"),
-         (0,8,False,False,"pshufb"), (4,16,False,True,"pmaddubsw"))
+         (0,8,False,False,"pshufb"), (0x1c,8,False,False,"pabsb"),
+         (0x1d,16,False,False,"pabsw"), (0x1e,32,False,False,"pabsd"),
+         (4,16,False,True,"pmaddubsw"))
 
 
 def result(form,a,b):
     opcode,bits,subtract,saturate,_ = form
+    if opcode in (0x1c,0x1d,0x1e):
+        width=bits//8
+        return b"".join(abs(int.from_bytes(b[i:i+width],"little",signed=True)).to_bytes(width,"little")
+                        for i in range(0,16,width))
     if opcode == 0:
         return bytes(0 if selector >= 128 else a[selector % 16]
                      for selector in b)
@@ -203,10 +209,10 @@ class HorizontalArithmeticTests(unittest.TestCase):
 
     @unittest.skipUnless(codegen.available(),"native block emitter unavailable")
     def test_ir_strict_horizontal_kind_and_operand_fields(self):
-        for kind in range(96,104):
+        for kind in range(96,107):
             raw=codegen.xmm_alu(kind,9,src=15)
             mem=codegen.xmm_alu(kind,9,base=0)
-            for bad in ((*raw[:4],95<<16),(*raw[:4],104<<16),(*raw[:4],112<<16),
+            for bad in ((*raw[:4],95<<16),(*raw[:4],107<<16),(*raw[:4],112<<16),
                         (raw[0],16,*raw[2:]),(raw[0],raw[1],16,*raw[3:]),
                         (raw[0]|codegen.WIDTH_32,*raw[1:]),(*raw[:3],1,raw[4]),
                         (*mem[:4],mem[4]|0x4000)):
@@ -219,7 +225,8 @@ class HorizontalArithmeticTests(unittest.TestCase):
                 for width in (16,32):
                     for rm in (0xc2,0x00,0xd2,0xca):
                         dst=(rm>>3)&7
-                        code=bytes((0xc4,0xe2,0x71 if width==16 else 0x75,form[0],rm,0xf4))
+                        prefix=0x79 if form[0] in (0x1c,0x1d,0x1e) else 0x71
+                        code=bytes((0xc4,0xe2,prefix|(4 if width==32 else 0),form[0],rm,0xf4))
                         for backend in ("interpreter","jit","native","block"):
                             if backend=="native" and load_library() is None: continue
                             if backend=="block" and not codegen.available(): continue
@@ -238,6 +245,47 @@ class HorizontalArithmeticTests(unittest.TestCase):
                                 if backend=="native": self.assertEqual(cpu.native_runner.fallbacks,0)
                             finally:
                                 if cpu.native_runner is not None: cpu.native_runner.close()
+
+    def test_pabs_signed_minimum_and_every_byte_value(self):
+        for form in (f for f in FORMS if f[0] in (0x1c,0x1d,0x1e)):
+            bits=form[1]; width=bits//8
+            mask=(1<<bits)-1; sign=1<<(bits-1)
+            values=list(range(256)) if bits==8 else [0,1,2,sign-2,sign-1,sign,sign+1,mask-1,mask]
+            vectors=[b"".join(values[(i+j)%len(values)].to_bytes(width,"little")
+                              for j in range(16//width)) for i in range(len(values))]
+            pairs_abs=[(bytes([0xa5])*16,b) for b in vectors]
+            for backend in ("interpreter","jit","native","block"):
+                if backend=="native" and load_library() is None: continue
+                if backend=="block" and not codegen.available(): continue
+                for start in range(0,len(vectors),64):
+                    batch=pairs_abs[start:start+64]
+                    cpu=cpu_for(encoded(form[0],batch),b"".join(a+b for a,b in batch))
+                    flags=dict(cpu.flags); select(cpu,backend)
+                    try:
+                        self.assertEqual(cpu.run(1000),len(batch)*9+1)
+                        self.assertEqual(cpu.memory.read(OUTPUT,len(batch)*48),
+                                         b"".join(result(form,a,b)*3 for a,b in batch))
+                        self.assertEqual(cpu.flags,flags)
+                    finally:
+                        if cpu.native_runner is not None: cpu.native_runner.close()
+
+    def test_vex_absolute_reserved_vvvv_rejected_before_source_read(self):
+        for opcode,decoded_v,wide,rm in itertools.product((0x1c,0x1d,0x1e),range(1,16),
+                                                            (0,4),(0xc2,0x00)):
+            prefix=0x01|((15-decoded_v)<<3)|wide
+            code=bytes((0xc4,0xe2,prefix,opcode,rm,0xf4))
+            for backend in ("interpreter","jit","native","block"):
+                if backend=="native" and load_library() is None: continue
+                if backend=="block" and not codegen.available(): continue
+                cpu=cpu_for(code,b"")
+                cpu.xmm["xmm0"]=HIGH; cpu.ymm_high[0]=HIGH
+                flags=dict(cpu.flags); select(cpu,backend)
+                try:
+                    with self.assertRaises(UnsupportedInstruction): cpu.run(10)
+                    self.assertEqual((cpu.xmm["xmm0"],cpu.ymm_high[0]),(HIGH,HIGH))
+                    self.assertEqual(cpu.flags,flags)
+                finally:
+                    if cpu.native_runner is not None: cpu.native_runner.close()
 
     @unittest.skipUnless(sys.platform.startswith("linux") and
                          platform.machine().lower() in ("x86_64","amd64") and
@@ -267,16 +315,18 @@ class HorizontalArithmeticTests(unittest.TestCase):
         data,expected=bytearray(),bytearray()
         for form in FORMS:
             mnemonic="v"+form[-1]
+            xm="" if form[0] in (0x1c,0x1d,0x1e) else ", %xmm1"
+            ym="" if form[0] in (0x1c,0x1d,0x1e) else ", %ymm1"
             for a,b in vex_vectors():
                 at,out=len(data),len(expected)
                 data+=a+b
                 full=result(form,a[:16],b[:16])+result(form,a[16:],b[16:])
                 expected+=(full[:16]+bytes(16))*2+full*2
                 asm.extend((f"vmovups {at}(%rdi), %ymm1",f"vmovups {at+32}(%rdi), %ymm2",
-                            f"{mnemonic} %xmm2, %xmm1, %xmm0",f"vmovups %ymm0, {out}(%rsi)",
-                            f"{mnemonic} {at+32}(%rdi), %xmm1, %xmm0",f"vmovups %ymm0, {out+32}(%rsi)",
-                            f"{mnemonic} %ymm2, %ymm1, %ymm0",f"vmovups %ymm0, {out+64}(%rsi)",
-                            f"{mnemonic} {at+32}(%rdi), %ymm1, %ymm0",f"vmovups %ymm0, {out+96}(%rsi)"))
+                            f"{mnemonic} %xmm2{xm}, %xmm0",f"vmovups %ymm0, {out}(%rsi)",
+                            f"{mnemonic} {at+32}(%rdi){xm}, %xmm0",f"vmovups %ymm0, {out+32}(%rsi)",
+                            f"{mnemonic} %ymm2{ym}, %ymm0",f"vmovups %ymm0, {out+64}(%rsi)",
+                            f"{mnemonic} {at+32}(%rdi){ym}, %ymm0",f"vmovups %ymm0, {out+96}(%rsi)"))
         asm.extend(("vzeroupper","ret",'.section .note.GNU-stack,"",@progbits'))
         self.host_oracle(asm,data,expected,"avx2")
 

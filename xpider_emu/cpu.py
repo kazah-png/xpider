@@ -758,6 +758,19 @@ class CPU:
         return result
 
     @staticmethod
+    def _packed_abs(source: int, lane_bits: int, total_bits: int = 128) -> int:
+        """Unsigned lane magnitudes, including the signed minimum bit pattern."""
+        mask = (1 << lane_bits) - 1
+        sign = 1 << (lane_bits - 1)
+        result = 0
+        for shift in range(0, total_bits, lane_bits):
+            value = (source >> shift) & mask
+            if value & sign:
+                value = (-value) & mask
+            result |= value << shift
+        return result
+
+    @staticmethod
     def _xmm_alignr(destination: int, source: int, immediate: int) -> int:
         shift = (immediate & 0xFF) * 8
         if shift >= 256:
@@ -1123,15 +1136,7 @@ class CPU:
             bits = {0x1C: 8, 0x1D: 16, 0x1E: 32}[opcode]
             _, reg, rm = self._modrm(rex)
             source = self._read_xmm_operand(rm, aligned=False)
-            mask = (1 << bits) - 1
-            sign = 1 << (bits - 1)
-            result = 0
-            for shift in range(0, 128, bits):
-                value = (source >> shift) & mask
-                if value & sign:
-                    value = (-value) & mask
-                result |= value << shift
-            self.xmm[f"xmm{reg}"] = result
+            self.xmm[f"xmm{reg}"] = self._packed_abs(source, bits)
             return
         if 0x20 <= opcode <= 0x25 or 0x30 <= opcode <= 0x35:
             # PMOVSX/PMOVZX widen the low source lanes.
@@ -2557,19 +2562,13 @@ class CPU:
                 self.flags["pf"] = self.flags["sf"] = self.flags["of"] = False
                 return
             if opcode in (0x1C, 0x1D, 0x1E):
-                # VPABSB/W/D take signed lane magnitudes.
+                # Encoded VEX.vvvv must be all ones for this unary input.
+                if vvvv != 0:
+                    raise UnsupportedInstruction(f"reserved VPABS VEX.vvvv at {start:#x}")
                 lane_bits = {0x1C: 8, 0x1D: 16, 0x1E: 32}[opcode]
                 _, reg, rm = self._modrm(rex)
                 source = self._read_vex_operand(rm, bits, aligned=False)
-                mask = (1 << lane_bits) - 1
-                sign = 1 << (lane_bits - 1)
-                result = 0
-                for shift in range(0, bits, lane_bits):
-                    value = (source >> shift) & mask
-                    if value & sign:
-                        value = (-value) & mask
-                    result |= value << shift
-                self._write_vector(reg, result, bits)
+                self._write_vector(reg, self._packed_abs(source, lane_bits, bits), bits)
                 return
             if 0x20 <= opcode <= 0x25 or 0x30 <= opcode <= 0x35:
                 # VPMOVSX/VPMOVZX widen the low source lanes.
