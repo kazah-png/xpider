@@ -74,6 +74,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Public gfx1030 global INC and DEC atomics now accept both dword
+  and qword forms with optional prior-value returns. An unsigned
+  inclusive limit controls wrapping, including full-width carry and
+  borrow and resets from out-of-range values. The bounded single-wave
+  order and checked mutable snapshot remain unchanged.
+
 - Explicit virtual trees share a process-wide current directory within
   `C:\Xpider`. GetCurrentDirectoryW and SetCurrentDirectoryW implement
   checked UTF-16 queries and changes; relative lookups and PEB directory

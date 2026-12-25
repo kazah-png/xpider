@@ -18,13 +18,15 @@ from xpider_emu.rdna_wave import execute_wave32, execute_wave32_mutable, WavePro
 OPS = ((0xdd408000, "swap"), (0xdd488000, "add"), (0xdd4c8000, "sub"),
        (0xdd548000, "smin"), (0xdd588000, "umin"), (0xdd5c8000, "smax"),
        (0xdd608000, "umax"), (0xdd648000, "and"), (0xdd688000, "or"),
-       (0xdd6c8000, "xor"))
+       (0xdd6c8000, "xor"), (0xdd708000, "inc"), (0xdd748000, "dec"))
 
 
 def oracle(op, old, arg):
     if op == "swap": return arg
     if op == "add": return (old+arg) % 2**64
     if op == "sub": return (old-arg) % 2**64
+    if op == "inc": return old+1 if old < arg else 0
+    if op == "dec": return old-1 if 0 < old <= arg else arg
     if op.endswith(("min", "max")):
         ordered = sorted((old,arg), key=lambda x: int.from_bytes(
             x.to_bytes(8,"little"),"little",signed=op.startswith("s")))
@@ -100,6 +102,26 @@ class GlobalQwordAtomicTests(unittest.TestCase):
                     self.assertEqual(execute_wave32_mutable(code,global_data=data),
                                      expected(data,initial,addresses,args,mask,name,returning))
 
+    def test_counter_carry_borrow_and_full_width_limit(self):
+        # Check a chain crossing the dword boundary and the exact limit;
+        # comparing only the low dword would reset it too early.
+        addresses = [0x400]*32
+        limit = 0x100000001
+        args = [limit]*32
+        for op,start,old_values,final in (
+            (0xdd708000,0xfffffffe,
+             (0xfffffffe,0xffffffff,0x100000000,limit,0,1),2),
+            (0xdd748000,0,
+             (0,limit,0x100000000,0xffffffff,0xfffffffe,0xfffffffd),0xfffffffc)):
+            data = window(args,addresses,{0x400:start})
+            code = words(*LOAD,0xBEFE03FF,0x3f,
+                         *atom(op,dst=4,returning=True),0xBEFE03C1,
+                         *write_return(4),END)
+            out = execute_wave32_mutable(code,global_data=data)
+            self.assertEqual(tuple(struct.unpack_from("<Q",out,0x200+i*16)[0]
+                                   for i in range(32)),old_values+(limit,)*26)
+            self.assertEqual(struct.unpack_from("<Q",out,0x400)[0],final)
+
     def test_return_groups_alias_both_sources_and_preserve_inactive_halves(self):
         args = [0x1234567800000000+i for i in range(32)]
         addresses = [0x400]*32
@@ -162,7 +184,7 @@ class GlobalQwordAtomicTests(unittest.TestCase):
                     with self.assertRaisesRegex(WaveProgramError,"mutable"):
                         execute_wave32(code,global_data=data)
                 self.assertEqual(execute_wave32_mutable(code,global_data=bytes(8)),bytes(8))
-        for unsupported in (0xDD508000,0xDD708000,0xDD748000):
+        for unsupported in (0xDD508000,):
             with self.assertRaises(WaveProgramError):
                 execute_wave32_mutable(words(unsupported,0x007D0406,END),global_data=bytes(8))
 

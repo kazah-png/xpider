@@ -1596,10 +1596,11 @@ See [Intel SDM, PSHUFB](https://www.intel.com/content/www/us/en/developer/articl
   and a third renders 64 pixels from two-dword stores, two texels per lane.
   Ring tests cover partial commands. There is still no hardware address
   translation, coherency, multiple waves or hardware scheduling.
-- The mutable dispatch additionally supports eleven public gfx1030 integer
+- The mutable dispatch additionally supports thirteen public gfx1030 integer
   global atomic operations in both dword and qword (`_X2`) widths:
-  SWAP, CMPSWAP, ADD, SUB, SMIN, UMIN, SMAX, UMAX, AND, OR and XOR. The returning
-  form sets GLC and writes the immediately preceding memory value to VDST;
+  SWAP, CMPSWAP, ADD, SUB, SMIN, UMIN, SMAX, UMAX, AND, OR, XOR, INC and DEC.
+  The returning form sets GLC and writes the immediately preceding memory
+  value to VDST;
   the nonreturning form requires zero in that unused field. Both use a
   two-VGPR 64-bit window-relative address and signed 12-bit offset with
   SADDR=off. The dword form uses one data VGPR and the qword form uses two
@@ -1621,8 +1622,14 @@ See [Intel SDM, PSHUFB](https://www.intel.com/content/www/us/en/developer/articl
   as with the private LDS model, lane updates occur in ascending active
   lane order. Returns are collected before publishing either destination
   word, including register aliases. Integer arithmetic wraps to 32 or 64
-  bits and signed extrema compare whole two's-complement values. Inactive
-  lanes, EXEC, VCC and SCC retain their state. The updated word shares bytes
+  bits and signed extrema compare whole two's-complement values. INC and DEC
+  treat the full data word as an unsigned inclusive limit. INC advances by
+  one below the limit and resets to zero at or above it. DEC subtracts one
+  within the nonzero range up through the limit; from zero or above the
+  limit it resets to the limit. Both widths reuse the checked atomic path,
+  with the integer behavior described in the linked CDNA2 global ISA.
+  Inactive lanes, EXEC, VCC and SCC retain their state. The updated word
+  shares bytes
   with ordinary global reads and stores and other supported atomic widths;
   a later failure still discards the whole mutable snapshot. Self-authored
   PEs construct textures from the preceding values of a shared incremented
@@ -1630,8 +1637,7 @@ See [Intel SDM, PSHUFB](https://www.intel.com/content/www/us/en/developer/articl
   The encodings follow [RDNA 2 ISA §9](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf)
   and have been checked with LLVM gfx1030 disassembly, not executed on
   a physical GPU. No cross-wave arbitration, cache coherence,
-  conditional subtract, bounded increment/decrement or
-  floating-point atomic family is claimed.
+  conditional subtract or floating-point atomic family is claimed.
 - `SET_RENDER_TARGET(offset)` binds the display at zero or a disjoint 64x64
   RGBA colour target at a four-byte-aligned offset inside readable, writable
   video memory.

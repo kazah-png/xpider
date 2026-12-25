@@ -86,6 +86,8 @@ GLOBAL_ATOMIC_ALU = {
     0xDCE48000: (4, 9),  # AND
     0xDCE88000: (4, 10),  # OR
     0xDCEC8000: (4, 11),  # XOR
+    0xDCF08000: (4, 3),  # INC
+    0xDCF48000: (4, 4),  # DEC
     0xDD408000: (8, 45),  # SWAP_X2
     0xDD448000: (8, 48),  # CMPSWAP_X2
     0xDD488000: (8, 0),  # ADD_X2
@@ -97,6 +99,8 @@ GLOBAL_ATOMIC_ALU = {
     0xDD648000: (8, 9),  # AND_X2
     0xDD688000: (8, 10),  # OR_X2
     0xDD6C8000: (8, 11),  # XOR_X2
+    0xDD708000: (8, 3),  # INC_X2
+    0xDD748000: (8, 4),  # DEC_X2
 }
 GLOBAL_ATOMIC_GLC = 0x10000
 GLOBAL_LOAD_MASK = 0xFFFFF000

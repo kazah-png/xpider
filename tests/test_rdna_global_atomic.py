@@ -17,7 +17,7 @@ from xpider_emu.rdna_wave import execute_wave32, execute_wave32_mutable, WavePro
 OPS = ((0xdcc08000, None), (0xdcc88000, 0), (0xdccc8000, 1),
        (0xdcd48000, 5), (0xdcd88000, 7), (0xdcdc8000, 6),
        (0xdce08000, 8), (0xdce48000, 9), (0xdce88000, 10),
-       (0xdcec8000, 11))
+       (0xdcec8000, 11), (0xdcf08000, 3), (0xdcf48000, 4))
 
 
 def atom(op, addr=6, data=4, dst=0, offset=0, returning=False):
@@ -95,6 +95,19 @@ class GlobalAtomicTests(unittest.TestCase):
                     self.assertEqual(execute_wave32_mutable(code,global_data=data),
                                      expected_window(data,initial,addresses,args,mask,alu,returning))
 
+    def test_bounded_counters_cycle_and_reset_from_outside_limit(self):
+        # A shared limit of 3 traverses exactly four states. The initial
+        # counter may be outside that range; the first atomic resets it.
+        addresses=[0x400]*32
+        args=[3]*32
+        for op,cycle in ((0xdcf08000,(0,1,2,3)),(0xdcf48000,(3,2,1,0))):
+            data=window(args,addresses,{0x400:MASK})
+            code=words(*LOAD,*atom(op,dst=4,returning=True),*write_return(4),END)
+            out=execute_wave32_mutable(code,global_data=data)
+            self.assertEqual(tuple(struct.unpack_from("<I",out,0x200+i*16)[0]
+                                   for i in range(32)), (MASK,)+(cycle*8)[:31])
+            self.assertEqual(struct.unpack_from("<I",out,0x400)[0],cycle[-1])
+
     def test_return_can_alias_data_address_or_high_half_without_changing_later_lanes(self):
         args=[2]*32; addresses=[0x400]*32; initial={0x400:7}
         data=window(args,addresses,initial)
@@ -157,7 +170,7 @@ class GlobalAtomicTests(unittest.TestCase):
                 if not returning:
                     with self.assertRaises(WaveProgramError):
                         execute_wave32_mutable(words(first,second|0x01000000,END),global_data=bytes(4))
-        for unsupported in (0xDCF08000,0xDCD08000,0xDCF88000):
+        for unsupported in (0xDCD08000,0xDCF88000):
             with self.assertRaises(WaveProgramError):
                 execute_wave32_mutable(words(unsupported,0x007D0406,END),global_data=bytes(4))
 
@@ -194,6 +207,28 @@ class GlobalAtomicTests(unittest.TestCase):
             *(0xff000000+i for i in range(33))))
         self.assertEqual([cpu.gpu.pixel(i,0) for i in range(32)],
                          [0xff000000+i for i in range(32)])
+
+    def test_guest_draws_bounded_counter_after_wrap(self):
+        code_offset=0x4800
+        # The first four old words are opaque;
+        # later lanes see the wrapped sequence beginning at zero.
+        limit=0xff000003
+        code=words(0x7e020280,0x7e0602ff,limit,
+                   *atom(0xdcf08000,addr=1,data=3,dst=4,offset=128,returning=True),
+                   0xBF8C3F70,vop2(26,5,130,0),0xDC708000,0x007D0405,END)
+        commands=[27,code_offset,len(code)//4,TEXTURE_OFFSET,132,
+                  7,TEXTURE_OFFSET,32,1,8,0,0,32,1,3,111,0xffffffff]
+        cpu=create_pe_cpu(parse_pe(make_gpu_pe(commands)),return_from_entry=True,gpu=True)
+        cpu.memory.write(VRAM_BASE+code_offset,code)
+        cpu.memory.write(TEXTURE_ADDRESS,bytes(128)+words(0xff000000))
+        cpu.run(max_steps=100)
+        pixels=[0xff000000+i for i in range(4)]+list(range(28))
+        self.assertEqual(cpu.regs["rax"],1)
+        self.assertEqual(cpu.gpu.fence,111)
+        self.assertEqual(cpu.memory.read(TEXTURE_ADDRESS,132),words(*pixels,28))
+        # Wrapped low words have zero alpha, so the default textured
+        # draw leaves those destination pixels unchanged.
+        self.assertEqual([cpu.gpu.pixel(i,0) for i in range(32)],pixels[:4]+[0]*28)
 
 
 if __name__=="__main__":
