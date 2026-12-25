@@ -124,9 +124,11 @@ TEXTURE_D32S8 = 4  # READ_DEPTH_STENCIL snapshot record
 TEXTURE_BC1 = 5
 TEXTURE_BC2 = 6
 TEXTURE_BC3 = 7
+TEXTURE_BC4_UNORM = 8
+TEXTURE_BC5_UNORM = 9
 # (square block edge in logical texels, bytes per stored block, alignment).
 _TEXTURE_LAYOUTS = ((1, 4, 4), (1, 4, 4), (1, 1, 1), (1, 2, 2), (1, 8, 4), (4, 8, 8),
-                    (4, 16, 16), (4, 16, 16))
+                    (4, 16, 16), (4, 16, 16), (4, 8, 8), (4, 16, 16))
 SWIZZLE_R, SWIZZLE_G, SWIZZLE_B, SWIZZLE_A = range(4)
 SWIZZLE_ZERO, SWIZZLE_ONE = 4, 5
 _SWIZZLE_IDENTITY = (SWIZZLE_R, SWIZZLE_G, SWIZZLE_B, SWIZZLE_A)
@@ -916,6 +918,22 @@ class GpuDevice:
             color = (0, 0, 0, 0)
         return int.from_bytes(bytes(color), "little")
 
+    @staticmethod
+    def _bc_unorm_channel(data: bytes, pixel: int) -> int:
+        """Decode one eight-byte BC3 alpha or BC4/BC5 UNORM component."""
+        a0, a1 = data[:2]
+        index = (int.from_bytes(data[2:8], "little") >> (3 * pixel)) & 7
+        if index < 2:
+            return (a0, a1)[index]
+        if a0 > a1:
+            # The eight-entry palette rounds to the nearest byte.
+            w = 8 - index
+            return (w * a0 + (7 - w) * a1 + 3) // 7
+        if index < 6:
+            w = 6 - index
+            return (w * a0 + (5 - w) * a1 + 2) // 5
+        return (0, 255)[index - 6]
+
     @classmethod
     def _bc_alpha_texel(cls, data: bytes, x: int, y: int, format_id: int) -> int:
         """Decode straight-alpha BC2/BC3; independent alpha and RGB palettes."""
@@ -923,19 +941,7 @@ class GpuDevice:
         if format_id == TEXTURE_BC2:
             alpha = ((int.from_bytes(data[:8], "little") >> (4 * pixel)) & 15) * 17
         else:
-            a0, a1 = data[:2]
-            index = (int.from_bytes(data[2:8], "little") >> (3 * pixel)) & 7
-            if index < 2:
-                alpha = (a0, a1)[index]
-            elif a0 > a1:
-                # The eight-alpha palette rounds to the nearest byte.
-                w = 8 - index
-                alpha = (w * a0 + (7 - w) * a1 + 3) // 7
-            elif index < 6:
-                w = 6 - index
-                alpha = (w * a0 + (5 - w) * a1 + 2) // 5
-            else:
-                alpha = (0, 255)[index - 6]
+            alpha = cls._bc_unorm_channel(data[:8], pixel)
         rgb = cls._bc_color_texel(data[8:], x, y, force_four=True) & 0xFFFFFF
         return rgb | (alpha << 24)
 
@@ -951,6 +957,12 @@ class GpuDevice:
             rgba = self._bc_color_texel(data, u % edge, v % edge)
         elif self.texture_format in (TEXTURE_BC2, TEXTURE_BC3):
             rgba = self._bc_alpha_texel(data, u % edge, v % edge, self.texture_format)
+        elif self.texture_format in (TEXTURE_BC4_UNORM, TEXTURE_BC5_UNORM):
+            pixel = 4 * (v % edge) + u % edge
+            r = self._bc_unorm_channel(data[:8], pixel)
+            g = (self._bc_unorm_channel(data[8:], pixel)
+                 if self.texture_format == TEXTURE_BC5_UNORM else 0)
+            rgba = 0xFF000000 | r | (g << 8)
         elif self.texture_format == TEXTURE_BGRA8:
             b, g, r, a = data
             rgba = r | (g << 8) | (b << 16) | (a << 24)

@@ -1669,7 +1669,9 @@ See [Intel SDM, PMADDUBSW](https://www.intel.com/content/www/us/en/developer/art
   3 RG8 (R,G), 4 D32/S8 (a READ_DEPTH_STENCIL snapshot record),
   with 4, 4, 1, 2 and 8 bytes per texel respectively, and 5 BC1
   (eight bytes per 4x4 color block), 6 BC2 and 7 BC3
-  (sixteen bytes per 4x4 color-and-alpha block).
+  (sixteen bytes per 4x4 color-and-alpha block), 8 BC4_UNORM
+  (eight bytes per 4x4 red block) and 9 BC5_UNORM (sixteen bytes per
+  4x4 red-and-green block).
   Colour offsets and pitches must be multiples of the texel size;
   D32/S8 offsets and pitches require DWORD alignment (the snapshot
   command uses this alignment). For uncompressed formats, each visible row
@@ -1721,6 +1723,19 @@ See [Intel SDM, PMADDUBSW](https://www.intel.com/content/www/us/en/developer/art
   All decoded components reach the shared sampler and fragment tests;
   there is no hardware descriptor, encoder, premultiplied variant, sRGB
   conversion or claim about physical sampler precision.
+- BC4_UNORM uses the same eight-byte endpoint and selector layout as the
+  BC3 alpha block for red. BC5_UNORM places a second independent block
+  for green immediately after red. Each component chooses its own
+  interpolation mode based on the endpoint order and rounds to the
+  nearest byte as above. See the public
+  [BC4/BC5 format description](https://learn.microsoft.com/en-us/windows/win32/direct3d10/d3d10-graphics-programming-guide-resources-block-compression).
+  The decoded tap is (R,0,0,255) or (R,G,0,255); there is no normal-map
+  reconstruction or reinterpretation of signed data. Both accept the
+  same odd logical dimensions and packed mip chains, using offset and
+  pitch alignment of eight or sixteen bytes respectively. Each tap
+  consumes the entire encoded block, including both BC5 components
+  before swizzling. No SNORM, sRGB, hardware descriptor or actual GPU
+  interpolation precision is implied.
 - A D32/S8 texture reads the full eight-byte little-endian record and uses
   its first DWORD as an unsigned normalized depth; the stencil DWORD
   is ignored. The default unfiltered tap quantizes depth to the nearest

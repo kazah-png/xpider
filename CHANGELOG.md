@@ -69,6 +69,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- BC4_UNORM and BC5_UNORM extend synthetic block-compressed views with
+  independently selected red and green palettes. They share the BC3
+  byte interpolation, preserve zero missing components and opaque
+  alpha, and retain exact pitched and packed-mip spans.
+
 - An optional unittest runner appends per-run Markdown results when
   GITHUB_STEP_SUMMARY is set, including successes, skips, failures and
   errors. A failing suite, unexpected success or empty discovery exits
