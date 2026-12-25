@@ -30,6 +30,8 @@ MAX_PENDING_BUFFERS = 4
 MAX_BUFFER_FRAMES = SAMPLE_RATE          # fixed cap, one second at 48 kHz
 MAX_CAPTURE_FRAMES = 2 * SAMPLE_RATE     # the capture keeps the latest 2 s
 VOLUME_UNITY = 0x10000
+OUTPUT_MATRIX_LAYOUT = struct.Struct("<4i")
+OUTPUT_MATRIX_IDENTITY = (VOLUME_UNITY, 0, 0, VOLUME_UNITY)
 MAX_VOLUME_RAMP_FRAMES = 10 * SAMPLE_RATE
 MAX_START_DELAY_FRAMES = 10 * SAMPLE_RATE
 MICROSECONDS_PER_SECOND = 1_000_000
@@ -67,7 +69,7 @@ class AudioVoice:
     __slots__ = ("handle", "pcm", "frames", "loop", "volume", "channel_volumes", "position",
                  "active", "paused", "pending", "source_rate", "phase",
                  "resampling_mode", "loop_start", "loop_end", "loop_remaining", "volume_ramp",
-                 "channel_volume_ramp", "start_delay", "consumed_frames", "completed_buffers",
+                 "channel_volume_ramp", "output_matrix", "start_delay", "consumed_frames", "completed_buffers",
                  "tag", "completions", "completion_dropped")
 
     def __init__(self, handle: int) -> None:
@@ -82,6 +84,7 @@ class AudioVoice:
         self.channel_volume_ramp = None
         self.start_delay = 0
         self.channel_volumes = (VOLUME_UNITY, VOLUME_UNITY)
+        self.output_matrix = OUTPUT_MATRIX_IDENTITY
         self.position = 0
         self.active = False
         self.paused = False
@@ -236,6 +239,21 @@ def _scale(sample: int, volume: int, channel_volume: int = VOLUME_UNITY) -> int:
     return -((-scaled + unity // 2) // unity)
 
 
+def _route_frame(left: int, right: int, matrix, volume: int, channels) -> tuple[int, int]:
+    """Route stereo input, applying all gains before one per-output rounding."""
+    if matrix == OUTPUT_MATRIX_IDENTITY:
+        return _scale(left, volume, channels[0]), _scale(right, volume, channels[1])
+    ll, lr, rl, rr = matrix
+    unity = VOLUME_UNITY ** 3
+    result = []
+    for value, gain in ((left * ll + right * lr, channels[0]),
+                        (left * rl + right * rr, channels[1])):
+        scaled = value * volume * gain
+        rounded = (abs(scaled) + unity // 2) // unity
+        result.append(-rounded if scaled < 0 else rounded)
+    return tuple(result)
+
+
 def _saturate(value: int) -> int:
     return SAMPLE_MIN if value < SAMPLE_MIN else (
         SAMPLE_MAX if value > SAMPLE_MAX else value)
@@ -322,6 +340,26 @@ class AudioDevice:
         else:
             voice.channel_volume_ramp = (voice.channel_volumes, targets, frames, 0)
         return True
+
+    def set_output_matrix(self, handle: int, coefficients) -> bool:
+        """Set a signed Q16.16 stereo matrix in output-row order LL, LR, RL, RR."""
+        voice = self.voices.get(handle) if type(handle) is int else None
+        if voice is None or not isinstance(coefficients, (tuple, list)) or len(coefficients) != 4:
+            return False
+        matrix = tuple(coefficients)
+        if any(type(x) is not int or not -VOLUME_UNITY <= x <= VOLUME_UNITY
+               for x in matrix):
+            return False
+        self.sync()
+        voice.output_matrix = matrix
+        return True
+
+    def get_output_matrix(self, handle: int) -> tuple[int, int, int, int] | None:
+        voice = self.voices.get(handle) if type(handle) is int else None
+        if voice is None:
+            return None
+        self.sync()
+        return voice.output_matrix
 
     def set_sample_rate(self, handle: int, rate: int) -> bool:
         """Change the source rate, retaining the current fractional position."""
@@ -582,8 +620,10 @@ class AudioDevice:
         for voice in self.voices.values():
             if voice.active and not voice.paused and not voice.start_delay and voice.frames:
                 sample_left, sample_right = _voice_frame(voice)
-                left += _scale(sample_left, voice.volume, voice.channel_volumes[0])
-                right += _scale(sample_right, voice.volume, voice.channel_volumes[1])
+                routed_left, routed_right = _route_frame(
+                    sample_left, sample_right, voice.output_matrix, voice.volume, voice.channel_volumes)
+                left += routed_left
+                right += routed_right
             self._advance(voice, 1)
         self.capture += (_saturate(left).to_bytes(2, "little", signed=True)
                          + _saturate(right).to_bytes(2, "little", signed=True))
@@ -695,7 +735,8 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "SubmitS32Buffer", "QueueS32Buffer", "SubmitMonoS32Buffer", "QueueMonoS32Buffer",
                  "SubmitF32Buffer", "QueueF32Buffer", "SubmitMonoF32Buffer", "QueueMonoF32Buffer",
                  "SetVoiceVolume", "SetVoiceVolumeRamp", "SetVoiceChannelVolumes",
-                 "SetVoiceChannelVolumeRamp", "SetVoicePaused", "SetVoiceSampleRate",
+                 "SetVoiceChannelVolumeRamp", "SetVoiceOutputMatrix", "GetVoiceOutputMatrix",
+                 "SetVoicePaused", "SetVoiceSampleRate",
                  "SetVoiceResamplingMode", "SetVoiceLoopRegion", "SetVoiceStartDelay", "VoicePosition",
                  "FramesRendered", "GetVoiceState",
                  "ReadVoiceCompletion", "ReadVoiceCompletions", "GetVoiceCompletionStats", "FlushVoiceQueue", "StopVoice",
@@ -773,6 +814,32 @@ def audio_services(device: AudioDevice, memory):
 
     def set_voice_channel_volume_ramp(handle=0, left=0, right=0, frames=0, *_rest):
         return int(device.set_channel_volume_ramp(handle, left, right, frames & 0xFFFFFFFF))
+
+    def matrix_span(handle, pointer, size):
+        return (device._completion_voice(handle) is not None and memory is not None
+                and type(pointer) is int and pointer > 0
+                and type(size) is int and 0 <= size <= COUNTER_MAX
+                and (size & 0xFFFFFFFF) == OUTPUT_MATRIX_LAYOUT.size)
+
+    def set_voice_output_matrix(handle=0, pointer=0, size=0, *_rest):
+        if not matrix_span(handle, pointer, size):
+            return 0
+        try:
+            coefficients = OUTPUT_MATRIX_LAYOUT.unpack(memory.read(pointer, OUTPUT_MATRIX_LAYOUT.size))
+        except MemoryFault:
+            return 0
+        return int(device.set_output_matrix(handle, coefficients))
+
+    def get_voice_output_matrix(handle=0, pointer=0, size=0, *_rest):
+        if not matrix_span(handle, pointer, size):
+            return 0
+        try:
+            memory.check_write(pointer, OUTPUT_MATRIX_LAYOUT.size)
+            matrix = device.get_output_matrix(handle)
+            memory.write(pointer, OUTPUT_MATRIX_LAYOUT.pack(*matrix))
+            return 1
+        except MemoryFault:
+            return 0
 
     def set_voice_paused(handle=0, paused=0, *_rest):
         return 1 if device.set_paused(handle, bool(paused & 0xFFFFFFFF)) else 0
@@ -895,6 +962,8 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "SetVoiceVolumeRamp"): set_voice_volume_ramp,
         ("audio.dll", "SetVoiceChannelVolumes"): set_voice_channel_volumes,
         ("audio.dll", "SetVoiceChannelVolumeRamp"): set_voice_channel_volume_ramp,
+        ("audio.dll", "SetVoiceOutputMatrix"): set_voice_output_matrix,
+        ("audio.dll", "GetVoiceOutputMatrix"): get_voice_output_matrix,
         ("audio.dll", "SetVoicePaused"): set_voice_paused,
         ("audio.dll", "SetVoiceSampleRate"): set_voice_sample_rate,
         ("audio.dll", "SetVoiceResamplingMode"): set_voice_resampling_mode,

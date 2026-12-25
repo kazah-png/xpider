@@ -2306,6 +2306,26 @@ See [Intel SDM, PSIGNB/W/D and PMULHRSW](https://www.intel.com/content/www/us/en
   gains. Muting a channel does not stop the source cursor. The capture
   remains stereo and different voices can set different gains. An invalid
   handle returns 0; a successful change returns 1.
+- `SetVoiceOutputMatrix(handle, address, size)` and
+  `GetVoiceOutputMatrix(handle, address, size)` use an exact 16-byte
+  little-endian record of four signed 32-bit Q16.16 coefficients in
+  output-row order (LL, LR, RL, RR), each in -65536..65536. The low
+  DWORD of size must be 16. The creation default is (65536, 0, 0,
+  65536), preserving the existing stereo mix. After source normalization
+  (including mono duplication) and resampling, compute L*LL + R*LR
+  and L*RL + R*RR, multiply each row by the master and corresponding
+  output gain, divide once by 65536³ and round ties away from zero.
+  Do not round or clip the individual products or matrix row before
+  gain composition, and clip only after summing voices. Successful
+  changes first render elapsed frames using the old matrix; the new
+  matrix persists through replacement, queue transitions, pause and
+  stop, but handle reuse resets it. A zero matrix still consumes PCM.
+  The setter snapshots the entire record before synchronization; the
+  getter checks the complete writable span before synchronization and
+  writes exactly 16 bytes. Invalid handles, sizes, coefficients or
+  spans return 0 without advancing the clock or modifying state;
+  success returns 1. This is immediate synthetic routing, not a
+  multichannel spatial processor or a native audio API.
 - `SetVoiceVolumeRamp(handle, target, frames)` schedules one linear
   master-gain transition over 0..480,000 output frames (up to ten seconds).
   Target and duration use the low DWORD; the target is clamped as for

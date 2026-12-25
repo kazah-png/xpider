@@ -91,6 +91,15 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Synthetic `SetVoiceOutputMatrix` and `GetVoiceOutputMatrix` expose
+  a checked four-coefficient stereo output matrix (signed Q16.16,
+  identity by default). Route the normalized and resampled inputs
+  through both output rows, compose with the existing master and
+  output gains, then round each row once. Sum voices before s16
+  clipping. Zero or negative routing values do not change playback
+  cursors or completion accounting. Seven numeric regression tests
+  include exact guest record round trips on all four engines.
+
 - First floating three-source RDNA 2 VOP3A operation, `V_FMA_F32`.
   Exact integer accumulation followed by one FP32 round-to-nearest-even
   handles cancellation, subnormals, signed zeros, infinities and canonical
