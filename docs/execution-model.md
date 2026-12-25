@@ -1373,9 +1373,11 @@ remain restricted to the separate virtual reservation arena.
   In explicit tree mode only, a directory (including the root) can also
   be opened with FILE_FLAG_BACKUP_SEMANTICS (0x02000000) combined with
   the listed attributes, OPEN_EXISTING and desired access 0,
-  FILE_READ_ATTRIBUTES or GENERIC_READ. There are at most 32 directory
+  FILE_READ_ATTRIBUTES, FILE_LIST_DIRECTORY, their combination or
+  GENERIC_READ. Only FILE_LIST_DIRECTORY or GENERIC_READ permits
+  handle-based enumeration. There are at most 32 directory
   handles, with distinct non-recycled handles and stable metadata
-  identities. This flag is only an opt-in to a synthetic metadata object:
+  identities. This flag is only an opt-in to a synthetic directory object:
   it does not grant privileges, access host paths or add backup/restore.
   File opens using that flag and any write access remain unsupported.
   Directory read, seek, byte-size and mapping requests fail with error 5;
@@ -1465,6 +1467,29 @@ remain restricted to the separate virtual reservation arena.
   0 on failure; success preserves optional last error. Neither changes
   a cursor, allocates a handle nor reads host metadata. Allocation length
   is a property of the byte-backed synthetic file, not a disk layout.
+- The same extended information API accepts FileFullDirectoryInfo (14)
+  and FileFullDirectoryRestartInfo (15) on listable handles in the explicit
+  immutable tree. It returns as many complete immediate child records in
+  canonical sorted order as fit in the low DWORD buffer capacity, starting
+  at that handle's independent enumeration cursor (or zero for restart).
+  The [FILE_FULL_DIR_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_full_dir_info)
+  layout has a 68-byte fixed prefix: next offset, zero FileIndex, four
+  fixed timestamps, EOF/allocation lengths, attributes, UTF-16 byte
+  length and zero EaSize. Directory lengths are zero; file lengths are
+  the supplied byte counts. The name follows without a terminator.
+  Intermediate entries are padded with zeros to an eight-byte relative
+  boundary; the last next offset is zero and its name ends the output.
+  This subset accepts unaligned guest buffer addresses and writes only
+  the complete selected record span, not the unused capacity. Invalid
+  address or ordinary file use returns error 87, missing/wrong handle
+  type 6, insufficient listing access 5, too little space for one record
+  122 or exhausted/empty enumeration 18. No error consumes entries or
+  rewinds an existing cursor, even for a failed restart; on success the
+  cursor commits after the entire output write and last error is preserved.
+  Other handles, current directory changes, fixed metadata queries and
+  FindFirstFile searches are independent. No dot entries, allocation
+  geometry, extended attributes, file ID in the FileIndex field, mutable
+  tree, host listing or backup privilege is introduced.
 - `GetFileType` reports FILE_TYPE_DISK (1) for the virtual file and
   directory handle types, including metadata-only handles. Unknown,
   closed, search and mapping handles return FILE_TYPE_UNKNOWN (0)

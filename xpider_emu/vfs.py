@@ -29,9 +29,13 @@ FILE_ATTRIBUTE_NORMAL = 0x80
 VIRTUAL_VOLUME_SERIAL = 1
 FILE_BASIC_INFO = 0
 FILE_STANDARD_INFO = 1
+FILE_FULL_DIRECTORY_INFO = 14
+FILE_FULL_DIRECTORY_RESTART_INFO = 15
+FILE_FULL_DIRECTORY_HEADER = struct.Struct("<II6QIII")
 FILE_ID_INFO = 18
 GENERIC_READ = 0x80000000
 FILE_READ_ATTRIBUTES = 0x80
+FILE_LIST_DIRECTORY = 1
 FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
 FILE_TYPE_DISK = 1
 VOLUME_NAME_DOS = 0
@@ -53,6 +57,7 @@ ERROR_TOO_MANY_OPEN_FILES = 4
 ERROR_ACCESS_DENIED = 5
 ERROR_NOT_ENOUGH_MEMORY = 8
 ERROR_NO_MORE_FILES = 18
+ERROR_INSUFFICIENT_BUFFER = 122
 ERROR_NEGATIVE_SEEK = 131
 ERROR_DIRECTORY = 267
 ERROR_INVALID_ADDRESS = 487
@@ -119,6 +124,8 @@ class _FileHandle:
     canonical_name: str
     position: int = 0
     directory: bool = False
+    listable: bool = False
+    directory_cursor: int = 0
 
 
 class VirtualFiles:
@@ -278,8 +285,9 @@ class VirtualFiles:
             self._handles[handle] = _FileHandle(data, readable, self._file_indexes[name], name)
         return handle
 
-    def open_directory(self, name: str, *, read_attributes: bool = False) -> tuple[int, int]:
-        """Open an existing inferred directory as a metadata object only."""
+    def open_directory(self, name: str, *, read_attributes: bool = False,
+                       list_directory: bool = False) -> tuple[int, int]:
+        """Open an existing inferred directory, never a data stream."""
         if not self._tree:
             return INVALID_HANDLE, ERROR_INVALID_PARAMETER
         try:
@@ -298,8 +306,60 @@ class VirtualFiles:
         if handle == INVALID_HANDLE:
             return handle, ERROR_NOT_ENOUGH_MEMORY
         self._handles[handle] = _FileHandle(
-            b"", read_attributes, self._directory_indexes[canonical], canonical, directory=True)
+            b"", read_attributes, self._directory_indexes[canonical], canonical,
+            directory=True, listable=list_directory)
         return handle, 0
+
+    def _tree_children(self, parent):
+        entries = []
+        for name in self._directories:
+            directory, _, leaf = name.rpartition("\\")
+            if name and directory == parent:
+                entries.append((leaf, 0, FILE_ATTRIBUTE_DIRECTORY))
+        for name, data in self._contents.items():
+            directory, _, leaf = name.rpartition("\\")
+            if directory == parent:
+                entries.append((leaf, len(data), FILE_ATTRIBUTE_READONLY))
+        return sorted(entries)
+
+    def directory_information(self, handle, capacity, *, restart=False, publish):
+        """Publish a bounded batch of complete FILE_FULL_DIR_INFO records."""
+        entry = self._handles.get(handle)
+        if entry is None:
+            return ERROR_INVALID_HANDLE
+        if not entry.directory:
+            return ERROR_INVALID_PARAMETER
+        if not entry.listable:
+            return ERROR_ACCESS_DENIED
+        entries = self._tree_children(entry.canonical_name)
+        cursor = 0 if restart else entry.directory_cursor
+        if cursor >= len(entries):
+            return ERROR_NO_MORE_FILES
+        # A following record starts on an eight-byte boundary. The last
+        # record ends at the last name byte; no terminator or suffix write.
+        records = bytearray()
+        previous = None
+        next_cursor = cursor
+        for leaf, size, attributes in entries[cursor:]:
+            name = leaf.encode("utf-16-le")
+            record = FILE_FULL_DIRECTORY_HEADER.pack(
+                0, 0, *([FILETIME_EPOCH]*4), size, size, attributes, len(name), 0) + name
+            start = (len(records)+7) & ~7
+            if start + len(record) > capacity:
+                break
+            if previous is not None:
+                struct.pack_into("<I", records, previous, start-previous)
+            records.extend(bytes(start-len(records)))
+            records.extend(record)
+            previous = start
+            next_cursor += 1
+        if not records:
+            return ERROR_INSUFFICIENT_BUFFER
+        # A bad output or failed restart must not consume any name or
+        # change the existing cursor. Publish before committing it.
+        publish(bytes(records))
+        entry.directory_cursor = next_cursor
+        return 0
 
     def find_first(self, pattern: str) -> tuple[int, bytes | None]:
         """Start a bounded search of the mapped namespace."""
@@ -315,15 +375,7 @@ class VirtualFiles:
             parent, _, pattern = full.rpartition("\\")
             if parent not in self._directories:
                 return INVALID_HANDLE, None, ERROR_PATH_NOT_FOUND
-            entries = []
-            for name in self._directories:
-                directory, _, leaf = name.rpartition("\\")
-                if name and directory == parent:
-                    entries.append((leaf, 0, FILE_ATTRIBUTE_DIRECTORY))
-            for name, data in self._contents.items():
-                directory, _, leaf = name.rpartition("\\")
-                if directory == parent:
-                    entries.append((leaf, len(data), FILE_ATTRIBUTE_READONLY))
+            entries = self._tree_children(parent)
         else:
             pattern = normalize_name(pattern)
             entries = [(name, len(data), FILE_ATTRIBUTE_READONLY)
@@ -587,7 +639,7 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         return result
     def create_file(name_pointer, access, share, security, disposition, flags, template):
         # Only synchronous, existing-file read access and explicitly
-        # requested virtual-directory metadata are modelled.
+        # requested virtual-directory metadata/listing are modelled.
         # DWORD arguments live in the low half of their ABI slots.
         access &= 0xFFFFFFFF
         share &= 0xFFFFFFFF
@@ -596,7 +648,8 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         backup = bool(flags & FILE_FLAG_BACKUP_SEMANTICS)
         base_flags = flags & ~FILE_FLAG_BACKUP_SEMANTICS
         valid_access = access in (0, GENERIC_READ) or (
-            table._tree and backup and access == FILE_READ_ATTRIBUTES)
+            table._tree and backup and access in (FILE_READ_ATTRIBUTES, FILE_LIST_DIRECTORY,
+                                                   FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY))
         if (not name_pointer or not valid_access
                 or share & ~FILE_SHARE_MASK or security or template
                 or disposition != OPEN_EXISTING
@@ -612,9 +665,11 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         if info[0] == FILE_ATTRIBUTE_DIRECTORY:
             if not backup:
                 return fail(ERROR_ACCESS_DENIED, INVALID_HANDLE)
-            handle, error = table.open_directory(name, read_attributes=bool(access))
+            handle, error = table.open_directory(
+                name, read_attributes=bool(access & FILE_READ_ATTRIBUTES) or access == GENERIC_READ,
+                list_directory=bool(access & FILE_LIST_DIRECTORY) or access == GENERIC_READ)
             return fail(error, INVALID_HANDLE) if error else handle
-        # The new flag is scoped to directory metadata in the explicit tree.
+        # The flag is scoped to directories in the explicit tree.
         if backup:
             return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
         handle = table.open(name, readable=access == GENERIC_READ)
@@ -781,8 +836,19 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         return write_file_information(handle, output)
 
     def get_file_information_ex(handle=0, info_class=0, output=0, capacity=0, *_rest):
-        return write_file_information(handle, output, info_class & 0xFFFFFFFF,
-                                      capacity & 0xFFFFFFFF)
+        info_class &= 0xFFFFFFFF
+        capacity &= 0xFFFFFFFF
+        if info_class in (FILE_FULL_DIRECTORY_INFO, FILE_FULL_DIRECTORY_RESTART_INFO):
+            if type(output) is not int or not 0 < output < 1 << 64:
+                return fail(ERROR_INVALID_PARAMETER)
+            try:
+                error = table.directory_information(
+                    handle, capacity, restart=info_class == FILE_FULL_DIRECTORY_RESTART_INFO,
+                    publish=lambda record: memory.write(output, record))
+            except MemoryFault:
+                return fail(ERROR_INVALID_PARAMETER)
+            return fail(error) if error else 1
+        return write_file_information(handle, output, info_class, capacity)
 
     def writable_find_record(output):
         if not output:
