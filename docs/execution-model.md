@@ -1368,7 +1368,11 @@ See [Intel SDM, PABSB/W/D](https://www.intel.com/content/www/us/en/developer/art
   `58` DRAW_TEXTURED_SHADED_INSTANCED(vertex offset, index offset, index count,
   instance offset, instance count),
   `59` SET_TEXTURE_ARRAY(offset, width, height, levels, format, layer count),
-  `60` SET_TEXTURE_LAYER(layer)
+  `60` SET_TEXTURE_LAYER(layer),
+  `61` DRAW_TEXTURED_ARRAY_INSTANCED(vertex offset, index offset, index count,
+  instance offset, instance count),
+  `62` DRAW_TEXTURED_ARRAY_SHADED_INSTANCED(vertex offset, index offset, index count,
+  instance offset, instance count)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -1857,7 +1861,7 @@ See [Intel SDM, PABSB/W/D](https://www.intel.com/content/www/us/en/developer/art
   The bind starts at layer zero, integer level zero. `SET_TEXTURE_LAYER`
   selects an explicit zero-based layer, retains the selected integer
   mip and fractional weight, and never interpolates between layers.
-  Draws use the current layer in both quad and textured geometry paths;
+  Regular draws use the current layer in both quad and textured geometry paths;
   feedback checks cover only that layer's selected level or pair.
   Texture bytes remain live. The single-level and older mip-chain binds
   replace the array with a one-layer binding and clear the LOD fraction.
@@ -2172,7 +2176,7 @@ See [Intel SDM, PABSB/W/D](https://www.intel.com/content/www/us/en/developer/art
   The entire selected range is checked before any drawing, including
   positive homogeneous distances for textured vertices. All existing
   raster state and texture feedback rules apply.
-- The four instanced draws reuse their respective indexed geometry and current
+- The four original instanced draws reuse their respective indexed geometry and current
   topology (including restart), rendering it once for each translation
   record in order. Each record is two signed little-endian DWORDs
   (screen-space dx and dy), with 1..64 records and at most 4096 total
@@ -2188,6 +2192,22 @@ See [Intel SDM, PABSB/W/D](https://www.intel.com/content/www/us/en/developer/art
   use the same alpha/depth/stencil and blend/logic/channel-mask order as
   the original indexed shaded draw. There is no instance shader,
   arbitrary instance vertex layout or hardware command encoding.
+- The two layered instanced commands reuse the 24-byte textured or
+  28-byte modulated textured vertices. Each instance record is exactly
+  12 bytes: signed little-endian dx and dy followed by an unsigned
+  zero-based layer DWORD. The 64-instance and 4096-total-index bounds,
+  topology, restart and signed base vertex are unchanged. The complete
+  table and indexed geometry are snapshotted. Before any rasterization,
+  every layer named by the table must be valid and its selected mip
+  span(s) readable and disjoint from the active colour target, even
+  if that instance is clipped. The globally selected layer need not
+  be one of them. A late invalid layer, feedback span, geometry or
+  translation rejects the whole draw before changing pixels, depth
+  or stencil. Instances render in table order using their own layer
+  and the common integer/fractional LOD; the prior layer selection is
+  restored when the draw finishes. Other attributes and raster state
+  stay unchanged. Legacy instance records remain eight bytes.
+  There is no layer interpolation or programmable instance shader.
 - `scripts/render_gpu_sample.py` renders [gpu-sample.png](gpu-sample.png), the
   frame the documentation shows: a gradient, a tiled texture drawn as a quad
   with nearest sampling, a perspective-correct textured triangle with repeat

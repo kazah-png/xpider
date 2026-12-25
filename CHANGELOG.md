@@ -79,6 +79,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Two layered textured instanced draws accept 12-byte dx/dy/layer
+  records, retaining the current LOD and original layer selection.
+  The entire table, geometry and every used mip span are validated
+  before the first instance; legacy eight-byte records are unchanged.
+
 - Synthetic layer-major texture arrays bind up to sixteen complete mip
   chains in any supported format. Explicit layer changes preserve LOD
   and select only that layer for sampling and feedback checks. The

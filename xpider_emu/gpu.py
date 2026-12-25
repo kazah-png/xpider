@@ -84,6 +84,8 @@ CMD_DRAW_INDEXED_SHADED_INSTANCED = 57
 CMD_DRAW_TEXTURED_SHADED_INSTANCED = 58
 CMD_SET_TEXTURE_ARRAY = 59
 CMD_SET_TEXTURE_LAYER = 60
+CMD_DRAW_TEXTURED_ARRAY_INSTANCED = 61
+CMD_DRAW_TEXTURED_ARRAY_SHADED_INSTANCED = 62
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -145,6 +147,7 @@ MAX_VERTICES = 4096
 MAX_INDICES = 4096
 MAX_INSTANCES = 64
 INSTANCE_BYTES = 8
+LAYERED_INSTANCE_BYTES = 12
 TOPOLOGY_TRIANGLES = 0
 TOPOLOGY_STRIP = 1
 TOPOLOGY_POINTS = 2
@@ -1123,18 +1126,29 @@ class GpuDevice:
             result |= ((a * (256 - fraction) + b * fraction + 128) >> 8) << shift
         return result
 
-    def _can_sample_texture(self) -> bool:
+    def _can_sample_texture(self, layer=None, *, check_readable=False) -> bool:
         if (self.texture is None or
                 (self.depth_texture_compare[0] and self.texture_format != TEXTURE_D32S8)):
             return False
-        levels = (self.texture,)
+        if layer is None:
+            chain = self.texture_levels
+        elif 0 <= layer < len(self.texture_layers):
+            chain = self.texture_layers[layer]
+        else:
+            return False
+        levels = (chain[self.texture_level],)
         if self.texture_lod_fraction:
-            levels += (self.texture_levels[self.texture_level + 1],)
+            levels += (chain[self.texture_level + 1],)
         for offset, width, height, pitch in levels:
             row_bytes, rows, _ = self._texture_storage(self.texture_format, width, height)
             end = offset + (rows - 1) * pitch + row_bytes
             if end > self.target_offset and self.target_offset + FRAMEBUFFER_BYTES > offset:
                 return False
+            if check_readable:
+                try:
+                    self.memory.read(VRAM_BASE + offset, end - offset)
+                except MemoryFault:
+                    return False
         return True
 
     def draw_textured_quad(self, x: int, y: int, width: int, height: int) -> bool:
@@ -1290,18 +1304,19 @@ class GpuDevice:
         return primitives
 
     def _instance_translations(self, index_count: int, instance_offset: int,
-                               instance_count: int):
-        """Read a complete bounded translation table before any draw."""
+                               instance_count: int, *, layered=False):
+        """Read a complete bounded instance table before any draw."""
+        record_size = LAYERED_INSTANCE_BYTES if layered else INSTANCE_BYTES
         if (not all(type(v) is int for v in (index_count, instance_offset, instance_count))
                 or not 1 <= instance_count <= MAX_INSTANCES
                 or not 1 <= index_count <= MAX_INDICES // instance_count
-                or not 0 <= instance_offset <= VRAM_SIZE - instance_count * INSTANCE_BYTES):
+                or not 0 <= instance_offset <= VRAM_SIZE - instance_count * record_size):
             return None
         try:
-            raw = self.memory.read(VRAM_BASE + instance_offset, instance_count * INSTANCE_BYTES)
+            raw = self.memory.read(VRAM_BASE + instance_offset, instance_count * record_size)
         except MemoryFault:
             return None
-        return list(struct.iter_unpack("<ii", raw))
+        return list(struct.iter_unpack("<iiI" if layered else "<ii", raw))
 
     @staticmethod
     def _valid_translations(vertices, translations) -> bool:
@@ -1662,13 +1677,39 @@ class GpuDevice:
         return self._draw_textured_instances(vertex_offset, index_offset, index_count,
                                              instance_offset, instance_count, shaded=True)
 
+    def draw_textured_array_instanced(self, vertex_offset: int, index_offset: int,
+                                      index_count: int, instance_offset: int,
+                                      instance_count: int) -> bool:
+        """Repeat indexed geometry with one explicit texture layer per instance."""
+        return self._draw_textured_instances(vertex_offset, index_offset, index_count,
+                                             instance_offset, instance_count,
+                                             shaded=False, layered=True)
+
+    def draw_textured_array_shaded_instanced(self, vertex_offset: int, index_offset: int,
+                                             index_count: int, instance_offset: int,
+                                             instance_count: int) -> bool:
+        """Repeat modulated textured geometry with per-instance layer selection."""
+        return self._draw_textured_instances(vertex_offset, index_offset, index_count,
+                                             instance_offset, instance_count,
+                                             shaded=True, layered=True)
+
     def _draw_textured_instances(self, vertex_offset, index_offset, index_count,
-                                 instance_offset, instance_count, *, shaded):
-        if not self._can_sample_texture():
+                                 instance_offset, instance_count, *, shaded, layered=False):
+        if not layered and not self._can_sample_texture():
             return False
-        translations = self._instance_translations(index_count, instance_offset, instance_count)
-        if translations is None:
+        instances = self._instance_translations(index_count, instance_offset, instance_count,
+                                                layered=layered)
+        if instances is None:
             return False
+        if layered:
+            # Validate every used layer and its sampled mip spans before
+            # rasterizing, even for an instance that will be clipped.
+            if not all(self._can_sample_texture(layer, check_readable=True)
+                       for layer in {item[2] for item in instances}):
+                return False
+            translations = [(dx, dy) for dx, dy, _ in instances]
+        else:
+            translations = instances
         stride = TEXTURED_SHADED_VERTEX_BYTES if shaded else TEXTURED_VERTEX_BYTES
         geometry = self._indexed_geometry(vertex_offset, index_offset, index_count, stride)
         if geometry is None:
@@ -1677,8 +1718,17 @@ class GpuDevice:
         vertices = self._decode_textured_vertices(raw_vertices, shaded=shaded)
         if vertices is None or not self._valid_translations(vertices, translations):
             return False
-        for dx, dy in translations:
-            self._draw_textured_geometry(self._translated_vertices(vertices, dx, dy), primitives)
+        if layered:
+            original = self.texture_layer
+            try:
+                for dx, dy, layer in instances:
+                    self.set_texture_layer(layer)
+                    self._draw_textured_geometry(self._translated_vertices(vertices, dx, dy), primitives)
+            finally:
+                self.set_texture_layer(original)
+        else:
+            for dx, dy in translations:
+                self._draw_textured_geometry(self._translated_vertices(vertices, dx, dy), primitives)
         return True
 
     @staticmethod
@@ -1841,6 +1891,8 @@ class GpuDevice:
         CMD_DRAW_TEXTURED_SHADED_INSTANCED: (6, "draw_textured_shaded_instanced", True),
         CMD_SET_TEXTURE_ARRAY: (7, "set_texture_array", True),
         CMD_SET_TEXTURE_LAYER: (2, "set_texture_layer", True),
+        CMD_DRAW_TEXTURED_ARRAY_INSTANCED: (6, "draw_textured_array_instanced", True),
+        CMD_DRAW_TEXTURED_ARRAY_SHADED_INSTANCED: (6, "draw_textured_array_shaded_instanced", True),
         CMD_FENCE: (2, None, False),
     }
 
