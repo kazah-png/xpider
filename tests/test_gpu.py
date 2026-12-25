@@ -687,7 +687,7 @@ class GpuDeviceTests(unittest.TestCase):
         memory = make_memory()
         device = GpuDevice(memory)
         output = TEXTURE_OFFSET + 16
-        write_commands(memory, [0x7E000281, 0x50000300, 0xBF810000], TEXTURE_ADDRESS)
+        write_commands(memory, [0x7E000281, 0x50004100, 0xBF810000], TEXTURE_ADDRESS)
         before = b"\xA5" * 128
         memory.write(VRAM_BASE + output, before)
         write_commands(memory, [CMD_RUN_WAVE32, TEXTURE_OFFSET, 3, output, CMD_END])

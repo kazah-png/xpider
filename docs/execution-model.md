@@ -1817,6 +1817,27 @@ remain restricted to the separate virtual reservation arena.
   comparisons and EXEC changes, then consumed without replacing VCC.
   These are the public gfx1030 encodings described in the AMD ISA,
   sections 12.7 and 12.9.1, checked against LLVM disassembly.
+  The first VOP3B subset adds `V_ADD_CO_U32`, `V_SUB_CO_U32` and
+  `V_SUBREV_CO_U32` (opcodes 783, 784 and 793), plus the three
+  `V_{ADD,SUB,SUBREV}_CO_CI_U32` forms (VOP2 opcodes 40–42,
+  VOP3B opcodes 296–298). The VOP3B word has a vector destination
+  and a seven-bit scalar destination (supported SGPR or VCC_LO).
+  The carry-input variants read an explicit supported SGPR/VCC_LO
+  mask in SRC2; the other three require SRC2 zero. Add emits
+  the carry past bit 31; subtract emits an unsigned borrow from
+  the actual minuend, including reverse order. Results wrap to
+  dwords, active vector lanes alone change, and the new scalar
+  mask contains only active carry/borrow lanes. Source registers
+  and the entire incoming mask are read before publication, so
+  either destination may alias its corresponding source.
+  EXEC and SCC stay unchanged; VCC only changes when selected.
+  The three VOP2 forms implicitly read and replace VCC_LO,
+  with the existing VOP2 scalar/vector/inline/literal selector
+  subset and VGPR second data operand. All six VOP3B forms share
+  the two-distinct-scalar-source limit and single shared literal
+  rule. Reject CLAMP, OMOD, NEG and unsupported destinations
+  or mask sources. These public gfx1030 encodings were checked
+  against LLVM; no physical GPU or wave64 behavior is established.
   The first three-source VOP3A subset uses 64-bit instruction words with
   up to one following literal dword. It includes `V_MAD_I32_I24`,
   `V_MAD_U32_U24` (multiply low signed/unsigned 24-bit values, add a

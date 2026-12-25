@@ -130,7 +130,7 @@ class BinaryE64Tests(unittest.TestCase):
                 execute_wave32(words(0xBF820002, *binary(op, 0, 255, 255), 123, END))
         # Neighboring operations must not silently enter the supported subset.
         # CNDMASK has its own explicit mask selector tests.
-        for op in (2, 6, 9, 21, 23, 25, 30, 36, 40):
+        for op in (2, 6, 9, 21, 23, 25, 30, 36, 43):
             with self.assertRaises(WaveProgramError):
                 execute_wave32(words(*binary(op, 0, 256, 257), END))
 

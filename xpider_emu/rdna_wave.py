@@ -137,6 +137,11 @@ V_SAD_U16 = 348
 V_SAD_U32 = 349
 V_CNDMASK_B32 = 1
 V_CNDMASK_E64 = 256 + V_CNDMASK_B32
+# gfx1030 VOP3B: carry/borrow input forms promote VOP2 opcodes 40..42.
+V_ADD_CO_U32, V_SUB_CO_U32, V_SUBREV_CO_U32 = 783, 784, 793
+V_ADD_CO_CI_U32, V_SUB_CO_CI_U32, V_SUBREV_CO_CI_U32 = 296, 297, 298
+CARRY_INPUT_OPS = frozenset((V_ADD_CO_CI_U32, V_SUB_CO_CI_U32, V_SUBREV_CO_CI_U32))
+CARRY_OPS = CARRY_INPUT_OPS | {V_ADD_CO_U32, V_SUB_CO_U32, V_SUBREV_CO_U32}
 V_MOV_B32 = 1
 V_READFIRSTLANE_B32 = 2
 V_CVT_F32_I32 = 5
@@ -542,6 +547,7 @@ class _Instruction(NamedTuple):
     literal: int
     next_pc: int
     src2: int = 0
+    sdst: int = 0
 
 
 def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
@@ -638,11 +644,14 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             # Never ignore ABS, OP_SEL, CLAMP, OMOD or NEG.
             compare = op in COMPARE_OPS
             select = op == V_CNDMASK_E64
+            carry = op in CARRY_OPS
+            sdst = (word >> 8) & 0x7f if carry else 0
             valid_dest = (dst < SGPR_COUNT or dst == VCC_LO) if compare else dst < VGPR_COUNT
             if ((op not in TERNARY_U32 and op not in FLOAT_TERNARY
-                 and op not in VOP3_BINARY and not compare and not select)
-                    or not valid_dest or word & 0xFF00):
-                raise WaveProgramError("unsupported VOP3A operation or modifier")
+                 and op not in VOP3_BINARY and not compare and not select and not carry)
+                    or not valid_dest or word & (0x8000 if carry else 0xFF00)
+                    or (carry and not (sdst < SGPR_COUNT or sdst == VCC_LO))):
+                raise WaveProgramError("unsupported VOP3 operation, destination or modifier")
             if index == len(words):
                 raise WaveProgramError("missing VOP3A operand word")
             operands = words[index]
@@ -651,11 +660,12 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                 raise WaveProgramError("unsupported VOP3A operand modifier")
             src0, src1, src2 = ((operands >> shift) & 0x1FF for shift in (0, 9, 18))
             binary = op in VOP3_BINARY
-            if (binary or compare) and src2:
-                raise WaveProgramError("nonzero unused VOP3A source")
-            if select and not (src2 < SGPR_COUNT or src2 == VCC_LO):
-                raise WaveProgramError("unsupported VOP3A mask source")
-            selectors = (src0, src1) if binary or compare else (src0, src1, src2)
+            two_sources = binary or compare or (carry and op not in CARRY_INPUT_OPS)
+            if two_sources and src2:
+                raise WaveProgramError("nonzero unused VOP3 source")
+            if (select or op in CARRY_INPUT_OPS) and not (src2 < SGPR_COUNT or src2 == VCC_LO):
+                raise WaveProgramError("unsupported VOP3 mask source")
+            selectors = (src0, src1) if two_sources else (src0, src1, src2)
             if any(not (src < SGPR_COUNT or src in (EXEC_LO, VCC_LO, LITERAL)
                         or 128 <= src <= 208 or src in FLOAT_INLINE
                         or VGPR_SELECTOR_BASE <= src < VGPR_SELECTOR_BASE + VGPR_COUNT)
@@ -674,9 +684,9 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                 literal = words[index]
                 index += 1
             kind = ("compare-e64" if compare else "select-e64" if select
-                    else "binary-e64" if binary else "ternary")
+                    else "carry-e64" if carry else "binary-e64" if binary else "ternary")
             result[pc] = _Instruction(kind, VOP3_BINARY[op] if binary else op,
-                                      dst, src0, src1, literal, index, src2)
+                                      dst, src0, src1, literal, index, src2, sdst)
             continue
         branch = word & SOPP_MASK
         if branch in BRANCH_OPS:
@@ -741,6 +751,8 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             elif (word & VOP1_MASK == VOP1_ENCODING and dst < VGPR_COUNT
                   and src1 in UNARY_BITS):
                 kind, op = "unary-bits", src1
+            elif 256 + vop2 in CARRY_INPUT_OPS and dst < VGPR_COUNT and src1 < VGPR_COUNT:
+                kind, op = "carry-e32", 256 + vop2
             elif vop2 in VOP2_OPS and dst < VGPR_COUNT and src1 < VGPR_COUNT:
                 kind, op = "binary", vop2
             else:
@@ -825,7 +837,7 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
         return (scalar_source(selector, literal),) * WAVE_LANES
 
     for _ in range(MAX_PROGRAM_STEPS):
-        kind, op, dst, src0, src1, literal, index, src2 = instructions[index]
+        kind, op, dst, src0, src1, literal, index, src2, sdst = instructions[index]
         if kind == "end":
             return registers[0]
         if kind == "wait":
@@ -1058,6 +1070,33 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
                 scalar_registers[dst] = mask
             else:
                 vcc = mask
+            continue
+        if kind in ("carry-e32", "carry-e64"):
+            wide = kind == "carry-e64"
+            right = vector_source(src1, literal) if wide else registers[src1]
+            incoming = (scalar_source(src2 if wide else VCC_LO, literal)
+                        if op in CARRY_INPUT_OPS else 0)
+            output = list(registers[dst])
+            mask = 0
+            # Read all source values and the input mask before publishing
+            # either destination. This includes aliases of SDST and VDST.
+            for lane, (a, b) in enumerate(zip(left, right)):
+                if not exec_mask & (1 << lane):
+                    continue
+                bit = (incoming >> lane) & 1
+                if op in (V_ADD_CO_U32, V_ADD_CO_CI_U32):
+                    value = a + b + bit
+                    carry_out = value > MASK32
+                else:
+                    value = (b - a if op in (V_SUBREV_CO_U32, V_SUBREV_CO_CI_U32) else a - b) - bit
+                    carry_out = value < 0
+                output[lane] = value & MASK32
+                mask |= int(carry_out) << lane
+            registers[dst] = tuple(output)
+            if not wide or sdst == VCC_LO:
+                vcc = mask
+            else:
+                scalar_registers[sdst] = mask
             continue
         if kind == "move":
             values = left

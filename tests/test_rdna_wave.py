@@ -678,7 +678,7 @@ class WaveProgramTests(unittest.TestCase):
                      dwords(0xBE803CFF),  # missing SAVEEXEC literal
                      dwords(0x7D8200FF),  # missing compare literal
                      dwords(0x02004100, 0xBF810000),  # v32 as CNDMASK source
-                     dwords(0x50000300, 0xBF810000),  # add-with-carry is outside the subset
+                     dwords(0x50004100, 0xBF810000),  # v32 as carry source
                      dwords(0xBF810000, 0),
                      dwords(*([0x7E000300] * MAX_PROGRAM_WORDS), 0xBF810000)):
             with self.subTest(code=code[:12]):
