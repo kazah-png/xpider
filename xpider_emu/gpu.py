@@ -100,6 +100,7 @@ CMD_DRAW_MULTISAMPLE_TRIANGLE_Z = 66
 CMD_DRAW_MULTISAMPLE_TEXTURED_TRIANGLE = 67
 CMD_DRAW_MULTISAMPLE_TEXTURED_INDEXED = 68
 CMD_RESOLVE_DEPTH_STENCIL = 69
+CMD_DRAW_MULTISAMPLE_TEXTURED_ARRAY_INSTANCED = 70
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -771,12 +772,12 @@ class GpuDevice:
                     (coords[4], coords[5], z2, color))
         return self._draw_multisample_depth_geometry(offset, depth_offset, samples, vertices)
 
-    def _can_draw_multisample_texture(self, offset, depth_offset, samples, shaded):
+    def _can_draw_multisample_texture(self, offset, depth_offset, samples, shaded, layer=None):
         return (self._valid_sample_span(offset, samples)
                 and self._valid_sample_depth_span(depth_offset, samples)
                 and type(shaded) is int and shaded in (0, 1)
                 and self._can_sample_texture(
-                    check_readable=True,
+                    layer, check_readable=True,
                     target_spans=((offset, samples * FRAMEBUFFER_BYTES),
                                   (depth_offset, samples * DEPTH_STENCIL_READBACK_BYTES))))
 
@@ -819,13 +820,56 @@ class GpuDevice:
             return False
         # Both inputs have been snapshotted, including if they alias a
         # destination. Resolve indices before changing either sample span.
-        triangles = [tuple(vertices[index] for index in primitive) for primitive in primitives]
+        triangles = [(tuple(vertices[index] for index in primitive), None)
+                     for primitive in primitives]
+        return self._draw_multisample_depth_batch(offset, depth_offset, samples,
+                                                   triangles, textured=True)
+
+    def draw_multisample_textured_array_instanced(self, offset: int, depth_offset: int,
+                                                   samples: int, vertex_offset: int,
+                                                   index_offset: int, index_count: int,
+                                                   instance_offset: int, instance_count: int,
+                                                   shaded: int) -> bool:
+        """Draw translated indexed instances with explicit per-instance texture layers."""
+        if (self.primitive_topology not in (TOPOLOGY_TRIANGLES, TOPOLOGY_STRIP, TOPOLOGY_FAN)
+                or type(instance_count) is not int or not 1 <= instance_count <= MAX_INSTANCES
+                or type(index_count) is not int
+                or not 1 <= index_count <= MAX_MULTISAMPLE_INDICES // instance_count
+                or type(vertex_offset) is not int or vertex_offset % 4
+                or type(shaded) is not int or shaded not in (0, 1)):
+            return False
+        instances = self._instance_translations(index_count, instance_offset, instance_count,
+                                                layered=True)
+        if instances is None:
+            return False
+        # The current layer may be unused. Validate every selected mip
+        # span, even for an instance with no visible fragments.
+        if not all(self._can_draw_multisample_texture(offset, depth_offset, samples, shaded, layer)
+                   for layer in {item[2] for item in instances}):
+            return False
+        stride = TEXTURED_SHADED_VERTEX_BYTES if shaded else TEXTURED_VERTEX_BYTES
+        geometry = self._indexed_geometry(vertex_offset, index_offset, index_count, stride)
+        if geometry is None:
+            return False
+        raw_vertices, primitives = geometry
+        vertices = self._decode_textured_vertices(raw_vertices, shaded=bool(shaded))
+        translations = [(dx, dy) for dx, dy, _ in instances]
+        if vertices is None or not self._valid_translations(vertices, translations):
+            return False
+        # Snapshot all records and check every translation before staging
+        # any outputs. Assembly order is instance-major, then primitive-major.
+        triangles = []
+        for dx, dy, layer in instances:
+            for primitive in primitives:
+                triangle = tuple((vertices[i][0]+dx, vertices[i][1]+dy, *vertices[i][2:])
+                                 for i in primitive)
+                triangles.append((triangle, layer))
         return self._draw_multisample_depth_batch(offset, depth_offset, samples,
                                                    triangles, textured=True)
 
     def _draw_multisample_depth_geometry(self, offset, depth_offset, samples, vertices, *, textured=False):
         return self._draw_multisample_depth_batch(offset, depth_offset, samples,
-                                                   (vertices,), textured=textured)
+                                                   ((vertices, None),), textured=textured)
 
     def _draw_multisample_depth_batch(self, offset, depth_offset, samples, triangles, *, textured):
         if (not self._valid_sample_span(offset, samples)
@@ -848,8 +892,9 @@ class GpuDevice:
         if any(stencil > STENCIL_MAX for _, stencil in struct.iter_unpack("<II", old_depths)):
             return False
         colors, records = bytearray(old_colors), bytearray(old_depths)
-        for vertices in triangles:
-            self._rasterize_multisample_primitive(samples, vertices, colors, records, textured=textured)
+        for vertices, layer in triangles:
+            self._rasterize_multisample_primitive(samples, vertices, colors, records,
+                                                   textured=textured, layer=layer)
         # Both complete write spans are already checked and disjoint. The
         # whole batch shares staged destinations, preserving primitive order.
         if records != old_depths:
@@ -858,7 +903,7 @@ class GpuDevice:
             self.memory.write(color_address, bytes(colors))
         return True
 
-    def _rasterize_multisample_primitive(self, samples, vertices, colors, records, *, textured):
+    def _rasterize_multisample_primitive(self, samples, vertices, colors, records, *, textured, layer):
         first, second, third = vertices
         ax, ay, z0 = first[:3]
         bx, by, z1 = second[:3]
@@ -876,9 +921,9 @@ class GpuDevice:
             bu, bv, bw = second[3:6]
             cu, cv, cw = third[3:6]
             tint_colors = (first[6], second[6], third[6]) if len(first) == 7 else None
-            texture = self.texture
-            upper = (self.texture_levels[self.texture_level + 1]
-                     if self.texture_lod_fraction else None)
+            chain = self.texture_levels if layer is None else self.texture_layers[layer]
+            texture = chain[self.texture_level]
+            upper = chain[self.texture_level + 1] if self.texture_lod_fraction else None
 
         def shade(x, y, w0, w1, w2, area):
             scale = 64 * area
@@ -2244,6 +2289,7 @@ class GpuDevice:
         CMD_DRAW_MULTISAMPLE_TEXTURED_TRIANGLE: (6, "draw_multisample_textured_triangle", True),
         CMD_DRAW_MULTISAMPLE_TEXTURED_INDEXED: (8, "draw_multisample_textured_indexed", True),
         CMD_RESOLVE_DEPTH_STENCIL: (6, "resolve_depth_stencil", True),
+        CMD_DRAW_MULTISAMPLE_TEXTURED_ARRAY_INSTANCED: (10, "draw_multisample_textured_array_instanced", True),
         CMD_READ_DEPTH_STENCIL: (2, "read_depth_stencil", True),
         CMD_GENERATE_TEXTURE_MIPS: (5, "generate_texture_mips", True),
         CMD_SET_TEXTURE_LOD: (2, "set_texture_lod", True),

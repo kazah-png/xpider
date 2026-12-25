@@ -99,6 +99,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Multisample indexed texture-array instances with per-instance signed
+  translation and layer selection. Validate the complete tables, vertex
+  prefix, all selected mip spans and both staged sample attachments.
+  Draw in instance/primitive order without changing the bound layer or
+  LOD; seven tests cover shared fragment history, late errors, aliases,
+  ring retry and authored synthetic guests.
+
 - Whole-allocation VirtualProtect under the synthetic memory flag supports
   read-only/read-write data transitions with exact old-protection DWORD
   output. VirtualQuery distinguishes original allocation protection from

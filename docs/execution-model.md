@@ -1641,7 +1641,10 @@ remain restricted to the separate virtual reservation arena.
   `68` DRAW_MULTISAMPLE_TEXTURED_INDEXED(colour offset, depth offset, sample count,
   vertex offset, index offset, index count, shaded),
   `69` RESOLVE_DEPTH_STENCIL(source offset, sample count, destination offset,
-  depth mode, stencil mode)
+  depth mode, stencil mode),
+  `70` DRAW_MULTISAMPLE_TEXTURED_ARRAY_INSTANCED(colour offset, depth offset,
+  sample count, vertex offset, index offset, index count, instance offset,
+  instance count, shaded)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -2088,8 +2091,27 @@ remain restricted to the separate virtual reservation arena.
   D32/S8 planes: later fragments see prior depth, stencil and blend
   results. No input aliases can change subsequently read vertices or
   indices, and no part of an invalid batch is published. This does not
-  add indexed point/line multisampling, instanced sample draws,
-  hardware resource binding, shader execution or scheduling.
+  add indexed point/line multisampling, hardware resource binding,
+  shader execution or scheduling.
+- `DRAW_MULTISAMPLE_TEXTURED_ARRAY_INSTANCED` uses that same indexed
+  triangle list/strip/fan path with the existing packed 12-byte
+  instance record (signed DWORD dx, signed DWORD dy, unsigned DWORD layer).
+  The shaded flag selects the existing 24/28-byte textured vertex
+  format. One to 64 instances share the same index stream; the product
+  of instance count and index count (including restart cuts) is bounded
+  by 256. The complete instance and index tables and loaded vertex
+  prefix are snapshotted. Each translation must keep every loaded
+  screen coordinate within signed DWORD bounds. Every referenced layer
+  and selected mip span must be readable and disjoint from both complete
+  sample attachments, including clipped instances and empty primitive
+  sequences. Unreferenced layers do not participate in the feedback
+  check. Instances draw in table order, with triangles in primitive
+  order, against the same staged colour and D32/S8 planes. Per-instance
+  layer selection does not change the bound layer or LOD; fragments
+  use that layer's selected levels, with the same perspective UV/tint
+  and alpha, depth, stencil and blend rules. No input aliases or late
+  invalid records can partially publish the batch. The explicit sample
+  model remains bounded and synthetic, not a hardware instanced draw.
 - `RESOLVE_DEPTH_STENCIL` exports the complete two/four/eight
   sample-major D32/S8 planes to one row-major 64x64 snapshot (32 KiB,
   the same eight-byte record layout used by READ_DEPTH_STENCIL).
