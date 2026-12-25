@@ -157,6 +157,17 @@ share one checked packed ALU path; a full source read occurs before
 the XMM result is published, and legacy high YMM and flags remain
 unchanged.
 
+All twelve legacy PMOVSX/PMOVZX forms and both VEX widths now
+share one unsigned bit-level widening helper. Legacy m16/m32/m64 and
+VEX m16/m32/m64/m128 sources read exactly the bytes required by the
+destination lane count, including a complete m128 check where needed.
+The old direct VPMOVSXBD implementation incorrectly read a whole
+m128 for either width. Legacy flags and upper YMM halves are
+preserved; VEX.128 clears the high half, and VEX.256 consumes the
+successive low XMM lanes without restarting at its destination's
+128-bit boundary. The reserved VEX.vvvv field is checked before any
+data read.
+
 ## Contract
 
 `native/xpider_core.h` is the ABI the Python runtime speaks:

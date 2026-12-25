@@ -1293,6 +1293,14 @@ static int horizontal_kind(unsigned opcode) {
     }
 }
 
+static int packed_widen_kind(unsigned opcode) {
+    if (opcode >= 0x20 && opcode <= 0x25)
+        return (int)(XPIDER_VEC_WIDEN_FIRST + opcode - 0x20);
+    if (opcode >= 0x30 && opcode <= 0x35)
+        return (int)(XPIDER_VEC_WIDEN_FIRST + 6 + opcode - 0x30);
+    return -1;
+}
+
 static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
                        unsigned mandatory) {
     struct operand op;
@@ -1321,6 +1329,7 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
                third == 0x29 ? (int)XPIDER_VEC_EQ64 :
                third == 0x37 ? (int)XPIDER_VEC_GT64 :
                third == 0x2B ? (int)XPIDER_VEC_PACKUSDW :
+               packed_widen_kind(third) >= 0 ? packed_widen_kind(third) :
                horizontal_kind(third);
         if (kind < 0) return -1;
         if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
@@ -1729,12 +1738,61 @@ static void xmm_apply_lanes(xpider_cpu *cpu, unsigned reg, unsigned kind,
     }
 }
 
+/* PMOVSX/ZX widen consecutive low source elements. The legacy and VEX
+ * forms share the same unsigned bit-level extension and exact source size. */
+static const unsigned widen_src_bits[] = {8, 8, 8, 16, 16, 32};
+static const unsigned widen_dst_bits[] = {16, 32, 64, 32, 64, 64};
+
+static unsigned widen_source_size(unsigned kind, unsigned total_bits) {
+    unsigned pair = (kind - XPIDER_VEC_WIDEN_FIRST) % 6;
+    return (total_bits / widen_dst_bits[pair]) * widen_src_bits[pair] / 8;
+}
+
+static int read_widen_source(xpider_cpu *cpu, uint64_t operand, int memory,
+                             unsigned size, uint64_t *source) {
+    source[1] = 0;
+    if (!memory) {
+        if (operand >= 16) return 0;
+        source[0] = cpu->xmm[operand][0];
+        source[1] = cpu->xmm[operand][1];
+        return 1;
+    }
+    if (size == 16) return load16(cpu, operand, 0, &source[0], &source[1]);
+    return load_n(cpu, operand, size, &source[0]);
+}
+
+static void packed_widen(const uint64_t *source, unsigned kind,
+                         unsigned total_bits, uint64_t *out) {
+    unsigned pair = (kind - XPIDER_VEC_WIDEN_FIRST) % 6;
+    unsigned src_bits = widen_src_bits[pair], dst_bits = widen_dst_bits[pair];
+    uint64_t src_mask = width_mask(src_bits), dst_mask = width_mask(dst_bits);
+    uint64_t sign = UINT64_C(1) << (src_bits - 1);
+    unsigned lane;
+    int sign_extend = kind < XPIDER_VEC_WIDEN_FIRST + 6;
+    for (lane = 0; lane < 4; lane++) out[lane] = 0;
+    for (lane = 0; lane < total_bits / dst_bits; lane++) {
+        unsigned src_pos = lane * src_bits, dst_pos = lane * dst_bits;
+        uint64_t value = (source[src_pos / 64] >> (src_pos % 64)) & src_mask;
+        if (sign_extend && (value & sign)) value |= ~src_mask;
+        out[dst_pos / 64] |= (value & dst_mask) << (dst_pos % 64);
+    }
+}
+
 int xpider_xmm_alu(xpider_cpu *cpu, uint64_t operand,
                    unsigned reg, uint64_t mode) {
     unsigned kind = (unsigned)(mode & ~((uint64_t)XPIDER_VEC_MEMORY));
     uint64_t low, high;
     if (cpu == NULL || reg >= 16 || !XPIDER_VEC_VALID(kind)
             || (mode & ~(uint64_t)255u)) return 0;
+    if (kind >= XPIDER_VEC_WIDEN_FIRST && kind <= XPIDER_VEC_WIDEN_LAST) {
+        uint64_t source[2], result[4];
+        if (!read_widen_source(cpu, operand, (mode & XPIDER_VEC_MEMORY) != 0,
+                               widen_source_size(kind, 128), source)) return 0;
+        packed_widen(source, kind, 128, result);
+        cpu->xmm[reg][0] = result[0];
+        cpu->xmm[reg][1] = result[1];
+        return 1;
+    }
     if (mode & XPIDER_VEC_MEMORY) {
         if (!load16(cpu, operand, 0, &low, &high)) return 0;
     } else {
@@ -3703,8 +3761,8 @@ static int run_vex_layout(xpider_cpu *cpu, struct vex_prefix *vex,
     struct operand op;
     uint64_t next_rip, immediate = 0;
     uint64_t source[4], result[4];
-    unsigned index, lane;
-    int reg;
+    unsigned index;
+    int reg, kind = packed_widen_kind(opcode);
     if (vex->map == 2 && vex->pp == 1 && opcode == 0x18) {
         /* VBROADCASTSS replicates one dword across the register. */
         if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
@@ -3715,18 +3773,15 @@ static int run_vex_layout(xpider_cpu *cpu, struct vex_prefix *vex,
         write_vec(cpu, reg, vex->bits, result);
         return 1;
     }
-    if (vex->map == 2 && vex->pp == 1 && opcode == 0x21) {
-        /* VPMOVSXBD widens bytes to dwords: four for VEX.128, eight for
-         * VEX.256, always read from the low 64 bits of the source. */
+    if (vex->map == 2 && vex->pp == 1 && kind >= 0) {
+        /* Encoded VEX.vvvv must be all ones before reading any data. */
+        if (vex->vvvv != 0) return -1;
         if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
-        next_rip = cpu->rip;
-        if (!read_vec_operand(cpu, &op, 128, 0, next_rip, source)) return 0;
-        for (index = 0; index < 4; index++) result[index] = 0;
-        for (lane = 0; lane < vex->bits / 32; lane++) {
-            int8_t value = (int8_t)((source[0] >> (8 * lane)) & 0xFF);
-            result[lane / 2] |= (uint64_t)(uint32_t)(int32_t)value
-                                << (32 * (lane % 2));
-        }
+        if (!read_widen_source(cpu,
+                op.kind == OP_REG ? (uint64_t)op.reg : address_of(cpu, &op, cpu->rip),
+                op.kind != OP_REG, widen_source_size((unsigned)kind, vex->bits), source))
+            return 0;
+        packed_widen(source, (unsigned)kind, vex->bits, result);
         write_vec(cpu, reg, vex->bits, result);
         return 1;
     }

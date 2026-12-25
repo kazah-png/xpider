@@ -19,7 +19,7 @@ device registers a write hook on guest memory and drops any cached block whose
 bytes were overwritten.
 """
 
-from .cpu import DivideError, REGISTERS
+from .cpu import DivideError, PACKED_WIDEN_SIZES, REGISTERS
 from .memory import MemoryFault
 
 
@@ -618,6 +618,10 @@ def _decode_vex(window, address):
             return None
         return length + 1, _vex_delegate(window[0], address,
                                          next_rip + 1), False
+    if map_id == 2 and prefix == 1 and opcode in PACKED_WIDEN_SIZES:
+        if vvvv != 0:
+            return None
+        return length, _sse_widen(opcode, reg, operand, next_rip, bits), False
     if map_id != 1:
         return None
     if prefix == 0 and opcode in (0x10, 0x28):
@@ -673,13 +677,15 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
         return length, _nop, False
     if mandatory == 0x66 and second == 0x38:
         if length >= len(window) or window[length] not in (*range(12), 0x1C, 0x1D, 0x1E,
-                                                      0x28, 0x29, 0x2B, 0x37, *range(0x38, 0x41)):
+                                                      *PACKED_WIDEN_SIZES, 0x28, 0x29, 0x2B, 0x37, *range(0x38, 0x41)):
             return None
         third = window[length]
         decoded = _decode_modrm(window, length + 1, rex)
         if decoded is None:
             return None
         length, reg, operand = decoded
+        if third in PACKED_WIDEN_SIZES:
+            return length, _sse_widen(third, reg, operand, address + length), False
         if third in (0x28, 0x29, 0x2B, 0x37):
             kind = {0x28: ("muldq", 32), 0x29: ("eq", 64),
                     0x2B: ("pack_u", 32), 0x37: ("gt", 64)}[third]
@@ -1923,6 +1929,27 @@ def _sse_ssse3(opcode, reg, operand, next_rip):
             cpu.xmm[name] = cpu._xmm_horizontal(cpu.xmm[name], source, bits,
                                                 subtract=subtract, saturate=saturate)
         return False
+    return handler
+
+
+def _sse_widen(opcode, reg, operand, next_rip, vex_bits=0):
+    """Read precisely the narrow source width, not an entire XMM memory span."""
+    total_bits = vex_bits or 128
+    source_bits, target_bits = PACKED_WIDEN_SIZES[opcode]
+    size = (total_bits // target_bits) * source_bits // 8
+    signed = opcode < 0x30
+
+    def handler(cpu):
+        cpu.rip = next_rip
+        source = (cpu.xmm[f"xmm{operand[1]}"] if operand[0] == "reg" else
+                  int.from_bytes(cpu.memory.read(_address(cpu, operand, next_rip), size), "little"))
+        result = cpu._packed_widen(source, source_bits, target_bits, signed, total_bits)
+        if vex_bits:
+            cpu._write_vector(reg, result, vex_bits)
+        else:
+            cpu.xmm[f"xmm{reg}"] = result
+        return False
+
     return handler
 
 

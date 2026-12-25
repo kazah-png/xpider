@@ -137,7 +137,10 @@ XMM_SSSE3_KINDS = {**XMM_HORIZONTAL_KINDS, **XMM_ABS_KINDS, **XMM_SIGN_ROUND_KIN
 XMM_SSE41_KINDS = {opcode: 129 + opcode - 0x38 for opcode in range(0x38, 0x41)}
 # PCMPGTQ is SSE4.2; keep its shared map38 operation distinct.
 XMM_SSE41_KINDS.update({0x28: 138, 0x29: 139, 0x37: 140, 0x2B: 141})
-XMM_MAP38_KINDS = {**XMM_SSSE3_KINDS, **XMM_SSE41_KINDS}
+# 160..171 leave the memory-mode bit (4) and reserved 142..159 clear.
+XMM_WIDEN_KINDS = {base + i: 160 + group * 6 + i
+                   for group, base in enumerate((0x20, 0x30)) for i in range(6)}
+XMM_MAP38_KINDS = {**XMM_SSSE3_KINDS, **XMM_SSE41_KINDS, **XMM_WIDEN_KINDS}
 
 # The source width of a widening load, as it travels in the address word.
 WIDTH_BITS = {8: 0, 16: 1, 32: 2, 64: 3}

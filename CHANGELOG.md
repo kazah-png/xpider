@@ -6,6 +6,14 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- All twelve legacy PMOVSX/PMOVZX widening operations now compile in
+  the Python JIT and both native execution engines. The direct VEX
+  core handles the twelve operations at both vector widths, and
+  VPMOVSXBD now reads its exact m32/m64 source instead of m128.
+  VEX reserved vvvv encodings fail before any data access; the Python
+  JIT also compiles the valid VEX forms. Eight tests cover real
+  SSE4.1/AVX2 results, narrow memory bounds and register aliases.
+
 - Legacy PSIGNB/W/D and PMULHRSW now compile in the Python JIT and
   both native engines. Native VPMULHRSW no longer saturates the
   signed-minimum pair: the rounded result wraps to 0x8000, matching

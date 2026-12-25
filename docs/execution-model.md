@@ -262,6 +262,17 @@ saturation-limit arithmetic. Each legacy form checks the full m128
 source, preserves flags and the upper YMM half and ignores REX.W.
 VEX checks the full encoded width, ignores W and clears the high half
 for 128-bit results. See [Intel SDM, PMULDQ, PCMPEQQ, PCMPGTQ and PACKUSDW](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+The twelve legacy PMOVSX/PMOVZX BW/BD/BQ/WD/WQ/DQ encodings
+(66 0F 38 20..25 and 30..35) compile in all three non-interpreter
+paths. Only the low source elements needed to fill the destination
+are sign- or zero-extended; exact m16/m32/m64 reads are checked
+before writing XMM, preserving flags and the legacy upper YMM half.
+Both VEX widths use the same lane semantics with an XMM source or
+exact m16/m32/m64/m128 memory span. VEX.vvvv must be encoded as all
+ones, W is ignored, and VEX.128 clears the upper YMM half while
+VEX.256 fills it from subsequent low-source lanes. These VEX
+forms execute directly in the native core and Python JIT. See
+[Intel SDM, PMOVSX and PMOVZX](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
 
 ## AVX / VEX arithmetic

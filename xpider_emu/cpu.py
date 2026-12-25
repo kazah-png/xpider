@@ -64,6 +64,12 @@ from fractions import Fraction
 from .memory import Memory, MemoryFault
 
 
+# Both legacy and VEX widening consume only the low source elements.
+_WIDEN_PAIRS = ((8, 16), (8, 32), (8, 64), (16, 32), (16, 64), (32, 64))
+PACKED_WIDEN_SIZES = {base + i: pair for base in (0x20, 0x30)
+                      for i, pair in enumerate(_WIDEN_PAIRS)}
+
+
 class CPUError(Exception):
     pass
 
@@ -758,6 +764,21 @@ class CPU:
         return result
 
     @staticmethod
+    def _packed_widen(source: int, source_bits: int, target_bits: int,
+                      signed: bool, total_bits: int = 128) -> int:
+        """Expand the low source elements, with no lane-local reset at 128 bits."""
+        source_mask = (1 << source_bits) - 1
+        target_mask = (1 << target_bits) - 1
+        sign = 1 << (source_bits - 1)
+        result = 0
+        for lane in range(total_bits // target_bits):
+            value = (source >> (lane * source_bits)) & source_mask
+            if signed and value & sign:
+                value -= 1 << source_bits
+            result |= (value & target_mask) << (lane * target_bits)
+        return result
+
+    @staticmethod
     def _packed_abs(source: int, lane_bits: int, total_bits: int = 128) -> int:
         """Unsigned lane magnitudes, including the signed minimum bit pattern."""
         mask = (1 << lane_bits) - 1
@@ -1138,27 +1159,13 @@ class CPU:
             source = self._read_xmm_operand(rm, aligned=False)
             self.xmm[f"xmm{reg}"] = self._packed_abs(source, bits)
             return
-        if 0x20 <= opcode <= 0x25 or 0x30 <= opcode <= 0x35:
-            # PMOVSX/PMOVZX widen the low source lanes.
-            sizes = {0x20: (8, 16), 0x21: (8, 32), 0x22: (8, 64),
-                     0x23: (16, 32), 0x24: (16, 64), 0x25: (32, 64),
-                     0x30: (8, 16), 0x31: (8, 32), 0x32: (8, 64),
-                     0x33: (16, 32), 0x34: (16, 64), 0x35: (32, 64)}
-            source_bits, target_bits = sizes[opcode]
-            lanes = 128 // target_bits
+        if opcode in PACKED_WIDEN_SIZES:
+            source_bits, target_bits = PACKED_WIDEN_SIZES[opcode]
+            size = (128 // target_bits) * source_bits // 8
             _, reg, rm = self._modrm(rex)
-            source = self._read_sized_xmm_source(
-                rm, lanes * source_bits // 8, aligned=False)
-            signed = opcode <= 0x25
-            source_mask = (1 << source_bits) - 1
-            target_mask = (1 << target_bits) - 1
-            result = 0
-            for lane in range(lanes):
-                value = (source >> (lane * source_bits)) & source_mask
-                if signed:
-                    value = self._as_signed(value, source_bits)
-                result |= (value & target_mask) << (lane * target_bits)
-            self.xmm[f"xmm{reg}"] = result
+            source = self._read_sized_xmm_source(rm, size, aligned=False)
+            self.xmm[f"xmm{reg}"] = self._packed_widen(
+                source, source_bits, target_bits, opcode < 0x30)
             return
         if opcode in (0x28, 0x29, 0x2B, 0x37, 0x40):
             _, reg, rm = self._modrm(rex)
@@ -2567,30 +2574,14 @@ class CPU:
                 source = self._read_vex_operand(rm, bits, aligned=False)
                 self._write_vector(reg, self._packed_abs(source, lane_bits, bits), bits)
                 return
-            if 0x20 <= opcode <= 0x25 or 0x30 <= opcode <= 0x35:
-                # VPMOVSX/VPMOVZX widen the low source lanes.
-                sizes = {0x20: (8, 16), 0x21: (8, 32), 0x22: (8, 64),
-                         0x23: (16, 32), 0x24: (16, 64), 0x25: (32, 64),
-                         0x30: (8, 16), 0x31: (8, 32), 0x32: (8, 64),
-                         0x33: (16, 32), 0x34: (16, 64), 0x35: (32, 64)}
-                source_bits, target_bits = sizes[opcode]
-                lanes = bits // target_bits
+            if opcode in PACKED_WIDEN_SIZES:
+                if vvvv != 0:
+                    raise UnsupportedInstruction(f"reserved VPMOVSX/ZX VEX.vvvv at {start:#x}")
+                source_bits, target_bits = PACKED_WIDEN_SIZES[opcode]
+                size = (bits // target_bits) * source_bits // 8
                 _, reg, rm = self._modrm(rex)
-                size = lanes * source_bits // 8
-                if rm[0] == "reg":
-                    source = self.xmm[f"xmm{rm[1]}"]
-                else:
-                    source = int.from_bytes(
-                        self.memory.read(self._operand_address(rm), size), "little")
-                signed = opcode <= 0x25
-                source_mask = (1 << source_bits) - 1
-                target_mask = (1 << target_bits) - 1
-                result = 0
-                for lane in range(lanes):
-                    value = (source >> (lane * source_bits)) & source_mask
-                    if signed:
-                        value = self._as_signed(value, source_bits)
-                    result |= (value & target_mask) << (lane * target_bits)
+                source = self._read_sized_xmm_source(rm, size, aligned=False)
+                result = self._packed_widen(source, source_bits, target_bits, opcode < 0x30, bits)
                 self._write_vector(reg, result, bits)
                 return
             if opcode == 0x28:

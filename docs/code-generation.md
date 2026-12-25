@@ -709,6 +709,15 @@ the emitter uses the same checked register or memory IR and preserves
 flags. The native lane arithmetic is shared with the direct VEX
 forms. This extends coverage, not register allocation.
 
+Kinds 160–171 add all six signed and six unsigned packed widening
+forms (PMOVSX/PMOVZX BW/BD/BQ/WD/WQ/DQ), with the separate bit-4
+memory flag and the reserved 142–159 range unchanged. The native
+helper derives the narrow source width from the kind and reads it
+before replacing the full XMM result, including self-aliases. These
+are legacy register/memory ALU records, not emitted VEX operations;
+the Python JIT and direct native core also execute their 128/256-bit
+VEX counterparts.
+
 ## What to build next
 
 Coverage is no longer the problem: the fixture executes 99.8% of its
