@@ -1,9 +1,11 @@
-"""One bounded default process heap for synthetic Win64 import services.
+"""Bounded default and private heaps for synthetic Win64 import services.
 
-The handle is opaque; its blocks reside in a separate guest arena, not the
+Handles are opaque; each heap's blocks reside in a separate guest arena, not the
 VirtualAlloc reservation ledger. No host heap, heap internals or platform
 protection behaviour is exposed.
 """
+
+import struct
 
 from .allocator import GuestArena
 from .memory import MemoryFault
@@ -14,6 +16,11 @@ PROCESS_HEAP_BASE = 0x7FF902000000
 PROCESS_HEAP_SIZE = 0x1000000
 PROCESS_HEAP_MAX_BLOCK = 0x400000
 PROCESS_HEAP_MAX_BLOCKS = 512
+PRIVATE_HEAP_BASE = 0x7FF910000000
+PRIVATE_HEAP_HANDLE_BASE = 0x7FF901001000
+MAX_PRIVATE_HEAPS = 8
+MAX_PRIVATE_HEAP_IDENTITIES = 65536
+HEAP_PAGE_SIZE = 0x1000
 HEAP_ZERO_MEMORY = 8
 HEAP_REALLOC_IN_PLACE_ONLY = 16
 SIZE_FAILURE = (1 << 64) - 1
@@ -23,16 +30,16 @@ ERROR_INVALID_PARAMETER = 87
 class ProcessHeap:
     """Track requested byte sizes independently of the 16-byte backing."""
 
-    def __init__(self, memory) -> None:
+    def __init__(self, memory, *, base=PROCESS_HEAP_BASE, size=PROCESS_HEAP_SIZE) -> None:
         self.memory = memory
-        self.arena = GuestArena(memory, PROCESS_HEAP_BASE, PROCESS_HEAP_SIZE,
-                                max_allocation=PROCESS_HEAP_MAX_BLOCK,
+        self.max_block = min(size, PROCESS_HEAP_MAX_BLOCK)
+        self.arena = GuestArena(memory, base, size,
+                                max_allocation=self.max_block,
                                 max_allocations=PROCESS_HEAP_MAX_BLOCKS)
         self._sizes: dict[int, int] = {}
 
-    @staticmethod
-    def _valid_size(size):
-        return type(size) is int and 0 <= size <= PROCESS_HEAP_MAX_BLOCK
+    def _valid_size(self, size):
+        return type(size) is int and 0 <= size <= self.max_block
 
     def allocate(self, size: int) -> int:
         if not self._valid_size(size):
@@ -56,6 +63,18 @@ class ProcessHeap:
         if self.size(address) is None or not self.arena.free(address):
             return False
         del self._sizes[address]
+        return True
+
+    def free_all(self) -> bool:
+        """Release every live block after checking the whole ownership ledger."""
+        addresses = tuple(self._sizes)
+        if any(self.arena.capacity(address) is None for address in addresses):
+            return False
+        # The guest service is synchronous; no other guest can change the
+        # mappings between this check and the unmaps.
+        for address in addresses:
+            if not self.free(address):
+                return False
         return True
 
     def reallocate(self, address: int, size: int, *, in_place_only=False) -> int:
@@ -98,13 +117,66 @@ class ProcessHeap:
         return new
 
 
-PROCESS_HEAP_SYMBOLS = ("GetProcessHeap", "HeapAlloc", "HeapReAlloc", "HeapSize", "HeapFree")
+class ProcessHeapTable:
+    """One stable default handle and a small set of private heap identities."""
+
+    def __init__(self, default: ProcessHeap) -> None:
+        self.memory = default.memory
+        self._heaps: dict[int, tuple[int | None, ProcessHeap]] = {
+            PROCESS_HEAP_HANDLE: (None, default),
+        }
+        self._next_identity = 0
+
+    @property
+    def handles(self) -> tuple[int, ...]:
+        """Default first, then live private heaps in creation order."""
+        return tuple(self._heaps)
+
+    def lookup(self, handle: int) -> ProcessHeap | None:
+        if type(handle) is not int:
+            return None
+        entry = self._heaps.get(handle)
+        return None if entry is None else entry[1]
+
+    def create(self, initial: int, maximum: int) -> int:
+        if (not all(type(v) is int and 0 <= v <= PROCESS_HEAP_SIZE
+                    for v in (initial, maximum))
+                or (maximum and initial > maximum)
+                or len(self._heaps) > MAX_PRIVATE_HEAPS
+                or self._next_identity >= MAX_PRIVATE_HEAP_IDENTITIES):
+            return 0
+        used = {slot for slot, _ in self._heaps.values()}
+        slot = next(i for i in range(MAX_PRIVATE_HEAPS) if i not in used)
+        # In this bounded mapping model the initial size is a checked hint,
+        # not an eager backing allocation. The maximum is a rounded cap.
+        capacity = ((maximum + HEAP_PAGE_SIZE - 1) & -HEAP_PAGE_SIZE
+                    if maximum else PROCESS_HEAP_SIZE)
+        handle = PRIVATE_HEAP_HANDLE_BASE + 16 * self._next_identity
+        base = PRIVATE_HEAP_BASE + slot * PROCESS_HEAP_SIZE
+        self._heaps[handle] = (slot, ProcessHeap(self.memory, base=base, size=capacity))
+        self._next_identity += 1
+        return handle
+
+    def destroy(self, handle: int) -> bool:
+        heap = self.lookup(handle)
+        if heap is None or handle == PROCESS_HEAP_HANDLE or not heap.free_all():
+            return False
+        del self._heaps[handle]
+        return True
 
 
-def process_heap_services(heap: ProcessHeap, *, set_last_error=None):
-    """Expose the single default heap, preserving each API's error convention."""
-    def valid_handle(handle):
-        return type(handle) is int and handle == PROCESS_HEAP_HANDLE
+PROCESS_HEAP_SYMBOLS = ("GetProcessHeap", "HeapAlloc", "HeapReAlloc", "HeapSize", "HeapFree",
+                        "HeapCreate", "HeapDestroy", "GetProcessHeaps")
+
+
+def process_heap_services(heap: ProcessHeap | ProcessHeapTable, *, set_last_error=None):
+    """Expose the bounded heap table, preserving each API's error convention."""
+    table = heap if isinstance(heap, ProcessHeapTable) else ProcessHeapTable(heap)
+
+    def fail():
+        if set_last_error is not None:
+            set_last_error(ERROR_INVALID_PARAMETER)
+        return 0
 
     def dword(value):
         return value & 0xFFFFFFFF if type(value) is int and 0 <= value < 1 << 64 else None
@@ -113,29 +185,55 @@ def process_heap_services(heap: ProcessHeap, *, set_last_error=None):
         return PROCESS_HEAP_HANDLE
 
     def heap_alloc(handle=0, flags=0, size=0, *_rest):
-        if not valid_handle(handle) or dword(flags) not in (0, HEAP_ZERO_MEMORY):
+        selected = table.lookup(handle)
+        if selected is None or dword(flags) not in (0, HEAP_ZERO_MEMORY):
             return 0
-        return heap.allocate(size)
+        return selected.allocate(size)
 
     def heap_realloc(handle=0, flags=0, address=0, size=0, *_rest):
+        selected = table.lookup(handle)
         kind = dword(flags)
-        if (not valid_handle(handle) or kind is None
+        if (selected is None or kind is None
                 or kind & ~(HEAP_ZERO_MEMORY | HEAP_REALLOC_IN_PLACE_ONLY)):
             return 0
-        return heap.reallocate(address, size, in_place_only=bool(kind & HEAP_REALLOC_IN_PLACE_ONLY))
+        return selected.reallocate(address, size,
+                                   in_place_only=bool(kind & HEAP_REALLOC_IN_PLACE_ONLY))
 
     def heap_size(handle=0, flags=0, address=0, *_rest):
-        if not valid_handle(handle) or dword(flags) != 0:
+        selected = table.lookup(handle)
+        if selected is None or dword(flags) != 0:
             return SIZE_FAILURE
-        size = heap.size(address)
+        size = selected.size(address)
         return SIZE_FAILURE if size is None else size
 
     def heap_free(handle=0, flags=0, address=0, *_rest):
-        if valid_handle(handle) and dword(flags) == 0 and heap.free(address):
+        selected = table.lookup(handle)
+        if selected is not None and dword(flags) == 0 and selected.free(address):
             return 1
-        if set_last_error is not None:
-            set_last_error(ERROR_INVALID_PARAMETER)
-        return 0
+        return fail()
+
+    def heap_create(flags=0, initial=0, maximum=0, *_rest):
+        if dword(flags) != 0:
+            return fail()
+        return table.create(initial, maximum) or fail()
+
+    def heap_destroy(handle=0, *_rest):
+        return 1 if table.destroy(handle) else fail()
+
+    def get_process_heaps(capacity=0, output=0, *_rest):
+        count = dword(capacity)
+        if count is None:
+            return fail()
+        handles = table.handles
+        prefix = handles[:min(count, len(handles))]
+        if prefix:
+            if type(output) is not int or output <= 0:
+                return fail()
+            try:
+                table.memory.write(output, struct.pack("<" + "Q" * len(prefix), *prefix))
+            except MemoryFault:
+                return fail()
+        return len(handles)
 
     return {
         ("kernel32.dll", "GetProcessHeap"): get_process_heap,
@@ -143,4 +241,7 @@ def process_heap_services(heap: ProcessHeap, *, set_last_error=None):
         ("kernel32.dll", "HeapReAlloc"): heap_realloc,
         ("kernel32.dll", "HeapSize"): heap_size,
         ("kernel32.dll", "HeapFree"): heap_free,
+        ("kernel32.dll", "HeapCreate"): heap_create,
+        ("kernel32.dll", "HeapDestroy"): heap_destroy,
+        ("kernel32.dll", "GetProcessHeaps"): get_process_heaps,
     }

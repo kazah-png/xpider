@@ -1128,7 +1128,7 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   caller maps permissions that way, and the runtime never backs it with host
   memory beyond the guest regions themselves.
 
-### Default process heap
+### Default and private process heaps
 
 The same opt-in flag also exposes a distinct default process heap through
 [GetProcessHeap](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-getprocessheap),
@@ -1158,7 +1158,7 @@ remain restricted to the separate virtual reservation arena.
   a move; the permitted flags are zero and combinations of 8 and 16.
   A failed reallocation never discards the original block.
 - HeapSize and HeapFree accept zero flags. Every operation checks the
-  exact default handle and, when needed, the live block's base and mapping
+  exact live heap handle and, when needed, the live block's base and mapping
   identity. DWORD flags are truncated to their low 32 bits; handles,
   pointers and requested SIZE_T sizes are not truncated. Stale or foreign
   mappings are not returned, freed or treated as live, and outstanding
@@ -1168,8 +1168,39 @@ remain restricted to the separate virtual reservation arena.
   returns all-one SIZE_T. These three APIs preserve last error even on
   failure. HeapFree returns one on success and zero with coarse error 87
   on failure when thread errors are enabled. Success preserves last error.
-  No heap creation/destruction, real heap headers, exceptions,
-  serialization flags or host memory APIs are implemented.
+- [HeapCreate](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapcreate)
+  creates one of at most eight additional private heap objects with distinct
+  16 MiB arena slots starting at 0x7FF910000000. Only flags zero are
+  supported (in particular, no executable heap). Initial and maximum
+  sizes are full-width, capped at 16 MiB, and the initial size cannot
+  exceed a nonzero maximum. A zero maximum selects the bounded 16 MiB
+  capacity; a nonzero maximum is rounded up to 4 KiB. Initial size is
+  a checked logical hint, not eager backing commitment. Blocks use
+  the same first-fit, requested-size and 16-byte alignment rules as the
+  default heap, with the per-block limit capped by the private capacity.
+  Opaque handles advance monotonically within a bounded identity space,
+  so creating a new heap never revives a destroyed handle even if an
+  arena slot is reused. Blocks belonging to other heaps or the virtual
+  reservation arena are rejected, and foreign guest mappings are skipped.
+- [HeapDestroy](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapdestroy)
+  checks ownership of every live block before releasing any. It frees
+  the private heap without requiring individual HeapFree calls, invalidates
+  its handle and returns the slot to the table. The default heap cannot
+  be destroyed. Any stale ownership fails without releasing the other
+  blocks or touching a foreign replacement.
+- [GetProcessHeaps](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-getprocessheaps)
+  returns the active heap count and copies a prefix of that many opaque
+  handles (default first, then private heaps in creation order) to the
+  guest QWORD array, limited by the low-DWORD capacity. A zero capacity
+  queries the count without reading or writing a pointer. A short capacity
+  still returns the required total and writes the prefix; a larger capacity
+  writes only the actual handles. The complete actual output span must be
+  writable or nothing is written. HeapCreate, HeapDestroy and
+  GetProcessHeaps fail with zero and coarse error 87 when thread errors are
+  enabled; success preserves last error.
+  No real heap headers, exceptions, executable memory, serialization
+  flags, page commitment for private heaps or host memory APIs are
+  implemented.
 
 ## Virtual file system
 

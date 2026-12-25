@@ -8,7 +8,7 @@ from .environment import (ENVIRONMENT_SYMBOLS, explicit_environment,
 from .gpu import (GPU_SYMBOLS, VRAM_BASE, VRAM_SIZE, GpuDevice,
                    ring_services,
                   gpu_service_placeholders, gpu_services)
-from .process_heap import PROCESS_HEAP_HANDLE, ProcessHeap
+from .process_heap import PROCESS_HEAP_HANDLE, ProcessHeap, ProcessHeapTable
 from .heap import (MEMORY_SYMBOLS, GuestHeap, memory_service_placeholders,
                    memory_services)
 from .host_services import HostServiceCPU, StackArgumentService
@@ -618,8 +618,9 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         heap = GuestHeap(memory)
         cpu.heap = heap
         cpu.process_heap = ProcessHeap(memory)
+        cpu.process_heaps = ProcessHeapTable(cpu.process_heap)
         for key, callback in memory_services(heap, set_last_error=last_error_setter,
-                                               process_heap=cpu.process_heap).items():
+                                               process_heap=cpu.process_heaps).items():
             for address in memory_addresses.get(key[1], ()):
                 cpu.replace_service(address, callback)
     file_close = None
