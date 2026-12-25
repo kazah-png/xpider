@@ -99,6 +99,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The Win32 memory opt-in now exposes ten fixed system and topology
+  queries, consistent with the guest CPUID and heap page/granularity
+  constants. Exact x64 SYSTEM_INFO, PROCESSOR_NUMBER, affinity and
+  variable-size core/NUMA/package/group relationship records report
+  one synthetic logical CPU with checked output and length negotiation.
+  No host topology, affinity changes or physical memory queries.
+
 - Indexed perspective-textured multisampling for triangle lists, strips
   and fans, with both index widths, signed base vertex, restart cuts and
   optional vertex tint. Complete batch staging shares colour and D32/S8

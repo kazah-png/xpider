@@ -11,6 +11,7 @@ import struct
 
 from .memory import MemoryFault
 from .process_heap import ProcessHeap, PROCESS_HEAP_SYMBOLS, process_heap_services
+from .system_info import SYSTEM_SYMBOLS, system_services
 
 
 HEAP_BASE = 0x7FF900000000
@@ -247,10 +248,12 @@ def memory_services(heap: GuestHeap, *, set_last_error=None, process_heap=None):
     if process_heap is None:
         process_heap = ProcessHeap(heap.memory)
     callbacks.update(process_heap_services(process_heap, set_last_error=set_last_error))
+    callbacks.update(system_services(heap.memory, page_size=QUERY_PAGE_SIZE,
+                                     granularity=GRANULARITY, set_last_error=set_last_error))
     return callbacks
 
 
-MEMORY_SYMBOLS = ("VirtualAlloc", "VirtualFree", "VirtualQuery") + PROCESS_HEAP_SYMBOLS
+MEMORY_SYMBOLS = ("VirtualAlloc", "VirtualFree", "VirtualQuery") + PROCESS_HEAP_SYMBOLS + SYSTEM_SYMBOLS
 
 
 def memory_service_placeholders():

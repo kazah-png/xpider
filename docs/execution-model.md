@@ -1082,6 +1082,53 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   other threads do, not on wall time. The fixed UTC calendar is a view
   of this scheduling model, not a real-time clock.
 
+## Synthetic system topology
+
+The `--win32-memory` option also provides a small read-only set of
+system queries. [GetSystemInfo](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsysteminfo)
+and GetNativeSystemInfo write identical 48-byte x64
+[SYSTEM_INFO](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/ns-sysinfoapi-system_info)
+records: architecture 9 (AMD64), page size 4 KiB, allocation
+granularity 64 KiB, mask/count 1, type 8664, family 6 and revision
+0x0F00 (model 15, stepping 0). The latter fields and logical count
+agree with the fixed CPUID leaf 1. The nominal application-address
+interval 0x10000..0x7FFFFFFFFFFF is descriptive, not a promise that
+the address is mapped or allocatable. VirtualAlloc is still bounded
+to its explicit arena.
+
+GetActiveProcessorCount/GetMaximumProcessorCount accept the low WORD
+group 0 or ALL_PROCESSOR_GROUPS (0xFFFF), returning 1; other group
+numbers fail with zero and optional last error 87. The active and
+maximum group counts are 1, and GetCurrentProcessorNumber returns 0.
+GetCurrentProcessorNumberEx writes the fixed four-byte
+[PROCESSOR_NUMBER](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-processor_number)
+with group/number/reserved all zero. GetProcessAffinityMask accepts
+only the synthetic current-process pseudohandle and writes two
+disjoint x64 QWORD masks of 1 after validating both outputs.
+
+[GetLogicalProcessorInformationEx](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getlogicalprocessorinformationex)
+supports RelationProcessorCore (0), RelationNumaNode (1),
+RelationProcessorPackage (3), RelationGroup (4) and RelationAll
+(0xFFFF). The nominal single core, NUMA node and package each have
+one group affinity (48-byte records including header); the group
+relationship is 80 bytes, with one active/maximum group and one
+logical processor. RelationAll returns the four modeled records in
+that order (224 bytes). No SMT, cache, die, module, extended NUMA
+topology or host processor information is modeled. Other relationship
+selectors fail with error 87. The length DWORD is read and checked
+writable before any output; shortage returns zero/error 122 and
+writes only the required byte count, allowing a zero-length/null
+query. A sufficient capacity requires a complete checked output span
+disjoint from the length field; success returns one and the actual
+size, leaving other bytes untouched. Failures other than shortage
+leave both outputs unchanged.
+
+These synthetic queries do not enable real thread parallelism,
+set host affinity, or inspect or allocate host memory. Successful
+queries preserve optional last error. Invalid buffers for void
+services produce no write and optional error 87; their synthetic
+return slot is zero. Unknown process handles fail with error 6.
+
 ## Guest heap
 
 - With `--win32-memory`, `kernel32!VirtualAlloc` reserves and commits guest

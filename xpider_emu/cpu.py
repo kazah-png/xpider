@@ -64,6 +64,12 @@ from fractions import Fraction
 from .memory import Memory, MemoryFault
 
 
+# The single synthetic logical CPU is also reported by the opt-in Win32
+# topology services. No host CPU properties are queried.
+SYNTHETIC_CPU_SIGNATURE = 0x000006F0
+SYNTHETIC_LOGICAL_PROCESSORS = 1
+
+
 # Both legacy and VEX widening consume only the low source elements.
 _WIDEN_PAIRS = ((8, 16), (8, 32), (8, 64), (16, 32), (16, 64), (32, 64))
 PACKED_WIDEN_SIZES = {base + i: pair for base in (0x20, 0x30)
@@ -333,7 +339,7 @@ class CPU:
             # TSC, CMPXCHG8B, CMOV, SSE and SSE2; CX16 and POPCNT in ECX.
             edx = (1 << 4) | (1 << 8) | (1 << 15) | (1 << 25) | (1 << 26)
             ecx = (1 << 13) | (1 << 23)
-            values = (0x000006F0, 0x00010800, ecx, edx)
+            values = (SYNTHETIC_CPU_SIGNATURE, (SYNTHETIC_LOGICAL_PROCESSORS << 16) | 0x800, ecx, edx)
         elif leaf == 0x80000000:
             values = (0x80000004, 0, 0, 0)
         elif leaf == 0x80000001:
