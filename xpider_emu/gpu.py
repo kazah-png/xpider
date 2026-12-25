@@ -97,6 +97,7 @@ CMD_RESOLVE_COLOR_RECT = 63
 CMD_DRAW_MULTISAMPLE_TRIANGLE = 64
 CMD_CLEAR_MULTISAMPLE_DEPTH_STENCIL = 65
 CMD_DRAW_MULTISAMPLE_TRIANGLE_Z = 66
+CMD_DRAW_MULTISAMPLE_TEXTURED_TRIANGLE = 67
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -713,10 +714,45 @@ class GpuDevice:
                                     x0: int, y0: int, z0: int, x1: int, y1: int, z1: int,
                                     x2: int, y2: int, z2: int, color: int) -> bool:
         """Test covered samples against explicit guest-backed D32/S8 planes."""
+        if not all(type(v) is int and 0 <= v <= DEPTH_MAX
+                   for v in (x0, y0, z0, x1, y1, z1, x2, y2, z2, color)):
+            return False
+        coords = tuple(v - (1 << 32) if v & (1 << 31) else v
+                       for v in (x0, y0, x1, y1, x2, y2))
+        vertices = ((coords[0], coords[1], z0, color),
+                    (coords[2], coords[3], z1, color),
+                    (coords[4], coords[5], z2, color))
+        return self._draw_multisample_depth_geometry(offset, depth_offset, samples, vertices)
+
+    def draw_multisample_textured_triangle(self, offset: int, depth_offset: int, samples: int,
+                                           vertex_offset: int, shaded: int) -> bool:
+        """Draw three explicit textured or vertex-tinted records per sample."""
         if (not self._valid_sample_span(offset, samples)
                 or not self._valid_sample_depth_span(depth_offset, samples)
-                or not all(type(v) is int and 0 <= v <= DEPTH_MAX
-                           for v in (x0, y0, z0, x1, y1, z1, x2, y2, z2, color))):
+                or type(shaded) is not int or shaded not in (0, 1)):
+            return False
+        stride = TEXTURED_SHADED_VERTEX_BYTES if shaded else TEXTURED_VERTEX_BYTES
+        size = 3 * stride
+        if (type(vertex_offset) is not int or vertex_offset % 4
+                or not 0 <= vertex_offset <= VRAM_SIZE - size):
+            return False
+        if not self._can_sample_texture(check_readable=True,
+                                        target_spans=((offset, samples * FRAMEBUFFER_BYTES),
+                                                      (depth_offset, samples * DEPTH_STENCIL_READBACK_BYTES))):
+            return False
+        try:
+            raw = self.memory.read(VRAM_BASE + vertex_offset, size)
+        except MemoryFault:
+            return False
+        vertices = self._decode_textured_vertices(raw, shaded=bool(shaded))
+        if vertices is None:
+            return False
+        return self._draw_multisample_depth_geometry(offset, depth_offset, samples,
+                                                      vertices, textured=True)
+
+    def _draw_multisample_depth_geometry(self, offset, depth_offset, samples, vertices, *, textured=False):
+        if (not self._valid_sample_span(offset, samples)
+                or not self._valid_sample_depth_span(depth_offset, samples)):
             return False
         color_size = samples * FRAMEBUFFER_BYTES
         depth_size = samples * DEPTH_STENCIL_READBACK_BYTES
@@ -735,21 +771,44 @@ class GpuDevice:
         if any(stencil > STENCIL_MAX for _, stencil in struct.iter_unpack("<II", old_depths)):
             return False
         colors, records = bytearray(old_colors), bytearray(old_depths)
-        coords = tuple(v - (1 << 32) if v & (1 << 31) else v
-                       for v in (x0, y0, x1, y1, x2, y2))
-        ax, ay, bx, by, cx, cy = coords
-        depths = [z0, z1, z2]
+        first, second, third = vertices
+        ax, ay, z0 = first[:3]
+        bx, by, z1 = second[:3]
+        cx, cy, z2 = third[:3]
+        coords = (ax, ay, bx, by, cx, cy)
         bias = self._triangle_depth_bias(ax, ay, z0, bx, by, z1, cx, cy, z2)
         back_face = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) < 0
         if back_face:
-            depths[1], depths[2] = depths[2], depths[1]
+            second, third = third, second
+        depths = (first[2], second[2], third[2])
         mask = self._color_bits
         pixels = FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT
+        if textured:
+            au, av, aw = first[3:6]
+            bu, bv, bw = second[3:6]
+            cu, cv, cw = third[3:6]
+            tint_colors = (first[6], second[6], third[6]) if len(first) == 7 else None
+            texture = self.texture
+            upper = (self.texture_levels[self.texture_level + 1]
+                     if self.texture_lod_fraction else None)
 
         def shade(x, y, w0, w1, w2, area):
             scale = 64 * area
             total = depths[2] * w0 + depths[0] * w1 + depths[1] * w2
             depth = self._biased_depth((total + scale // 2) // scale, bias)
+            if textured:
+                wa, wb, wc = w1 * bw * cw, w2 * aw * cw, w0 * aw * bw
+                denominator = wa + wb + wc
+                # Vertex decoding requires strictly positive homogeneous w.
+                u = (wa * au + wb * bu + wc * cu + denominator // 2) // denominator
+                v = (wa * av + wb * bv + wc * cv + denominator // 2) // denominator
+                tint = (self._interpolate_color(tint_colors, (wa, wb, wc), denominator)
+                        if tint_colors is not None else None)
+                source = self._sample_textured_color(u, v, texture, upper, tint)
+                if not self._alpha_passes(source):
+                    return
+            else:
+                source = first[3]
             index = plane * pixels + self._depth_index(x, y)
             at = index * DEPTH_STENCIL_RECORD_BYTES
             stored, old = struct.unpack_from("<II", records, at)
@@ -760,7 +819,8 @@ class GpuDevice:
             if passed and mask:
                 at = index * PIXEL_BYTES
                 previous = struct.unpack_from("<I", colors, at)[0]
-                struct.pack_into("<I", colors, at, (color & mask) | (previous & ~mask))
+                result = self._blend_values(source, previous) if textured else source
+                struct.pack_into("<I", colors, at, (result & mask) | (previous & ~mask))
 
         for plane, sample in enumerate(_SAMPLE_POSITIONS[samples]):
             self._rasterize(*coords, shade, sample_scale=8, sample=sample)
@@ -1279,7 +1339,12 @@ class GpuDevice:
         """Combine a filtered sample that passed the alpha test with the target."""
         if self.blend == BLEND_COPY:
             return source
-        destination = self.pixel(x, y)
+        return self._blend_values(source, self.pixel(x, y))
+
+    def _blend_values(self, source: int, destination: int) -> int:
+        """Blend an RGBA sample with its own destination word."""
+        if self.blend == BLEND_COPY:
+            return source
         if self.blend == BLEND_LOGIC:
             # One table bit for each (source, destination) input pair.
             # Mask complements to the finite RGBA8 word rather than letting
@@ -1347,7 +1412,7 @@ class GpuDevice:
             result |= ((a * (256 - fraction) + b * fraction + 128) >> 8) << shift
         return result
 
-    def _can_sample_texture(self, layer=None, *, check_readable=False) -> bool:
+    def _can_sample_texture(self, layer=None, *, check_readable=False, target_spans=None) -> bool:
         if (self.texture is None or
                 (self.depth_texture_compare[0] and self.texture_format != TEXTURE_D32S8)):
             return False
@@ -1360,10 +1425,12 @@ class GpuDevice:
         levels = (chain[self.texture_level],)
         if self.texture_lod_fraction:
             levels += (chain[self.texture_level + 1],)
+        if target_spans is None:
+            target_spans = ((self.target_offset, FRAMEBUFFER_BYTES),)
         for offset, width, height, pitch in levels:
             row_bytes, rows, _ = self._texture_storage(self.texture_format, width, height)
             end = offset + (rows - 1) * pitch + row_bytes
-            if end > self.target_offset and self.target_offset + FRAMEBUFFER_BYTES > offset:
+            if any(end > start and start + size > offset for start, size in target_spans):
                 return False
             if check_readable:
                 try:
@@ -1733,6 +1800,12 @@ class GpuDevice:
         stencil_enabled = self._stencil_for_face(back_face) is not None
         if not stencil_enabled and not self._fragment_passes(index, depth, back_face=back_face):
             return
+        texel = self._sample_textured_color(u, v, texture, upper, tint)
+        self._shade_color_fragment(x, y, depth, texel,
+                                   depth_checked=not stencil_enabled, back_face=back_face)
+
+    def _sample_textured_color(self, u, v, texture, upper, tint=None):
+        """Decode and filter the selected texture, then apply optional tint."""
         offset, width, height, pitch = texture
         u0, v0 = u >> 8, v >> 8
         texel = self._sample_texture(offset, width, height, pitch,
@@ -1752,8 +1825,7 @@ class GpuDevice:
             # colour, including alpha, with one rounding per channel.
             texel = sum(((((texel >> shift) & 255) * ((tint >> shift) & 255) + 127)
                          // 255) << shift for shift in (0, 8, 16, 24))
-        self._shade_color_fragment(x, y, depth, texel,
-                                   depth_checked=not stencil_enabled, back_face=back_face)
+        return texel
 
     def _draw_textured_line(self, first, second) -> None:
         """Draw an indexed point or line using original segment weights."""
@@ -2087,6 +2159,7 @@ class GpuDevice:
         CMD_DRAW_MULTISAMPLE_TRIANGLE: (10, "draw_multisample_triangle", True),
         CMD_CLEAR_MULTISAMPLE_DEPTH_STENCIL: (5, "clear_multisample_depth_stencil", True),
         CMD_DRAW_MULTISAMPLE_TRIANGLE_Z: (14, "draw_multisample_triangle_z", True),
+        CMD_DRAW_MULTISAMPLE_TEXTURED_TRIANGLE: (6, "draw_multisample_textured_triangle", True),
         CMD_READ_DEPTH_STENCIL: (2, "read_depth_stencil", True),
         CMD_GENERATE_TEXTURE_MIPS: (5, "generate_texture_mips", True),
         CMD_SET_TEXTURE_LOD: (2, "set_texture_lod", True),

@@ -1526,7 +1526,8 @@ remain restricted to the separate virtual reservation arena.
   `63` RESOLVE_COLOR_RECT(source offset, sample count, sx, sy, dx, dy, width, height),
   `64` DRAW_MULTISAMPLE_TRIANGLE(plane offset, sample count, x0, y0, x1, y1, x2, y2, color),
   `65` CLEAR_MULTISAMPLE_DEPTH_STENCIL(depth offset, sample count, depth, stencil),
-  `66` DRAW_MULTISAMPLE_TRIANGLE_Z(colour offset, depth offset, sample count, x0, y0, z0, x1, y1, z1, x2, y2, z2, color)
+  `66` DRAW_MULTISAMPLE_TRIANGLE_Z(colour offset, depth offset, sample count, x0, y0, z0, x1, y1, z1, x2, y2, z2, color),
+  `67` DRAW_MULTISAMPLE_TEXTURED_TRIANGLE(colour offset, depth offset, sample count, vertex offset, shaded)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -1905,9 +1906,29 @@ remain restricted to the separate virtual reservation arena.
   private depth/stencil attachments and colour target binding are never
   modified. Guest code may read the explicit records directly and use
   RESOLVE_COLOR_RECT for colour output. There is no implicit
-  depth/stencil resolve, shaded/textured sample coverage, hardware
-  pattern/descriptor, standard multisample resource binding or GPU
-  scheduling.
+  depth/stencil resolve, hardware pattern/descriptor, standard
+  multisample resource binding or GPU scheduling.
+- `DRAW_MULTISAMPLE_TEXTURED_TRIANGLE` uses that same explicit colour and
+  D32/S8 layout, with three consecutive textured-vertex records at a
+  four-byte-aligned VRAM offset. The shaded DWORD is 0 for 24-byte
+  (x,y,z,u,v,w) records or 1 for 28-byte records with a final RGBA8 tint.
+  All three records are read before drawing (including if they alias a
+  destination), and every homogeneous w must be positive. Coverage,
+  linearly interpolated depth and perspective-correct UV and optional
+  tint are evaluated independently at each fixed sample position.
+  Use the selected texture layer and LOD pair, encoded format and
+  pitch, depth-texture comparison, swizzle, addressing and filtering
+  as for the ordinary textured triangle. Complete selected mip spans
+  must be readable and must not overlap any colour or D32/S8 sample
+  plane, even when clipped; unused layers do not enter this check.
+  Filtered/tinted alpha is tested before depth/stencil side effects;
+  passing samples use their own destination word for blending or logic,
+  followed by the colour mask. The complete disjoint destination
+  surfaces are staged exactly as in the solid depth route. The explicit
+  colour resolve can then average the shaded samples. This is a
+  synthetic single-triangle route, not multisample texture descriptors,
+  executable shaders, indexed or instanced sample draws, or driver
+  integration.
 - `SET_DEPTH_STENCIL_ATTACHMENT(slot)` selects one of four persistent
   64x64 pairs of private synthetic depth/stencil planes (slots 0–3).
   Slot 0 is bound by default, preserving the original shared-plane behavior.
