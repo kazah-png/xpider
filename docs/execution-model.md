@@ -1466,7 +1466,9 @@ This does not advertise complete SSE4.1 or AVX2 support.
   `62` DRAW_TEXTURED_ARRAY_SHADED_INSTANCED(vertex offset, index offset, index count,
   instance offset, instance count),
   `63` RESOLVE_COLOR_RECT(source offset, sample count, sx, sy, dx, dy, width, height),
-  `64` DRAW_MULTISAMPLE_TRIANGLE(plane offset, sample count, x0, y0, x1, y1, x2, y2, color)
+  `64` DRAW_MULTISAMPLE_TRIANGLE(plane offset, sample count, x0, y0, x1, y1, x2, y2, color),
+  `65` CLEAR_MULTISAMPLE_DEPTH_STENCIL(depth offset, sample count, depth, stencil),
+  `66` DRAW_MULTISAMPLE_TRIANGLE_Z(colour offset, depth offset, sample count, x0, y0, z0, x1, y1, z1, x2, y2, z2, color)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -1820,9 +1822,34 @@ This does not advertise complete SSE4.1 or AVX2 support.
   color mask. Uncovered samples and masked channels retain their bytes;
   no implicit clearing or resolving occurs. The regular target selection,
   depth and stencil planes and other draw state stay unchanged. These are
-  first bounded solid-color sample positions, not hardware patterns;
-  shaded/textured sample coverage, per-sample depth/stencil, standard
-  multisample resource binding and GPU scheduling are not implemented.
+  first bounded solid-color sample positions, not hardware patterns.
+- `CLEAR_MULTISAMPLE_DEPTH_STENCIL` initializes explicit sample-major
+  D32/S8 planes in VRAM. Like READ_DEPTH_STENCIL, each record is two
+  little-endian DWORDs, the unsigned depth and zero-extended stencil byte,
+  so one 64x64 plane occupies 32 KiB. It fills all two, four or eight
+  planes at the supplied four-byte-aligned offset using the supplied
+  depth and stencil, independently of colour and draw state. The whole
+  span must be writable and disjoint from the display and ordinary
+  bound colour target.
+- `DRAW_MULTISAMPLE_TRIANGLE_Z` uses the same fixed positions, signed
+  integer coordinates, culling, clipping and colour mask as
+  DRAW_MULTISAMPLE_TRIANGLE. Each covered sample interpolates its unsigned
+  depth with the eighth-pixel barycentric weights, rounds once, applies
+  the existing constant/slope bias and clamps to D32. The configured
+  depth comparison/write and independent front/back stencil tests,
+  masks and fail/depth-fail/pass operations run separately for each
+  sample. A zero colour mask still permits depth/stencil updates. Both
+  complete colour and D32/S8 spans must be readable, writable and
+  disjoint; malformed stencil DWORDs anywhere in the input reject the
+  draw before publication. The depth span excludes the display and
+  ordinary bound colour target. Both surfaces are staged before writes;
+  uncovered samples and masked channels remain unchanged. The ordinary
+  private depth/stencil attachments and colour target binding are never
+  modified. Guest code may read the explicit records directly and use
+  RESOLVE_COLOR_RECT for colour output. There is no implicit
+  depth/stencil resolve, shaded/textured sample coverage, hardware
+  pattern/descriptor, standard multisample resource binding or GPU
+  scheduling.
 - `SET_DEPTH_STENCIL_ATTACHMENT(slot)` selects one of four persistent
   64x64 pairs of private synthetic depth/stencil planes (slots 0–3).
   Slot 0 is bound by default, preserving the original shared-plane behavior.

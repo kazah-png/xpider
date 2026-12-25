@@ -95,6 +95,8 @@ CMD_DRAW_TEXTURED_ARRAY_INSTANCED = 61
 CMD_DRAW_TEXTURED_ARRAY_SHADED_INSTANCED = 62
 CMD_RESOLVE_COLOR_RECT = 63
 CMD_DRAW_MULTISAMPLE_TRIANGLE = 64
+CMD_CLEAR_MULTISAMPLE_DEPTH_STENCIL = 65
+CMD_DRAW_MULTISAMPLE_TRIANGLE_Z = 66
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -553,21 +555,29 @@ class GpuDevice:
     def _stencil_for_face(self, back_face: bool):
         return self.back_stencil_state if back_face else self.stencil_state
 
-    def _fragment_passes(self, index: int, depth: int, *, back_face=False) -> bool:
+    def _evaluate_fragment(self, stored: int, old: int, depth: int, *, back_face=False):
+        """Return depth/stencil acceptance and the new stencil byte."""
         state = self._stencil_for_face(back_face)
         if state is None:
-            return self.depth_compare(depth, self.depth[index])
+            return self.depth_compare(depth, stored), old
         compare, ref, read_mask, write_mask, fail, depth_fail, passed = state
-        old = self.stencil[index]
         if not compare(ref & read_mask, old & read_mask):
             operation, draw = fail, False
-        elif not self.depth_compare(depth, self.depth[index]):
+        elif not self.depth_compare(depth, stored):
             operation, draw = depth_fail, False
         else:
             operation, draw = passed, True
         if write_mask:
             new = operation(old, ref)
-            self.stencil[index] = (old & ~write_mask) | (new & write_mask)
+            return draw, (old & ~write_mask) | (new & write_mask)
+        return draw, old
+
+    def _fragment_passes(self, index: int, depth: int, *, back_face=False) -> bool:
+        old = self.stencil[index]
+        draw, new = self._evaluate_fragment(self.depth[index], old, depth,
+                                            back_face=back_face)
+        if new != old:
+            self.stencil[index] = new
         return draw
 
     def _clip_bounds(self):
@@ -674,6 +684,91 @@ class GpuDevice:
                                 sample_scale=8, sample=sample)
         finally:
             self.target_offset = previous
+        return True
+
+    def _valid_sample_depth_span(self, offset: int, samples: int) -> bool:
+        if type(samples) is not int or samples not in _SAMPLE_POSITIONS:
+            return False
+        size = samples * DEPTH_STENCIL_READBACK_BYTES
+        return (type(offset) is int and offset % 4 == 0
+                and FRAMEBUFFER_BYTES <= offset <= VRAM_SIZE - size
+                and not (offset < self.target_offset + FRAMEBUFFER_BYTES
+                         and self.target_offset < offset + size))
+
+    def clear_multisample_depth_stencil(self, offset: int, samples: int,
+                                       depth: int, stencil: int) -> bool:
+        """Initialise explicit sample-major D32/S8 records in VRAM."""
+        if (not self._valid_sample_depth_span(offset, samples)
+                or type(depth) is not int or not 0 <= depth <= DEPTH_MAX
+                or type(stencil) is not int or not 0 <= stencil <= STENCIL_MAX):
+            return False
+        records = samples * FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT
+        try:
+            self.memory.write(VRAM_BASE + offset, struct.pack("<II", depth, stencil) * records)
+        except MemoryFault:
+            return False
+        return True
+
+    def draw_multisample_triangle_z(self, offset: int, depth_offset: int, samples: int,
+                                    x0: int, y0: int, z0: int, x1: int, y1: int, z1: int,
+                                    x2: int, y2: int, z2: int, color: int) -> bool:
+        """Test covered samples against explicit guest-backed D32/S8 planes."""
+        if (not self._valid_sample_span(offset, samples)
+                or not self._valid_sample_depth_span(depth_offset, samples)
+                or not all(type(v) is int and 0 <= v <= DEPTH_MAX
+                           for v in (x0, y0, z0, x1, y1, z1, x2, y2, z2, color))):
+            return False
+        color_size = samples * FRAMEBUFFER_BYTES
+        depth_size = samples * DEPTH_STENCIL_READBACK_BYTES
+        if offset < depth_offset + depth_size and depth_offset < offset + color_size:
+            return False
+        color_address, depth_address = VRAM_BASE + offset, VRAM_BASE + depth_offset
+        try:
+            old_colors = self.memory.read(color_address, color_size)
+            old_depths = self.memory.read(depth_address, depth_size)
+            self.memory.check_write(color_address, color_size)
+            self.memory.check_write(depth_address, depth_size)
+        except MemoryFault:
+            return False
+        # The stencil DWORD must hold only its low byte, even in uncovered
+        # samples. Stage both surfaces before touching either.
+        if any(stencil > STENCIL_MAX for _, stencil in struct.iter_unpack("<II", old_depths)):
+            return False
+        colors, records = bytearray(old_colors), bytearray(old_depths)
+        coords = tuple(v - (1 << 32) if v & (1 << 31) else v
+                       for v in (x0, y0, x1, y1, x2, y2))
+        ax, ay, bx, by, cx, cy = coords
+        depths = [z0, z1, z2]
+        bias = self._triangle_depth_bias(ax, ay, z0, bx, by, z1, cx, cy, z2)
+        back_face = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) < 0
+        if back_face:
+            depths[1], depths[2] = depths[2], depths[1]
+        mask = self._color_bits
+        pixels = FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT
+
+        def shade(x, y, w0, w1, w2, area):
+            scale = 64 * area
+            total = depths[2] * w0 + depths[0] * w1 + depths[1] * w2
+            depth = self._biased_depth((total + scale // 2) // scale, bias)
+            index = plane * pixels + self._depth_index(x, y)
+            at = index * DEPTH_STENCIL_RECORD_BYTES
+            stored, old = struct.unpack_from("<II", records, at)
+            passed, stencil = self._evaluate_fragment(stored, old, depth,
+                                                       back_face=back_face)
+            struct.pack_into("<II", records, at,
+                             depth if passed and self.depth_write else stored, stencil)
+            if passed and mask:
+                at = index * PIXEL_BYTES
+                previous = struct.unpack_from("<I", colors, at)[0]
+                struct.pack_into("<I", colors, at, (color & mask) | (previous & ~mask))
+
+        for plane, sample in enumerate(_SAMPLE_POSITIONS[samples]):
+            self._rasterize(*coords, shade, sample_scale=8, sample=sample)
+        # Both complete write spans are already checked and disjoint.
+        if records != old_depths:
+            self.memory.write(depth_address, bytes(records))
+        if colors != old_colors:
+            self.memory.write(color_address, bytes(colors))
         return True
 
     def _depth_index(self, x: int, y: int) -> int:
@@ -1990,6 +2085,8 @@ class GpuDevice:
         CMD_COPY_COLOR_RECT: (8, "copy_color_rect", True),
         CMD_RESOLVE_COLOR_RECT: (9, "resolve_color_rect", True),
         CMD_DRAW_MULTISAMPLE_TRIANGLE: (10, "draw_multisample_triangle", True),
+        CMD_CLEAR_MULTISAMPLE_DEPTH_STENCIL: (5, "clear_multisample_depth_stencil", True),
+        CMD_DRAW_MULTISAMPLE_TRIANGLE_Z: (14, "draw_multisample_triangle_z", True),
         CMD_READ_DEPTH_STENCIL: (2, "read_depth_stencil", True),
         CMD_GENERATE_TEXTURE_MIPS: (5, "generate_texture_mips", True),
         CMD_SET_TEXTURE_LOD: (2, "set_texture_lod", True),
