@@ -1113,6 +1113,49 @@ This does not advertise complete SSE4.1 or AVX2 support.
   caller maps permissions that way, and the runtime never backs it with host
   memory beyond the guest regions themselves.
 
+### Default process heap
+
+The same opt-in flag also exposes a distinct default process heap through
+[GetProcessHeap](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-getprocessheap),
+[HeapAlloc](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapalloc),
+[HeapReAlloc](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heaprealloc),
+[HeapSize](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapsize)
+and [HeapFree](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapfree).
+This is a fixed synthetic handle (0x7FF901000000), also published in the
+guest PEB at offset 0x30 when enabled. It is not a dereferenceable heap
+structure. The separate 16 MiB read/write arena starts at 0x7FF902000000;
+it permits up to 512 simultaneous blocks and 4 MiB per block. It uses
+first-fit independent mappings with 16-byte address alignment and
+rounding, without claiming external mappings. VirtualFree and VirtualQuery
+remain restricted to the separate virtual reservation arena.
+
+- HeapAlloc accepts flags zero or HEAP_ZERO_MEMORY (8), and a size from zero
+  to the per-block limit. A zero-byte request still maps a minimum aligned
+  block. All new backing bytes are zeroed for determinism, including when
+  HEAP_ZERO_MEMORY is not requested. HeapSize reports the original requested
+  byte count, not the padded backing size.
+- HeapReAlloc preserves the requested prefix up to the smaller of the old
+  and new sizes. Shrink retains the backing capacity until free; growth
+  within that capacity stays in place and newly exposed bytes are zeroed.
+  Growth beyond capacity allocates a separate zeroed block, copies the
+  prefix and frees the old block only after success. It requires quota
+  for both blocks while moving. HEAP_REALLOC_IN_PLACE_ONLY (16) forbids
+  a move; the permitted flags are zero and combinations of 8 and 16.
+  A failed reallocation never discards the original block.
+- HeapSize and HeapFree accept zero flags. Every operation checks the
+  exact default handle and, when needed, the live block's base and mapping
+  identity. DWORD flags are truncated to their low 32 bits; handles,
+  pointers and requested SIZE_T sizes are not truncated. Stale or foreign
+  mappings are not returned, freed or treated as live, and outstanding
+  unmapped block identities are not silently recycled. Numeric addresses
+  of successfully freed blocks can be reused.
+- Invalid/exhausted HeapAlloc and HeapReAlloc return zero; failed HeapSize
+  returns all-one SIZE_T. These three APIs preserve last error even on
+  failure. HeapFree returns one on success and zero with coarse error 87
+  on failure when thread errors are enabled. Success preserves last error.
+  No heap creation/destruction, real heap headers, exceptions,
+  serialization flags or host memory APIs are implemented.
+
 ## Virtual file system
 
 - With `--vfs-dir DIR` the runner loads the regular files of an explicitly

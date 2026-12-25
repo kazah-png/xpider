@@ -10,6 +10,7 @@ backed by host memory beyond the guest regions themselves.
 import struct
 
 from .memory import MemoryFault
+from .process_heap import ProcessHeap, PROCESS_HEAP_SYMBOLS, process_heap_services
 
 
 HEAP_BASE = 0x7FF900000000
@@ -189,7 +190,7 @@ class GuestHeap:
         return None
 
 
-def memory_services(heap: GuestHeap, *, set_last_error=None):
+def memory_services(heap: GuestHeap, *, set_last_error=None, process_heap=None):
     """Return the ``(dll, symbol)`` mapping for the synthetic allocation API."""
     def fail():
         if set_last_error is not None:
@@ -238,14 +239,18 @@ def memory_services(heap: GuestHeap, *, set_last_error=None):
                 pass
         return fail()
 
-    return {
+    callbacks = {
         ("kernel32.dll", "VirtualAlloc"): virtual_alloc,
         ("kernel32.dll", "VirtualFree"): virtual_free,
         ("kernel32.dll", "VirtualQuery"): virtual_query,
     }
+    if process_heap is None:
+        process_heap = ProcessHeap(heap.memory)
+    callbacks.update(process_heap_services(process_heap, set_last_error=set_last_error))
+    return callbacks
 
 
-MEMORY_SYMBOLS = ("VirtualAlloc", "VirtualFree", "VirtualQuery")
+MEMORY_SYMBOLS = ("VirtualAlloc", "VirtualFree", "VirtualQuery") + PROCESS_HEAP_SYMBOLS
 
 
 def memory_service_placeholders():

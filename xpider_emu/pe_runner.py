@@ -8,6 +8,7 @@ from .environment import (ENVIRONMENT_SYMBOLS, explicit_environment,
 from .gpu import (GPU_SYMBOLS, VRAM_BASE, VRAM_SIZE, GpuDevice,
                    ring_services,
                   gpu_service_placeholders, gpu_services)
+from .process_heap import PROCESS_HEAP_HANDLE, ProcessHeap
 from .heap import (MEMORY_SYMBOLS, GuestHeap, memory_service_placeholders,
                    memory_services)
 from .host_services import HostServiceCPU, StackArgumentService
@@ -455,6 +456,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         raise PEExecutionError(
             "experimental stack or process block overlaps the image") from exc
     _install_thread_environment(memory, load_base)
+    if win32_memory:
+        memory.write(PEB_BASE + 0x30, PROCESS_HEAP_HANDLE.to_bytes(8, "little"))
     _install_loader_list(memory, image, load_base)
     startup = _install_process_parameters(memory, command_line, environment, file_tree=file_tree)
     start = load_base + image.entry_point_rva
@@ -614,7 +617,9 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     if win32_memory:
         heap = GuestHeap(memory)
         cpu.heap = heap
-        for key, callback in memory_services(heap, set_last_error=last_error_setter).items():
+        cpu.process_heap = ProcessHeap(memory)
+        for key, callback in memory_services(heap, set_last_error=last_error_setter,
+                                               process_heap=cpu.process_heap).items():
             for address in memory_addresses.get(key[1], ()):
                 cpu.replace_service(address, callback)
     file_close = None

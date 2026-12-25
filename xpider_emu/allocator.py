@@ -70,7 +70,12 @@ class GuestArena:
         if len(self._allocations) >= self._max_allocations:
             return None
         candidate = self._base
-        for start, end in self._memory.mapped_ranges():
+        # A trusted caller may have removed backing behind the arena. Keep
+        # its outstanding allocation identity reserved rather than silently
+        # replacing the ledger entry with a newly mapped block.
+        occupied = set(self._memory.mapped_ranges())
+        occupied.update((at, at + extent) for at, (extent, _) in self._allocations.items())
+        for start, end in sorted(occupied):
             if end <= candidate:
                 continue
             if start >= self._end:
@@ -93,6 +98,16 @@ class GuestArena:
             raise
         self._used += mapped_size
         return candidate
+
+    def capacity(self, address: int) -> int | None:
+        """Return the padded size only for a currently owned exact block."""
+        if not _valid_int(address):
+            return None
+        allocation = self._allocations.get(address)
+        if allocation is None:
+            return None
+        size, token = allocation
+        return size if self._memory.owns_mapping(address, size, token) else None
 
     def free(self, address: int) -> bool:
         if not _valid_int(address):

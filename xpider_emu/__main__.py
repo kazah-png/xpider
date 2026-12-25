@@ -373,7 +373,7 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--win32-module", action="store_true",
                        help="enable queries of the synthetic main PE module")
     check.add_argument("--win32-memory", action="store_true",
-                       help="enable a synthetic VirtualAlloc/VirtualFree guest heap")
+                       help="enable synthetic virtual memory and default process heap services")
     check.add_argument("--vfs-dir", type=Path, metavar="DIR",
                        help="expose the regular files in DIR to the guest as read-only files")
     check.add_argument("--gpu", action="store_true",
@@ -408,7 +408,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--win32-module", action="store_true",
                        help="enable queries of the synthetic main PE module")
     run.add_argument("--win32-memory", action="store_true",
-                       help="enable a synthetic VirtualAlloc/VirtualFree guest heap")
+                       help="enable synthetic virtual memory and default process heap services")
     run.add_argument("--vfs-dir", type=Path, metavar="DIR",
                        help="expose the regular files in DIR to the guest as read-only files")
     run.add_argument("--gpu", action="store_true",
