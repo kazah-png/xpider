@@ -34,6 +34,8 @@ GENERIC_READ = 0x80000000
 FILE_READ_ATTRIBUTES = 0x80
 FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
 FILE_TYPE_DISK = 1
+VOLUME_NAME_DOS = 0
+VOLUME_NAME_NONE = 4
 MAX_DIRECTORY_HANDLES = 32
 OPEN_EXISTING = 3
 FILE_SHARE_MASK = 7
@@ -41,6 +43,7 @@ INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
 MAX_SEARCHES = 32
 MAX_TREE_DEPTH = 8
 TREE_ROOT = "C:\\Xpider"
+EXTENDED_DOS_PREFIX = "\\\\?\\"
 CURRENT_DIRECTORY_UNITS = 260
 FIND_NAME_UNITS = 260
 FIND_DATA_SIZE = 592
@@ -113,6 +116,7 @@ class _FileHandle:
     data: bytes
     readable: bool
     file_index: int
+    canonical_name: str
     position: int = 0
     directory: bool = False
 
@@ -178,13 +182,20 @@ class VirtualFiles:
             raise ValueError("empty virtual path")
         name = name.replace("/", "\\")
         root = TREE_ROOT.casefold()
+        if name.startswith(EXTENDED_DOS_PREFIX):
+            # Accept exactly the synthetic DOS alias emitted by the
+            # handle query, never a generic device or extended namespace.
+            name = name[len(EXTENDED_DOS_PREFIX):]
+            folded = name.casefold()
+            if folded != root and not folded.startswith(root + "\\"):
+                raise ValueError("extended path is outside the virtual root")
         if name.casefold() in (root, root + "\\"):
             if search:
                 raise ValueError("the root has no parent search")
             return ""
         if name[:len(TREE_ROOT)+1].casefold() == root + "\\":
             # Only this exact root prefix is recognised, never another
-            # drive, UNC path, device namespace or parent traversal.
+            # drive, UNC path, other device namespace or parent traversal.
             relative = name[len(TREE_ROOT)+1:]
             if not relative or relative == "." or relative.startswith(".\\"):
                 raise ValueError("invalid rooted virtual path")
@@ -222,6 +233,19 @@ class VirtualFiles:
                        len(absolute[:absolute.rfind("\\")+1].encode("utf-16-le")))
         return data, leaf_offset
 
+    def final_path(self, handle: int, flags: int = VOLUME_NAME_DOS) -> tuple[bytes | None, int]:
+        """Resolve the immutable canonical identity held by a live file/directory."""
+        if not self._tree or flags not in (VOLUME_NAME_DOS, VOLUME_NAME_NONE):
+            return None, ERROR_INVALID_PARAMETER
+        entry = self._handles.get(handle)
+        if entry is None:
+            return None, ERROR_INVALID_HANDLE
+        absolute = TREE_ROOT + ("\\" + entry.canonical_name if entry.canonical_name else "")
+        # Only the normalized synthetic DOS path and its driveless form
+        # are available. There is no host volume, GUID or NT device name.
+        path = (EXTENDED_DOS_PREFIX + absolute if flags == VOLUME_NAME_DOS else absolute[2:])
+        return path.encode("utf-16-le") + bytes(2), 0
+
     def change_directory(self, name: str, *, publish=None) -> int:
         """Select an existing inferred directory; publish before committing."""
         if not self._tree:
@@ -251,7 +275,7 @@ class VirtualFiles:
             return INVALID_HANDLE
         handle = self._allocate_handle()
         if handle != INVALID_HANDLE:
-            self._handles[handle] = _FileHandle(data, readable, self._file_indexes[name])
+            self._handles[handle] = _FileHandle(data, readable, self._file_indexes[name], name)
         return handle
 
     def open_directory(self, name: str, *, read_attributes: bool = False) -> tuple[int, int]:
@@ -274,7 +298,7 @@ class VirtualFiles:
         if handle == INVALID_HANDLE:
             return handle, ERROR_NOT_ENOUGH_MEMORY
         self._handles[handle] = _FileHandle(
-            b"", read_attributes, self._directory_indexes[canonical], directory=True)
+            b"", read_attributes, self._directory_indexes[canonical], canonical, directory=True)
         return handle, 0
 
     def find_first(self, pattern: str) -> tuple[int, bytes | None]:
@@ -854,6 +878,21 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             memory.write(file_part, struct.pack("<Q", value))
         return units - 1
 
+    def get_final_path_name(handle=0, output=0, capacity=0, flags=0, *_rest):
+        data, error = table.final_path(handle, flags & 0xFFFFFFFF)
+        if error:
+            return fail(error)
+        units = len(data) // 2
+        if (capacity & 0xFFFFFFFF) < units:
+            return units
+        if not output:
+            return fail(ERROR_INVALID_PARAMETER)
+        try:
+            memory.write(output, data)
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        return units - 1
+
     def publish_current_directory(data):
         if current_directory_record is None:
             return True
@@ -914,11 +953,13 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             ("kernel32.dll", "GetCurrentDirectoryW"): get_current_directory,
             ("kernel32.dll", "SetCurrentDirectoryW"): set_current_directory,
             ("kernel32.dll", "GetFullPathNameW"): get_full_path_name,
+            ("kernel32.dll", "GetFinalPathNameByHandleW"): get_final_path_name,
         })
     return callbacks
 
 
-FILE_TREE_SYMBOLS = ("GetCurrentDirectoryW", "SetCurrentDirectoryW", "GetFullPathNameW")
+FILE_TREE_SYMBOLS = ("GetCurrentDirectoryW", "SetCurrentDirectoryW", "GetFullPathNameW",
+                     "GetFinalPathNameByHandleW")
 FILE_SYMBOLS = ("CreateFileW", "ReadFile", "SetFilePointer", "SetFilePointerEx",
                 "GetFileSize", "GetFileSizeEx", "GetFileType", "GetFileAttributesW",
                 "GetFileAttributesExW", "GetFileTime", "GetFileInformationByHandle",

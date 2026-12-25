@@ -90,7 +90,7 @@ class FullPathTests(unittest.TestCase):
         self.assertEqual(self.table.change_directory("a"),0)
         invalid=("", "..", "../b", "C:/Xpider/../b", "C:/Other",
                  "C:/Xpider2/a", "D:/Xpider/file", "C:Xpider", "/a",
-                 "\\\\?\\C:\\Xpider\\a", "a//b", "C:/Xpider/.\\a",
+                 "\\\\?\\C:\\Outside\\a", "a//b", "C:/Xpider/.\\a",
                  "a/", "*", "x." ,"x ", "a/a/a/a/a/a/a/a", valid,
                  "ß"*130, "x"*260)
         before=self.mem.read(OUT,520)

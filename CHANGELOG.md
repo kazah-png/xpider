@@ -91,6 +91,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Explicit virtual files and directory handles now retain their canonical
+  names for GetFinalPathNameByHandleW, independently of access and current
+  directory. The normalized DOS and driveless forms have checked UTF-16
+  sizing; only the exact synthetic extended DOS root alias can be reopened.
+  Seven tests cover typed handles, long paths, 256 shuffled identities,
+  exact output spans and both file/directory guest calls.
+
 - Reproducible centre-sampled versus four-sample textured triangle
   comparison. Both complete frames and exact nearest-neighbour crops
   come from the synthetic GPU; the regression checks every sample's

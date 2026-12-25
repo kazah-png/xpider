@@ -100,7 +100,7 @@ class CurrentDirectoryTests(unittest.TestCase):
                            ("..",87),("../b",87),("C:/Xpider/../b",87),
                            ("C:/Xpider2/a",87),("C:/unrelated",87),
                            ("D:/Xpider/a",87),("C:Xpider",87),("/a",87),
-                           ("\\\\?\\C:\\Xpider\\a",87),("a//b",87),
+                           ("\\\\?\\C:\\Outside\\a",87),("a//b",87),
                            ("C:/Xpider/.\\a",87),("C:/Xpider/a/",87),
                            ("*",87),("sub/../file",87)):
             self.assertEqual(self.call(SET,self.path(path)),0,path)
