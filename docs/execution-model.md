@@ -247,7 +247,22 @@ are unchanged and REX.W is ignored. The native VEX forms share the
 same arithmetic, including newly direct VPMINUW and VPMAXUW in both
 widths, with the usual upper-half clearing for 128-bit VEX. See
 [Intel SDM, packed integer MIN/MAX and PMULLD](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
-This does not advertise complete SSE4.1 or AVX2 support.
+Legacy PMULDQ, PCMPEQQ and PACKUSDW (SSE4.1), and PCMPGTQ
+(SSE4.2), join those compiled forms at 66 0F 38 28/29/2B/37.
+PMULDQ multiplies the signed low dword of each qword into a full
+signed 64-bit product; the intervening dwords do not contribute.
+PCMPEQQ/PCMPGTQ produce all-one or zero qword masks, with PCMPGTQ
+using signed order. PACKUSDW narrows the signed dwords from the prior
+destination followed by the source to unsigned saturated words.
+The native VEX forms share these rules; VPMULDQ and VPCMPGTQ
+now execute directly in 128/256-bit widths, and VPACKUSDW packs each
+128-bit lane independently. Qword comparisons use equality or unsigned
+comparison after flipping the sign bit, avoiding signed 64-bit
+saturation-limit arithmetic. Each legacy form checks the full m128
+source, preserves flags and the upper YMM half and ignores REX.W.
+VEX checks the full encoded width, ignores W and clears the high half
+for 128-bit results. See [Intel SDM, PMULDQ, PCMPEQQ, PCMPGTQ and PACKUSDW](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
 
 ## AVX / VEX arithmetic
 

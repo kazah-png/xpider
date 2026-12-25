@@ -1317,6 +1317,10 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
                third >= 0x1C && third <= 0x1E ? (int)(XPIDER_VEC_ABS8 + third - 0x1C) :
                third >= 0x08 && third <= 0x0B ? (int)(XPIDER_VEC_SIGN8 + third - 0x08) :
                third >= 0x38 && third <= 0x40 ? (int)(XPIDER_VEC_SSE41_FIRST + third - 0x38) :
+               third == 0x28 ? (int)XPIDER_VEC_MULDQ :
+               third == 0x29 ? (int)XPIDER_VEC_EQ64 :
+               third == 0x37 ? (int)XPIDER_VEC_GT64 :
+               third == 0x2B ? (int)XPIDER_VEC_PACKUSDW :
                horizontal_kind(third);
         if (kind < 0) return -1;
         if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
@@ -2875,15 +2879,29 @@ static uint64_t round_fp_bits(uint64_t bits, unsigned width, unsigned mode) {
 #define LANE_GT_S 16
 #define LANE_MULUDQ 17
 #define LANE_MADDWD 18
+#define LANE_MULDQ 19
 
 static uint64_t lane_op(uint64_t a, uint64_t b, unsigned bits, int operation) {
     uint64_t mask = width_mask(bits);
     uint64_t sign = (uint64_t)1 << (bits - 1);
-    int64_t sa = (a & sign) ? (int64_t)(a | ~mask) : (int64_t)a;
-    int64_t sb = (b & sign) ? (int64_t)(b | ~mask) : (int64_t)b;
-    int64_t limit_low = -((int64_t)1 << (bits - 1));
-    int64_t limit_high = ((int64_t)1 << (bits - 1)) - 1;
-    int64_t value;
+    int64_t sa, sb, limit_low, limit_high, value;
+    /* Full-width comparisons do not need signed conversion or saturation
+     * limits. Flipping the sign bit maps signed order to unsigned order,
+     * including INT64_MIN, and avoids shifting a signed 1 into bit 63. */
+    if (operation == LANE_EQ) return a == b ? mask : 0;
+    if (operation == LANE_GT_S) return (a ^ sign) > (b ^ sign) ? mask : 0;
+    if (operation == LANE_MULDQ) {
+        int64_t da = (int64_t)(a & UINT64_C(0x7fffffff)) -
+                     (int64_t)(a & UINT64_C(0x80000000));
+        int64_t db = (int64_t)(b & UINT64_C(0x7fffffff)) -
+                     (int64_t)(b & UINT64_C(0x80000000));
+        return (uint64_t)(da * db);
+    }
+    /* The remaining lane operations use at most 32-bit inputs. */
+    sa = (int64_t)(a & (sign - 1)) - (int64_t)(a & sign);
+    sb = (int64_t)(b & (sign - 1)) - (int64_t)(b & sign);
+    limit_low = -((int64_t)1 << (bits - 1));
+    limit_high = ((int64_t)1 << (bits - 1)) - 1;
     switch (operation) {
     case LANE_MUL_LO: return (a * b) & mask;
     case LANE_MUL_HI_S:
@@ -2922,8 +2940,6 @@ static uint64_t lane_op(uint64_t a, uint64_t b, unsigned bits, int operation) {
     case LANE_SIGN:
         if (sb == 0) return 0;
         return (sb < 0 ? ((uint64_t)0 - a) : a) & mask;
-    case LANE_EQ: return a == b ? mask : 0;
-    case LANE_GT_S: return sa > sb ? mask : 0;
     case LANE_MULUDQ:
         return ((a & 0xFFFFFFFFu) * (b & 0xFFFFFFFFu)) & ((uint64_t)0 - 1);
     case LANE_MADDWD:
@@ -2974,17 +2990,21 @@ static void xmm_apply_sign_round(xpider_cpu *cpu, unsigned reg, unsigned kind,
     cpu->xmm[reg][1] = result[1];
 }
 
-/* 66 0F 38 38..40: the same lane arithmetic as the VEX forms, but
+/* SSE4 map38 arithmetic: the same lane operations as the VEX forms, but
  * the legacy destination supplies the left operand and preserves YMM high. */
 static void xmm_apply_sse41(xpider_cpu *cpu, unsigned reg, unsigned kind,
                             const uint64_t *source) {
-    static const unsigned bits[] = {8, 32, 16, 32, 8, 32, 16, 32, 32};
+    static const unsigned bits[] = {8, 32, 16, 32, 8, 32, 16, 32, 32, 64, 64, 64};
     static const int operations[] = {
         LANE_MIN_S, LANE_MIN_S, LANE_MIN_U, LANE_MIN_U,
-        LANE_MAX_S, LANE_MAX_S, LANE_MAX_U, LANE_MAX_U, LANE_MUL_LO
+        LANE_MAX_S, LANE_MAX_S, LANE_MAX_U, LANE_MAX_U, LANE_MUL_LO,
+        LANE_MULDQ, LANE_EQ, LANE_GT_S
     };
     uint64_t result[2];
-    lane_combine(cpu->xmm[reg], source, 2, bits[kind], operations[kind], result);
+    if (kind == XPIDER_VEC_PACKUSDW - XPIDER_VEC_SSE41_FIRST)
+        pack_lane(cpu->xmm[reg], source, 32, 0, result);
+    else
+        lane_combine(cpu->xmm[reg], source, 2, bits[kind], operations[kind], result);
     cpu->xmm[reg][0] = result[0];
     cpu->xmm[reg][1] = result[1];
 }
@@ -3874,7 +3894,9 @@ static const struct lane_form LANE_FORMS[] = {
     {2, 0x08, 8, LANE_SIGN},         /* VPSIGNB */
     {2, 0x09, 16, LANE_SIGN},        /* VPSIGNW */
     {2, 0x0B, 16, LANE_MULHRSW},     /* VPMULHRSW */
+    {2, 0x28, 64, LANE_MULDQ},       /* VPMULDQ: signed low dwords */
     {2, 0x29, 64, LANE_EQ},          /* VPCMPEQQ */
+    {2, 0x37, 64, LANE_GT_S},        /* VPCMPGTQ */
     {2, 0x40, 32, LANE_MUL_LO},      /* VPMULLD */
 };
 

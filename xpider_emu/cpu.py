@@ -1164,27 +1164,14 @@ class CPU:
             _, reg, rm = self._modrm(rex)
             source = self._read_xmm_operand(rm, aligned=False)
             destination = self.xmm[f"xmm{reg}"]
-            mask64 = (1 << 64) - 1
             if opcode == 0x28:  # PMULDQ: signed dwords 0 and 2
-                result = 0
-                for lane, source_lane in enumerate((0, 2)):
-                    left = self._as_signed((destination >> (32 * source_lane)) & 0xFFFFFFFF, 32)
-                    right = self._as_signed((source >> (32 * source_lane)) & 0xFFFFFFFF, 32)
-                    result |= ((left * right) & mask64) << (64 * lane)
+                result = self._xmm_multiply_signed_dwords(destination, source)
             elif opcode == 0x29:  # PCMPEQQ
-                result = 0
-                for lane in range(2):
-                    equal = ((destination >> (64 * lane)) & mask64) == (
-                        (source >> (64 * lane)) & mask64)
-                    result |= (mask64 if equal else 0) << (64 * lane)
+                result = self._xmm_lane_combine(destination, source, 64, "eq")
             elif opcode == 0x2B:  # PACKUSDW
                 result = self._xmm_pack(destination, source, 32, False)
             elif opcode == 0x37:  # PCMPGTQ
-                result = 0
-                for lane in range(2):
-                    left = self._as_signed((destination >> (64 * lane)) & mask64, 64)
-                    right = self._as_signed((source >> (64 * lane)) & mask64, 64)
-                    result |= (mask64 if left > right else 0) << (64 * lane)
+                result = self._xmm_lane_combine(destination, source, 64, "gt")
             else:  # PMULLD
                 result = self._xmm_lane_combine(destination, source, 32, "mul")
             self.xmm[f"xmm{reg}"] = result
@@ -1807,6 +1794,16 @@ class CPU:
             left = (target >> (64 * lane)) & 0xFFFFFFFF
             right = (source >> (64 * lane)) & 0xFFFFFFFF
             result |= ((left * right) & ((1 << 64) - 1)) << (64 * lane)
+        return result
+
+    @staticmethod
+    def _xmm_multiply_signed_dwords(target: int, source: int, total_bits: int = 128) -> int:
+        """PMULDQ: multiply the signed low dword of each qword into 64 bits."""
+        result = 0
+        for shift in range(0, total_bits, 64):
+            left = CPU._as_signed((target >> shift) & 0xFFFFFFFF, 32)
+            right = CPU._as_signed((source >> shift) & 0xFFFFFFFF, 32)
+            result |= ((left * right) & ((1 << 64) - 1)) << shift
         return result
 
     @classmethod
@@ -2601,12 +2598,7 @@ class CPU:
                 _, reg, rm = self._modrm(rex)
                 source = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)
-                result = 0
-                for lane in range(bits // 64):
-                    index = 2 * lane
-                    a = self._as_signed((left >> (32 * index)) & 0xFFFFFFFF, 32)
-                    b = self._as_signed((source >> (32 * index)) & 0xFFFFFFFF, 32)
-                    result |= ((a * b) & ((1 << 64) - 1)) << (64 * lane)
+                result = self._xmm_multiply_signed_dwords(left, source, bits)
                 self._write_vector(reg, result, bits)
                 return
             if opcode == 0x29:
@@ -2614,12 +2606,7 @@ class CPU:
                 _, reg, rm = self._modrm(rex)
                 source = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)
-                result = 0
-                mask64 = (1 << 64) - 1
-                for lane in range(bits // 64):
-                    equal = ((left >> (64 * lane)) & mask64) == (
-                        (source >> (64 * lane)) & mask64)
-                    result |= (mask64 if equal else 0) << (64 * lane)
+                result = self._xmm_lane_combine(left, source, 64, "eq", bits)
                 self._write_vector(reg, result, bits)
                 return
             if opcode == 0x2B:
@@ -2637,12 +2624,7 @@ class CPU:
                 _, reg, rm = self._modrm(rex)
                 source = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)
-                result = 0
-                mask64 = (1 << 64) - 1
-                for lane in range(bits // 64):
-                    a = self._as_signed((left >> (64 * lane)) & mask64, 64)
-                    b = self._as_signed((source >> (64 * lane)) & mask64, 64)
-                    result |= (mask64 if a > b else 0) << (64 * lane)
+                result = self._xmm_lane_combine(left, source, 64, "gt", bits)
                 self._write_vector(reg, result, bits)
                 return
             if 0x38 <= opcode <= 0x3F:

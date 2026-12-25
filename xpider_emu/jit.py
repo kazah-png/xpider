@@ -672,13 +672,18 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
             return None
         return length, _nop, False
     if mandatory == 0x66 and second == 0x38:
-        if length >= len(window) or window[length] not in (*range(12), 0x1C, 0x1D, 0x1E, *range(0x38, 0x41)):
+        if length >= len(window) or window[length] not in (*range(12), 0x1C, 0x1D, 0x1E,
+                                                      0x28, 0x29, 0x2B, 0x37, *range(0x38, 0x41)):
             return None
         third = window[length]
         decoded = _decode_modrm(window, length + 1, rex)
         if decoded is None:
             return None
         length, reg, operand = decoded
+        if third in (0x28, 0x29, 0x2B, 0x37):
+            kind = {0x28: ("muldq", 32), 0x29: ("eq", 64),
+                    0x2B: ("pack_u", 32), 0x37: ("gt", 64)}[third]
+            return length, _sse_lanewise(kind, reg, operand, address + length), False
         if 0x38 <= third <= 0x40:
             kind = (("min_s", 8), ("min_s", 32), ("min_u", 16), ("min_u", 32),
                     ("max_s", 8), ("max_s", 32), ("max_u", 16), ("max_u", 32),
@@ -1947,8 +1952,9 @@ def _sse_lanewise(kind, reg, operand, next_rip):
             result = cpu._xmm_unpack(cpu.xmm[register], source, _b, _k == "unpack_h")
         elif _k in ("pack_s", "pack_u"):
             result = cpu._xmm_pack(cpu.xmm[register], source, _b, _k == "pack_s")
-        elif _k in ("muludq", "maddwd", "sadbw"):
+        elif _k in ("muludq", "muldq", "maddwd", "sadbw"):
             combine = {"muludq": cpu._xmm_multiply_unsigned_dwords,
+                       "muldq": cpu._xmm_multiply_signed_dwords,
                        "maddwd": cpu._xmm_madd_words,
                        "sadbw": cpu._xmm_sad_bytes}[_k]
             result = combine(cpu.xmm[register], source)
