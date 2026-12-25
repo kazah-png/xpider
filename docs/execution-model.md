@@ -1653,7 +1653,9 @@ remain restricted to the separate virtual reservation arena.
   depth mode, stencil mode),
   `70` DRAW_MULTISAMPLE_TEXTURED_ARRAY_INSTANCED(colour offset, depth offset,
   sample count, vertex offset, index offset, index count, instance offset,
-  instance count, shaded)
+  instance count, shaded),
+  `71` DRAW_MULTISAMPLE_SHADED_INDEXED(colour offset, depth offset, sample count,
+  vertex offset, index offset, index count)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -2121,6 +2123,24 @@ remain restricted to the separate virtual reservation arena.
   and alpha, depth, stencil and blend rules. No input aliases or late
   invalid records can partially publish the batch. The explicit sample
   model remains bounded and synthetic, not a hardware instanced draw.
+- `DRAW_MULTISAMPLE_SHADED_INDEXED` uses the same explicit sample
+  attachments and indexed list/strip/fan assembly for untextured affine
+  RGBA/depth triangles. Its 16-byte vertex record is signed DWORD x/y,
+  unsigned DWORD depth and packed RGBA8. Each covered sample interpolates
+  all four colour channels and depth with integer barycentric weights
+  and nearest, half-up rounding, then applies depth bias, alpha comparison
+  before depth/stencil effects, front/back stencil, depth testing/writes,
+  blending or logic operation and colour write mask. No bound texture
+  participates (even one aliasing an attachment). The full index stream,
+  checked loaded vertex prefix and both complete disjoint sample spans
+  are validated before publication, including all stencil DWORDs.
+  It accepts 16/32-bit indices, signed base vertex and restart cuts with
+  the same 256-index work budget and 4,096-vertex prefix limit. Vertex
+  offsets are four-byte aligned, packed indices may be unaligned, and
+  input tables may alias either output because they are snapshotted.
+  Primitive order shares staged sample records; ordinary framebuffer and
+  private depth/stencil remain separate. This does not add point/line
+  multisampling, hardware descriptors or shader execution.
 - `RESOLVE_DEPTH_STENCIL` exports the complete two/four/eight
   sample-major D32/S8 planes to one row-major 64x64 snapshot (32 KiB,
   the same eight-byte record layout used by READ_DEPTH_STENCIL).
