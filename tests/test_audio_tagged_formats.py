@@ -8,6 +8,7 @@ from math import ceil
 from pe_loader import parse_pe
 from tests.test_audio import Clock, frames_of
 from tests.test_audio_pcm_float import ref as float_reference
+from tests.test_audio_pcm_float64 import ref as double_reference
 from tests.test_tls import build_image
 from xpider_emu import codegen
 from xpider_emu.audio import AudioDevice, audio_service_placeholders, audio_services
@@ -19,7 +20,7 @@ U64=(1<<64)-1
 SRC=0x2000
 OUT=0x4000
 FORMATS=("", "Mono", "U8", "MonoU8", "S24", "MonoS24",
-         "S32", "MonoS32", "F32", "MonoF32")
+         "S32", "MonoS32", "F32", "MonoF32", "F64", "MonoF64")
 
 
 def name(action, suffix):
@@ -29,7 +30,7 @@ def name(action, suffix):
 def numeric_pcm(rng, suffix, frames):
     channels=1 if suffix.startswith("Mono") else 2
     fmt=suffix.removeprefix("Mono")
-    width={"":2,"U8":1,"S24":3,"S32":4,"F32":4}[fmt]
+    width={"":2,"U8":1,"S24":3,"S32":4,"F32":4,"F64":8}[fmt]
     raw=bytearray()
     samples=[]
     for _ in range(frames*channels):
@@ -37,6 +38,9 @@ def numeric_pcm(rng, suffix, frames):
         if fmt=="F32":
             if bits>>23&255==255: bits &= ~(1<<23)
             sample=float_reference(bits)
+        elif fmt=="F64":
+            if bits>>52&2047==2047: bits &= ~(1<<52)
+            sample=double_reference(bits)
         elif fmt=="U8":
             sample=(bits-128)*256
         else:
@@ -59,7 +63,7 @@ class TaggedFormatTests(unittest.TestCase):
         memory.map(OUT,256,"rw",b"!"*256)
         return device,clock,voice,memory,audio_services(device,memory)
 
-    def test_all_twenty_imports_and_fourth_argument_is_tag_not_loop(self):
+    def test_all_twenty_four_imports_and_fourth_argument_is_tag_not_loop(self):
         for suffix in FORMATS:
             with self.subTest(suffix=suffix):
                 device,clock,voice,memory,api=self.make()
@@ -123,10 +127,13 @@ class TaggedFormatTests(unittest.TestCase):
                                           (SRC,3,1<<64),(SRC,3,True),(SRC,3,1.0)):
                     self.assertEqual(cb(voice,address,count,tag),0)
                     self.assertEqual(device.rendered,0)
-                if suffix.endswith("F32"):
+                if suffix.endswith(("F32","F64")):
                     channels=1 if suffix.startswith("Mono") else 2
-                    for bits in (0x7f800000,0xff800000,0x7fc00000):
-                        memory.write(SRC,struct.pack("<I",bits)*channels)
+                    invalid = ((0x7f800000,0xff800000,0x7fc00000) if suffix.endswith("F32")
+                               else (0x7ff0000000000000,0xfff0000000000000,0x7ff8000000000000))
+                    width=4 if suffix.endswith("F32") else 8
+                    for bits in invalid:
+                        memory.write(SRC,bits.to_bytes(width,"little")*channels)
                         self.assertEqual(cb(voice,SRC,1,7),0)
                         self.assertEqual(device.rendered,0)
             self.assertEqual(device.completions(voice),((1,7,1,1),))
@@ -160,9 +167,9 @@ class TaggedFormatTests(unittest.TestCase):
         self.assertEqual(device.completions(voice),((1,77,1,1),(2,0,2,2)))
 
 
-def guest():
+def guest(double_pcm=False):
     first="SubmitMonoS24TaggedBuffer"
-    second="QueueF32TaggedBuffer"
+    second="QueueF64TaggedBuffer" if double_pcm else "QueueF32TaggedBuffer"
     names=("CreateVoice",first,second,"ReadVoiceCompletions")
     iat={name:0x20c0+i*8 for i,name in enumerate(names)}
     code=bytearray.fromhex("48 83 ec 28")
@@ -179,7 +186,7 @@ def guest():
         emit("49 b9"); code.extend(struct.pack("<Q",tag))
         rel("ff 15",iat[symbol]); rel("89 05",result)
     emit("b9 00 04 00 00 ff c9 75 fc")
-    emit("89 f1"); rel("48 8d 15",0x3120); emit("41 b8 02 00 00 00")
+    emit("89 f1"); rel("48 8d 15",0x3130 if double_pcm else 0x3120); emit("41 b8 02 00 00 00")
     rel("ff 15",iat["ReadVoiceCompletions"])
     emit("48 83 c4 28 c3")
     data=build_image(code=bytes(code),callbacks=(),directory=(0,0))
@@ -194,13 +201,20 @@ def guest():
         record=b"\0\0"+symbol.encode("ascii")+b"\0"
         data[offset:offset+len(record)]=record
     data[0xb00:0xb06]=b"".join(v.to_bytes(3,"little",signed=True) for v in (256,-257))
-    data[0xb10:0xb20]=struct.pack("<4f",0.125,-0.125,0.25,-0.25)
+    if double_pcm:
+        data[0xb10:0xb30]=struct.pack("<4d",0.125,-0.125,0.25,-0.25)
+    else:
+        data[0xb10:0xb20]=struct.pack("<4f",0.125,-0.125,0.25,-0.25)
     return data
 
 
 class TaggedFormatGuestTests(unittest.TestCase):
     def test_mixed_numeric_pcm_and_full_tags_across_engines(self):
-        image=parse_pe(guest())
+        for double_pcm in (False, True):
+            self.check_guest(double_pcm)
+
+    def check_guest(self,double_pcm):
+        image=parse_pe(guest(double_pcm))
         with self.assertRaises(PEExecutionError):
             create_pe_cpu(image,return_from_entry=True)
         for backend in ("interpreter","jit","native","block"):
@@ -213,7 +227,7 @@ class TaggedFormatGuestTests(unittest.TestCase):
                     base=image.image_base
                     self.assertEqual(cpu.regs["rax"],2)
                     self.assertEqual(struct.unpack("<2I",cpu.memory.read(base+0x3170,8)),(1,1))
-                    records=struct.unpack("<8Q",cpu.memory.read(base+0x3120,64))
+                    records=struct.unpack("<8Q",cpu.memory.read(base+(0x3130 if double_pcm else 0x3120),64))
                     self.assertEqual(records[:2],(1,U64))
                     self.assertEqual(records[3:6],(2,2,0x1234567887654321))
                     self.assertEqual(records[6]-records[2],2)

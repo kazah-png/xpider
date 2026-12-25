@@ -107,10 +107,12 @@ class Pcm8Tests(unittest.TestCase):
         self.assertEqual(len(device.voices[voice].pcm), 4*MAX_BUFFER_FRAMES)
 
 
-def make_guest(wide=False, float_pcm=False):
-    first = ("SubmitMonoF32Buffer" if float_pcm else
+def make_guest(wide=False, float_pcm=False, double_pcm=False):
+    first = ("SubmitMonoF64Buffer" if double_pcm else
+             "SubmitMonoF32Buffer" if float_pcm else
              "SubmitMonoS24Buffer" if wide else "SubmitMonoU8Buffer")
-    second = ("QueueF32Buffer" if float_pcm else
+    second = ("QueueF64Buffer" if double_pcm else
+              "QueueF32Buffer" if float_pcm else
               "QueueS32Buffer" if wide else "QueueU8Buffer")
     names = ("CreateVoice", first, second, "GetVoiceState")
     iat = {name: 0x20C0+i*8 for i, name in enumerate(names)}
@@ -137,7 +139,7 @@ def make_guest(wide=False, float_pcm=False):
     call("CreateVoice")
     emit("89 c6")
     buffer(first, 0x3100, 3)
-    buffer(second, 0x3110, 2)
+    buffer(second, 0x3120 if double_pcm else 0x3110, 2)
     emit("b9 00 04 00 00 ff c9 75 fc")  # enough guest time to finish both
     emit("89 f1")
     relative("48 8d 15", 0x3140)
@@ -156,7 +158,12 @@ def make_guest(wide=False, float_pcm=False):
         offset = 0x400+rva-0x2000
         record = b"\0\0" + name.encode("ascii") + b"\0"
         data[offset:offset+len(record)] = record
-    if float_pcm:
+    if double_pcm:
+        data[0xB00:0xB18] = struct.pack("<3d", -1.0, -0.5, 1.0)
+        data[0xB20:0xB40] = struct.pack("<4Q", 0x7fefffffffffffff, 0xffefffffffffffff,
+                                      struct.unpack("<Q",struct.pack("<d",3/65536))[0]-1,
+                                      struct.unpack("<Q",struct.pack("<d",-5/65536))[0]+1)
+    elif float_pcm:
         data[0xB00:0xB0c] = struct.pack("<3f", -1.0, -0.5, 1.0)
         data[0xB10:0xB20] = struct.pack("<4f", 2.0, -2.0, 3/65536, -5/65536)
     elif wide:

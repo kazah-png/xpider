@@ -33,7 +33,7 @@ experiment, the GPU and the virtual file system stay separate.
 | `--env NAME=VALUE` | initial guest environment entry (repeatable) | combined startup strings fit 4 KiB; no inheritance |
 | `--gpu` | video memory and the device API | synthetic 2D device with points, lines and triangles, not RDNA2 |
 | `--framebuffer PNG` | the rendered frame as an RGBA PNG file | needs `--gpu`; 64x64, no window |
-| `--audio` | voices, a saturating mixer and a capture buffer | 8 voices, unsigned 8-bit, signed 16/24/32-bit or finite binary32 mono/stereo PCM at 8–96 kHz source / 48 kHz stereo capture, hold, linear or area-filtered sampling, signed 2×2 stereo output routing with frame-clock matrix and gain ramps and start delays, no hardware |
+| `--audio` | voices, a saturating mixer and a capture buffer | 8 voices, unsigned 8-bit, signed 16/24/32-bit or finite binary32/64 mono/stereo PCM at 8–96 kHz source / 48 kHz stereo capture, hold, linear or area-filtered sampling, signed 2×2 stereo output routing with frame-clock matrix and gain ramps and start delays, no hardware |
 | `--audio-wav WAV` | the captured mix as a PCM WAV file | needs `--audio`; latest two seconds only |
 | `--input` | four controllers with buttons, triggers, sticks and virtual vibration | scripted input and captured motor transitions, never host hardware |
 | `--input-script FILE` | a `tick controller key=value` timeline | needs the device flag; ticks are guest microseconds |

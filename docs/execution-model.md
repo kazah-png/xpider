@@ -2772,7 +2772,7 @@ remain restricted to the separate virtual reservation arena.
 - `--audio` enables an `audio.dll` endpoint with up to eight voices. Each voice
   holds a current PCM buffer and up to four pending buffers. Each contains at
   most 48,000 frames of unsigned 8-bit, signed 16/24/32-bit or finite
-  binary32 mono or interleaved stereo PCM. Voices default to a
+  binary32/64 mono or interleaved stereo PCM. Voices default to a
   48 kHz source rate; the stereo mixer and capture always run at 48 kHz. The
   voice has a master volume, independent left/right output gains in
   1/65536 units and a source-frame read position.
@@ -2948,12 +2948,12 @@ remain restricted to the separate virtual reservation arena.
   unsigned 64-bit tag. The same one-shot ABI is available for every PCM
   layout: both `Submit<suffix>TaggedBuffer` and
   `Queue<suffix>TaggedBuffer` accept suffixes `Mono`, `U8`,
-  `MonoU8`, `S24`, `MonoS24`, `S32`, `MonoS32`, `F32`
-  and `MonoF32` (empty suffix selects the original stereo s16).
+  `MonoU8`, `S24`, `MonoS24`, `S32`, `MonoS32`, `F32`,
+  `MonoF32`, `F64` and `MonoF64` (empty suffix selects the original stereo s16).
   The full fourth argument is always the tag, not a loop flag, and
   untagged calls retain their prior ABI and tag zero. Complete input
   spans and format validation precede synchronization, including
-  nonfinite binary32 rejection; source bytes are snapshotted. Mixed
+  nonfinite floating-point rejection; source bytes are snapshotted. Mixed
   formats use the same normalized s16 queue and completion boundaries.
   A voice retains up to 256 unread finite-buffer completion records, in order;
   overflow discards the oldest and increments a saturating loss count.
@@ -3033,6 +3033,19 @@ remain restricted to the separate virtual reservation arena.
   remains the default at width 4. Float and integer buffers may be
   interleaved; interpolation, loop behavior, counters and capture
   still use the normalized s16 storage. This is not a float mixer.
+- `SubmitF64Buffer` / `QueueF64Buffer` accept little-endian binary64
+  (16 bytes per stereo frame); `SubmitMonoF64Buffer` /
+  `QueueMonoF64Buffer` accept 8 bytes per mono frame. The tagged
+  variants follow the same full-QWORD tag convention as other PCM
+  layouts. The mathematical conversion is identical to binary32:
+  nearest-even at the s16 scale, then clamp. Finite values outside
+  [-1, 1] are clamped before multiplication to avoid overflow even
+  at the largest finite binary64 magnitude; both signed zeros and
+  subnormals round to silence. NaNs and infinities reject the complete
+  buffer before synchronization. Python callers use
+  `sample_bytes=8, float64=True`; width 8 is not an integer format
+  and the two float flags are mutually exclusive. No mixer precision
+  or codec changes accompany this input conversion.
 - `SetVoiceStartDelay(handle, frames)` defers source playback for the next
   0..480,000 mixer output frames (up to ten seconds). The low DWORD
   specifies a duration relative to the synchronized current output
