@@ -1355,7 +1355,9 @@ See [Intel SDM, PSHUFB](https://www.intel.com/content/www/us/en/developer/articl
   `57` DRAW_INDEXED_SHADED_INSTANCED(vertex offset, index offset, index count,
   instance offset, instance count),
   `58` DRAW_TEXTURED_SHADED_INSTANCED(vertex offset, index offset, index count,
-  instance offset, instance count)
+  instance offset, instance count),
+  `59` SET_TEXTURE_ARRAY(offset, width, height, levels, format, layer count),
+  `60` SET_TEXTURE_LAYER(layer)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -1834,6 +1836,23 @@ See [Intel SDM, PSHUFB](https://www.intel.com/content/www/us/en/developer/articl
   mappings do not relax source or feedback checks. Mip generation,
   surface copies and the native RGBA target bytes are unchanged.
   The command is synthetic, not a hardware texture descriptor.
+- `SET_TEXTURE_ARRAY(offset, width, height, levels, format, layer count)`
+  binds 1 to 16 identically shaped packed mip chains. Storage is
+  layer-major: every encoded level of layer zero precedes every level
+  of layer one, and so on, without gaps. The stride of a layer is the
+  complete encoded byte size of one chain, including whole blocks for
+  compressed levels. All ten existing texture formats are accepted;
+  the entire array must be in readable VRAM before the binding changes.
+  The bind starts at layer zero, integer level zero. `SET_TEXTURE_LAYER`
+  selects an explicit zero-based layer, retains the selected integer
+  mip and fractional weight, and never interpolates between layers.
+  Draws use the current layer in both quad and textured geometry paths;
+  feedback checks cover only that layer's selected level or pair.
+  Texture bytes remain live. The single-level and older mip-chain binds
+  replace the array with a one-layer binding and clear the LOD fraction.
+  Invalid array binds and layer selections retain every prior field.
+  This is a synthetic resource view; there is no per-vertex or shader
+  layer addressing, cubemap sampling or hardware texture descriptor.
 - `SET_TEXTURE_LOD(lod)` selects an explicit fractional level with eight
   fractional bits, from 0 through (levels - 1) * 256 inclusive. The
   integer part is the first level; a nonzero fraction samples the next

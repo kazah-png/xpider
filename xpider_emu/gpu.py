@@ -82,6 +82,8 @@ CMD_DRAW_SHADED_VERTICES = 55
 CMD_DRAW_TEXTURED_SHADED_VERTICES = 56
 CMD_DRAW_INDEXED_SHADED_INSTANCED = 57
 CMD_DRAW_TEXTURED_SHADED_INSTANCED = 58
+CMD_SET_TEXTURE_ARRAY = 59
+CMD_SET_TEXTURE_LAYER = 60
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -151,6 +153,7 @@ TOPOLOGY_LINE_STRIP = 4
 TOPOLOGY_FAN = 5
 _CONNECTED_TOPOLOGIES = (TOPOLOGY_STRIP, TOPOLOGY_LINE_STRIP, TOPOLOGY_FAN)
 MAX_TEXTURE_SIZE = 256
+MAX_TEXTURE_LAYERS = 16
 TEXTURED_VERTEX_WORDS = 6              # x, y, z, u, v, w
 TEXTURED_VERTEX_BYTES = TEXTURED_VERTEX_WORDS * 4
 TEXTURED_SHADED_VERTEX_BYTES = TEXTURED_VERTEX_BYTES + 4
@@ -171,6 +174,8 @@ class GpuDevice:
         self.viewport = (0, 0, FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT)
         self.texture = None          # (offset from VRAM_BASE, width, height, pitch)
         self.texture_levels = ()
+        self.texture_layers = ()  # each layer owns an identically shaped mip chain
+        self.texture_layer = 0
         self.texture_format = TEXTURE_RGBA8
         self.texture_swizzle = _SWIZZLE_IDENTITY
         self.depth_texture_compare = (0, DEPTH_LESS, 0, 0)  # enable, comparison, ref, border
@@ -631,9 +636,8 @@ class GpuDevice:
         size = (height - 1) * pitch + row_bytes
         if not 0 <= offset <= VRAM_SIZE - size:
             return False
-        self.texture_levels = ((offset, width, height, pitch),)
-        self.texture_format = TEXTURE_RGBA8
-        return self.set_texture_level(0)
+        chain = ((offset, width, height, pitch),)
+        return self._bind_texture_layers((chain,), TEXTURE_RGBA8)
 
     @staticmethod
     def _texture_storage(format_id: int, width: int, height: int):
@@ -659,9 +663,8 @@ class GpuDevice:
             self.memory.read(VRAM_BASE + offset, size)
         except MemoryFault:
             return False
-        self.texture_levels = ((offset, width, height, pitch),)
-        self.texture_format = format_id
-        return self.set_texture_level(0)
+        chain = ((offset, width, height, pitch),)
+        return self._bind_texture_layers((chain,), format_id)
 
     @classmethod
     def _texture_mip_chain(cls, offset: int, width: int, height: int, levels: int,
@@ -688,21 +691,49 @@ class GpuDevice:
     def set_texture_format_mips(self, offset: int, width: int, height: int,
                                 levels: int, format_id: int) -> bool:
         """Bind consecutive levels in a single explicit byte layout."""
-        if type(format_id) is not int or not 0 <= format_id < len(_TEXTURE_LAYOUTS):
+        return self.set_texture_array(offset, width, height, levels, format_id, 1)
+
+    def set_texture_array(self, offset: int, width: int, height: int,
+                          levels: int, format_id: int, layers: int) -> bool:
+        """Bind layer-major packed chains with one format and shape."""
+        if (type(format_id) is not int or not 0 <= format_id < len(_TEXTURE_LAYOUTS)
+                or type(layers) is not int or not 1 <= layers <= MAX_TEXTURE_LAYERS):
             return False
-        chain = self._texture_mip_chain(offset, width, height, levels,
-                                        format_id)
+        chain = self._texture_mip_chain(offset, width, height, levels, format_id)
         if chain is None:
             return False
         last, w, h, pitch = chain[-1]
         _, rows, _ = self._texture_storage(format_id, w, h)
+        stride = last + rows * pitch - offset
+        size = stride * layers
+        if size > VRAM_SIZE - offset:
+            return False
+        # All layers, not just the first/selected one, must fit in the
+        # readable window before publishing a new binding.
         try:
-            self.memory.read(VRAM_BASE + offset, last + rows * pitch - offset)
+            self.memory.read(VRAM_BASE + offset, size)
         except MemoryFault:
             return False
-        self.texture_levels = chain
+        chains = tuple(tuple((base + layer * stride, w, h, pitch)
+                             for base, w, h, pitch in chain)
+                       for layer in range(layers))
+        return self._bind_texture_layers(chains, format_id)
+
+    def _bind_texture_layers(self, chains, format_id: int) -> bool:
+        self.texture_layers = chains
+        self.texture_layer = 0
+        self.texture_levels = chains[0]
         self.texture_format = format_id
         return self.set_texture_level(0)
+
+    def set_texture_layer(self, layer: int) -> bool:
+        """Select one layer, retaining the integer and fractional LOD."""
+        if type(layer) is not int or not 0 <= layer < len(self.texture_layers):
+            return False
+        self.texture_layer = layer
+        self.texture_levels = self.texture_layers[layer]
+        self.texture = self.texture_levels[self.texture_level]
+        return True
 
     @staticmethod
     def _mip_weights(source_size: int, destination_size: int):
@@ -1808,6 +1839,8 @@ class GpuDevice:
         CMD_DRAW_TEXTURED_SHADED_VERTICES: (4, "draw_textured_shaded_vertices", True),
         CMD_DRAW_INDEXED_SHADED_INSTANCED: (6, "draw_indexed_shaded_instanced", True),
         CMD_DRAW_TEXTURED_SHADED_INSTANCED: (6, "draw_textured_shaded_instanced", True),
+        CMD_SET_TEXTURE_ARRAY: (7, "set_texture_array", True),
+        CMD_SET_TEXTURE_LAYER: (2, "set_texture_layer", True),
         CMD_FENCE: (2, None, False),
     }
 

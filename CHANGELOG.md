@@ -74,6 +74,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Synthetic layer-major texture arrays bind up to sixteen complete mip
+  chains in any supported format. Explicit layer changes preserve LOD
+  and select only that layer for sampling and feedback checks. The
+  existing one-layer texture binds retain their original semantics.
+
 - Tree-only GetFullPathNameW merges the selected synthetic directory
   with accepted relative paths, including missing targets. It returns
   a bounded canonical UTF-16 path and optional file-part pointer,
