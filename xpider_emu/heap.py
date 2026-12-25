@@ -1,9 +1,9 @@
 """A bounded guest heap behind synthetic VirtualAlloc/VirtualFree.
 
-The heap lives in its own guest address range. Allocations are rounded to the
-64 KiB granularity Windows uses, freed ranges are reusable and merged, and the
-total mapped size never exceeds the heap reserve. Nothing is backed by host
-memory beyond the guest regions themselves.
+The heap lives in its own guest address range. Allocations are rounded to a
+64 KiB granule; whole reservations may be committed, decommitted and released.
+Reserved ranges consume addresses but no guest backing bytes. Nothing is
+backed by host memory beyond the guest regions themselves.
 """
 
 
@@ -18,6 +18,7 @@ GRANULARITY = 0x10000          # 64 KiB, the Windows allocation granularity
 MAX_REGIONS = 256
 MEM_COMMIT = 0x1000
 MEM_RESERVE = 0x2000
+MEM_DECOMMIT = 0x4000
 MEM_RELEASE = 0x8000
 MEM_FREE = 0x10000
 MEM_PRIVATE = 0x20000
@@ -33,27 +34,38 @@ class GuestHeap:
     def __init__(self, memory) -> None:
         self.memory = memory
         self._free = [(HEAP_BASE, HEAP_SIZE)]
-        self._live: dict[int, tuple[int, object]] = {}
+        self._live: dict[int, tuple[int, object | None]] = {}
 
     @property
     def live_regions(self) -> tuple[int, ...]:
         return tuple(sorted(self._live))
 
-    def allocate(self, address: int = 0, size: int = 0) -> int:
-        """Reserve and commit guest memory; return the base address or 0."""
-        if not isinstance(size, int) or isinstance(size, bool) or size < 0:
-            return 0
-        size = max(GRANULARITY, -(-size // GRANULARITY) * GRANULARITY)
-        if size > HEAP_SIZE or len(self._live) >= MAX_REGIONS:
+    @staticmethod
+    def _rounded_size(size):
+        if type(size) is not int or not 0 <= size <= HEAP_SIZE:
+            return None
+        return max(GRANULARITY, -(-size // GRANULARITY) * GRANULARITY)
+
+    def _unmapped(self, base, size):
+        return not any(base < end and start < base + size
+                       for start, end in self.memory.mapped_ranges())
+
+    def _claim(self, address, size, *, committed):
+        if (type(address) is not int or not 0 <= address < 1 << 64
+                or size is None or len(self._live) >= MAX_REGIONS):
             return 0
         for index, (start, length) in enumerate(self._free):
             base = address if address else start
             if base % GRANULARITY or base < start or base + size > start + length:
                 continue
-            try:
-                token = self.memory.map(base, size, "rw")
-            except Exception:
+            if not self._unmapped(base, size):
                 return 0
+            token = None
+            if committed:
+                try:
+                    token = self.memory.map(base, size, "rw")
+                except (MemoryError, ValueError):
+                    return 0
             self._live[base] = (size, token)
             remaining = []
             if base > start:
@@ -65,15 +77,68 @@ class GuestHeap:
             return base
         return 0
 
+    def allocate(self, address: int = 0, size: int = 0) -> int:
+        """Reserve and commit guest memory; return the base address or 0."""
+        return self._claim(address, self._rounded_size(size), committed=True)
+
+    def reserve(self, address: int, size: int) -> int:
+        """Claim a whole granule-rounded reservation without mapping bytes."""
+        if type(size) is not int or size <= 0:
+            return 0
+        return self._claim(address, self._rounded_size(size), committed=False)
+
+    def commit(self, address: int, size: int) -> int:
+        """Commit exactly one reservation (after granule rounding)."""
+        if type(address) is not int or type(size) is not int or size <= 0:
+            return 0
+        entry = self._live.get(address)
+        if entry is None or self._rounded_size(size) != entry[0]:
+            return 0
+        extent, token = entry
+        if token is not None:
+            # Repeated commits do not discard existing bytes.
+            return address if self.memory.owns_mapping(address, extent, token) else 0
+        if not self._unmapped(address, extent):
+            return 0
+        try:
+            token = self.memory.map(address, extent, "rw")
+        except (MemoryError, ValueError):
+            return 0
+        self._live[address] = (extent, token)
+        return address
+
+    def decommit(self, address: int, size: int = 0) -> int:
+        """Drop the backing storage but keep the whole reservation."""
+        if type(address) is not int or type(size) is not int or size < 0:
+            return 0
+        entry = self._live.get(address)
+        if entry is None or (size and self._rounded_size(size) != entry[0]):
+            return 0
+        extent, token = entry
+        if token is None:
+            return int(self._unmapped(address, extent))
+        try:
+            self.memory.unmap(address, extent, token=token)
+        except ValueError:
+            return 0
+        self._live[address] = (extent, None)
+        return 1
+
     def release(self, address: int) -> int:
+        if type(address) is not int:
+            return 0
         entry = self._live.get(address)
         if entry is None:
             return 0
         size, token = entry
-        try:
-            self.memory.unmap(address, size, token=token)
-        except ValueError:
-            return 0
+        if token is None:
+            if not self._unmapped(address, size):
+                return 0
+        else:
+            try:
+                self.memory.unmap(address, size, token=token)
+            except ValueError:
+                return 0
         del self._live[address]
         self._free.append((address, size))
         self._free.sort()
@@ -93,11 +158,17 @@ class GuestHeap:
         page = address & -QUERY_PAGE_SIZE
         for base, (size, token) in self._live.items():
             if base <= page < base + size:
-                if not self.memory.owns_mapping(base, size, token):
-                    return None
+                if token is None:
+                    if not self._unmapped(base, size):
+                        return None
+                    state, protect = MEM_RESERVE, 0
+                else:
+                    if not self.memory.owns_mapping(base, size, token):
+                        return None
+                    state, protect = MEM_COMMIT, PAGE_READWRITE
                 return QUERY_RECORD.pack(page, base, PAGE_READWRITE,
-                                         base + size - page, MEM_COMMIT,
-                                         PAGE_READWRITE, MEM_PRIVATE)
+                                         base + size - page, state,
+                                         protect, MEM_PRIVATE)
         for start, length in self._free:
             if not start <= page < start + length:
                 continue
@@ -120,11 +191,40 @@ class GuestHeap:
 
 def memory_services(heap: GuestHeap, *, set_last_error=None):
     """Return the ``(dll, symbol)`` mapping for the synthetic allocation API."""
-    def virtual_alloc(address=0, size=0, _type=0, _protect=0, *_rest):
-        return heap.allocate(address, size)
+    def fail():
+        if set_last_error is not None:
+            set_last_error(ERROR_INVALID_PARAMETER)
+        return 0
 
-    def virtual_free(address=0, _size=0, _type=0, *_rest):
-        return heap.release(address)
+    def dword(value):
+        return value & 0xFFFFFFFF if type(value) is int and 0 <= value < 1 << 64 else None
+
+    def virtual_alloc(address=0, size=0, allocation_type=0, protect=0, *_rest):
+        kind, protection = dword(allocation_type), dword(protect)
+        if kind == 0 and protection in (0, PAGE_READWRITE):
+            # Preserve the old zero-flag synthetic fixture convention.
+            result = heap.allocate(address, size)
+        elif (protection != PAGE_READWRITE or type(size) is not int or size <= 0):
+            return fail()
+        elif kind == MEM_RESERVE:
+            result = heap.reserve(address, size)
+        elif kind == MEM_COMMIT:
+            result = heap.commit(address, size)
+        elif kind == MEM_RESERVE | MEM_COMMIT:
+            result = heap.allocate(address, size)
+        else:
+            return fail()
+        return result or fail()
+
+    def virtual_free(address=0, size=0, free_type=0, *_rest):
+        kind = dword(free_type)
+        if kind in (0, MEM_RELEASE) and type(size) is int and size == 0:
+            result = heap.release(address)
+        elif kind == MEM_DECOMMIT:
+            result = heap.decommit(address, size)
+        else:
+            return fail()
+        return result or fail()
 
     def virtual_query(address=0, output=0, length=0, *_rest):
         record = heap.query(address)
@@ -136,9 +236,7 @@ def memory_services(heap: GuestHeap, *, set_last_error=None):
                 return QUERY_RECORD.size
             except MemoryFault:
                 pass
-        if set_last_error is not None:
-            set_last_error(ERROR_INVALID_PARAMETER)
-        return 0
+        return fail()
 
     return {
         ("kernel32.dll", "VirtualAlloc"): virtual_alloc,

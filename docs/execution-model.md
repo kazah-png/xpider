@@ -1062,17 +1062,43 @@ This does not advertise complete SSE4.1 or AVX2 support.
   memory from a 16 MiB heap at `0x7FF900000000`; `VirtualFree` releases it.
   Allocations are rounded to the 64 KiB Windows granularity, a requested
   address must be granular and free, and freed ranges are reused and merged.
-- At most 256 regions are live at once and the total never exceeds the
-  reserve. Protection flags are accepted but every page is read/write: there
-  are no guard pages, no paging, no sharing and no `PAGE_*` changes.
+- The explicit flags MEM_RESERVE (0x2000), MEM_COMMIT (0x1000), their
+  combination, MEM_DECOMMIT (0x4000) and MEM_RELEASE (0x8000) support
+  a bounded **whole-reservation** lifecycle. Reserve-only claims addresses
+  in the same allocator without mapping bytes. Commit-only must name
+  the original reservation base, with a nonzero size rounding to the
+  entire reservation; it maps zeroed read/write bytes and repeated
+  commits preserve contents. Decommit must name the same base with
+  size zero or a size rounding to the complete reservation. It unmaps
+  backing bytes but preserves the reservation; subsequent commit starts
+  zeroed. Repeated decommit is harmless. Release requires size zero,
+  returns the entire reservation to the merged free list and works
+  whether or not backing storage is committed. See public
+  [VirtualAlloc](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualalloc)
+  and [VirtualFree](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualfree).
+  This model intentionally does not commit individual pages or subranges
+  (the memory engine maps each full region). Only PAGE_READWRITE is
+  accepted for explicit requests; no executable, guard, shared, reset or
+  protection-changing support is added. Legacy zero allocation/protection
+  flags and zero release flags retain the older synthetic fixture
+  convention. Explicit flags are DWORDs and size/address are full-width.
+  Invalid or unavailable requests return zero (last error 87 when thread
+  errors are enabled), not the full Windows error taxonomy.
+- At most 256 reservations are live and their total extent never exceeds
+  the arena. Only committed regions consume the backing-memory quota.
+  A reservation does not become available to another allocation merely
+  because it is decommitted. A foreign mapping or stale allocation token
+  is never overwritten, read via the allocator or released by it.
 - `VirtualQuery` under the same flag is restricted to the fixed heap
   arena. It rounds the address down to a synthetic 4 KiB page (allocation
   rounding remains 64 KiB). The 48-byte x64
   [memory information record](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-memory_basic_information)
   uses the queried page as BaseAddress and the remaining byte extent of
   that allocation or free run. Adjacent allocations stay distinct.
-  Live heap allocations report MEM_COMMIT, PAGE_READWRITE and MEM_PRIVATE;
-  free pages report MEM_FREE and zero for other undefined fields.
+  Committed allocations report MEM_COMMIT, PAGE_READWRITE and MEM_PRIVATE;
+  reserved allocations report MEM_RESERVE, PAGE_READWRITE as AllocationProtect,
+  zero current Protect and MEM_PRIVATE. Free pages report MEM_FREE and zero
+  for other undefined fields.
   PartitionId and padding are zero. Bytes outside the 48-byte record are
   untouched, even if a larger SIZE_T length is supplied. Short buffers,
   stale ownership, unrelated mappings and addresses outside the
