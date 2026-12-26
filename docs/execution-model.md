@@ -1475,6 +1475,39 @@ remain restricted to the separate virtual reservation arena.
   0 on failure; success preserves optional last error. Neither changes
   a cursor, allocates a handle nor reads host metadata. Allocation length
   is a property of the byte-backed synthetic file, not a disk layout.
+- In explicit tree mode only, five volume-discovery imports describe
+  the one synthetic C: drive: [GetLogicalDrives](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getlogicaldrives)
+  returns mask 4 and [GetLogicalDriveStringsW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getlogicaldrivestringsw)
+  writes five WCHARs (`C:\` followed by two NULs), returning four on
+  success and five required units on a short/zero capacity without a write.
+  [GetDriveTypeW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdrivetypew)
+  accepts a null root (current synthetic drive), case-insensitive
+  `C:\` or the explicit extended DOS volume-root alias, with slash
+  normalization. It returns DRIVE_FIXED (3) for that descriptive
+  drive, DRIVE_NO_ROOT_DIR (1) for other roots, or DRIVE_UNKNOWN (0)
+  for an unreadable/malformed string. No directory above the explicit
+  `C:\Xpider` tree becomes accessible.
+- [GetVolumeInformationW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getvolumeinformationw)
+  accepts that same volume root; the
+  [by-handle variant](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getvolumeinformationbyhandlew)
+  accepts any live file or directory handle in the tree, including
+  metadata-only or list-only handles. Both consume all eight Win64
+  arguments. Optional outputs are the UTF-16 NUL-terminated label
+  `Xpider` (7 WCHARs), filesystem name `XpiderVFS` (10),
+  DWORD serial 1 matching the existing identity records, maximum
+  component length 259 UTF-16 units (the actual admitted bound), and
+  flags FILE_UNICODE_ON_DISK | FILE_READ_ONLY_VOLUME (0x80004).
+  No case preservation, write capability, persistent disk layout,
+  host metadata or filesystem type is claimed. Buffer capacities use
+  their low DWORD, omitted pointers ignore their capacity, and only
+  the actual output spans are written. Check all requested lengths
+  and nonoverlapping writable spans before any change, including at
+  the end of the 64-bit address space. The root is read before writes,
+  permitting input/output aliasing. Short string outputs fail with
+  ERROR_INSUFFICIENT_BUFFER (122), unknown roots with 3, invalid
+  pointers/overlaps with 87 and wrong/closed handles with 6; success
+  preserves last error. Queries allocate no handles and change neither
+  byte nor directory cursors. No physical capacity or space query.
 - FileNameInfo (2) is available for live file/directory handles in the
   explicit tree, including metadata-only handles. Its
   [FILE_NAME_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_name_info)

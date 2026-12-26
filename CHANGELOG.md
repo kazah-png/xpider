@@ -99,6 +99,15 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The explicit virtual tree now reports one synthetic C: drive through
+  GetLogicalDrives, GetLogicalDriveStringsW, GetDriveTypeW and both
+  eight-argument volume-information queries. The label, filesystem
+  name, readonly flags, serial and component limit describe only
+  the immutable namespace. All requested output spans are validated
+  together; no host drive, disk capacity or new file access is exposed.
+  Six tests cover optional outputs, short buffers, aliases, handle
+  identity and the Win64 guest calls.
+
 - Untextured multisample indexed triangles can now use a packed table
   of signed translations, with at most 64 instances and 256 total
   index invocations. The full batch shares staged colour and D32/S8

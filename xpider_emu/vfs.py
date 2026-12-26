@@ -27,6 +27,14 @@ FILE_ATTRIBUTE_READONLY = 1
 FILE_ATTRIBUTE_DIRECTORY = 0x10
 FILE_ATTRIBUTE_NORMAL = 0x80
 VIRTUAL_VOLUME_SERIAL = 1
+VIRTUAL_VOLUME_ROOT = "C:\\"
+VIRTUAL_VOLUME_LABEL = "Xpider"
+VIRTUAL_FILESYSTEM_NAME = "XpiderVFS"
+FILE_UNICODE_ON_DISK = 4
+FILE_READ_ONLY_VOLUME = 0x00080000
+DRIVE_UNKNOWN = 0
+DRIVE_NO_ROOT_DIR = 1
+DRIVE_FIXED = 3
 FILE_BASIC_INFO = 0
 FILE_STANDARD_INFO = 1
 FILE_NAME_INFO = 2
@@ -994,6 +1002,85 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             return fail(ERROR_INVALID_PARAMETER)
         return units - 1
 
+    def volume_root_error(pointer):
+        # The drive letter is descriptive metadata for the explicit tree,
+        # not access to a host drive or to paths above C:\\Xpider.
+        if not pointer:
+            return 0
+        name = _read_utf16(memory, pointer, CURRENT_DIRECTORY_UNITS)
+        if name is None:
+            return ERROR_INVALID_PARAMETER
+        name = name.replace("/", "\\").casefold()
+        root = VIRTUAL_VOLUME_ROOT.casefold()
+        if name in (root, EXTENDED_DOS_PREFIX+root):
+            return 0
+        return ERROR_PATH_NOT_FOUND
+
+    def get_logical_drives(*_rest):
+        return 1 << (ord(VIRTUAL_VOLUME_ROOT[0])-ord("A"))
+
+    def get_logical_drive_strings(capacity=0, output=0, *_rest):
+        data = (VIRTUAL_VOLUME_ROOT+"\0\0").encode("utf-16-le")
+        units = len(data)//2
+        if (capacity & 0xFFFFFFFF) < units:
+            return units
+        if not output:
+            return fail(ERROR_INVALID_PARAMETER)
+        try:
+            memory.write(output, data)
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        return units-1
+
+    def get_drive_type(root_pointer=0, *_rest):
+        error = volume_root_error(root_pointer)
+        if error == ERROR_INVALID_PARAMETER:
+            return fail(error, DRIVE_UNKNOWN)
+        return DRIVE_NO_ROOT_DIR if error else DRIVE_FIXED
+
+    def write_volume_information(label, label_units, serial, component, flags,
+                                 filesystem, filesystem_units):
+        records = []
+        for pointer, capacity, text in (
+                (label, label_units, VIRTUAL_VOLUME_LABEL),
+                (filesystem, filesystem_units, VIRTUAL_FILESYSTEM_NAME)):
+            if not pointer:
+                continue
+            data = (text+"\0").encode("utf-16-le")
+            if (capacity & 0xFFFFFFFF) < len(data)//2:
+                return fail(ERROR_INSUFFICIENT_BUFFER)
+            records.append((pointer, data))
+        for pointer, value in (
+                (serial, VIRTUAL_VOLUME_SERIAL), (component, FIND_NAME_UNITS-1),
+                (flags, FILE_UNICODE_ON_DISK | FILE_READ_ONLY_VOLUME)):
+            if pointer:
+                records.append((pointer, struct.pack("<I", value)))
+        records.sort()
+        if any(a+len(data) > b for (a, data), (b, _) in zip(records, records[1:])):
+            return fail(ERROR_INVALID_PARAMETER)
+        try:
+            for pointer, data in records:
+                memory.check_write(pointer, len(data))
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        for pointer, data in records:
+            memory.write(pointer, data)
+        return 1
+
+    def get_volume_information(root, label, label_units, serial, component, flags,
+                               filesystem, filesystem_units):
+        # Read the complete root first so the caller may reuse its buffer
+        # for a result. All actual output spans are checked as a group.
+        error = volume_root_error(root)
+        return fail(error) if error else write_volume_information(
+            label, label_units, serial, component, flags, filesystem, filesystem_units)
+
+    def get_volume_information_by_handle(handle, label, label_units, serial, component, flags,
+                                         filesystem, filesystem_units):
+        error = table.handle_error(handle)
+        return fail(error) if error else write_volume_information(
+            label, label_units, serial, component, flags, filesystem, filesystem_units)
+
     def publish_current_directory(data):
         if current_directory_record is None:
             return True
@@ -1055,12 +1142,18 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             ("kernel32.dll", "SetCurrentDirectoryW"): set_current_directory,
             ("kernel32.dll", "GetFullPathNameW"): get_full_path_name,
             ("kernel32.dll", "GetFinalPathNameByHandleW"): get_final_path_name,
+            ("kernel32.dll", "GetLogicalDrives"): get_logical_drives,
+            ("kernel32.dll", "GetLogicalDriveStringsW"): get_logical_drive_strings,
+            ("kernel32.dll", "GetDriveTypeW"): get_drive_type,
+            ("kernel32.dll", "GetVolumeInformationW"): get_volume_information,
+            ("kernel32.dll", "GetVolumeInformationByHandleW"): get_volume_information_by_handle,
         })
     return callbacks
 
 
 FILE_TREE_SYMBOLS = ("GetCurrentDirectoryW", "SetCurrentDirectoryW", "GetFullPathNameW",
-                     "GetFinalPathNameByHandleW")
+                     "GetFinalPathNameByHandleW", "GetLogicalDrives", "GetLogicalDriveStringsW",
+                     "GetDriveTypeW", "GetVolumeInformationW", "GetVolumeInformationByHandleW")
 FILE_SYMBOLS = ("CreateFileW", "ReadFile", "SetFilePointer", "SetFilePointerEx",
                 "GetFileSize", "GetFileSizeEx", "GetFileType", "GetFileAttributesW",
                 "GetFileAttributesExW", "GetFileTime", "GetFileInformationByHandle",
