@@ -1899,7 +1899,8 @@ allocation-family ownership, not a separately enumerable process heap.
   `75` DRAW_MULTISAMPLE_SHADED_POINTS_LINES(colour offset, depth offset,
   sample count, vertex offset, index offset, index count),
   `76` DRAW_MULTISAMPLE_TEXTURED_POINTS_LINES(colour offset, depth offset,
-  sample count, vertex offset, index offset, index count, shaded)
+  sample count, vertex offset, index offset, index count, shaded),
+  `77` SET_DEPTH_BOUNDS(enable, minimum, maximum)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -3028,6 +3029,23 @@ allocation-family ownership, not a separately enumerable process heap.
   The incoming depth is the left operand. Write `0` retains the stored depth
   even on a passing fragment; write `1` stores the new depth. Other values
   reject the command without changing depth state. The default is `(1, 1)`.
+- `SET_DEPTH_BOUNDS(enable, minimum, maximum)` adds an independent
+  inclusive test on the depth *currently stored* at each covered pixel or
+  sample, rather than the incoming interpolated or biased depth. The
+  minimum and maximum are unsigned D32 units with minimum <= maximum;
+  enable must be 0 or 1. Invalid state words leave the prior state unchanged.
+  Disabled by default, this gate precedes all stencil and ordinary depth
+  effects in the synthetic model; on rejection neither stencil, depth
+  nor colour changes, even when the ordinary depth comparison would
+  pass. Passing fragments still take the selected stencil and depth
+  comparisons and depth-write/blend/colour-mask path. Each successive
+  primitive observes the depth written by earlier passing primitives
+  (including per-instance and per-sample draws). Attachment binds,
+  clears and ordinary depth state changes do not reset the bounds.
+  Non-depth draws, clears, copies, resolves and texture-depth comparisons
+  are unaffected. This follows the stored-depth criterion of the public
+  [Direct3D depth-bounds operation](https://learn.microsoft.com/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist1-omsetdepthbounds)
+  in an integer synthetic model, not an actual D3D12 driver or RDNA register.
 - `SET_DEPTH_BIAS(constant, slope factor)` offsets incoming depth for
   both solid depth-tested and textured triangles. Both words are signed
   two's-complement 32-bit integers. The constant is in D32 depth units;

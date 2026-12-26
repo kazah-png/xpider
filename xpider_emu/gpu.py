@@ -107,6 +107,7 @@ CMD_DRAW_MULTISAMPLE_SHADED_INSTANCED = 73
 CMD_SET_MULTISAMPLE_POSITIONS = 74
 CMD_DRAW_MULTISAMPLE_SHADED_POINTS_LINES = 75
 CMD_DRAW_MULTISAMPLE_TEXTURED_POINTS_LINES = 76
+CMD_SET_DEPTH_BOUNDS = 77
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -271,6 +272,7 @@ class GpuDevice:
         self.primitive_restart = False
         self.depth_compare = _COMPARISONS[DEPTH_LESS]
         self.depth_write = True
+        self.depth_bounds = None  # optional inclusive stored-depth interval
         self.depth_bias = (0, 0)  # signed depth units, signed factor / 256
         self._depth_stencil_attachments = {}
         self.set_depth_stencil_attachment(0)
@@ -496,6 +498,16 @@ class GpuDevice:
         self.depth_write = bool(write)
         return True
 
+    def set_depth_bounds(self, enabled: int, minimum: int, maximum: int) -> bool:
+        """Filter depth-bearing fragments by the currently stored D32 value."""
+        if (type(enabled) is not int or enabled not in (0, 1)
+                or not all(type(v) is int and 0 <= v <= DEPTH_MAX
+                           for v in (minimum, maximum))
+                or minimum > maximum):
+            return False
+        self.depth_bounds = (minimum, maximum) if enabled else None
+        return True
+
     def set_depth_bias(self, constant: int, slope_factor: int) -> bool:
         """Decode signed DWORD constant and 1/256 slope multiplier."""
         if not all(type(value) is int and 0 <= value <= DEPTH_MAX
@@ -609,6 +621,13 @@ class GpuDevice:
 
     def _evaluate_fragment(self, stored: int, old: int, depth: int, *, back_face=False):
         """Return depth/stencil acceptance and the new stencil byte."""
+        # Unlike the ordinary depth comparison, the bounds gate tests the
+        # stored value, not interpolated/biased incoming depth. A rejected
+        # fragment must not trigger any stencil operation.
+        if self.depth_bounds is not None:
+            minimum, maximum = self.depth_bounds
+            if not minimum <= stored <= maximum:
+                return False, old
         state = self._stencil_for_face(back_face)
         if state is None:
             return self.depth_compare(depth, stored), old
@@ -2523,6 +2542,7 @@ class GpuDevice:
         CMD_SET_TEXTURE_FORMAT_MIPS: (6, "set_texture_format_mips", True),
         CMD_SET_TEXTURE_SWIZZLE: (5, "set_texture_swizzle", True),
         CMD_SET_DEPTH_BIAS: (3, "set_depth_bias", True),
+        CMD_SET_DEPTH_BOUNDS: (4, "set_depth_bounds", True),
         CMD_SET_BORDER_COLOR: (2, "set_border_color", True),
         CMD_SET_ALPHA_STATE: (3, "set_alpha_state", True),
         CMD_SET_INDEX_FORMAT: (2, "set_index_format", True),

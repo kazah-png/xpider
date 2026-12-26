@@ -99,6 +99,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- SET_DEPTH_BOUNDS checks the depth already stored at each pixel or
+  sample against a checked inclusive D32 interval before any stencil,
+  depth or colour effects. Ordinary and per-sample depth-bearing draws
+  share the gate; depthless operations and default behaviour stay intact.
+
 - GetThreadDescription and SetThreadDescription now bind when both
   thread and memory services are enabled. Descriptions belong to each
   synthetic thread, and every query returns a distinct fixed LocalFree
