@@ -111,11 +111,13 @@ SMEM_MASK = 0xFC000000
 SMEM_NULL = 125
 SMEM_LOAD_COUNTS = {0: 1, 1: 2, 2: 4, 3: 8, 4: 16,
                     8: 1, 9: 2, 10: 4, 11: 8, 12: 16}
-# Untyped raw MUBUF dword reads (gfx1030). Restrict to the canonical
+# Untyped raw MUBUF dword transfers (gfx1030). Restrict to the canonical
 # RDNA raw descriptor flags and ordinary SGPR offsets or inline zero.
 MUBUF_ENCODING = 0xE0000000
 MUBUF_MASK = 0xFC000000
 MUBUF_LOAD_COUNTS = {12: 1, 13: 2, 15: 3, 14: 4}
+MUBUF_STORE_COUNTS = {28: 1, 29: 2, 31: 3, 30: 4}
+MUBUF_COUNTS = {**MUBUF_LOAD_COUNTS, **MUBUF_STORE_COUNTS}
 MUBUF_RAW_FLAGS = 0x31014000
 MUBUF_ZERO = 128
 GLOBAL_LOAD_MASK = 0xFFFFF000
@@ -618,7 +620,7 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
         if word & MUBUF_MASK == MUBUF_ENCODING:
             op = (word >> 18) & 127
             offen = bool(word & 0x1000)
-            if op not in MUBUF_LOAD_COUNTS or word & 0x0203E000:
+            if op not in MUBUF_COUNTS or word & 0x0203E000:
                 raise WaveProgramError("unsupported vector buffer operation or modifier")
             if index == len(words):
                 raise WaveProgramError("missing vector buffer operand word")
@@ -629,11 +631,12 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             resource = 4 * ((operands >> 16) & 31)
             soffset = operands >> 24
             if (operands & 0x00E00000 or resource + 4 > SGPR_COUNT
-                    or dst + MUBUF_LOAD_COUNTS[op] > VGPR_COUNT
+                    or dst + MUBUF_COUNTS[op] > VGPR_COUNT
                     or (addr >= VGPR_COUNT if offen else addr != 0)
                     or not (soffset < SGPR_COUNT or soffset == MUBUF_ZERO)):
                 raise WaveProgramError("unsupported vector buffer operand")
-            result[pc] = _Instruction("buffer-load", op, dst, addr, resource,
+            result[pc] = _Instruction("buffer-store" if op in MUBUF_STORE_COUNTS
+                                      else "buffer-load", op, dst, addr, resource,
                                       word & 0xFFF, index, soffset, int(offen))
             continue
         global_op = word & GLOBAL_LOAD_MASK
@@ -913,8 +916,8 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
                                    for ins in instructions.values()):
         raise WaveProgramError("global, scalar or vector buffer load needs an explicit data window")
     if not isinstance(global_data, bytearray) and any(
-            ins.kind in ("global-store", "global-atomic") for ins in instructions.values()):
-        raise WaveProgramError("global store or atomic needs an explicit mutable data window")
+            ins.kind in ("global-store", "global-atomic", "buffer-store") for ins in instructions.values()):
+        raise WaveProgramError("global or vector buffer store or atomic needs an explicit mutable data window")
     registers = [tuple(range(WAVE_LANES))] + [(0,) * WAVE_LANES] * (VGPR_COUNT - 1)
     scalar_registers = [0] * SGPR_COUNT
     lds = bytearray(LDS_BYTES)
@@ -990,8 +993,8 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
             values = struct.unpack_from(f"<{count}I", global_data, address)
             scalar_registers[dst:dst+count] = values
             continue
-        if kind == "buffer-load":
-            count = MUBUF_LOAD_COUNTS[op]
+        if kind in ("buffer-load", "buffer-store"):
+            count = MUBUF_COUNTS[op]
             low, high, extent, flags = scalar_registers[src1:src1+4]
             offset = 0 if src2 == MUBUF_ZERO else scalar_registers[src2]
             # Canonical raw V#: 48-bit byte base, no stride or swizzle,
@@ -1004,20 +1007,34 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
             if base > len(global_data) or extent > len(global_data) - base:
                 raise WaveProgramError("out-of-range vector buffer resource")
             offsets = registers[src0] if sdst else (0,) * WAVE_LANES
-            values = [list(registers[dst+i]) for i in range(count)]
+            addresses = []
             for lane, lane_offset in enumerate(offsets):
                 if not exec_mask & (1 << lane):
                     continue
                 relative = offset + literal + lane_offset
                 if lane_offset & 3 or relative > extent - 4*count:
                     raise WaveProgramError("unaligned or out-of-range vector buffer address")
-                record = struct.unpack_from(f"<{count}I", global_data, base + relative)
-                for vector, value in zip(values, record):
-                    vector[lane] = value
-            # Publish only after every active record succeeds, including
-            # the case where VADDR aliases one of the outputs.
-            for i, vector in enumerate(values):
-                registers[dst+i] = tuple(vector)
+                addresses.append((lane, base + relative))
+            if kind == "buffer-store":
+                # Ordinary stores must not overlap. The entire window
+                # is private until wave termination, and all addresses
+                # are validated before the first write.
+                ordered = sorted(address for _, address in addresses)
+                if any(left + 4*count > right for left, right in zip(ordered, ordered[1:])):
+                    raise WaveProgramError("conflicting vector buffer lane writes")
+                for lane, address in addresses:
+                    struct.pack_into(f"<{count}I", global_data, address,
+                                     *(registers[dst+i][lane] for i in range(count)))
+            else:
+                values = [list(registers[dst+i]) for i in range(count)]
+                for lane, address in addresses:
+                    record = struct.unpack_from(f"<{count}I", global_data, address)
+                    for vector, value in zip(values, record):
+                        vector[lane] = value
+                # Publish only after every active record succeeds, including
+                # the case where VADDR aliases one of the outputs.
+                for i, vector in enumerate(values):
+                    registers[dst+i] = tuple(vector)
             continue
         if kind == "global-atomic":
             width, alu = GLOBAL_ATOMIC_ALU[op & ~GLOBAL_ATOMIC_GLC]

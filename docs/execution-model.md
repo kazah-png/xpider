@@ -2350,7 +2350,18 @@ allocation-family ownership, not a separately enumerable process heap.
   The subset rejects unsupported flags, formats, IDXEN, swizzle,
   structured resources, cache/coherency modifiers and out-of-resource
   accesses; it does not implement native OOB zero-fill, formatted
-  access, resource stores or driver descriptors.
+  access or driver descriptors. The mutable dispatch additionally
+  supports `BUFFER_STORE_DWORD/X2/X3/X4` using the same raw resource
+  layout, OFFEN and scalar/immediate offset rules, with VDATA naming
+  consecutive source VGPRs. The full span of every active record is
+  checked before any write, and overlapping ordinary stores (even
+  partially overlapping records) are rejected. Adjacent spans are
+  allowed. The source VGPR group, descriptor and all masks/flags
+  remain unchanged, including address/data aliases. A descriptor can
+  be fetched via SMEM from the same private window, and later MUBUF
+  loads observe writes immediately. Stores are rejected by the
+  read-only dispatch, even if unreachable. No partial data from a
+  wave that fails after an earlier store is published.
 - `RUN_WAVE32_MUTABLE` binds a disjoint, aligned read/write VRAM window of
   4 bytes to 64 KiB, a multiple of four; unlike the previous command there
   is no v0 output span. It executes against a private copy of that window

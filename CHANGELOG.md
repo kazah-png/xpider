@@ -99,6 +99,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Four untyped gfx1030 MUBUF dword store widths now share the checked
+  raw resource addressing of the reads. Only the mutable window can
+  use stores; every active complete record must fit and ordinary
+  lane writes cannot overlap. Six regressions compare 400 masked
+  batches against a byte ledger, test SMEM descriptor fetch and
+  subsequent MUBUF reads, and confirm complete rollback on late faults.
+
 - Four untyped gfx1030 MUBUF dword read widths consume a canonical raw
   descriptor in four SGPRs, with optional per-lane unsigned byte offsets.
   Six regressions compare 400 masked batches and 32,000 destination
