@@ -99,6 +99,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Synthetic mutable compute grids (command 88) execute up to 64 fresh
+  wave32 groups in x-fastest order against one private global window.
+  Existing checked memory operations can see prior groups' writes;
+  a late group failure discards every change. The window is published
+  only once, without a separate v0 output or hardware scheduling.
+
 - SET_COLOR_TRANSFER (79) provides a checked sRGB output mode for
   ordinary and explicit per-sample shaded fragments. It decodes stored
   RGB to linear bytes, blends in the existing linear byte model, and

@@ -5,7 +5,8 @@ returns v0 on termination. EXEC controls vector writes independently of VCC;
 a private, bounded LDS models byte-addressed local communication, not
 hardware scheduling. Explicit data windows supply bounded global memory;
 only the separate mutable dispatch supports stores and global atomics.
-The optional grid dispatch runs independent waves with explicit group IDs.
+Grid dispatches run independent waves with explicit group IDs; the mutable
+grid shares one private global snapshot across sequential groups.
 """
 
 import math
@@ -925,8 +926,23 @@ def execute_wave32_grid(code: bytes, x: int, y: int, z: int, *,
     grid_group_count(x, y, z)
     if global_data is not None:
         _validate_window(global_data)
+    return tuple(value for group in _run_grid(code, x, y, z, global_data)
+                 for value in group)
+
+
+def execute_wave32_grid_mutable(code: bytes, x: int, y: int, z: int, *,
+                                global_data: bytes) -> bytes:
+    """Share a private mutable window across groups; publish only on success."""
+    grid_group_count(x, y, z)
+    _validate_window(global_data)
+    snapshot = bytearray(global_data)
+    for _ in _run_grid(code, x, y, z, snapshot):
+        pass
+    return bytes(snapshot)
+
+
+def _run_grid(code, x, y, z, global_data):
     instructions = _prepare_wave(code, global_data)
-    result = []
     for gz in range(z):
         for gy in range(y):
             for gx in range(x):
@@ -934,8 +950,7 @@ def execute_wave32_grid(code: bytes, x: int, y: int, z: int, *,
                 # This is an authored synthetic entry ABI, not a hardware
                 # descriptor/user-SGPR layout. No group shares LDS or registers.
                 initial = (gx, gy, gz, x, y, z, (gz*y+gy)*x+gx)
-                result.extend(_run_wave32(instructions, global_data, initial))
-    return tuple(result)
+                yield _run_wave32(instructions, global_data, initial)
 
 
 def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple[int, ...]:

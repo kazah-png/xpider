@@ -14,7 +14,7 @@ from .memory import MemoryFault
 from .rdna_scalar import MAX_PROGRAM_WORDS, ScalarProgramError, execute_scalar
 from .rdna_wave import (MAX_GLOBAL_BYTES, WAVE_LANES, WaveProgramError,
                         execute_wave32, execute_wave32_mutable, execute_wave32_grid,
-                        grid_group_count)
+                        execute_wave32_grid_mutable, grid_group_count)
 
 
 VRAM_BASE = 0x7FFA00000000
@@ -119,6 +119,7 @@ CMD_DRAW_INDEXED_INDIRECT = 84
 CMD_DRAW_MULTISAMPLE_INDEXED_INDIRECT = 85
 CMD_RUN_WAVE32_GRID = 86
 CMD_RUN_WAVE32_GRID_BUFFER = 87
+CMD_RUN_WAVE32_GRID_MUTABLE = 88
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -2740,6 +2741,24 @@ class GpuDevice:
     def run_wave32_mutable(self, code_offset: int, word_count: int,
                            data_offset: int, data_size: int) -> bool:
         """Publish only a completed mutable VRAM window, not the final v0."""
+        return self._run_mutable_window(code_offset, word_count, data_offset, data_size,
+                                         execute_wave32_mutable)
+
+    def run_wave32_grid_mutable(self, code_offset: int, word_count: int,
+                                x: int, y: int, z: int, data_offset: int, data_size: int) -> bool:
+        """Publish one shared window only after all isolated groups complete."""
+        try:
+            grid_group_count(x, y, z)
+        except WaveProgramError:
+            return False
+        return self._run_mutable_window(
+            code_offset, word_count, data_offset, data_size,
+            lambda code, *, global_data: execute_wave32_grid_mutable(
+                code, x, y, z, global_data=global_data))
+
+    def _run_mutable_window(self, code_offset, word_count, data_offset, data_size, execute):
+        if not all(type(v) is int for v in (code_offset, word_count, data_offset, data_size)):
+            return False
         code_size = word_count * 4
         if (not 1 <= word_count <= MAX_PROGRAM_WORDS
                 or code_offset % 4 or not 0 <= code_offset <= VRAM_SIZE - code_size
@@ -2753,7 +2772,7 @@ class GpuDevice:
             code = self.memory.read(VRAM_BASE + code_offset, code_size)
             data = self.memory.read(VRAM_BASE + data_offset, data_size)
             self.memory.check_write(VRAM_BASE + data_offset, data_size)
-            result = execute_wave32_mutable(code, global_data=data)
+            result = execute(code, global_data=data)
             self.memory.write(VRAM_BASE + data_offset, result)
         except (MemoryFault, WaveProgramError):
             return False
@@ -2799,6 +2818,7 @@ class GpuDevice:
         CMD_RUN_WAVE32: (4, "run_wave32", True),
         CMD_RUN_WAVE32_GRID: (7, "run_wave32_grid", True),
         CMD_RUN_WAVE32_GRID_BUFFER: (9, "run_wave32_grid_buffer", True),
+        CMD_RUN_WAVE32_GRID_MUTABLE: (8, "run_wave32_grid_mutable", True),
         CMD_RUN_WAVE32_BUFFER: (6, "run_wave32_buffer", True),
         CMD_RUN_WAVE32_MUTABLE: (5, "run_wave32_mutable", True),
         CMD_SET_DEPTH_STENCIL_ATTACHMENT: (2, "set_depth_stencil_attachment", True),

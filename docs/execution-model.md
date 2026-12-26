@@ -1960,6 +1960,8 @@ allocation-family ownership, not a separately enumerable process heap.
   vertex offset, index offset, instance offset, argument offset, mode),
   `86` RUN_WAVE32_GRID(code offset, word count, output offset, groups x, groups y, groups z),
   `87` RUN_WAVE32_GRID_BUFFER(code offset, word count, output offset, groups x, groups y, groups z,
+  data offset, data size),
+  `88` RUN_WAVE32_GRID_MUTABLE(code offset, word count, groups x, groups y, groups z,
   data offset, data size)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
@@ -2257,8 +2259,22 @@ allocation-family ownership, not a separately enumerable process heap.
   atomics are not allowed, even on an unreachable path. A late
   out-of-window access or budget failure leaves the entire output
   unchanged. These are isolated sequential invocations: there is
-  no cross-wave LDS, barrier, inter-group mutable memory, hardware
-  workgroup descriptor/register assignment, or asynchronous scheduler.
+  no cross-wave LDS, barrier, inter-group mutable memory in 86/87,
+  hardware workgroup descriptor/register assignment, or asynchronous scheduler.
+- `RUN_WAVE32_GRID_MUTABLE` (88) uses the same group ABI, order,
+  decode-once validation, isolated registers/LDS and per-group budget.
+  Like the individual mutable dispatch (27), it returns no separate
+  v0 span. One aligned, readable and writable window of 4 to 65,536
+  bytes, a multiple of four and disjoint from the complete program,
+  is copied once. Each group sees prior completed groups' writes
+  through the existing checked global loads, stores and atomics
+  (including scalar and raw buffer loads). The same per-instruction
+  active-lane and overlapping-store restrictions apply; successive
+  groups may intentionally address the same bytes. Only when every
+  group completes is the entire window written back in one operation.
+  Any late access or instruction-budget failure leaves the original
+  bytes intact. This is a deterministic serial pipeline, not a model
+  of GPU memory ordering, concurrent groups, caches or barriers.
 - The local data share (LDS) subset accepts public 64-bit encodings for
   `DS_WRITE_B8/B16/B32` and `DS_READ_U8/I8/U16/I16/B32`. The two instruction
   words count once against the instruction budget, and branch targets
