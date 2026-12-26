@@ -127,7 +127,8 @@ def _install_process_parameters(memory: Memory, command_line: str, environment, 
 
     Only the fields test code reads are filled in: the command line, the image
     path, the current directory and the environment block, all as UTF-16LE
-    buffers. Handles are zero and no console exists.
+    buffers. Standard handles initially contain zero and no console exists;
+    the opt-in environment services share those three guest slots.
     """
     data = map_startup_data(memory, PROCESS_STRINGS_BASE, command_line, environment,
                             max_payload_bytes=PROCESS_STRINGS_SIZE)
@@ -606,7 +607,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     if win32_environment:
         for key, callback in environment_services(memory, startup, environment,
                                                   set_last_error=last_error_setter,
-                                                  environment_pointer=PROCESS_PARAMS_BASE + 0x80).items():
+                                                  environment_pointer=PROCESS_PARAMS_BASE + 0x80,
+                                                  standard_handles_address=PROCESS_PARAMS_BASE + 0x20).items():
             for address in environment_addresses.get(key[1], ()):
                 cpu.replace_service(address, callback)
     if win32_module:

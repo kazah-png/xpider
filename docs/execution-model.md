@@ -1039,8 +1039,33 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   return 0/error 87; exhaustion returns 0/error 8. Success returns 1 and
   preserves optional thread last error. See the public
   [setter](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-setenvironmentvariablew).
-  No ANSI variant, shell evaluation, other process, host variable access or
-  general Windows process environment is modeled.
+  No ANSI environment variant, shell evaluation, other process, host variable
+  access or general Windows process environment is modeled.
+- The same opt-in adds [GetStartupInfoW](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getstartupinfow)
+  and its A form. Each writes the exact 104-byte x64 creation record:
+  cb=104, other fields and padding zero. This headless synthetic process
+  has no desktop, title, window settings, inherited handles or flags.
+  There are no string pointers, so the two encodings yield identical
+  bytes. A bad output span sets optional error 87 without writing, and
+  the VOID callback returns no status. A successful write preserves error.
+- [GetStdHandle](https://learn.microsoft.com/en-us/windows/console/getstdhandle),
+  [SetStdHandle](https://learn.microsoft.com/en-us/windows/console/setstdhandle)
+  and [SetStdHandleEx](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-setstdhandleex)
+  expose three process-wide guest-only QWORD slots in ProcessParameters
+  at offsets 0x20, 0x28 and 0x30, initially zero. Selectors use the low
+  DWORD (-10 input, -11 output, -12 error). Values are opaque 64-bit bits;
+  the get/set operations do not validate or create underlying objects.
+  SetStdHandleEx optionally returns the previous QWORD in a checked
+  writable span disjoint from all three slots. Both writes are checked
+  before publication. A successful setter returns 1; valid getters
+  return the current slot, including NULL, and preserve last error.
+  Invalid selectors, bindings or output spans set optional error 87;
+  getters return INVALID_HANDLE_VALUE and setters return 0.
+  Replacing a slot does not close the old value, and closing an object
+  does not clear a cached slot. Existing synthetic file operations
+  still validate the actual handle independently. Changes to these slots
+  do not change the startup snapshot. No host descriptor, native console,
+  pipe or interprocess redirection is supported.
 
 ## Synthetic clock
 

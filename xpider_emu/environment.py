@@ -9,7 +9,9 @@ from .startup_data import (MAX_ENVIRONMENT_BYTES, MAX_ENVIRONMENT_ENTRIES,
 
 ENVIRONMENT_SYMBOLS = ("GetCommandLineW", "GetEnvironmentVariableW",
                        "ExpandEnvironmentStringsW", "GetEnvironmentStringsW",
-                       "FreeEnvironmentStringsW", "SetEnvironmentVariableW")
+                       "FreeEnvironmentStringsW", "SetEnvironmentVariableW",
+                       "GetStartupInfoW", "GetStartupInfoA", "GetStdHandle",
+                       "SetStdHandle", "SetStdHandleEx")
 MAX_STRING_BYTES = MAX_ENVIRONMENT_BYTES
 # Separate from the bounded file-view, heap, and VRAM arenas.
 ENVIRONMENT_COPY_BASE = 0x7FF700000000
@@ -19,6 +21,12 @@ ENVIRONMENT_CURRENT_BASE = ENVIRONMENT_COPY_BASE + MAX_ENVIRONMENT_COPIES * MAX_
 ERROR_INVALID_PARAMETER = 87
 ERROR_ENVVAR_NOT_FOUND = 203
 ERROR_NOT_ENOUGH_MEMORY = 8
+INVALID_HANDLE_VALUE = (1 << 64) - 1
+# STD_INPUT_HANDLE, STD_OUTPUT_HANDLE and STD_ERROR_HANDLE are DWORDs.
+STANDARD_HANDLE_OFFSETS = {0xFFFFFFF6: 0, 0xFFFFFFF5: 8, 0xFFFFFFF4: 16}
+# x64 STARTUPINFOA/W have the same size and pointer offsets. The runtime
+# starts without any console, desktop, title, handle inheritance or flags.
+STARTUP_INFO_RECORD = (104).to_bytes(4, "little") + bytes(100)
 
 
 def explicit_environment(environment):
@@ -82,7 +90,7 @@ def _expand(text, values):
 
 
 def environment_services(memory, startup, environment, *, set_last_error=None,
-                         environment_pointer=None):
+                         environment_pointer=None, standard_handles_address=None):
     """Use only the supplied startup data, never the host environment."""
     environment = explicit_environment(environment)
     values = {name.casefold(): value.encode("utf-16-le")
@@ -96,6 +104,64 @@ def environment_services(memory, startup, environment, *, set_last_error=None,
         if set_last_error is not None:
             set_last_error(code)
         return 0
+
+    def u64(value):
+        return type(value) is int and 0 <= value < 1 << 64
+
+    def get_startup_info(output=0, *_args):
+        # This is the creation snapshot, not the current handle table.
+        # Neither the A nor W record contains any non-null string pointer.
+        if not u64(output) or not output:
+            return fail(ERROR_INVALID_PARAMETER)
+        try:
+            memory.write(output, STARTUP_INFO_RECORD)
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        return 0  # VOID in the Win32 ABI.
+
+    def standard_slot(selector):
+        if (not u64(selector) or not u64(standard_handles_address)
+                or not 0 < standard_handles_address <= (1 << 64) - 24):
+            return None
+        offset = STANDARD_HANDLE_OFFSETS.get(selector & 0xFFFFFFFF)
+        return None if offset is None else standard_handles_address + offset
+
+    def get_standard_handle(selector=0, *_args):
+        address = standard_slot(selector)
+        if address is not None:
+            try:
+                return int.from_bytes(memory.read(address, 8), "little")
+            except MemoryFault:
+                pass
+        fail(ERROR_INVALID_PARAMETER)
+        return INVALID_HANDLE_VALUE
+
+    def set_standard_handle_ex(selector=0, value=0, previous=0, *_args):
+        address = standard_slot(selector)
+        if address is None or not u64(value) or not u64(previous):
+            return fail(ERROR_INVALID_PARAMETER)
+        # A previous-value output must not overwrite any of the three
+        # process-wide slots. Check both destinations before publishing.
+        if (previous and previous < standard_handles_address + 24
+                and standard_handles_address < previous + 8):
+            return fail(ERROR_INVALID_PARAMETER)
+        try:
+            old = memory.read(address, 8)
+            memory.check_write(address, 8)
+            if previous:
+                memory.check_write(previous, 8)
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        # The values are opaque, not references to host handles. Other
+        # guest services validate handles when used; replacement does not
+        # open, duplicate or close an object.
+        memory.write(address, value.to_bytes(8, "little"))
+        if previous:
+            memory.write(previous, old)
+        return 1
+
+    def set_standard_handle(selector=0, value=0, *_args):
+        return set_standard_handle_ex(selector, value)
 
     def get_command_line(*_args):
         return startup.command_line_address
@@ -239,7 +305,9 @@ def environment_services(memory, startup, environment, *, set_last_error=None,
 
     return {("kernel32.dll", symbol): callback for symbol, callback in zip(
         ENVIRONMENT_SYMBOLS, (get_command_line, get_variable, expand_variables,
-                              get_strings, free_strings, set_variable))}
+                              get_strings, free_strings, set_variable, get_startup_info,
+                              get_startup_info, get_standard_handle, set_standard_handle,
+                              set_standard_handle_ex))}
 
 
 def environment_service_placeholders():
