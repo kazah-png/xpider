@@ -158,6 +158,19 @@ falls back on the VEX forms. This follows the
 [Intel SDM, Vol. 2B](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2b-manual.pdf)
 PSLL, PSRL and PSRA operand definitions.
 
+The five AVX2 per-element variable shifts use VEX.66.0F38:
+VPSRLVD/Q (45), VPSRAVD (46) and VPSLLVD/Q (47). W selects the
+integer width (32 or 64 bits), except that 46 requires W=0:
+arithmetic qword shifts require EVEX and are rejected before any
+operand access. The count source is the entire XMM/m128 or YMM/m256
+matching the data width, not the uniform-count XMM source above.
+Each unsigned count saturates independently; aliased sources are
+captured before writes, and faults leave both vector halves and flags
+unchanged. The Python block JIT compiles the decoded operand and
+calls the same semantic helper as the interpreter. Direct native
+execution handles all five legal forms; emitted blocks still fall
+back on VEX. See the [Intel SDM, Vol. 2C, variable bit shifts](https://cdrdv2-public.intel.com/774492/325383-sdm-vol-2abcd.pdf#page=2078).
+
 The three legacy SSE2 packed shuffles use opcode 0F 70 with mandatory
 prefixes 66 (PSHUFD), F3 (PSHUFHW) or F2 (PSHUFLW). Every immediate is
 four two-bit selectors: PSHUFD permutes the four 32-bit elements,

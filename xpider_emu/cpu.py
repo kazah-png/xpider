@@ -84,6 +84,15 @@ PACKED_COUNT_SHIFTS = {
 }
 
 
+# AVX2 lane-specific counts: VEX.W selects dword/qword, but the
+# arithmetic qword form exists only with EVEX, not VEX.
+VEX_VARIABLE_SHIFTS = {
+    (0x45, False): (32, "right"), (0x45, True): (64, "right"),
+    (0x46, False): (32, "arith"),
+    (0x47, False): (32, "left"), (0x47, True): (64, "left"),
+}
+
+
 # VEX 0F 71..73 /digit ib register-only shifts. Byte shifts move
 # within each whole 128-bit lane; the other forms shift integer elements.
 VEX_IMMEDIATE_SHIFTS = {
@@ -1477,6 +1486,28 @@ class CPU:
             source, source, width)
         self._write_vector(dest, result, width)
 
+    def _vex_variable_shift(self, dest: int, src: int, operand, width: int,
+                            lane_bits: int, kind: str) -> None:
+        # Unlike a uniform count, every full-width element is a separate
+        # unsigned count, including elements in the upper 128-bit half.
+        source = self._read_vector(src, width)
+        counts = self._read_vex_operand(operand, width, aligned=False)
+        mask = (1 << lane_bits) - 1
+        sign = 1 << (lane_bits - 1)
+        result = 0
+        for offset in range(0, width, lane_bits):
+            value = (source >> offset) & mask
+            count = min((counts >> offset) & mask, lane_bits)
+            if kind == "right":
+                value >>= count
+            elif kind == "arith":
+                signed = value - (1 << lane_bits) if value & sign else value
+                value = (signed >> count) & mask
+            else:
+                value = (value << count) & mask
+            result |= value << offset
+        self._write_vector(dest, result, width)
+
     @staticmethod
     def _xmm_pack(target: int, source: int, source_bits: int, signed: bool) -> int:
         """Pack word/dword lanes into bytes/words with saturation."""
@@ -2730,35 +2761,12 @@ class CPU:
                 self._write_vector(reg, result, 256)
                 return
             if opcode in (0x45, 0x46, 0x47):
-                # VPSRLVD/VPSRAVD/VPSLLVD and their W=1 qword variants.
-                lane_bits = 64 if rex & 8 else 32
-                if opcode == 0x46 and lane_bits == 64:
+                shift = VEX_VARIABLE_SHIFTS.get((opcode, bool(rex & 8)))
+                if shift is None:
                     raise UnsupportedInstruction(
-                        f"VPSRAVQ is not implemented at {start:#x}")
+                        f"reserved VEX variable shift at {start:#x}")
                 _, reg, rm = self._modrm(rex)
-                # The data comes from vvvv and the per-lane counts from r/m,
-                # as the SDM specifies for the variable shift forms.
-                source = self._read_vector(vvvv, bits)
-                counts = self._read_vex_operand(rm, bits, aligned=False)
-                lane_mask = (1 << lane_bits) - 1
-                sign = 1 << (lane_bits - 1)
-                lanes = bits // lane_bits
-                result = 0
-                for lane in range(lanes):
-                    value = (source >> (lane * lane_bits)) & lane_mask
-                    count = (counts >> (lane * lane_bits)) & lane_mask
-                    if opcode == 0x45:
-                        value = value >> count if count < lane_bits else 0
-                    elif opcode == 0x46:
-                        signed = value - (1 << lane_bits) if value & sign else value
-                        if count >= lane_bits:
-                            value = lane_mask if signed < 0 else 0
-                        else:
-                            value = (signed >> count) & lane_mask
-                    else:
-                        value = (value << count) & lane_mask if count < lane_bits else 0
-                    result |= value << (lane * lane_bits)
-                self._write_vector(reg, result, bits)
+                self._vex_variable_shift(reg, vvvv, rm, bits, *shift)
                 return
             if prefix == 1 and (0x96 <= opcode <= 0x9F or 0xA6 <= opcode <= 0xAF
                                 or 0xB6 <= opcode <= 0xBF):

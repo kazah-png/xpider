@@ -3847,6 +3847,9 @@ static int run_vex_more(xpider_cpu *cpu, struct vex_prefix *vex,
         unsigned bits = (vex->rex & 8) ? 64 : 32;
         uint64_t mask = width_mask(bits);
         int kind = opcode == 0x45 ? 0 : (opcode == 0x46 ? 1 : 2);
+        /* W=1 arithmetic qword shifts require EVEX. Reject before
+         * accessing the count operand, as in the interpreter. */
+        if (opcode == 0x46 && bits == 64) return -1;
         if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
         next_rip = cpu->rip;
         if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))

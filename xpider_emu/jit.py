@@ -20,7 +20,7 @@ bytes were overwritten.
 """
 
 from .cpu import (DivideError, PACKED_COUNT_SHIFTS, PACKED_WIDEN_SIZES, REGISTERS,
-                  VEX_IMMEDIATE_SHIFTS)
+                  VEX_IMMEDIATE_SHIFTS, VEX_VARIABLE_SHIFTS)
 from .memory import MemoryFault
 
 
@@ -623,6 +623,11 @@ def _decode_vex(window, address):
         if vvvv != 0:
             return None
         return length, _sse_widen(opcode, reg, operand, next_rip, bits), False
+    if map_id == 2 and prefix == 1:
+        shift = VEX_VARIABLE_SHIFTS.get((opcode, bool(rex & 8)))
+        if shift is not None:
+            return length, _vex_variable_shift(reg, vvvv, operand, bits,
+                                               *shift, next_rip), False
     if map_id != 1:
         return None
     if prefix == 0 and opcode in (0x10, 0x28):
@@ -2104,6 +2109,16 @@ def _vex_count_shift(dest, source, operand, width, lane_bits, kind, next_rip):
                 _l=lane_bits, _k=kind, _n=next_rip):
         cpu.rip = _n
         cpu._vex_count_shift(_d, _s, _guest_operand(cpu, _o, _n), _w, _l, _k)
+        return False
+    return handler
+
+
+def _vex_variable_shift(dest, source, operand, width, lane_bits, kind, next_rip):
+    """Compile the per-element count operand and its full vector width."""
+    def handler(cpu, _d=dest, _s=source, _o=operand, _w=width,
+                _l=lane_bits, _k=kind, _n=next_rip):
+        cpu.rip = _n
+        cpu._vex_variable_shift(_d, _s, _guest_operand(cpu, _o, _n), _w, _l, _k)
         return False
     return handler
 
