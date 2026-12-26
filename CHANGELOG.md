@@ -99,6 +99,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Five scalar S_BUFFER_LOAD widths accept aligned, raw byte descriptors
+  within the explicit wave data window. Resource extent and full load
+  extent are checked separately; no stride/swizzle or hardware OOB
+  return behaviour is claimed. Ordinary scalar load semantics remain.
+
 - SET_DEPTH_BOUNDS checks the depth already stored at each pixel or
   sample against a checked inclusive D32 interval before any stencil,
   depth or colour effects. Ordinary and per-sample depth-bearing draws

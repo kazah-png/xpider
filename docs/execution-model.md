@@ -2305,10 +2305,29 @@ allocation-family ownership, not a separately enumerable process heap.
   EXEC, VCC and SCC; the mutable dispatch sees earlier stores in
   the same private snapshot. `S_WAITCNT lgkmcnt(0)` remains a
   synchronous no-op. No data-window binding means the form is
-  rejected even if unreachable. Reserved fields, GLC/DLC,
-  descriptor-based SMEM forms and special register offsets other
-  than NULL are rejected. There is no physical scalar cache,
-  out-of-order completion or address translation.
+  rejected even if unreachable. Reserved fields, GLC/DLC and special
+  register offsets other than NULL are rejected. There is no physical
+  scalar cache, out-of-order completion or address translation.
+- Both window dispatches also accept public gfx1030
+  `S_BUFFER_LOAD_DWORD/X2/X4/X8/X16` with a raw V# resource.
+  SBASE specifies a four-aligned group of four ordinary SGPRs.
+  Bits 47:0 of the descriptor provide a byte base; bits 63:48
+  must be zero (no stride or swizzle); word 2 supplies the byte
+  extent; word 3 is ignored by SMEM. The immediate is unsigned
+  20-bit, unlike plain S_LOAD's signed immediate, and SOFFSET is
+  an unsigned ordinary SGPR or NULL. The raw subset requires
+  each base/offset component to be dword-aligned and the entire
+  declared resource to fit inside the explicit data window.
+  The complete requested group must then fit within that resource;
+  read at base + immediate + scalar offset, without wrapping.
+  This uses the public field layout in RDNA 2 ISA sections 7.1/7.2
+  and Table 37. The bounded model rejects misaligned, structured or
+  swizzled descriptors and out-of-resource requests instead of claiming
+  hardware clamping or per-component OOB return behaviour. Destinations,
+  synchronous mask-independent execution, aliases, earlier writes to
+  the mutable snapshot and all-or-nothing publication follow the
+  plain scalar load path. No descriptor-backed vector loads, driver
+  descriptor heaps or physical resource translation are implemented.
 - `RUN_WAVE32_MUTABLE` binds a disjoint, aligned read/write VRAM window of
   4 bytes to 64 KiB, a multiple of four; unlike the previous command there
   is no v0 output span. It executes against a private copy of that window

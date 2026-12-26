@@ -104,12 +104,13 @@ GLOBAL_ATOMIC_ALU = {
     0xDD748000: (8, 4),  # DEC_X2
 }
 GLOBAL_ATOMIC_GLC = 0x10000
-# Public gfx1030 SMEM, ordinary scalar register pairs and destinations.
-# All cache modifiers, descriptor-based forms and special offsets are absent.
+# Public gfx1030 SMEM, ordinary scalar pairs or raw buffer descriptors.
+# Cache modifiers, swizzled/structured resources and special offsets are absent.
 SMEM_ENCODING = 0xF4000000
 SMEM_MASK = 0xFC000000
 SMEM_NULL = 125
-SMEM_LOAD_COUNTS = {0: 1, 1: 2, 2: 4, 3: 8, 4: 16}
+SMEM_LOAD_COUNTS = {0: 1, 1: 2, 2: 4, 3: 8, 4: 16,
+                    8: 1, 9: 2, 10: 4, 11: 8, 12: 16}
 GLOBAL_LOAD_MASK = 0xFFFFF000
 GLOBAL_SADDR_OFF = 0x7D
 S_WAIT_LGKMCNT_ZERO = 0xBF8CC07F
@@ -596,8 +597,11 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             dst = (word >> 6) & 127
             soffset = operands >> 25
             count = SMEM_LOAD_COUNTS[op]
-            if (base + 1 >= SGPR_COUNT or dst + count > SGPR_COUNT
-                    or dst % min(count, 4) or operands & 0x01E00000
+            buffer = op >= 8
+            if (base + (4 if buffer else 2) > SGPR_COUNT
+                    or (buffer and (base % 4 or operands & 0x100000))
+                    or dst + count > SGPR_COUNT or dst % min(count, 4)
+                    or operands & 0x01E00000
                     or not (soffset < SGPR_COUNT or soffset == SMEM_NULL)):
                 raise WaveProgramError("unsupported scalar memory operand")
             displacement = ((operands & 0x1FFFFF) ^ 0x100000) - 0x100000
@@ -927,14 +931,28 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
             # Local and global loads retire synchronously; no pending counters.
             continue
         if kind == "scalar-load":
-            # Scalar instructions execute even with empty EXEC. The public
-            # SMEM address drops two low bits of each byte component, not
-            # merely of the final sum. Negative combined offsets are
-            # undefined in the ISA; reject them in the bounded model.
-            base = (scalar_registers[src0] | (scalar_registers[src0+1] << 32)) & ~3
-            offset = 0 if src1 == SMEM_NULL else scalar_registers[src1] & ~3
-            offset += literal & ~3
+            # Scalar instructions execute even with empty EXEC.
             count = SMEM_LOAD_COUNTS[op]
+            low, high = scalar_registers[src0:src0+2]
+            offset = 0 if src1 == SMEM_NULL else scalar_registers[src1]
+            if op >= 8:
+                # A raw V# descriptor: base[47:0], zero stride/swizzle,
+                # byte extent in word 2. Word 3 is unused by SMEM.
+                # Only aligned, fully in-window raw resources and loads
+                # are modelled; hardware OOB return/clamp rules are absent.
+                if high >> 16 or (low | offset | literal) & 3:
+                    raise WaveProgramError("unsupported scalar buffer descriptor or alignment")
+                base = low | (high << 32)
+                extent = scalar_registers[src0+2]
+                offset += literal
+                if (base > len(global_data) or extent > len(global_data) - base
+                        or offset > extent - 4*count):
+                    raise WaveProgramError("out-of-range scalar buffer resource")
+            else:
+                # Plain SMEM drops the two low bits of each component
+                # independently. Negative combined offsets are undefined.
+                base = (low | (high << 32)) & ~3
+                offset = (offset & ~3) + (literal & ~3)
             address = base + offset
             if offset < 0 or not 0 <= address <= len(global_data) - 4*count:
                 raise WaveProgramError("out-of-range scalar memory address")

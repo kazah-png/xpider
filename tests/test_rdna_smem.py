@@ -126,7 +126,7 @@ class ScalarMemoryTests(unittest.TestCase):
                              tuple(range(32)))
             with self.assertRaises(ScalarProgramError):
                 execute_scalar(words(first,second,END))
-        for op in (5,8,12,32,36):
+        for op in (5,7,13,32,36):
             with self.assertRaises(WaveProgramError):
                 execute_wave32(words(*load(op,16,2),END),global_data=bytes(64))
 
