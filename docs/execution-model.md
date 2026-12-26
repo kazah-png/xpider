@@ -1896,6 +1896,20 @@ remain restricted to the separate virtual reservation arena.
   and unselected VCC preserved. Reject CLAMP, OMOD, NEG and
   unsupported operand groups. LLVM gfx1030 confirms both public
   encodings; no physical GPU or hardware execution is assumed.
+  Three unmodified VOP3A paired-word shifts extend the integer lane
+  subset: `V_LSHLREV_B64` (767), `V_LSHRREV_B64` (768) and
+  `V_ASHRREV_I64` (769). The first source supplies a dword shift
+  count (only the low six bits are used); the second is a complete
+  consecutive VGPR pair, low word first, as is the destination.
+  The count may be an existing scalar, vector, inline or literal
+  selector, but scalar/literal qword data is not supported. Logical
+  left shifts discard bits above bit 63; logical right shifts fill
+  with zero and arithmetic right shifts preserve the high-word sign.
+  Snapshot both source words and all counts before writing either
+  destination word, including overlapping pairs. Inactive lane words
+  and EXEC, SCC and VCC are unchanged. Reject nonzero SRC2, modifiers
+  and incomplete pairs. The public gfx1030 encodings were checked
+  against LLVM 19 and AMD's RDNA 2 ISA §12.12.
   The first three-source VOP3A subset uses 64-bit instruction words with
   up to one following literal dword. It includes `V_MAD_I32_I24`,
   `V_MAD_U32_U24` (multiply low signed/unsigned 24-bit values, add a
