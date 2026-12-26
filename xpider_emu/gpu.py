@@ -106,6 +106,7 @@ CMD_SET_MULTISAMPLE_COVERAGE = 72
 CMD_DRAW_MULTISAMPLE_SHADED_INSTANCED = 73
 CMD_SET_MULTISAMPLE_POSITIONS = 74
 CMD_DRAW_MULTISAMPLE_SHADED_POINTS_LINES = 75
+CMD_DRAW_MULTISAMPLE_TEXTURED_POINTS_LINES = 76
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -853,7 +854,23 @@ class GpuDevice:
                                           vertex_offset: int, index_offset: int,
                                           index_count: int, shaded: int) -> bool:
         """Draw a bounded indexed triangle list, strip or fan into sample planes."""
-        if (self.primitive_topology not in (TOPOLOGY_TRIANGLES, TOPOLOGY_STRIP, TOPOLOGY_FAN)
+        return self._draw_multisample_textured_indexed(
+            offset, depth_offset, samples, vertex_offset, index_offset, index_count, shaded,
+            (TOPOLOGY_TRIANGLES, TOPOLOGY_STRIP, TOPOLOGY_FAN))
+
+    def draw_multisample_textured_points_lines(self, offset: int, depth_offset: int,
+                                               samples: int, vertex_offset: int,
+                                               index_offset: int, index_count: int,
+                                               shaded: int) -> bool:
+        """Draw indexed textured points and lines at explicit sample positions."""
+        return self._draw_multisample_textured_indexed(
+            offset, depth_offset, samples, vertex_offset, index_offset, index_count, shaded,
+            (TOPOLOGY_POINTS, TOPOLOGY_LINES, TOPOLOGY_LINE_STRIP))
+
+    def _draw_multisample_textured_indexed(self, offset, depth_offset, samples,
+                                           vertex_offset, index_offset, index_count,
+                                           shaded, topologies):
+        if (self.primitive_topology not in topologies
                 or type(index_count) is not int or not 1 <= index_count <= MAX_MULTISAMPLE_INDICES
                 or type(vertex_offset) is not int or vertex_offset % 4
                 or not self._can_draw_multisample_texture(offset, depth_offset, samples, shaded)):
@@ -868,10 +885,10 @@ class GpuDevice:
             return False
         # Both inputs have been snapshotted, including if they alias a
         # destination. Resolve indices before changing either sample span.
-        triangles = [(tuple(vertices[index] for index in primitive), None)
-                     for primitive in primitives]
+        batch = [(tuple(vertices[index] for index in primitive), None)
+                 for primitive in primitives]
         return self._draw_multisample_depth_batch(offset, depth_offset, samples,
-                                                   triangles, textured=True)
+                                                   batch, textured=True)
 
     def draw_multisample_shaded_indexed(self, offset: int, depth_offset: int, samples: int,
                                         vertex_offset: int, index_offset: int,
@@ -1026,7 +1043,8 @@ class GpuDevice:
     def _rasterize_multisample_primitive(self, samples, vertices, colors, records, *,
                                          textured, layer, affine):
         if len(vertices) < 3:
-            self._rasterize_multisample_line(samples, vertices, colors, records)
+            self._rasterize_multisample_line(samples, vertices, colors, records,
+                                               textured=textured, layer=layer)
             return
         first, second, third = vertices
         ax, ay, z0 = first[:3]
@@ -1094,7 +1112,8 @@ class GpuDevice:
             result = self._blend_values(source, previous) if shaded else source
             struct.pack_into("<I", colors, at, (result & mask) | (previous & ~mask))
 
-    def _rasterize_multisample_line(self, samples, vertices, colors, records):
+    def _rasterize_multisample_line(self, samples, vertices, colors, records, *,
+                                    textured, layer):
         """One nearest minor-axis sample per visible inclusive major pixel.
 
         Integer vertices describe pixel centres. Each plane independently
@@ -1103,8 +1122,18 @@ class GpuDevice:
         endpoints; clipping never changes the weights. This is a synthetic
         line rule, not a hardware diamond-exit or wide-line rasterizer.
         """
-        ax, ay, az, ac = vertices[0]
-        bx, by, bz, bc = vertices[-1]
+        first, second = vertices[0], vertices[-1]
+        ax, ay, az = first[:3]
+        bx, by, bz = second[:3]
+        if textured:
+            au, av, aw = first[3:6]
+            bu, bv, bw = second[3:6]
+            tint_colors = (first[6], second[6]) if len(first) == 7 else None
+            chain = self.texture_levels if layer is None else self.texture_layers[layer]
+            texture = chain[self.texture_level]
+            upper = chain[self.texture_level + 1] if self.texture_lod_fraction else None
+        else:
+            vertex_colors = (first[3], second[3])
         left, top, right, bottom = self._clip_bounds()
         horizontal = abs(bx - ax) >= abs(by - ay)
         start, end = (ax, bx) if horizontal else (ay, by)
@@ -1116,7 +1145,16 @@ class GpuDevice:
         def shade(plane, x, y, t, scale):
             depth = self._biased_depth((az * (scale-t) + bz * t + scale//2)//scale,
                                        self.depth_bias[0])
-            color = self._interpolate_color((ac, bc), (scale-t, t), scale)
+            if textured:
+                wa, wb = (scale-t)*bw, t*aw
+                denominator = wa + wb
+                u = (wa*au + wb*bu + denominator//2)//denominator
+                v = (wa*av + wb*bv + denominator//2)//denominator
+                tint = (self._interpolate_color(tint_colors, (wa, wb), denominator)
+                        if tint_colors is not None else None)
+                color = self._sample_textured_color(u, v, texture, upper, tint)
+            else:
+                color = self._interpolate_color(vertex_colors, (scale-t, t), scale)
             self._stage_sample_fragment(samples, plane, x, y, depth, color,
                                         colors, records, shaded=True)
 
@@ -2476,6 +2514,7 @@ class GpuDevice:
         CMD_DRAW_MULTISAMPLE_SHADED_INSTANCED: (9, "draw_multisample_shaded_instanced", True),
         CMD_SET_MULTISAMPLE_POSITIONS: (3, "set_multisample_positions", True),
         CMD_DRAW_MULTISAMPLE_SHADED_POINTS_LINES: (7, "draw_multisample_shaded_points_lines", True),
+        CMD_DRAW_MULTISAMPLE_TEXTURED_POINTS_LINES: (8, "draw_multisample_textured_points_lines", True),
         CMD_READ_DEPTH_STENCIL: (2, "read_depth_stencil", True),
         CMD_GENERATE_TEXTURE_MIPS: (5, "generate_texture_mips", True),
         CMD_SET_TEXTURE_LOD: (2, "set_texture_lod", True),
