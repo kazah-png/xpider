@@ -19,7 +19,7 @@ device registers a write hook on guest memory and drops any cached block whose
 bytes were overwritten.
 """
 
-from .cpu import DivideError, PACKED_WIDEN_SIZES, REGISTERS
+from .cpu import DivideError, PACKED_WIDEN_SIZES, REGISTERS, VEX_IMMEDIATE_SHIFTS
 from .memory import MemoryFault
 
 
@@ -648,6 +648,12 @@ def _decode_vex(window, address):
         lane_bits, operation = lane_ops[opcode]
         return length, _vex_lane(lane_bits, operation, vvvv, reg, operand,
                                  bits, next_rip), False
+    if prefix == 1 and opcode in (0x71, 0x72, 0x73):
+        shift = VEX_IMMEDIATE_SHIFTS.get((opcode, reg & 7))
+        if shift is None or operand[0] != "reg" or length >= len(window):
+            return None
+        return length + 1, _vex_shift(vvvv, operand[1], bits, *shift,
+                                      window[length], next_rip + 1), False
     if opcode in _VEX_IMMEDIATE_FORMS:
         # These carry one imm8, which the ModRM decode above does not read.
         if length + 1 > len(window):
@@ -2074,6 +2080,16 @@ def _vex_delegate(prefix_byte, start, next_rip):
             cpu.rip = _s
             raise
         cpu.rip = _n
+        return False
+    return handler
+
+
+def _vex_shift(dest, source, width, lane_bits, kind, count, next_rip):
+    """Compile the register operands and immediate, not another byte decode."""
+    def handler(cpu, _d=dest, _s=source, _w=width, _l=lane_bits,
+                _k=kind, _c=count, _n=next_rip):
+        cpu.rip = _n
+        cpu._vex_immediate_shift(_d, _s, _w, _l, _k, _c)
         return False
     return handler
 

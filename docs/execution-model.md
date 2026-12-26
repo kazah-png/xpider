@@ -124,6 +124,22 @@ word/dword right shifts replicate the sign, and PSLLDQ/PSRLDQ move bytes
 across the whole XMM (zero at 16 bytes or more). The direct native core,
 Python JIT and block engine support these ten forms.
 
+The VEX.66.0F 71..73 groups provide the same ten immediate shifts
+at 128 and 256 bits. Unlike the two-operand legacy forms,
+VEX.vvvv names the destination and VEX.B plus ModRM.r/m names
+the source, which must be a register; the low ModRM.reg bits
+select the operation. Reject memory forms and reserved extensions,
+including 73 /4 (there is no VEX arithmetic-right qword immediate
+shift), before any data access. VEX.W is ignored. Byte shifts
+operate independently within each 128-bit lane, and all eight
+immediate bits determine the saturating count. Nonaliased sources
+and scalar flags are preserved; VEX.128 clears the destination's
+upper half and VEX.256 writes both halves. The Python block JIT
+compiles the decoded register operands and count once, sharing
+the interpreter's semantic helper; the direct native core uses
+the legacy legal-extension whitelist. The emitted block backend
+still falls back on these VEX forms. See the [Intel SDM, Vol. 2B](https://cdrdv2-public.intel.com/782151/253667-sdm-vol-2b.pdf).
+
 The three legacy SSE2 packed shuffles use opcode 0F 70 with mandatory
 prefixes 66 (PSHUFD), F3 (PSHUFHW) or F2 (PSHUFLW). Every immediate is
 four two-bit selectors: PSHUFD permutes the four 32-bit elements,

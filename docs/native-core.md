@@ -79,6 +79,13 @@ flags. A ten-instruction-family fixture tests every immediate on the
 interpreter, both recompilers and native core; the Linux GNU assembler
 also executes every case on an actual SSE2 CPU.
 
+The VEX counterparts reuse that legal group-extension table,
+instead of admitting an extra qword arithmetic shift or memory
+source. Validate ModRM before reading source data, then read the
+complete register and publish through the ordinary VEX upper-half
+rules. The Python JIT decodes these same ten forms to direct
+closures rather than the VEX byte-decoder delegate.
+
 Floating-point arithmetic (`ADD`/`MUL`/`SUB`/`DIV`), the `COMI*` compares and
 the conversions (`CVTPS2PD`, `CVTSD2SS`, `CVTSS2SD`, `CVTDQ2PS`, `CVTSI2SD`,
 `CVTSI2SS`, `CVTTSD2SI`, `CVTTSS2SI`) are in, so a floating-point fixture now

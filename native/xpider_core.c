@@ -4462,9 +4462,13 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
         unsigned extension = (unsigned)(reg & 7);
         unsigned count;
         uint64_t immediate;
+        /* VEX immediate groups have register-only sources. Reuse the
+         * same legal /digit whitelist as the legacy groups before reading
+         * anything, including rejecting the reserved 73 /4 encoding. */
+        if (op.kind != OP_REG || packed_shift_kind(opcode, extension) < 0) return -1;
         if (!fetch_n(cpu, 1, &immediate)) return 0;
         count = (unsigned)(immediate & 0xFF);
-        if (!read_vec_operand(cpu, &op, vex.bits, 0, next_rip, source)) return 0;
+        read_vec(cpu, op.reg, vex.bits, source);
         if (opcode == 0x73 && (extension == 3 || extension == 7)) {
             /* VPSRLDQ/VPSLLDQ move whole bytes across each 128-bit lane. */
             unsigned bits = count * 8;
@@ -4499,7 +4503,6 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
             write_vec(cpu, (int)vex.vvvv, vex.bits, result);
             return 1;
         }
-        if (extension != 2 && extension != 4 && extension != 6) return -1;
         for (index = 0; index < words; index++)
             result[index] = shift_lanes(source[index], lane_bits, count,
                                         extension == 2 ? 0

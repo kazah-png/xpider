@@ -76,6 +76,16 @@ PACKED_WIDEN_SIZES = {base + i: pair for base in (0x20, 0x30)
                       for i, pair in enumerate(_WIDEN_PAIRS)}
 
 
+# VEX 0F 71..73 /digit ib register-only shifts. Byte shifts move
+# within each whole 128-bit lane; the other forms shift integer elements.
+VEX_IMMEDIATE_SHIFTS = {
+    (0x71, 2): (16, "right"), (0x71, 4): (16, "arith"), (0x71, 6): (16, "left"),
+    (0x72, 2): (32, "right"), (0x72, 4): (32, "arith"), (0x72, 6): (32, "left"),
+    (0x73, 2): (64, "right"), (0x73, 6): (64, "left"),
+    (0x73, 3): (128, "right"), (0x73, 7): (128, "left"),
+}
+
+
 class CPUError(Exception):
     pass
 
@@ -1439,6 +1449,16 @@ class CPU:
             result |= lane << shift
         return result
 
+    def _vex_immediate_shift(self, dest: int, src: int, width: int,
+                             lane_bits: int, kind: str, count: int) -> None:
+        source = self._read_vector(src, width)
+        if lane_bits == 128:
+            count *= 8
+        result = self._lane128_binary(
+            lambda _dest, value: self._xmm_lane_shift(value, lane_bits, count, kind),
+            source, source, width)
+        self._write_vector(dest, result, width)
+
     @staticmethod
     def _xmm_pack(target: int, source: int, source_bits: int, signed: bool) -> int:
         """Pack word/dword lanes into bytes/words with saturation."""
@@ -2326,34 +2346,17 @@ class CPU:
                 self._write_vector(reg, result, bits)
                 return
             if prefix == 1 and opcode in (0x71, 0x72, 0x73):
-                # Per-lane shift groups. The destination is VEX.vvvv: the
-                # ModRM.reg field selects the operation, so the r/m operand is
-                # only the source (VEX.66.0F 72 /6 ib VPSLLD xmm1, xmm2, imm).
+                # ModRM.reg is the opcode extension; VEX.vvvv names
+                # the destination and ModRM.r/m must name a register.
+                # Memory forms and arithmetic qword right shift require
+                # other encodings (not VEX 0F 71..73).
                 extension, _, rm = self._modrm(rex)
-                if opcode == 0x73 and extension in (3, 7):
-                    count = (self._fetch(1) & 0xFF) * 8
-                    source = self._read_vex_operand(rm, bits, aligned=False)
-                    if extension == 3:
-                        def shift(dest, src, count=count):
-                            return src >> count
-                    else:
-                        def shift(dest, src, count=count):
-                            return (src << count) & ((1 << 128) - 1)
-                    result = self._lane128_binary(shift, source, source, bits)
-                    self._write_vector(vvvv, result, bits)
-                    return
-                kinds = {2: "right", 4: "arith", 6: "left"}
-                if extension not in kinds or (opcode == 0x73 and extension == 4):
+                shift = VEX_IMMEDIATE_SHIFTS.get((opcode, extension))
+                if shift is None or rm[0] != "reg":
                     raise UnsupportedInstruction(
                         f"unsupported VEX shift {opcode:02x} /{extension} at {start:#x}")
-                lane_bits = {0x71: 16, 0x72: 32, 0x73: 64}[opcode]
-                immediate = self._fetch(1) & 0xFF
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                result = self._lane128_binary(
-                    lambda dest, src: self._xmm_lane_shift(
-                        src, lane_bits, immediate, kinds[extension]),
-                    source, source, bits)
-                self._write_vector(vvvv, result, bits)
+                immediate = self._fetch(1)
+                self._vex_immediate_shift(vvvv, rm[1], bits, *shift, immediate)
                 return
             if prefix in (2, 3) and opcode == 0x5A and bits == 128:
                 # VCVTSS2SD/VCVTSD2SS merge with the vvvv upper bits.
