@@ -6,7 +6,8 @@ a private, bounded LDS models byte-addressed local communication, not
 hardware scheduling. Explicit data windows supply bounded global memory;
 only the separate mutable dispatch supports stores and global atomics.
 Grid dispatches run independent waves with explicit group IDs; the mutable
-grid shares one private global snapshot across sequential groups.
+grid shares one private global snapshot across sequential groups. Explicit
+multi-wave workgroups also share one LDS allocation within each group.
 """
 
 import math
@@ -24,6 +25,7 @@ from .rdna_scalar import (BINARY_OPS, COMPARE, LITERAL, MASK32, MAX_PROGRAM_STEP
 
 WAVE_LANES = 32
 MAX_GRID_GROUPS = 64
+MAX_GROUP_WAVES = 32
 VGPR_COUNT = 32
 LDS_BYTES = 4096
 MAX_GLOBAL_BYTES = 65536
@@ -941,6 +943,52 @@ def execute_wave32_grid_mutable(code: bytes, x: int, y: int, z: int, *,
     return bytes(snapshot)
 
 
+def workgroup_wave_count(x: int, y: int, z: int, waves_per_group: int) -> int:
+    groups = grid_group_count(x, y, z)
+    if (type(waves_per_group) is not int or not 1 <= waves_per_group <= MAX_GROUP_WAVES
+            or groups * waves_per_group > MAX_GRID_GROUPS):
+        raise WaveProgramError("invalid workgroup wave count")
+    return groups * waves_per_group
+
+
+def execute_wave32_workgroups(code: bytes, x: int, y: int, z: int,
+                              waves_per_group: int, *,
+                              global_data: bytes | None = None) -> tuple[int, ...]:
+    """Run sequential waves sharing LDS only within each synthetic group."""
+    workgroup_wave_count(x, y, z, waves_per_group)
+    if global_data is not None:
+        _validate_window(global_data)
+    return tuple(value for wave in _run_workgroups(code, x, y, z, waves_per_group,
+                                                    global_data) for value in wave)
+
+
+def execute_wave32_workgroups_mutable(code: bytes, x: int, y: int, z: int,
+                                      waves_per_group: int, *, global_data: bytes) -> bytes:
+    """Stage shared global bytes across all groups and waves before publishing."""
+    workgroup_wave_count(x, y, z, waves_per_group)
+    _validate_window(global_data)
+    snapshot = bytearray(global_data)
+    for _ in _run_workgroups(code, x, y, z, waves_per_group, snapshot):
+        pass
+    return bytes(snapshot)
+
+
+def _run_workgroups(code, x, y, z, waves_per_group, global_data):
+    instructions = _prepare_wave(code, global_data)
+    for gz in range(z):
+        for gy in range(y):
+            for gx in range(x):
+                # LDS belongs to this group, not to an individual wave.
+                # All other execution state is created afresh for each wave.
+                lds = bytearray(LDS_BYTES)
+                group = (gx, gy, gz, x, y, z, (gz*y+gy)*x+gx)
+                for wave in range(waves_per_group):
+                    # s7 wave ordinal, s8 wave count, s9 local invocation
+                    # base. This deliberately is not a hardware entry ABI.
+                    initial = (*group, wave, waves_per_group, wave * WAVE_LANES)
+                    yield _run_wave32(instructions, global_data, initial, lds=lds)
+
+
 def _run_grid(code, x, y, z, global_data):
     instructions = _prepare_wave(code, global_data)
     for gz in range(z):
@@ -970,11 +1018,12 @@ def _prepare_wave(code: bytes, global_data: bytes | bytearray | None):
     return instructions
 
 
-def _run_wave32(instructions, global_data, initial_scalars=()) -> tuple[int, ...]:
+def _run_wave32(instructions, global_data, initial_scalars=(), *, lds=None) -> tuple[int, ...]:
     registers = [tuple(range(WAVE_LANES))] + [(0,) * WAVE_LANES] * (VGPR_COUNT - 1)
     scalar_registers = [0] * SGPR_COUNT
     scalar_registers[:len(initial_scalars)] = initial_scalars
-    lds = bytearray(LDS_BYTES)
+    if lds is None:
+        lds = bytearray(LDS_BYTES)
     index = 0
     vcc = 0
     scc = 0

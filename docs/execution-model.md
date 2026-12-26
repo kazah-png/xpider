@@ -2012,7 +2012,13 @@ allocation-family ownership, not a separately enumerable process heap.
   `90` RUN_WAVE32_GRID_BUFFER_INDIRECT(code offset, word count, output offset, argument offset,
   data offset, data size),
   `91` RUN_WAVE32_GRID_MUTABLE_INDIRECT(code offset, word count, argument offset,
-  data offset, data size)
+  data offset, data size),
+  `92` RUN_WAVE32_WORKGROUPS(code offset, word count, output offset, groups x, groups y, groups z,
+  waves per group),
+  `93` RUN_WAVE32_WORKGROUPS_BUFFER(code offset, word count, output offset, groups x, groups y, groups z,
+  waves per group, data offset, data size),
+  `94` RUN_WAVE32_WORKGROUPS_MUTABLE(code offset, word count, groups x, groups y, groups z,
+  waves per group, data offset, data size)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -2344,10 +2350,37 @@ allocation-family ownership, not a separately enumerable process heap.
   readback. A failed indirect command writes nothing; a ring retry
   fetches the argument record again. No native command signature,
   resource transitions, asynchronous dispatch or hardware scheduler.
+- The three direct multi-wave workgroup commands (92–94) keep the
+  checked grid dimensions and add a positive 1..32 waves per group;
+  the mathematical product of groups and waves per group is at most
+  64. Each group allocates one zeroed 4 KiB LDS array. Its waves execute
+  in ascending ordinal order, each to completion before the next
+  begins, sharing this array including local reads, writes and atomics.
+  The next group gets a fresh array. Every wave still starts with fresh
+  VGPR/SGPR state and EXEC/VCC/SCC and an independent 256-instruction
+  budget. The program is decoded once; s0..6 retain the grid ABI, s7
+  is the wave ordinal, s8 the wave count, s9 the local invocation base
+  (32 times the wave ordinal), and v0 still starts at the lane ID.
+  This supplies a synthetic flattened group index as s9 plus v0,
+  analogous in purpose to [SV_GroupIndex](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/sv-groupindex).
+  The public [thread-group shared storage concept](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-variable-syntax)
+  motivates the separate allocation; there is no hardware register
+  assignment or actual group barrier: later waves see completed earlier
+  waves, never partially executed waves. Commands 92 and 93 publish
+  all final v0 words group-major, then wave-major, then lane-major
+  (128 bytes per wave), after all waves succeed. Command 93 shares
+  the checked immutable global window; 94 shares one private mutable
+  global snapshot across waves and groups with the same checked
+  loads/stores/atomics and single final write as command 88. No
+  separate v0 output for 94. Late failures leave destination bytes
+  unchanged. Commands 86–91 keep their original one-wave-per-group
+  entry ABI and independent LDS; no indirect multi-wave packet yet.
 - The local data share (LDS) subset accepts public 64-bit encodings for
   `DS_WRITE_B8/B16/B32` and `DS_READ_U8/I8/U16/I16/B32`. The two instruction
   words count once against the instruction budget, and branch targets
-  cannot land in the operand word. Each wave starts with a private zeroed 4 KiB scratch area;
+  cannot land in the operand word. Single-wave and original grid commands
+  start each wave with a private zeroed 4 KiB scratch area; commands 92–94
+  instead share that area within a group as described above;
   active lanes supply byte addresses in VGPRs plus the unsigned 16-bit
   instruction offset. Byte, halfword and dword operations share the same
   little-endian bytes: stores truncate their input to the requested width,
@@ -2360,8 +2393,8 @@ allocation-family ownership, not a separately enumerable process heap.
   operation publishes no partial wave output to VRAM. A synthetic PE writes
   then reads reversed lane indices to render a reversed gradient; another
   mixes byte, halfword and dword stores to assemble RGBA texels. This is
-  local communication only: no GDS, multiple waves, asynchronous
-  counters or hardware scheduling.
+  bounded local communication only: no GDS, asynchronous counters,
+  simultaneous waves or hardware scheduling.
 - Six contiguous wide LDS encodings, `DS_WRITE_B64/B96/B128`
   and `DS_READ_B64/B96/B128`, transfer two, three or four adjacent
   dwords between the same scratch bytes and consecutive VGPRs,

@@ -14,7 +14,9 @@ from .memory import MemoryFault
 from .rdna_scalar import MAX_PROGRAM_WORDS, ScalarProgramError, execute_scalar
 from .rdna_wave import (MAX_GLOBAL_BYTES, MAX_GRID_GROUPS, WAVE_LANES, WaveProgramError,
                         execute_wave32, execute_wave32_mutable, execute_wave32_grid,
-                        execute_wave32_grid_mutable, grid_group_count)
+                        execute_wave32_grid_mutable, grid_group_count,
+                        execute_wave32_workgroups, execute_wave32_workgroups_mutable,
+                        workgroup_wave_count)
 
 
 VRAM_BASE = 0x7FFA00000000
@@ -123,6 +125,9 @@ CMD_RUN_WAVE32_GRID_MUTABLE = 88
 CMD_RUN_WAVE32_GRID_INDIRECT = 89
 CMD_RUN_WAVE32_GRID_BUFFER_INDIRECT = 90
 CMD_RUN_WAVE32_GRID_MUTABLE_INDIRECT = 91
+CMD_RUN_WAVE32_WORKGROUPS = 92
+CMD_RUN_WAVE32_WORKGROUPS_BUFFER = 93
+CMD_RUN_WAVE32_WORKGROUPS_MUTABLE = 94
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -2694,14 +2699,15 @@ class GpuDevice:
                                  lambda code: execute_wave32(code, global_data=data))
 
     def _run_wave32_grid(self, code_offset, word_count, output_offset,
-                          x, y, z, *, data_window=None):
+                          x, y, z, *, data_window=None, waves_per_group=None):
         if not all(type(v) is int for v in (code_offset, word_count, output_offset)):
             return False
         try:
-            groups = grid_group_count(x, y, z)
+            waves = (grid_group_count(x, y, z) if waves_per_group is None else
+                     workgroup_wave_count(x, y, z, waves_per_group))
         except WaveProgramError:
             return False
-        output_words = groups * WAVE_LANES
+        output_words = waves * WAVE_LANES
         # Do not read the data window until the complete packet and output
         # span are known to be valid. The shared program path rechecks them.
         size = word_count * 4
@@ -2729,8 +2735,13 @@ class GpuDevice:
                 return False
         # The complete result is staged by execute_wave32_grid. A late
         # group fault or budget failure publishes no earlier group.
+        def execute(code):
+            if waves_per_group is None:
+                return execute_wave32_grid(code, x, y, z, global_data=data)
+            return execute_wave32_workgroups(code, x, y, z, waves_per_group,
+                                             global_data=data)
         return self._run_program(code_offset, word_count, output_offset, output_words,
-                                 lambda code: execute_wave32_grid(code, x, y, z, global_data=data))
+                                 execute)
 
     def run_wave32_grid(self, code_offset: int, word_count: int, output_offset: int,
                          x: int, y: int, z: int) -> bool:
@@ -2740,6 +2751,34 @@ class GpuDevice:
                                 x: int, y: int, z: int, data_offset: int, data_size: int) -> bool:
         return self._run_wave32_grid(code_offset, word_count, output_offset, x, y, z,
                                      data_window=(data_offset, data_size))
+
+    def run_wave32_workgroups(self, code_offset: int, word_count: int, output_offset: int,
+                               x: int, y: int, z: int, waves_per_group: int) -> bool:
+        if type(waves_per_group) is not int:
+            return False
+        return self._run_wave32_grid(code_offset, word_count, output_offset, x, y, z,
+                                     waves_per_group=waves_per_group)
+
+    def run_wave32_workgroups_buffer(self, code_offset: int, word_count: int, output_offset: int,
+                                      x: int, y: int, z: int, waves_per_group: int,
+                                      data_offset: int, data_size: int) -> bool:
+        if type(waves_per_group) is not int:
+            return False
+        return self._run_wave32_grid(code_offset, word_count, output_offset, x, y, z,
+                                     waves_per_group=waves_per_group,
+                                     data_window=(data_offset, data_size))
+
+    def run_wave32_workgroups_mutable(self, code_offset: int, word_count: int,
+                                       x: int, y: int, z: int, waves_per_group: int,
+                                       data_offset: int, data_size: int) -> bool:
+        try:
+            workgroup_wave_count(x, y, z, waves_per_group)
+        except WaveProgramError:
+            return False
+        return self._run_mutable_window(
+            code_offset, word_count, data_offset, data_size,
+            lambda code, *, global_data: execute_wave32_workgroups_mutable(
+                code, x, y, z, waves_per_group, global_data=global_data))
 
     def _run_grid_indirect(self, code_offset, word_count, argument_offset, *,
                            output_offset=None, data_window=None, mutable=False):
@@ -2876,6 +2915,9 @@ class GpuDevice:
         CMD_RUN_WAVE32_GRID_INDIRECT: (5, "run_wave32_grid_indirect", True),
         CMD_RUN_WAVE32_GRID_BUFFER_INDIRECT: (7, "run_wave32_grid_buffer_indirect", True),
         CMD_RUN_WAVE32_GRID_MUTABLE_INDIRECT: (6, "run_wave32_grid_mutable_indirect", True),
+        CMD_RUN_WAVE32_WORKGROUPS: (8, "run_wave32_workgroups", True),
+        CMD_RUN_WAVE32_WORKGROUPS_BUFFER: (10, "run_wave32_workgroups_buffer", True),
+        CMD_RUN_WAVE32_WORKGROUPS_MUTABLE: (9, "run_wave32_workgroups_mutable", True),
         CMD_RUN_WAVE32_BUFFER: (6, "run_wave32_buffer", True),
         CMD_RUN_WAVE32_MUTABLE: (5, "run_wave32_mutable", True),
         CMD_SET_DEPTH_STENCIL_ATTACHMENT: (2, "set_depth_stencil_attachment", True),
