@@ -125,6 +125,104 @@ def _source(selector: int, registers: list[int], literal: int) -> int:
     return literal  # LITERAL is the only other selector accepted at decode time.
 
 
+# First 64-bit scalar forms: ordinary even-aligned SGPR pairs only.
+# Special mask registers and qword immediates are deliberately not aliases
+# for a pair. Shift and bit-test counts are ordinary dword operands.
+MASK64 = (1 << 64) - 1
+SOP1_64 = frozenset((4, 6, 8))  # MOV, CMOV, NOT
+SOP2_LOGIC_64 = {
+    15: operator.and_, 17: operator.or_, 19: operator.xor,
+    21: lambda a, b: a & ~b, 23: lambda a, b: a | ~b,
+    25: lambda a, b: ~(a & b), 27: lambda a, b: ~(a | b),
+    29: lambda a, b: ~(a ^ b),
+}
+SOP2_SHIFT_64 = frozenset((31, 33, 35))
+SOP2_64 = frozenset((11, *SOP2_LOGIC_64, *SOP2_SHIFT_64))
+SOPC_64 = frozenset((14, 15, 18, 19))
+
+
+def _pair_selector(selector):
+    return 0 <= selector < SGPR_COUNT - 1 and selector % 2 == 0
+
+
+def decode_scalar64(word):
+    """Recognize and validate the shared, bounded qword scalar subset.
+
+    Return kind, opcode, destination and sources, or None for other
+    encodings. Validate pairs before consuming an optional dword literal.
+    """
+    src0, src1 = word & 255, (word >> 8) & 255
+    dst = (word >> 16) & 127
+    if word & SOP1_MASK == SOP1_ENCODING:
+        op = src1
+        if op not in SOP1_64:
+            return None
+        kind, sources, pairs = "scalar64-unary", (src0,), (src0, dst)
+    elif word & SOPC_MASK == SOPC_ENCODING:
+        op = dst
+        if op not in SOPC_64:
+            return None
+        kind, sources, dst = "scalar64-compare", (src0, src1), 0
+        pairs = (src0, src1) if op in (18, 19) else (src0,)
+    elif word & SOP2_MASK == SOP2_ENCODING:
+        op = (word >> 23) & 127
+        if op not in SOP2_64:
+            return None
+        kind, sources = "scalar64-binary", (src0, src1)
+        pairs = (src0, dst) if op in SOP2_SHIFT_64 else (src0, src1, dst)
+    else:
+        return None
+    if not all(_pair_selector(src) for src in pairs):
+        raise ScalarProgramError("unsupported scalar register pair")
+    counted = ((kind == "scalar64-binary" and op in SOP2_SHIFT_64)
+               or (kind == "scalar64-compare" and op in (14, 15)))
+    if counted and not (src1 < SGPR_COUNT or 128 <= src1 <= 208 or src1 == LITERAL):
+        raise ScalarProgramError("unsupported scalar qword count source")
+    return kind, op, dst, sources
+
+
+def execute_scalar64(kind, op, dst, sources, registers, literal, scc):
+    """Execute one validated qword operation and return SCC.
+
+    Both parts of each pair (and any dword count) are read before
+    either destination word is assigned, including source aliases.
+    """
+    def qword(index):
+        return registers[index] | (registers[index + 1] << 32)
+
+    a = qword(sources[0])
+    if kind == "scalar64-unary":
+        if op == 6 and not scc:
+            return scc
+        result = MASK64 ^ a if op == 8 else a
+        if op == 8:
+            scc = int(result != 0)
+    elif kind == "scalar64-compare":
+        if op in (14, 15):
+            count = _source(sources[1], registers, literal) & 63
+            return int(((a >> count) & 1) == op - 14)
+        b = qword(sources[1])
+        return int(a == b if op == 18 else a != b)
+    elif op == 11:
+        b = qword(sources[1])
+        result = a if scc else b
+    else:
+        if op in SOP2_SHIFT_64:
+            count = _source(sources[1], registers, literal) & 63
+            if op == 31:
+                result = a << count
+            elif op == 33:
+                result = a >> count
+            else:
+                result = ((a ^ (1 << 63)) - (1 << 63)) >> count
+        else:
+            result = SOP2_LOGIC_64[op](a, qword(sources[1]))
+        result &= MASK64
+        scc = int(result != 0)
+    registers[dst:dst+2] = (result & MASK32, result >> 32)
+    return scc
+
+
 Instruction = tuple[str, int, int, tuple[int, ...], int, int]
 
 
@@ -150,7 +248,10 @@ def _decode(words: tuple[int, ...]) -> dict[int, Instruction]:
             # SOPP displacements are relative to the next word, not the branch.
             instructions[pc] = ("branch", branch, index + delta, (), 0, index)
             continue
-        if word & SOP1_MASK == SOP1_ENCODING and src1 == S_MOV_B32:
+        wide = decode_scalar64(word)
+        if wide is not None:
+            kind, op, dst, selectors = wide
+        elif word & SOP1_MASK == SOP1_ENCODING and src1 == S_MOV_B32:
             kind, op, selectors = "move", S_MOV_B32, (src0,)
         elif word & SOPC_MASK == SOPC_ENCODING and sopc_op < 2 * len(COMPARE):
             kind, op, selectors = "compare", sopc_op, (src0, src1)
@@ -197,6 +298,9 @@ def execute_scalar(code: bytes) -> int:
             if op == S_BRANCH or (op == S_CBRANCH_SCC0 and not scc) or (
                     op == S_CBRANCH_SCC1 and scc):
                 index = dst
+            continue
+        if kind.startswith("scalar64-"):
+            scc = execute_scalar64(kind, op, dst, selectors, registers, literal, scc)
             continue
         operands = tuple(_source(src, registers, literal) for src in selectors)
         if kind == "move":

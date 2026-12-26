@@ -16,7 +16,8 @@ from .rdna_scalar import (BINARY_OPS, COMPARE, LITERAL, MASK32, MAX_PROGRAM_STEP
                           MAX_PROGRAM_WORDS, S_BRANCH, S_CBRANCH_SCC0,
                           S_CBRANCH_SCC1, S_ENDPGM, SGPR_COUNT, SOP1_ENCODING,
                           SOP1_MASK, SOP2_ENCODING, SOP2_MASK, SOPC_ENCODING,
-                          SOPC_MASK, SOPP_MASK, S_MOV_B32, binary_scalar, compare_scalar)
+                          SOPC_MASK, SOPP_MASK, S_MOV_B32, ScalarProgramError,
+                          binary_scalar, compare_scalar, decode_scalar64, execute_scalar64)
 
 
 WAVE_LANES = 32
@@ -710,6 +711,22 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             displacement = ((word & 0xFFFF) ^ 0x8000) - 0x8000
             result[pc] = _Instruction("branch", branch, index + displacement, 0, 0, 0, index)
             continue
+        try:
+            scalar64 = decode_scalar64(word)
+        except ScalarProgramError as exc:
+            raise WaveProgramError(str(exc)) from exc
+        if scalar64 is not None:
+            kind, op, dst, selectors = scalar64
+            literal = 0
+            if LITERAL in selectors:
+                if index == len(words):
+                    raise WaveProgramError("missing wave literal")
+                literal = words[index]
+                index += 1
+            result[pc] = _Instruction(kind, op, dst, selectors[0],
+                                      selectors[1] if len(selectors) == 2 else 0,
+                                      literal, index)
+            continue
         if word & SOP1_MASK == SOP1_ENCODING:
             op, dst, src0 = (word >> 8) & 0xFF, (word >> 16) & 0x7F, word & 0xFF
             src1 = 0
@@ -1058,6 +1075,10 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
             scalar_registers[dst] = exec_mask
             exec_mask = (exec_mask & value) if op == S_AND_SAVEEXEC_B32 else (exec_mask ^ value)
             scc = int(exec_mask != 0)
+            continue
+        if kind.startswith("scalar64-"):
+            sources = (src0,) if kind == "scalar64-unary" else (src0, src1)
+            scc = execute_scalar64(kind, op, dst, sources, scalar_registers, literal, scc)
             continue
         if kind in ("scalar-binary", "scalar-compare"):
             # Scalar instructions execute once even when no vector lane is active.

@@ -1834,7 +1834,24 @@ remain restricted to the separate virtual reservation arena.
   (ties clear it). MUL keeps the low dword and preserves SCC.
   ABSDIFF takes the absolute value of the wrapped signed difference
   (INT_MIN remains 0x80000000) and sets SCC for nonzero results.
-  Sources can be an ordinary scalar register, an inline integer, or one
+  The first 64-bit scalar subset shares the same SCC rules:
+  SOP1 `S_MOV_B64`, `S_CMOV_B64`, `S_NOT_B64`; SOP2
+  `S_CSELECT_B64`, `S_AND_B64`, `S_OR_B64`, `S_XOR_B64`,
+  `S_ANDN2_B64`, `S_ORN2_B64`, `S_NAND_B64`, `S_NOR_B64`,
+  `S_XNOR_B64`, `S_LSHL_B64`, `S_LSHR_B64`, `S_ASHR_I64`;
+  SOPC `S_CMP_EQ_U64`, `S_CMP_LG_U64`, `S_BITCMP0_B64` and
+  `S_BITCMP1_B64`. A qword operand must be an ordinary even-aligned
+  pair s[0:1] through s[30:31], low word first. All operands are
+  snapshotted before either destination word is written. MOV/CMOV
+  and CSELECT preserve SCC; CMOV with clear SCC preserves both
+  destination words. Logical and shift results are truncated to
+  64 bits before setting SCC from nonzero; comparisons and bit
+  tests set only SCC. Shift and bit-test counts are dwords (low
+  six bits), provided by an ordinary SGPR, integer inline constant
+  or a single following literal word. Qword literals, qword
+  inline constants and special register pairs are not supported.
+  Odd or incomplete pairs are rejected at decode time.
+  The 32-bit sources can be an ordinary scalar register, an inline integer, or one
   literal operand per instruction. `S_BRANCH` and `S_CBRANCH_SCC0/1` use a
   signed word displacement relative to the next instruction. Targets must
   be decoded instruction starts, not literal words. The synthetic runner
@@ -1857,11 +1874,14 @@ remain restricted to the separate virtual reservation arena.
   inline integer or literal. The 32 SGPRs start zero; scalar operations
   continue with empty EXEC. The wave executes the standalone scalar
   subset's nineteen SOP2 arithmetic/bitwise/select operations and twelve
-  signed/unsigned SOPC predicates against the same SGPR file.
+  signed/unsigned SOPC predicates against the same SGPR file, plus
+  the nineteen qword scalar forms above with ordinary even SGPR pairs.
   SCC has the same carry, borrow, signed-overflow, selection and
   nonzero-result rules as the scalar dispatch. SOPC sets it to the
   predicate result. CSELECT reads but does not change it; MUL preserves it. The two scalar sources may be SGPRs,
-  EXEC_LO, VCC_LO, inline values or at most one literal; SOP2 writes
+  EXEC_LO, VCC_LO, inline values or at most one literal for the dword
+  forms; the qword forms keep the same narrower source rules as
+  standalone scalar dispatch. SOP2 writes
   only ordinary SGPRs. The existing scalar MOV and vector instructions
   preserve SCC. No special-register arithmetic destination is added.
   `V_READFIRSTLANE_B32` copies the value of the
