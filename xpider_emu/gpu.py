@@ -22,7 +22,7 @@ FRAMEBUFFER_WIDTH = 64
 FRAMEBUFFER_HEIGHT = 64
 PIXEL_BYTES = 4
 FRAMEBUFFER_BYTES = FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT * PIXEL_BYTES
-# Explicit synthetic sample positions, in eighths of a pixel. Plane order
+# Default synthetic sample positions, in eighths of a pixel. Plane order
 # matches these tuples; this is not a hardware sample-pattern descriptor.
 _SAMPLE_POSITIONS = {
     2: ((2, 2), (6, 6)),
@@ -104,6 +104,7 @@ CMD_DRAW_MULTISAMPLE_TEXTURED_ARRAY_INSTANCED = 70
 CMD_DRAW_MULTISAMPLE_SHADED_INDEXED = 71
 CMD_SET_MULTISAMPLE_COVERAGE = 72
 CMD_DRAW_MULTISAMPLE_SHADED_INSTANCED = 73
+CMD_SET_MULTISAMPLE_POSITIONS = 74
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -251,6 +252,7 @@ class GpuDevice:
         self.alpha_compare = operator.gt  # legacy nonzero-alpha rule
         self.alpha_reference = 0
         self._color_bits = _PIXEL_MASK
+        self._sample_positions = dict(_SAMPLE_POSITIONS)
         self.sample_mask = 0xff
         self.alpha_to_coverage = False
         self.filter = FILTER_NEAREST
@@ -450,6 +452,28 @@ class GpuDevice:
             return False
         self.sample_mask = mask
         self.alpha_to_coverage = bool(alpha_to_coverage)
+        return True
+
+    def set_multisample_positions(self, samples: int, table_offset: int) -> bool:
+        """Snapshot a bounded ordered sample pattern, or reset that count."""
+        if (type(samples) is not int or samples not in _SAMPLE_POSITIONS
+                or type(table_offset) is not int):
+            return False
+        if table_offset == 0xFFFFFFFF:
+            self._sample_positions[samples] = _SAMPLE_POSITIONS[samples]
+            return True
+        size = 2 * samples
+        if not 0 <= table_offset <= VRAM_SIZE - size:
+            return False
+        try:
+            raw = self.memory.read(VRAM_BASE + table_offset, size)
+        except MemoryFault:
+            return False
+        positions = tuple(struct.iter_unpack("<BB", raw))
+        if (any(x >= 8 or y >= 8 for x, y in positions)
+                or len(set(positions)) != samples):
+            return False
+        self._sample_positions[samples] = positions
         return True
 
     def _coverage_count(self, source: int, samples: int) -> int:
@@ -703,7 +727,7 @@ class GpuDevice:
         # the edge functions at its own position rather than at the centre.
         previous = self.target_offset
         try:
-            for i, sample in enumerate(_SAMPLE_POSITIONS[samples]):
+            for i, sample in enumerate(self._sample_positions[samples]):
                 if not self.sample_mask & (1 << i) or i >= self._coverage_count(color, samples):
                     continue
                 self.target_offset = offset + i * FRAMEBUFFER_BYTES
@@ -1037,7 +1061,7 @@ class GpuDevice:
                 result = self._blend_values(source, previous) if textured or affine else source
                 struct.pack_into("<I", colors, at, (result & mask) | (previous & ~mask))
 
-        for plane, sample in enumerate(_SAMPLE_POSITIONS[samples]):
+        for plane, sample in enumerate(self._sample_positions[samples]):
             if not self.sample_mask & (1 << plane):
                 continue
             self._rasterize(*coords, shade, sample_scale=8, sample=sample)
@@ -2377,6 +2401,7 @@ class GpuDevice:
         CMD_DRAW_MULTISAMPLE_SHADED_INDEXED: (7, "draw_multisample_shaded_indexed", True),
         CMD_SET_MULTISAMPLE_COVERAGE: (3, "set_multisample_coverage", True),
         CMD_DRAW_MULTISAMPLE_SHADED_INSTANCED: (9, "draw_multisample_shaded_instanced", True),
+        CMD_SET_MULTISAMPLE_POSITIONS: (3, "set_multisample_positions", True),
         CMD_READ_DEPTH_STENCIL: (2, "read_depth_stencil", True),
         CMD_GENERATE_TEXTURE_MIPS: (5, "generate_texture_mips", True),
         CMD_SET_TEXTURE_LOD: (2, "set_texture_lod", True),

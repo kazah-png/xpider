@@ -1751,7 +1751,8 @@ remain restricted to the separate virtual reservation arena.
   vertex offset, index offset, index count),
   `72` SET_MULTISAMPLE_COVERAGE(sample mask, alpha-to-coverage enable),
   `73` DRAW_MULTISAMPLE_SHADED_INSTANCED(colour offset, depth offset, sample count,
-  vertex offset, index offset, index count, instance offset, instance count)
+  vertex offset, index offset, index count, instance offset, instance count),
+  `74` SET_MULTISAMPLE_POSITIONS(sample count, pattern offset)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -2165,7 +2166,7 @@ remain restricted to the separate virtual reservation arena.
   explicit two-, four- or eight-plane layout. Its six coordinates are
   signed DWORDs in integer pixel units; the color is a raw RGBA word.
   For each plane the shared top-left rasterizer tests coverage at a
-  fixed sample position in eighths of a pixel: two samples (2,2),(6,6);
+  default sample position in eighths of a pixel: two samples (2,2),(6,6);
   four samples (2,2),(6,2),(2,6),(6,6); eight samples x=1,3,5,7 for y=2
   followed by y=6. Plane order follows those positions. Winding, culling,
   viewport/scissor clipping and channel masks use the ordinary solid
@@ -2174,7 +2175,7 @@ remain restricted to the separate virtual reservation arena.
   color mask. Uncovered samples and masked channels retain their bytes;
   no implicit clearing or resolving occurs. The regular target selection,
   depth and stencil planes and other draw state stay unchanged. These are
-  first bounded solid-color sample positions, not hardware patterns.
+  bounded synthetic solid-color sample positions, not hardware patterns.
 - `CLEAR_MULTISAMPLE_DEPTH_STENCIL` initializes explicit sample-major
   D32/S8 planes in VRAM. Like READ_DEPTH_STENCIL, each record is two
   little-endian DWORDs, the unsigned depth and zero-extended stencil byte,
@@ -2183,7 +2184,7 @@ remain restricted to the separate virtual reservation arena.
   depth and stencil, independently of colour and draw state. The whole
   span must be writable and disjoint from the display and ordinary
   bound colour target.
-- `DRAW_MULTISAMPLE_TRIANGLE_Z` uses the same fixed positions, signed
+- `DRAW_MULTISAMPLE_TRIANGLE_Z` uses the same selected positions, signed
   integer coordinates, culling, clipping and colour mask as
   DRAW_MULTISAMPLE_TRIANGLE. Each covered sample interpolates its unsigned
   depth with the eighth-pixel barycentric weights, rounds once, applies
@@ -2208,7 +2209,7 @@ remain restricted to the separate virtual reservation arena.
   All three records are read before drawing (including if they alias a
   destination), and every homogeneous w must be positive. Coverage,
   linearly interpolated depth and perspective-correct UV and optional
-  tint are evaluated independently at each fixed sample position.
+  tint are evaluated independently at each selected sample position.
   Use the selected texture layer and LOD pair, encoded format and
   pitch, depth-texture comparison, swizzle, addressing and filtering
   as for the ordinary textured triangle. Complete selected mip spans
@@ -2288,6 +2289,23 @@ remain restricted to the separate virtual reservation arena.
   with the same affine interpolation, depth/stencil, coverage and colour
   operations as the non-instanced shaded route. Texture state is ignored.
   This is bounded screen-space translation, not hardware instancing.
+- `SET_MULTISAMPLE_POSITIONS` changes the ordered sample pattern for
+  exactly one of the supported counts (2, 4 or 8). The VRAM byte
+  offset points to exactly N packed pairs of unsigned bytes (x,y),
+  interpreted as eighths inside the pixel: each coordinate is 0..7,
+  and all pairs must be distinct. No table alignment is required.
+  The entire table must be readable before publication; it is copied
+  into device state, so later memory changes (including drawing onto
+  that table) do not change the pattern. Offset 0xffffffff resets
+  only that count to its default positions, with no memory access.
+  Invalid or incomplete records retain every previous pattern.
+  Plane order is exactly table order for all seven explicit sample
+  draw paths, including coverage mask bits and the alpha-to-coverage
+  prefix. Positions affect geometric coverage and interpolated
+  depth, colour and texture coordinates; ordinary centred draws,
+  clears, copies, equal-weight colour resolves and explicit depth/stencil
+  resolves do not consult them. This is a bounded subpixel pattern per sample count,
+  not a hardware sample-pattern descriptor or per-pixel grid.
 - `SET_MULTISAMPLE_COVERAGE` changes the shared mask for all seven
   explicit sample draw commands. The mask is a DWORD in 0..255; bit i
   enables sample plane i (bits beyond the current sample count are

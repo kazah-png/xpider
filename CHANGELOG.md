@@ -99,6 +99,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Set independent ordered two/four/eight-sample patterns from a
+  checked packed VRAM table of distinct eighth-pixel positions.
+  The snapshot and reset affect all seven multisample draw paths,
+  without altering ordinary pixel-centre draws or resolve rules.
+  Six regressions compare determinant coverage, complete colour
+  and depth/stencil planes, exact interpolation and a guest resolve.
+
 - The explicit virtual tree now reports one synthetic C: drive through
   GetLogicalDrives, GetLogicalDriveStringsW, GetDriveTypeW and both
   eight-argument volume-information queries. The label, filesystem
