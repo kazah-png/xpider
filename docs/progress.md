@@ -5299,6 +5299,32 @@ Kernel rises from 44% to 45% for the first checked snapshot/inventory
 stage; weighted development goes from 50.83% to 50.98%. This is
 synthetic process metadata, not native Toolhelp access.
 
+### Packed precision conversion review
+
+Legacy CVTPS2PD and CVTPD2PS now share the direct native and emitted
+packed helper, and both are decoded into Python JIT closures. Widening
+reads exactly eight bytes and produces two doubles; narrowing snapshots
+the entire sixteen-byte source, converts both lanes and clears the high
+64 bits of XMM. Self-aliases, flags and upper YMM state are preserved.
+The existing fixed round-to-nearest model and NaN sign/payload quieting
+remain unchanged. Like the surrounding packed ALU subset, memory reads
+retain the relaxed legacy alignment model; this does not add architectural
+MXCSR rounding modes, masks or alignment exceptions.
+
+Four [regressions](../tests/test_sse_precision.py) compare 1,716
+source pairs (5,148 destination vectors per engine) across the interpreter,
+Python JIT, native decoder and emitted blocks, including every source
+exponent, subnormals, infinities, NaNs, midpoint neighbours and seeded
+bit patterns. A GNU SSE2 oracle independently executes the same register,
+aligned memory and self-alias cases. Exact unaligned spans, every shorter
+read, RIP-relative and SIB operands, rejected IR fields and preserved
+flags are checked; the mixed-mode fixture now uses SQRTPS as its
+deliberate noncompiled instruction.
+
+CPU remains 37% and recompiler 98%: this removes two compilation gaps
+for semantics already implemented by the interpreter, not a new
+architectural stage. Exact weighted development remains 50.98%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

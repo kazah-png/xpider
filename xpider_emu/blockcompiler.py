@@ -305,6 +305,12 @@ def _decode_one(reader):
             if operand.is_register:
                 return codegen.xmm_alu(kind, field, src=operand.register)
             return codegen.xmm_alu(kind, field, **_address_fields(operand, reader))
+        if second == 0x5A and not code_segment:
+            kind = codegen.XMM_CVTPD2PS if operand_size else codegen.XMM_CVTPS2PD
+            operand, field = _modrm(reader, rex)
+            if operand.is_register:
+                return codegen.xmm_alu(kind, field, src=operand.register)
+            return codegen.xmm_alu(kind, field, **_address_fields(operand, reader))
         if second in (0x10, 0x11, 0x28, 0x29) and not code_segment:
             # MOVUPS/MOVAPS and their 66-prefixed packed-double forms.
             # Both move bits; only the memory alignment rule differs.

@@ -1815,7 +1815,7 @@ def _decode_sse(window, address, length, rex, width, mandatory, second):
                                   next_rip), False)
     if second in (0x5A, 0x5B, 0x2A, 0x2C, 0x2D):
         if second == 0x5A:
-            if mandatory not in (0, 0xF2, 0xF3):
+            if mandatory not in (0, 0x66, 0xF2, 0xF3):
                 return None
         elif second == 0x5B:
             if mandatory != 0:
@@ -1827,9 +1827,9 @@ def _decode_sse(window, address, length, rex, width, mandatory, second):
             return None
         length, reg, operand = decoded
         next_rip = address + length
-        if second == 0x5A and mandatory == 0:
+        if second == 0x5A and mandatory in (0, 0x66):
             return (length, _call_method("_convert_packed_fp_precision",
-                                         (operand, reg, True), next_rip), False)
+                                         (operand, reg, mandatory == 0), next_rip), False)
         if second == 0x5A:
             widths = (32, 64) if mandatory == 0xF3 else (64, 32)
             return (length, _call_method("_convert_fp_precision",

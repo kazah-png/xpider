@@ -144,6 +144,7 @@ XMM_SSE41_KINDS.update({0x28: 138, 0x29: 139, 0x37: 140, 0x2B: 141})
 XMM_WIDEN_KINDS = {base + i: 160 + group * 6 + i
                    for group, base in enumerate((0x20, 0x30)) for i in range(6)}
 XMM_MAP38_KINDS = {**XMM_SSSE3_KINDS, **XMM_SSE41_KINDS, **XMM_WIDEN_KINDS}
+XMM_CVTPD2PS, XMM_CVTPS2PD = 173, 174
 
 # The source width of a widening load, as it travels in the address word.
 WIDTH_BITS = {8: 0, 16: 1, 32: 2, 64: 3}
@@ -354,12 +355,13 @@ def xmm_ptest(dst, src=None, **address):
 
 
 def xmm_alu(kind, dst, src=None, **address):
-    """Apply a bitwise or packed integer operation to XMM operands."""
+    """Apply a bitwise, packed integer or precision conversion to XMM operands."""
     if (type(kind) is not int
             or not (0 <= kind <= XMM_EQ16 or XMM_GT8 <= kind <= XMM_SADBW
                     or kind in XMM_SAT_KINDS.values()
                     or kind in XMM_COUNT_SHIFT_KINDS.values()
-                    or kind in XMM_MAP38_KINDS.values())):
+                    or kind in XMM_MAP38_KINDS.values()
+                    or kind in (XMM_CVTPD2PS, XMM_CVTPS2PD))):
         raise ValueError("unknown packed XMM operation")
     if src is None:
         plain = memory_operation(XMM_ALU_MEM, dst, **address)

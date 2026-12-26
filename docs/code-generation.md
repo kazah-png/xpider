@@ -750,3 +750,13 @@ of the generated code itself.
 This is emulation of the console CPU, not a compatibility layer. Guest code
 never runs on the host CPU with its own memory model; the emitted code operates
 on the emulator's state and its checked memory accessors.
+
+
+The legacy packed precision conversions use neutral packed helper kinds
+173 (CVTPD2PS) and 174 (CVTPS2PD), leaving 172 reserved. The former
+reads sixteen bytes and clears the upper XMM qword after converting both
+double lanes; the latter reads only eight bytes and widens two float
+lanes. Both share the native precision routine and existing relaxed
+memory alignment policy. Register aliases are safe and flags and YMM
+upper state remain unchanged. The deliberate mixed-mode move fixture
+now falls back on SQRTPS rather than CVTPD2PS.

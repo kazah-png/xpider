@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- CVTPS2PD and CVTPD2PS now compile in all four execution paths.
+  The shared native helper takes the exact m64/m128 source, snapshots
+  both lanes before writeback, and preserves scalar flags and upper YMM
+  halves. Four regressions include an actual SSE2 oracle and short reads.
+
 - All twelve legacy PMOVSX/PMOVZX widening operations now compile in
   the Python JIT and both native execution engines. The direct VEX
   core handles the twelve operations at both vector widths, and

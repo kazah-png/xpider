@@ -1805,12 +1805,38 @@ int xpider_xmm_ptest(xpider_cpu *cpu, uint64_t operand,
     return 1;
 }
 
+static uint64_t fp_precision_bits(uint64_t source, unsigned from_width,
+                                  unsigned to_width);
+
 int xpider_xmm_alu(xpider_cpu *cpu, uint64_t operand,
                    unsigned reg, uint64_t mode) {
     unsigned kind = (unsigned)(mode & ~((uint64_t)XPIDER_VEC_MEMORY));
     uint64_t low, high;
     if (cpu == NULL || reg >= 16 || !XPIDER_VEC_VALID(kind)
             || (mode & ~(uint64_t)255u)) return 0;
+    if (kind == XPIDER_VEC_CVTPS2PD || kind == XPIDER_VEC_CVTPD2PS) {
+        int widen = kind == XPIDER_VEC_CVTPS2PD;
+        if (mode & XPIDER_VEC_MEMORY) {
+            if (widen) {
+                if (!load_n(cpu, operand, 8, &low)) return 0;
+                high = 0;
+            } else if (!load16(cpu, operand, 0, &low, &high)) return 0;
+        } else {
+            if (operand >= 16) return 0;
+            low = cpu->xmm[operand][0];
+            high = cpu->xmm[operand][1];
+        }
+        /* Snapshot the entire consumed source before any destination write. */
+        if (widen) {
+            cpu->xmm[reg][0] = fp_precision_bits(low & 0xFFFFFFFFu, 32, 64);
+            cpu->xmm[reg][1] = fp_precision_bits(low >> 32, 32, 64);
+        } else {
+            cpu->xmm[reg][0] = fp_precision_bits(low, 64, 32)
+                             | (fp_precision_bits(high, 64, 32) << 32);
+            cpu->xmm[reg][1] = 0;
+        }
+        return 1;
+    }
     if (kind >= XPIDER_VEC_WIDEN_FIRST && kind <= XPIDER_VEC_WIDEN_LAST) {
         uint64_t source[2], result[4];
         if (!read_widen_source(cpu, operand, (mode & XPIDER_VEC_MEMORY) != 0,
@@ -2192,20 +2218,13 @@ static int run_conversion(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
     if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
     next_rip = cpu->rip;
     if (second == 0x5A) {
-        if (mandatory != 0 && mandatory != 0xF2 && mandatory != 0xF3) return -1;
-        if (mandatory == 0) {
-            /* Two singles in the low half become two doubles. */
-            if (op.kind == OP_REG) {
-                source = cpu->xmm[op.reg][0];
-            } else if (!load_n(cpu, address_of(cpu, &op, next_rip), 8,
-                               &source)) {
-                return 0;
-            }
-            cpu->xmm[reg][0] = fp_precision_bits(source & 0xFFFFFFFFu, 32, 64);
-            cpu->xmm[reg][1] = fp_precision_bits((source >> 32) & 0xFFFFFFFFu,
-                                                 32, 64);
-            return 1;
+        if (mandatory == 0 || mandatory == 0x66) {
+            unsigned kind = mandatory == 0 ? XPIDER_VEC_CVTPS2PD : XPIDER_VEC_CVTPD2PS;
+            return xpider_xmm_alu(cpu,
+                op.kind == OP_REG ? (uint64_t)op.reg : address_of(cpu, &op, next_rip),
+                (unsigned)reg, kind | (op.kind == OP_REG ? 0 : XPIDER_VEC_MEMORY));
         }
+        if (mandatory != 0xF2 && mandatory != 0xF3) return -1;
         {
             unsigned source_width = mandatory == 0xF2 ? 64 : 32;
             unsigned target_width = source_width == 32 ? 64 : 32;
