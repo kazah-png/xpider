@@ -33,6 +33,7 @@ VOLUME_UNITY = 0x10000
 OUTPUT_MATRIX_LAYOUT = struct.Struct("<4i")
 OUTPUT_MATRIX_IDENTITY = (VOLUME_UNITY, 0, 0, VOLUME_UNITY)
 MAX_VOLUME_RAMP_FRAMES = 10 * SAMPLE_RATE
+MAX_RATE_RAMP_FRAMES = 10 * SAMPLE_RATE
 MAX_START_DELAY_FRAMES = 10 * SAMPLE_RATE
 MICROSECONDS_PER_SECOND = 1_000_000
 RESAMPLE_HOLD = 0
@@ -67,7 +68,7 @@ class AudioVoice:
     """One synthetic voice: PCM data, master/channel gains and a read position."""
 
     __slots__ = ("handle", "pcm", "frames", "loop", "volume", "channel_volumes", "position",
-                 "active", "paused", "pending", "source_rate", "phase",
+                 "active", "paused", "pending", "source_rate", "source_rate_ramp", "phase",
                  "resampling_mode", "loop_start", "loop_end", "loop_remaining", "volume_ramp",
                  "channel_volume_ramp", "output_matrix", "output_matrix_ramp", "start_delay",
                  "consumed_frames", "completed_buffers",
@@ -92,6 +93,7 @@ class AudioVoice:
         self.paused = False
         self.pending = deque()
         self.source_rate = SAMPLE_RATE
+        self.source_rate_ramp = None
         self.phase = 0
         self.resampling_mode = RESAMPLE_HOLD
         self.consumed_frames = self.completed_buffers = 0
@@ -264,6 +266,42 @@ def _saturate(value: int) -> int:
         SAMPLE_MAX if value > SAMPLE_MAX else value)
 
 
+def _floor_sum(count: int, modulus: int, slope: int, offset: int) -> int:
+    """Sum floor((slope*i+offset)/modulus) for i in [0,count).
+
+    Normalize negative coefficients, then transpose the remaining
+    lattice rectangle using Euclidean division. Work is logarithmic
+    in the denominator rather than linear in elapsed output frames.
+    """
+    q, slope = divmod(slope, modulus)
+    r, offset = divmod(offset, modulus)
+    total = q * count * (count - 1) // 2 + r * count
+    while True:
+        q, slope = divmod(slope, modulus)
+        r, offset = divmod(offset, modulus)
+        total += q * count * (count - 1) // 2 + r * count
+        top = slope * count + offset
+        if top < modulus:
+            return total
+        count, offset = divmod(top, modulus)
+        slope, modulus = modulus, slope
+
+
+def _rate_units(rate: int, ramp, skipped: int, count: int) -> int:
+    """Exact cursor increment over a subinterval of an output-rate ramp."""
+    if ramp is None:
+        return rate * count
+    if skipped == 0 and count == 1:
+        return rate  # The current boundary is already quantized.
+    start, target, duration, elapsed = ramp
+    elapsed += skipped
+    active = min(count, max(0, duration - elapsed))
+    delta = target - start
+    return (start * active + _floor_sum(active, duration, delta,
+                                       delta * elapsed + duration // 2)
+            + target * (count - active))
+
+
 class AudioDevice:
     """A mixer over guest PCM buffers with a deterministic clock."""
 
@@ -376,14 +414,22 @@ class AudioDevice:
         return voice.output_matrix
 
     def set_sample_rate(self, handle: int, rate: int) -> bool:
-        """Change the source rate, retaining the current fractional position."""
-        voice = self.voices.get(handle)
-        if voice is None or not isinstance(rate, int) or isinstance(rate, bool):
-            return False
-        if not MIN_SOURCE_RATE <= rate <= MAX_SOURCE_RATE:
+        """Change the source rate and cancel automation, retaining the cursor."""
+        return self.set_sample_rate_ramp(handle, rate, 0)
+
+    def set_sample_rate_ramp(self, handle: int, target: int, frames: int) -> bool:
+        """Reach an integer source rate over output-clock frames."""
+        voice = self.voices.get(handle) if type(handle) is int else None
+        if (voice is None or type(target) is not int
+                or not MIN_SOURCE_RATE <= target <= MAX_SOURCE_RATE
+                or type(frames) is not int or not 0 <= frames <= MAX_RATE_RAMP_FRAMES):
             return False
         self.sync()
-        voice.source_rate = rate
+        if frames == 0 or voice.source_rate == target:
+            voice.source_rate = target
+            voice.source_rate_ramp = None
+        else:
+            voice.source_rate_ramp = (voice.source_rate, target, frames, 0)
         return True
 
     def set_resampling_mode(self, handle: int, mode: int) -> bool:
@@ -586,6 +632,19 @@ class AudioDevice:
                     self._ramp_matrix_coefficient(start, target, duration, elapsed)
                     for start, target in zip(starts, targets))
                 voice.output_matrix_ramp = (starts, targets, duration, elapsed)
+        # Rate automation advances on the same output clock even when
+        # idle, delayed or paused. Retain the old envelope for cursor
+        # integration: a rendered frame uses its rate before advancing.
+        rate, ramp = voice.source_rate, voice.source_rate_ramp
+        if ramp is not None:
+            start, target, duration, elapsed = ramp
+            elapsed += output_frames
+            if elapsed >= duration:
+                voice.source_rate = target
+                voice.source_rate_ramp = None
+            else:
+                voice.source_rate = self._ramp_gain(start, target, duration, elapsed)
+                voice.source_rate_ramp = (start, target, duration, elapsed)
         # Only the portion of a bulk advance after the gate opens can
         # consume PCM. The gate itself elapses even while paused or idle.
         delayed = min(voice.start_delay, output_frames)
@@ -596,7 +655,7 @@ class AudioDevice:
         # A rational source cursor with denominator SAMPLE_RATE makes
         # repeated one-frame advances and a bulk clock jump identical.
         initial_phase = voice.phase
-        frames, phase = divmod(initial_phase + output_frames * voice.source_rate,
+        frames, phase = divmod(initial_phase + _rate_units(rate, ramp, delayed, output_frames),
                                SAMPLE_RATE)
         remaining = voice.frames - voice.position
         if voice.loop:
@@ -628,8 +687,22 @@ class AudioDevice:
             voice.completed_buffers = min(COUNTER_MAX, voice.completed_buffers + 1)
             # Locate the earliest output-frame boundary that consumed this
             # many whole source frames, even inside a bulk capture skip.
-            elapsed = (crossed * SAMPLE_RATE - initial_phase
-                       + voice.source_rate - 1) // voice.source_rate
+            required = crossed * SAMPLE_RATE - initial_phase
+            if ramp is None:
+                elapsed = (required + rate - 1) // rate
+            else:
+                # The integrated rounded rates are strictly increasing
+                # (every supported rate is positive). Locate the first
+                # boundary reaching the required source units without
+                # walking the skipped output frames.
+                left, right = 1, output_frames
+                while left < right:
+                    middle = (left + right) // 2
+                    if _rate_units(rate, ramp, delayed, middle) >= required:
+                        right = middle
+                    else:
+                        left = middle + 1
+                elapsed = left
             boundary = min(COUNTER_MAX, self.rendered + delayed + elapsed)
             if len(voice.completions) == MAX_COMPLETIONS:
                 voice.completion_dropped = min(COUNTER_MAX, voice.completion_dropped + 1)
@@ -772,7 +845,7 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "SetVoiceVolume", "SetVoiceVolumeRamp", "SetVoiceChannelVolumes",
                  "SetVoiceChannelVolumeRamp", "SetVoiceOutputMatrix", "GetVoiceOutputMatrix",
                  "SetVoiceOutputMatrixRamp",
-                 "SetVoicePaused", "SetVoiceSampleRate",
+                 "SetVoicePaused", "SetVoiceSampleRate", "SetVoiceSampleRateRamp",
                  "SetVoiceResamplingMode", "SetVoiceLoopRegion", "SetVoiceStartDelay", "VoicePosition",
                  "FramesRendered", "GetVoiceState",
                  "ReadVoiceCompletion", "ReadVoiceCompletions", "GetVoiceCompletionStats", "FlushVoiceQueue", "StopVoice",
@@ -894,6 +967,11 @@ def audio_services(device: AudioDevice, memory):
 
     def set_voice_sample_rate(handle=0, rate=0, *_rest):
         return int(device.set_sample_rate(handle, rate))
+
+    def set_voice_sample_rate_ramp(handle=0, target=0, frames=0, *_rest):
+        if type(frames) is not int or not 0 <= frames <= COUNTER_MAX:
+            return 0
+        return int(device.set_sample_rate_ramp(handle, target, frames & 0xFFFFFFFF))
 
     def set_voice_resampling_mode(handle=0, mode=0, *_rest):
         return int(device.set_resampling_mode(handle, mode))
@@ -1019,6 +1097,7 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "GetVoiceOutputMatrix"): get_voice_output_matrix,
         ("audio.dll", "SetVoicePaused"): set_voice_paused,
         ("audio.dll", "SetVoiceSampleRate"): set_voice_sample_rate,
+        ("audio.dll", "SetVoiceSampleRateRamp"): set_voice_sample_rate_ramp,
         ("audio.dll", "SetVoiceResamplingMode"): set_voice_resampling_mode,
         ("audio.dll", "SetVoiceLoopRegion"): set_voice_loop_region,
         ("audio.dll", "SetVoiceStartDelay"): set_voice_start_delay,

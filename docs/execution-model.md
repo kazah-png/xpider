@@ -3238,7 +3238,31 @@ remain restricted to the separate virtual reservation arena.
   `rate / 48000` source frames. The fractional part survives rate changes,
   pauses, loop wraps and queued buffer transitions. A replacement buffer
   resets the cursor; `VoicePosition` reports its whole source-frame position. The
-  rate applies to every queued buffer on its voice.
+  rate applies to every queued buffer on its voice; a direct rate
+  change cancels any rate envelope.
+- `SetVoiceSampleRateRamp(handle, target, frames)` independently
+  automates the integer source rate between 8,000 and 96,000 Hz
+  across 0..480,000 output-clock frames. The frame count is the low
+  DWORD, the target is a full integer rate. A valid request first
+  synchronizes to the current time; zero duration or an identical
+  target settles immediately, otherwise the new envelope starts
+  at the integer rate already reached. At boundary k of N, the
+  rate is nearest integer (half up) to the linear interpolation of
+  the two fixed endpoints. The output frame at k uses that rate for
+  its resampler and subsequent cursor advance; the target is reached
+  exactly at boundary N. The fractional cursor is never reset.
+  Envelopes advance even while the voice is idle, delayed or paused,
+  but those frames consume no PCM. The rate automation survives
+  buffer replacement, loop/queue transitions and stop; release
+  resets it, independently of other gain envelopes or voices.
+  `GetVoiceState` reports the reached rate without changing the
+  fixed record layout. Invalid handles, targets or durations return
+  zero before synchronization. A bulk clock jump integrates the
+  same rounded per-frame rates with a Euclidean floor sum, and
+  locates each completion by searching the strictly increasing
+  integrated source units, not by walking the skipped frames.
+  This changes source playback speed, not an independent time-stretch
+  or hardware pitch effect.
 - `SetVoiceResamplingMode(handle, mode)` selects zero-order hold (0, the
   default), linear interpolation (1) or area-filtered downsampling (2),
   returning 1 on success and 0 for an

@@ -99,6 +99,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Ramp a voice's integer sample rate across output-clock frames
+  without resetting the rational cursor. Exact floor sums integrate
+  the quantized rates across skipped capture frames and recover
+  completion boundaries, including finite loops and queues.
+  Seven numerical PCM tests cover all resamplers, independent voices,
+  retargeting, delays and huge clock jumps.
+
 - Decode the unmodified V_MAD_U64_U32 and V_MAD_I64_I32 VOP3B
   forms with a consecutive VGPR accumulator and destination pair.
   Both 64-bit result words and the bit-64 lane mask publish from
