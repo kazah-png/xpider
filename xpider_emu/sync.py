@@ -755,6 +755,9 @@ class EventTable:
         self.scheduler = scheduler
         self._objects: dict[int, WaitObject] = {}
         self._names: dict[bytes, WaitObject] = {}
+        # A combined signal/wait can be retried after a cooperative switch.
+        # Retain exactly one original argument tuple per blocked thread.
+        self._signal_waits: dict[int, tuple[int, int, int]] = {}
         self._next_handle = 1
         self._clock_registered = False
         self.critical_sections = CriticalSections(scheduler)
@@ -774,6 +777,7 @@ class EventTable:
 
     def abandon_thread(self, index: int) -> None:
         """Release all mutex ownership on termination, regardless of recursion."""
+        self._signal_waits.pop(index, None)
         for obj in self._unique_objects():
             obj.waiters.discard(index)
             if isinstance(obj, Mutex) and obj.abandon(index):
@@ -1032,6 +1036,54 @@ class EventTable:
         self._block((obj,), timeout)
         return WAIT_TIMEOUT
 
+    def signal_and_wait(self, signal_handle: int, wait_handle: int,
+                        timeout: int, alertable: int = 0) -> tuple[int, int]:
+        """Signal or release once, then use the existing bounded wait path.
+
+        The cooperative service may re-enter at the same guest CALL after
+        switching threads. Only the wait is retried, with its original
+        deadline and target. No host handles, APCs or native atomicity.
+        """
+        index = self.scheduler.index
+        pending = self._signal_waits.get(index)
+
+        def fail(error):
+            self._signal_waits.pop(index, None)
+            self._clear_waiters()
+            return self._finish(WAIT_FAILED), error
+
+        if (type(timeout) is not int or not 0 <= timeout <= INFINITE
+                or type(alertable) is not int or alertable != 0):
+            return fail(ERROR_INVALID_PARAMETER)
+        if (type(signal_handle) is not int or not 0 < signal_handle < 1 << 64
+                or type(wait_handle) is not int or not 0 < wait_handle < 1 << 64):
+            return fail(ERROR_INVALID_HANDLE)
+        arguments = (signal_handle, wait_handle, timeout)
+        if pending is None:
+            signal = self._objects.get(signal_handle)
+            target = self._objects.get(wait_handle)
+            # Validate both handles and the release preconditions before
+            # changing any object. The source cannot be a timer or thread.
+            if (not isinstance(signal, (Event, Mutex, Semaphore)) or target is None):
+                return fail(ERROR_INVALID_HANDLE)
+            if isinstance(signal, Mutex):
+                if not self.release_mutex(signal_handle):
+                    return fail(ERROR_NOT_OWNER)
+            elif isinstance(signal, Semaphore):
+                if self.release_semaphore(signal_handle, 1) is None:
+                    return fail(ERROR_TOO_MANY_POSTS)
+            else:
+                self.set(signal_handle)
+            self._signal_waits[index] = arguments
+        elif pending != arguments:
+            # The guest normally re-enters with unchanged register inputs.
+            # Do not silently repeat a release if that contract is broken.
+            return fail(ERROR_INVALID_PARAMETER)
+
+        result = self.wait(wait_handle, timeout)  # may raise Blocked
+        self._signal_waits.pop(index, None)
+        return result, ERROR_INVALID_HANDLE if result == WAIT_FAILED else 0
+
     def wait_multiple(self, handles, wait_all: bool = False, timeout: int = 0) -> int:
         """Wait on several handles; returns the satisfied object's index."""
         self.poll_timers(self.scheduler.cpu.tsc)
@@ -1186,6 +1238,11 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
         result = table.wait(handle, timeout & 0xFFFFFFFF)
         return fail(ERROR_INVALID_HANDLE, result) if result == WAIT_FAILED else result
 
+    def signal_and_wait(signal=0, target=0, timeout=0, alertable=0, *_rest):
+        result, error = table.signal_and_wait(signal, target,
+                                               timeout & 0xFFFFFFFF, alertable & 0xFFFFFFFF)
+        return fail(error, result) if error else result
+
     def invalid_wait():
         # A failed retry must still clear the original wait registration
         # and deadline. The empty wait never consumes an object.
@@ -1232,6 +1289,7 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
         ("kernel32.dll", "ReleaseSemaphore"): release_semaphore,
         ("kernel32.dll", "WaitForSingleObject"): wait_for_single_object,
         ("kernel32.dll", "WaitForMultipleObjects"): wait_for_multiple_objects,
+        ("kernel32.dll", "SignalObjectAndWait"): signal_and_wait,
         ("kernel32.dll", "CloseHandle"): lambda handle, *_args: table.close(handle),
         ("kernel32.dll", "DuplicateHandle"): duplicate_handle_service(
             memory, table.duplicate, set_last_error=set_last_error),
@@ -1246,7 +1304,7 @@ SYNC_SYMBOLS = ("CreateEventW", "CreateMutexW", "CreateSemaphoreW",
                 "CreateWaitableTimerW", "OpenEventW", "OpenMutexW", "OpenSemaphoreW",
                 "OpenWaitableTimerW", "SetWaitableTimer", "CancelWaitableTimer", "SetEvent",
                 "ResetEvent", "ReleaseMutex", "ReleaseSemaphore",
-                "WaitForSingleObject", "WaitForMultipleObjects", "CloseHandle", "DuplicateHandle") + CRITICAL_SECTION_SYMBOLS + SRW_LOCK_SYMBOLS + CONDITION_VARIABLE_SYMBOLS + ADDRESS_WAIT_SYMBOLS
+                "WaitForSingleObject", "WaitForMultipleObjects", "SignalObjectAndWait", "CloseHandle", "DuplicateHandle") + CRITICAL_SECTION_SYMBOLS + SRW_LOCK_SYMBOLS + CONDITION_VARIABLE_SYMBOLS + ADDRESS_WAIT_SYMBOLS
 
 
 def sync_service_placeholders():

@@ -654,8 +654,8 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   terminated; explicit thread exit is not a process-exit callback.
 - With `--win32-sync`, `kernel32!CreateEventW`, `CreateMutexW`,
   `CreateSemaphoreW`, `SetEvent`, `ResetEvent`, `ReleaseMutex`,
-  `ReleaseSemaphore`, `WaitForSingleObject` and `WaitForMultipleObjects` model
-  kernel wait objects.
+  `ReleaseSemaphore`, `WaitForSingleObject`, `WaitForMultipleObjects` and
+  `SignalObjectAndWait` model kernel wait objects.
   [CreateEventW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createeventw)
   and [CreateMutexW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createmutexw)
   accept only null security attributes. BOOL arguments use
@@ -686,6 +686,23 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   Subsequent waits behave normally after acquisition until a new owner
   terminates while holding the mutex. The runtime cannot repair the protected
   guest state; the guest must decide whether it remains consistent.
+  [SignalObjectAndWait](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-signalobjectandwait)
+  accepts a virtual event, owned mutex or non-full semaphore to signal
+  (one semaphore permit or one recursion-level release) and any live
+  supported wait object as target, including an alias or the same object.
+  The two full-width handles and low-DWORD timeout and false alertable
+  flag are validated before signaling. This subset has no APCs.
+  Wrong-kind/unknown handles fail with 6, non-owner mutex with 288,
+  full semaphore with 298, alertable requests with 87. The successful
+  signal happens once; a per-thread pending tuple survives cooperative
+  switches. Every re-entry retries only the target acquisition with the
+  original deadline. A changed retry tuple fails with 87; a target
+  closed after wake fails with 6; an already signaled source handle may
+  close without repeating or undoing its completed signal. Completion,
+  timeout, failed retry and thread termination remove the pending tuple.
+  Satisfied, abandoned and timed-out waits preserve last error. No
+  native atomicity guarantee: this is a bounded cooperative operation,
+  not a host wait, kernel APC mechanism or Windows scheduler.
   Separate from the HANDLE namespace, the same option enables
   [critical sections](https://learn.microsoft.com/en-us/windows/win32/sync/critical-section-objects)
   in guest-provided, aligned, readable and writable 40-byte Win64
