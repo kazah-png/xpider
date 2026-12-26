@@ -627,7 +627,7 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   kernel wait objects.
   [CreateEventW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createeventw)
   and [CreateMutexW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createmutexw)
-  accept only null security attributes and null names. BOOL arguments use
+  accept only null security attributes. BOOL arguments use
   the low DWORD, not stray high register bits. With the per-thread error
   slot enabled, unsupported creation arguments set 87 and a full table
   sets 8; neither allocates a handle. SetEvent and ResetEvent reject
@@ -639,8 +639,7 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   array is checked before any acquisition; a failed retry clears the
   original wait registration and deadline. Satisfied, abandoned and
   timed-out waits preserve the previous error. These are synthetic
-  error choices; named objects, security attributes and host handles
-  remain unsupported. Mutexes are owned and recursive: a second thread blocks
+  error choices; security attributes and host handles remain unsupported. Mutexes are owned and recursive: a second thread blocks
   until the owner releases, and a non-owner release fails. When a synthetic
   thread terminates (normal return, HLT or ExitThread), all mutexes it
   still owns become available and abandoned, with recursion reset to zero.
@@ -765,7 +764,7 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   No real host mutex or thread is used. Semaphores count
   down on acquire and cannot exceed their maximum.
   [CreateSemaphoreW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createsemaphorew)
-  accepts only unnamed objects with null security attributes. Initial and
+  accepts null security attributes. For new objects, initial and
   maximum counts are signed low-DWORD LONGs, with
   0 <= initial <= maximum <= 0x7fffffff and maximum > 0.
   [ReleaseSemaphore](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-releasesemaphore)
@@ -798,8 +797,37 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   without spending instruction steps. Waits re-check object state when
   resumed, not in real-time signal order. An unknown handle in either wait
   API returns `WAIT_FAILED`.
+- The four wide creation routines also accept a bounded synthetic
+  [named wait-object namespace](https://learn.microsoft.com/en-us/windows/win32/sync/object-names).
+  A non-null name must supply one through 259 nonzero UTF-16 code units
+  and a readable terminator; names compare raw units case-sensitively
+  and must not contain a backslash. No host lookup, terminal-session or
+  private namespace is performed. Event, mutex, semaphore and timer
+  names share this one process-local namespace. A new named object sets
+  last error to zero; creation of an existing same-kind object allocates
+  a distinct handle with error 183 and keeps all original parameters
+  (including counts, ownership, reset mode and timer state).
+  A different kind at the same name fails with error 6.
+  `OpenEventW`, `OpenMutexW`, `OpenSemaphoreW` and `OpenWaitableTimerW`
+  resolve existing same-kind objects under the same sync opt-in.
+  They accept only the full modeled access mask (low DWORD 0x1f0001
+  for mutexes, 0x1f0003 otherwise) and a false low-DWORD inherit flag,
+  rather than silently granting broader access than requested.
+  Missing names fail with error 2; wrong-kind names fail with 6;
+  malformed arguments fail with 87; exhaustion fails with 8.
+  Successful open preserves last error. Unnamed creation retains the
+  previous semantics. The full 24-handle quota includes aliases and
+  thread completion handles; handle values are not recycled.
+  Aliases share event signals, mutex recursion/abandonment, semaphore
+  counts and timer deadlines. Closing one handle leaves other aliases
+  alive; the final close removes the name and permits new creation.
+  Close is conservatively refused for any alias with a registered
+  waiter on the shared object. A multiple wait mentioning two aliases
+  of the same object is rejected before acquisition, with error 87.
+  No cross-process sharing, inheritance, access-rights enforcement,
+  security attributes or file-mapping names are modeled.
 - [CreateWaitableTimerW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createwaitabletimerw)
-  creates a separate unnamed wait object with null security attributes,
+  creates a separate wait object with null security attributes,
   initially nonsignaled. The low DWORD of manual-reset selects persistent
   notification or auto-reset synchronization semantics. It shares the
   existing bounded wait table but is not an event: SetEvent and ResetEvent

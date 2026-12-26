@@ -23,6 +23,9 @@ MAX_OBJECTS = 24
 MAX_HANDLES_PER_WAIT = 16
 MAX_SEMAPHORE_COUNT = 0x7FFFFFFF
 ERROR_NOT_ENOUGH_MEMORY = 8
+ERROR_FILE_NOT_FOUND = 2
+ERROR_ALREADY_EXISTS = 183
+MAX_OBJECT_NAME_UNITS = 259
 ERROR_NOT_OWNER = 288
 ERROR_TOO_MANY_POSTS = 298
 ERROR_TIMEOUT = 1460
@@ -750,6 +753,7 @@ class EventTable:
     def __init__(self, scheduler) -> None:
         self.scheduler = scheduler
         self._objects: dict[int, WaitObject] = {}
+        self._names: dict[bytes, WaitObject] = {}
         self._next_handle = 1
         self._clock_registered = False
         self.critical_sections = CriticalSections(scheduler)
@@ -760,9 +764,16 @@ class EventTable:
         self.address_waits = AddressWaits(scheduler)
         scheduler.add_halt_observer(self.abandon_thread)
 
+    def _unique_objects(self):
+        seen = set()
+        for obj in self._objects.values():
+            if id(obj) not in seen:
+                seen.add(id(obj))
+                yield obj
+
     def abandon_thread(self, index: int) -> None:
         """Release all mutex ownership on termination, regardless of recursion."""
-        for obj in self._objects.values():
+        for obj in self._unique_objects():
             obj.waiters.discard(index)
             if isinstance(obj, Mutex) and obj.abandon(index):
                 self._wake(obj)
@@ -781,6 +792,30 @@ class EventTable:
         self._next_handle += 1
         self._objects[handle] = obj
         return handle
+
+    def named_create(self, kind, name: bytes, create, *, valid=True):
+        """Create or acquire a distinct handle for one local named wait object."""
+        existing = self._names.get(name)
+        if existing is not None:
+            if type(existing) is not kind:
+                return 0, ERROR_INVALID_HANDLE
+            handle = self._add(existing)
+            return (handle, ERROR_ALREADY_EXISTS) if handle else (0, ERROR_NOT_ENOUGH_MEMORY)
+        if not valid:
+            return 0, ERROR_INVALID_PARAMETER
+        handle = create()
+        if handle:
+            self._names[name] = self._objects[handle]
+        return (handle, 0) if handle else (0, ERROR_NOT_ENOUGH_MEMORY)
+
+    def named_open(self, kind, name: bytes):
+        existing = self._names.get(name)
+        if existing is None:
+            return 0, ERROR_FILE_NOT_FOUND
+        if type(existing) is not kind:
+            return 0, ERROR_INVALID_HANDLE
+        handle = self._add(existing)
+        return (handle, 0) if handle else (0, ERROR_NOT_ENOUGH_MEMORY)
 
     def create(self, manual_reset: bool = False, signaled: bool = False) -> int:
         return self._add(Event(manual_reset=bool(manual_reset),
@@ -805,6 +840,11 @@ class EventTable:
         if obj is None or obj.waiters:
             return 0
         del self._objects[handle]
+        if not any(other is obj for other in self._objects.values()):
+            for name, named in self._names.items():
+                if named is obj:
+                    del self._names[name]
+                    break
         if isinstance(obj, ThreadCompletion):
             self.scheduler.thread_handles.pop(handle, None)
         return 1
@@ -829,7 +869,7 @@ class EventTable:
 
     def next_timer_deadline(self) -> int | None:
         deadlines = []
-        for obj in self._objects.values():
+        for obj in self._unique_objects():
             if not isinstance(obj, WaitableTimer) or obj.deadline is None:
                 continue
             if obj.period_ticks:
@@ -850,7 +890,7 @@ class EventTable:
         if not self._clock_registered:
             return False
         woke = False
-        for obj in self._objects.values():
+        for obj in self._unique_objects():
             if not isinstance(obj, WaitableTimer) or obj.deadline is None or now < obj.deadline:
                 continue
             if obj.period_ticks:
@@ -942,7 +982,7 @@ class EventTable:
         return previous
 
     def _clear_waiters(self) -> None:
-        for obj in self._objects.values():
+        for obj in self._unique_objects():
             obj.waiters.discard(self.scheduler.index)
 
     def _finish(self, result: int) -> int:
@@ -991,7 +1031,7 @@ class EventTable:
         if not 0 < len(handles) <= MAX_HANDLES_PER_WAIT or len(set(handles)) != len(handles):
             return self._finish(WAIT_FAILED)
         objects = [self._objects.get(handle) for handle in handles]
-        if any(obj is None for obj in objects):
+        if any(obj is None for obj in objects) or len({id(obj) for obj in objects}) != len(objects):
             return self._finish(WAIT_FAILED)
         if self._expired():
             return self._finish(WAIT_TIMEOUT)
@@ -1022,31 +1062,67 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
             set_last_error(code)
         return result
 
-    def create_event(attributes=0, manual_reset=0, initial_state=0, name=0, *_rest):
-        if attributes or name:
+    def read_name(pointer):
+        # Keep exact guest UTF-16 code units (no host names or conversion).
+        if memory is None or type(pointer) is not int or not 0 < pointer < 1 << 64:
+            return None
+        raw = bytearray()
+        try:
+            for i in range(MAX_OBJECT_NAME_UNITS + 1):
+                unit = memory.read(pointer + 2*i, 2)
+                if unit == b"\0\0":
+                    return bytes(raw) if raw else None
+                if unit == b"\\\0" or i == MAX_OBJECT_NAME_UNITS:
+                    return None  # no global, local, or private namespace syntax
+                raw.extend(unit)
+        except MemoryFault:
+            return None
+        return None
+
+    def create_object(kind, attributes, pointer, create, *, valid=True):
+        if attributes:
             return fail(ERROR_INVALID_PARAMETER)
-        handle = table.create(bool(manual_reset & 0xFFFFFFFF),
-                              bool(initial_state & 0xFFFFFFFF))
-        return handle or fail(ERROR_NOT_ENOUGH_MEMORY)
+        if not pointer:
+            if not valid:
+                return fail(ERROR_INVALID_PARAMETER)
+            return create() or fail(ERROR_NOT_ENOUGH_MEMORY)
+        name = read_name(pointer)
+        if name is None:
+            return fail(ERROR_INVALID_PARAMETER)
+        # Existing objects retain their creation parameters. New invalid
+        # semaphore counts cannot create an object, even at capacity.
+        handle, error = table.named_create(kind, name, create, valid=valid)
+        return fail(error, handle)  # named creation sets 0 or ALREADY_EXISTS
+
+    def open_object(kind, all_access, access, inherit, pointer):
+        # The synthetic model has no security descriptor or inheritance.
+        # Only the full modeled access is supported; never silently grant
+        # an unrestricted handle when the caller requests a limited one.
+        if (access & 0xFFFFFFFF) != all_access or inherit & 0xFFFFFFFF:
+            return fail(ERROR_INVALID_PARAMETER)
+        name = read_name(pointer)
+        if name is None:
+            return fail(ERROR_INVALID_PARAMETER)
+        handle, error = table.named_open(kind, name)
+        return handle if handle else fail(error)
+
+    def create_event(attributes=0, manual_reset=0, initial_state=0, name=0, *_rest):
+        return create_object(Event, attributes, name, lambda: table.create(
+            bool(manual_reset & 0xFFFFFFFF), bool(initial_state & 0xFFFFFFFF)))
 
     def create_mutex(attributes=0, initial_owner=0, name=0, *_rest):
-        if attributes or name:
-            return fail(ERROR_INVALID_PARAMETER)
-        handle = table.create_mutex(bool(initial_owner & 0xFFFFFFFF))
-        return handle or fail(ERROR_NOT_ENOUGH_MEMORY)
+        return create_object(Mutex, attributes, name, lambda: table.create_mutex(
+            bool(initial_owner & 0xFFFFFFFF)))
 
     def create_semaphore(attributes=0, initial=0, maximum=0, name=0, *_rest):
         initial, maximum = _signed_long(initial), _signed_long(maximum)
-        # Named objects and security attributes are not modeled.
-        if attributes or name or not _valid_semaphore_counts(initial, maximum):
-            return fail(ERROR_INVALID_PARAMETER)
-        handle = table.create_semaphore(initial, maximum)
-        return handle or fail(ERROR_NOT_ENOUGH_MEMORY)
+        return create_object(Semaphore, attributes, name,
+                             lambda: table.create_semaphore(initial, maximum),
+                             valid=_valid_semaphore_counts(initial, maximum))
 
     def create_timer(attributes=0, manual_reset=0, name=0, *_rest):
-        if attributes or name:
-            return fail(ERROR_INVALID_PARAMETER)
-        return table.create_timer(bool(manual_reset & 0xFFFFFFFF)) or fail(ERROR_NOT_ENOUGH_MEMORY)
+        return create_object(WaitableTimer, attributes, name, lambda: table.create_timer(
+            bool(manual_reset & 0xFFFFFFFF)))
 
     def set_timer(handle, due_pointer, period, completion, argument, resume, *_rest):
         if not isinstance(table.get(handle), WaitableTimer):
@@ -1118,7 +1194,9 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
         # HANDLE is pointer-sized in the guest's Windows x64 ABI.
         handles = [int.from_bytes(raw[index:index + 8], "little")
                    for index in range(0, len(raw), 8)]
-        if len(set(handles)) != len(handles):
+        objects = [table.get(handle) for handle in handles]
+        live = [obj for obj in objects if obj is not None]
+        if len(set(handles)) != len(handles) or len({id(obj) for obj in live}) != len(live):
             return invalid_wait()
         result = table.wait_multiple(handles, bool(wait_all & 0xFFFFFFFF),
                                      timeout & 0xFFFFFFFF)
@@ -1129,6 +1207,14 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
         ("kernel32.dll", "CreateMutexW"): create_mutex,
         ("kernel32.dll", "CreateSemaphoreW"): create_semaphore,
         ("kernel32.dll", "CreateWaitableTimerW"): create_timer,
+        ("kernel32.dll", "OpenEventW"): lambda access=0, inherit=0, name=0, *_rest: open_object(
+            Event, 0x1F0003, access, inherit, name),
+        ("kernel32.dll", "OpenMutexW"): lambda access=0, inherit=0, name=0, *_rest: open_object(
+            Mutex, 0x1F0001, access, inherit, name),
+        ("kernel32.dll", "OpenSemaphoreW"): lambda access=0, inherit=0, name=0, *_rest: open_object(
+            Semaphore, 0x1F0003, access, inherit, name),
+        ("kernel32.dll", "OpenWaitableTimerW"): lambda access=0, inherit=0, name=0, *_rest: open_object(
+            WaitableTimer, 0x1F0003, access, inherit, name),
         ("kernel32.dll", "SetWaitableTimer"): set_timer,
         ("kernel32.dll", "CancelWaitableTimer"): cancel_timer,
         ("kernel32.dll", "SetEvent"): set_event,
@@ -1146,7 +1232,8 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
 
 
 SYNC_SYMBOLS = ("CreateEventW", "CreateMutexW", "CreateSemaphoreW",
-                "CreateWaitableTimerW", "SetWaitableTimer", "CancelWaitableTimer", "SetEvent",
+                "CreateWaitableTimerW", "OpenEventW", "OpenMutexW", "OpenSemaphoreW",
+                "OpenWaitableTimerW", "SetWaitableTimer", "CancelWaitableTimer", "SetEvent",
                 "ResetEvent", "ReleaseMutex", "ReleaseSemaphore",
                 "WaitForSingleObject", "WaitForMultipleObjects", "CloseHandle") + CRITICAL_SECTION_SYMBOLS + SRW_LOCK_SYMBOLS + CONDITION_VARIABLE_SYMBOLS + ADDRESS_WAIT_SYMBOLS
 
