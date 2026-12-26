@@ -1924,7 +1924,8 @@ allocation-family ownership, not a separately enumerable process heap.
   `78` SET_BLEND_CONSTANT(rgba),
   `79` SET_COLOR_TRANSFER(mode),
   `80` RESOLVE_COLOR_RECT_SRGB(source offset, sample count, sx, sy, dx, dy, width, height),
-  `81` SET_DEPTH_RANGE(minimum, maximum)
+  `81` SET_DEPTH_RANGE(minimum, maximum),
+  `82` GENERATE_TEXTURE_MIPS_SRGB(offset, width, height, levels)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -2810,10 +2811,10 @@ allocation-family ownership, not a separately enumerable process heap.
   with both raster paths, all address modes, fractional levels and
   blend modes. Feedback checks use the actual encoded byte sizes.
   Invalid packets leave format, levels and fractional selection intact;
-  an older texture bind restores RGBA8. Render targets and
-  GENERATE_TEXTURE_MIPS remain RGBA8, with no sRGB render-target conversion, compressed render
-  targets, compressed mip generation, hardware layouts or native surface
-  descriptors.
+  an older texture bind restores RGBA8. Render targets and mip generation use packed RGBA8 bytes.
+  Explicit sRGB output and mip-generation commands do not introduce
+  compressed render targets, compressed mip generation, hardware layouts
+  or native surface descriptors.
 - BC1 stores an eight-byte little-endian block per 4x4 logical texels:
   two RGB565 endpoints followed by sixteen two-bit selectors, low bits
   first in row-major order. Expand endpoints by repeating the high bits
@@ -2962,6 +2963,18 @@ allocation-family ownership, not a separately enumerable process heap.
   must be writable: the command stages all of it before a single write
   and never rewrites level zero. It does not bind or select levels, nor
   consult the active filter, blend, wrap or colour mask.
+  `GENERATE_TEXTURE_MIPS_SRGB` (82) has exactly the same packet shape,
+  layout, span checks and one-write publication. It decodes the previous
+  level's RGB bytes to linear UNORM16 using the standard sRGB transfer
+  curve, integrates the same rational areas, rounds each linear mean
+  half up, then encodes it to the nearest sRGB byte. Alpha is averaged
+  as raw bytes, with no premultiplication or alpha weighting. Every
+  level consumes the previous level's newly encoded bytes; this is
+  intentionally quantized, not a single direct integral from level zero.
+  The explicit selection is independent of texture binding, output
+  transfer and all other draw state. It supports the packed byte
+  layout only (including identical treatment of the three colour
+  channels in BGRA order), not compressed, pitched or native surfaces.
 - `SET_WRAP(0)` clamps sampling to the texel at the edge and `SET_WRAP(1)`
   repeats the texture, addressing every fetched texel modulo its size, so
   bilinear samples blend across the seam. Clamping is the default and applies

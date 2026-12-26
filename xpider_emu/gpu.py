@@ -112,6 +112,7 @@ CMD_SET_BLEND_CONSTANT = 78
 CMD_SET_COLOR_TRANSFER = 79
 CMD_RESOLVE_COLOR_RECT_SRGB = 80
 CMD_SET_DEPTH_RANGE = 81
+CMD_GENERATE_TEXTURE_MIPS_SRGB = 82
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -1472,8 +1473,8 @@ class GpuDevice:
 
     @classmethod
     def _downsample_mip(cls, source: bytes, width: int, height: int,
-                        new_width: int, new_height: int) -> bytes:
-        """Exact area-filtered RGBA, independently rounded per channel."""
+                        new_width: int, new_height: int, srgb: bool = False) -> bytes:
+        """Exact area-filtered RGBA, optionally in UNORM16 linear light."""
         output = bytearray(new_width * new_height * PIXEL_BYTES)
         xs = cls._mip_weights(width, new_width)
         ys = cls._mip_weights(height, new_height)
@@ -1486,15 +1487,30 @@ class GpuDevice:
                         start = (sy * width + sx) * PIXEL_BYTES
                         weight = wy * wx
                         for channel in range(PIXEL_BYTES):
-                            totals[channel] += source[start + channel] * weight
+                            value = source[start + channel]
+                            if srgb and channel < 3:
+                                value = _SRGB_LINEAR_WORDS[value]
+                            totals[channel] += value * weight
                 dest = (y * new_width + x) * PIXEL_BYTES
-                output[dest:dest + PIXEL_BYTES] = bytes(
-                    (total + divisor // 2) // divisor for total in totals)
+                channels = [(total + divisor // 2) // divisor for total in totals]
+                if srgb:
+                    channels[:3] = [_linear_srgb_byte(v, 65535) for v in channels[:3]]
+                output[dest:dest + PIXEL_BYTES] = bytes(channels)
         return bytes(output)
 
     def generate_texture_mips(self, offset: int, width: int, height: int,
                               levels: int) -> bool:
-        """Generate the packed lower levels without changing any bind state."""
+        """Generate raw byte-filtered packed lower levels."""
+        return self._generate_texture_mips(offset, width, height, levels, False)
+
+    def generate_texture_mips_srgb(self, offset: int, width: int, height: int,
+                                   levels: int) -> bool:
+        """Generate packed sRGB lower levels with independently linear alpha."""
+        return self._generate_texture_mips(offset, width, height, levels, True)
+
+    def _generate_texture_mips(self, offset: int, width: int, height: int,
+                               levels: int, srgb: bool) -> bool:
+        """Stage lower levels without altering any binding or draw state."""
         chain = self._texture_mip_chain(offset, width, height, levels)
         if chain is None or len(chain) < 2:
             return False
@@ -1516,7 +1532,7 @@ class GpuDevice:
         output = bytearray()
         for _, new_width, new_height, _ in chain[1:]:
             previous = self._downsample_mip(
-                previous, width, height, new_width, new_height)
+                previous, width, height, new_width, new_height, srgb)
             output.extend(previous)
             width, height = new_width, new_height
         self.memory.write(VRAM_BASE + first_lower, bytes(output))
@@ -2640,6 +2656,7 @@ class GpuDevice:
         CMD_DRAW_MULTISAMPLE_TEXTURED_POINTS_LINES: (8, "draw_multisample_textured_points_lines", True),
         CMD_READ_DEPTH_STENCIL: (2, "read_depth_stencil", True),
         CMD_GENERATE_TEXTURE_MIPS: (5, "generate_texture_mips", True),
+        CMD_GENERATE_TEXTURE_MIPS_SRGB: (5, "generate_texture_mips_srgb", True),
         CMD_SET_TEXTURE_LOD: (2, "set_texture_lod", True),
         CMD_SET_WRAP_AXES: (3, "set_wrap_axes", True),
         CMD_SET_TEXTURE_FORMAT: (6, "set_texture_format", True),
