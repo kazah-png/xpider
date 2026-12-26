@@ -2326,8 +2326,31 @@ allocation-family ownership, not a separately enumerable process heap.
   hardware clamping or per-component OOB return behaviour. Destinations,
   synchronous mask-independent execution, aliases, earlier writes to
   the mutable snapshot and all-or-nothing publication follow the
-  plain scalar load path. No descriptor-backed vector loads, driver
-  descriptor heaps or physical resource translation are implemented.
+  plain scalar load path. No driver descriptor heaps or physical
+  resource translation are implemented.
+- Both window dispatches accept gfx1030 untyped MUBUF
+  `BUFFER_LOAD_DWORD/X2/X3/X4` from an independently bounded raw
+  V# resource. SRSRC selects four consecutive four-aligned ordinary
+  SGPRs; the first three words hold the same 48-bit window-relative
+  base, zero stride/swizzle and byte extent. Word 3 must be the
+  canonical RDNA raw flag word `0x31014000` (resource level 1,
+  raw OOB mode 3). The public field layout is in RDNA 2 ISA
+  section 8.1 and Tables 29, 32–37. With OFFEN set, each active lane
+  supplies an unsigned VGPR byte offset; without OFFEN, VADDR must
+  be zero and contributes no offset. SOFFSET is an unsigned ordinary
+  SGPR or inline zero. The unsigned 12-bit instruction displacement
+  is added to those offsets and the base without wrapping. Base,
+  displacement, scalar and active lane offsets must each be
+  dword-aligned, the whole advertised resource must lie in the window,
+  and each active lane's complete dword group must fit in the resource.
+  All active reads finish before the destination VGPR group is
+  published, even when it aliases VADDR. Inactive lanes preserve all
+  destination words; EXEC, VCC and SCC are unchanged. Earlier writes
+  to a private mutable window are visible, and vmcnt(0) is synchronous.
+  The subset rejects unsupported flags, formats, IDXEN, swizzle,
+  structured resources, cache/coherency modifiers and out-of-resource
+  accesses; it does not implement native OOB zero-fill, formatted
+  access, resource stores or driver descriptors.
 - `RUN_WAVE32_MUTABLE` binds a disjoint, aligned read/write VRAM window of
   4 bytes to 64 KiB, a multiple of four; unlike the previous command there
   is no v0 output span. It executes against a private copy of that window

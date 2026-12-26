@@ -99,6 +99,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Four untyped gfx1030 MUBUF dword read widths consume a canonical raw
+  descriptor in four SGPRs, with optional per-lane unsigned byte offsets.
+  Six regressions compare 400 masked batches and 32,000 destination
+  lane/word positions against an independent byte ledger, retaining
+  inactive values and flags and rejecting malformed or out-of-resource
+  accesses. Both window dispatches retain all-or-nothing publication.
+
 - Five scalar S_BUFFER_LOAD widths accept aligned, raw byte descriptors
   within the explicit wave data window. Resource extent and full load
   extent are checked separately; no stride/swizzle or hardware OOB
