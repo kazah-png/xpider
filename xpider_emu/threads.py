@@ -72,6 +72,7 @@ class ThreadState:
         self.creation_tick = 0
         self.exit_tick: int | None = None
         self.execution_ticks = 0
+        self.description = b""  # guest WCHAR units, independently assigned
 
     @property
     def runnable(self) -> bool:

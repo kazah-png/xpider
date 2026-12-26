@@ -99,6 +99,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- GetThreadDescription and SetThreadDescription now bind when both
+  thread and memory services are enabled. Descriptions belong to each
+  synthetic thread, and every query returns a distinct fixed LocalFree
+  allocation through the guest pointer slot. HRESULT failures retain
+  the original metadata and output; neither call modifies last error.
+
 - The thirteen bounded global integer atomic operations, at both dword
   and qword widths, accept ordinary scalar base pairs plus unsigned
   lane offsets in addition to the existing full vector addresses.

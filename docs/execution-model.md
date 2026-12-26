@@ -892,6 +892,27 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   A returned code equal to 259 is still a valid termination result: use
   a wait to distinguish it from a running thread. Handle duplication,
   thread access rights and per-thread detach callbacks remain unimplemented.
+- With both `--win32-threads` and `--win32-memory`,
+  [`SetThreadDescription`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-setthreaddescription)
+  and [`GetThreadDescription`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreaddescription)
+  attach a bounded WCHAR sequence to the same current-thread pseudo-handle
+  or issued, unclosed worker handle. Each thread starts with an empty
+  description, including suspended workers. The setter snapshots at most
+  1,023 nonzero 16-bit code units followed by a readable NUL; it stores
+  the exact units without consulting a host encoding. Replacement or
+  clearing affects only that thread; terminated workers retain their
+  metadata until the synthetic run ends and their unclosed handles
+  remain queryable. The getter checks a complete writable eight-byte
+  output first, allocates a separately owned fixed local-memory block
+  containing the exact description and terminator, then publishes the
+  guest pointer. Each successful query transfers that copy to the caller
+  for LocalFree; editing or freeing a copy never changes the saved
+  description. Return values are 32-bit HRESULTs (0 on success,
+  0x80070006 invalid handle, 0x80070057 invalid buffer or missing
+  terminator/over-limit, 0x8007000E allocation exhaustion); failures
+  leave the output and stored description unchanged. Neither service
+  changes the guest's last-error value. Thread access rights, host
+  names, cross-process handles and native thread APIs are not modelled.
 - With `--win32-threads`,
   [`GetThreadTimes`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadtimes)
   accepts a current-thread pseudo-handle or issued, unclosed worker

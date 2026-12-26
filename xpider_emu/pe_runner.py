@@ -27,6 +27,7 @@ from .sync import SYNC_SYMBOLS, EventTable, event_services, sync_service_placeho
 from .threads import (CLIENT_PROCESS_OFFSET, CLIENT_THREAD_OFFSET, LAST_ERROR_OFFSET,
                       MAIN_THREAD_ID, SYNTHETIC_PROCESS_ID, THREAD_EXIT_ADDRESS,
                       THREAD_SYMBOLS, Scheduler, thread_services)
+from .thread_description import THREAD_DESCRIPTION_SYMBOLS, thread_description_services
 from .tls import TLSDirectory, parse_tls
 from .unwind import unwind_directory, unwind_functions
 from .win32_tls import FLS_SYMBOLS, TLS_SYMBOLS, TlsTable, fls_services, tls_services
@@ -331,6 +332,9 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     if win32_threads:
         for key, callback in thread_services().items():
             registry.setdefault(key, callback)
+    if win32_threads and win32_memory:
+        for key, callback in thread_description_services().items():
+            registry.setdefault(key, callback)
     if win32_sync:
         for key, callback in sync_service_placeholders().items():
             registry.setdefault(key, callback)
@@ -389,7 +393,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
             if module.name.casefold() == "kernel32.dll":
                 if symbol.name == "CloseHandle":
                     close_addresses.append(address)
-                if symbol.name in THREAD_SYMBOLS:
+                if symbol.name in THREAD_SYMBOLS or symbol.name in THREAD_DESCRIPTION_SYMBOLS:
                     thread_addresses.setdefault(symbol.name, []).append(address)
                 elif symbol.name in TLS_SYMBOLS + FLS_SYMBOLS:
                     tls_addresses.setdefault(symbol.name, []).append(address)
@@ -632,6 +636,10 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         cpu.process_heap = ProcessHeap(memory)
         cpu.process_heaps = ProcessHeapTable(cpu.process_heap)
         cpu.local_memory = LocalMemory(memory)
+        if win32_threads:
+            for key, callback in thread_description_services(cpu.scheduler, cpu.local_memory).items():
+                for address in thread_addresses.get(key[1], ()):
+                    cpu.replace_service(address, callback)
         for key, callback in memory_services(heap, set_last_error=last_error_setter,
                                                process_heap=cpu.process_heaps,
                                                local_memory=cpu.local_memory).items():
