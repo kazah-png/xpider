@@ -1902,7 +1902,8 @@ allocation-family ownership, not a separately enumerable process heap.
   sample count, vertex offset, index offset, index count, shaded),
   `77` SET_DEPTH_BOUNDS(enable, minimum, maximum),
   `78` SET_BLEND_CONSTANT(rgba),
-  `79` SET_COLOR_TRANSFER(mode)
+  `79` SET_COLOR_TRANSFER(mode),
+  `80` RESOLVE_COLOR_RECT_SRGB(source offset, sample count, sx, sy, dx, dy, width, height)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -2465,6 +2466,21 @@ allocation-family ownership, not a separately enumerable process heap.
   alpha testing and blend state do not affect the transfer. Guest code may
   fill the planes directly or bind and draw to them separately. It also
   consumes the planes written by DRAW_MULTISAMPLE_TRIANGLE.
+- `RESOLVE_COLOR_RECT_SRGB` uses the same explicit planes, rectangle,
+  full-span checks and overlap snapshot, but interprets each stored
+  R, G and B byte as sRGB. Decode each sample to a linear UNORM16
+  integer (round half up), average the equally weighted linear
+  integers (round half up), and encode to the nearest sRGB byte
+  using the same integer threshold curves as the existing byte
+  transfer. Alpha is averaged directly as a byte, independently of
+  RGB, with no premultiplication or alpha weighting. The wider
+  resolve grid retains all 256 identical-sample encoded byte values,
+  including dark colours. For example, equally weighted black and
+  white resolve to RGB 188 rather than the byte mean 128. This is
+  an explicit deterministic quantized resolve, not native hardware
+  attachment precision. It neither depends on nor changes fragment
+  transfer, logic, sample mask, depth/stencil or other draw state.
+  The original byte resolve remains bit-for-bit unchanged.
 - `DRAW_MULTISAMPLE_TRIANGLE` draws a solid triangle into the same
   explicit two-, four- or eight-plane layout. Its six coordinates are
   signed DWORDs in integer pixel units; the color is a raw RGBA word.
@@ -3036,7 +3052,8 @@ allocation-family ownership, not a separately enumerable process heap.
   floating-point blend precision or a native attachment format.
   Raw solid and legacy Gouraud draws, clears, colour copies, byte
   resolves and presentation remain byte operations; no implicit
-  retagging or gamma-aware resolve is performed. sRGB output and
+  retagging or gamma-aware resolve is performed; command 80 explicitly
+  selects the separate sRGB resolve. sRGB output and
   bitwise logic combination are intentionally unsupported together:
   either setter rejects an incompatible selection without changing
   state. Select linear output before enabling logic, or a fixed/custom

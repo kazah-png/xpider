@@ -110,6 +110,7 @@ CMD_DRAW_MULTISAMPLE_TEXTURED_POINTS_LINES = 76
 CMD_SET_DEPTH_BOUNDS = 77
 CMD_SET_BLEND_CONSTANT = 78
 CMD_SET_COLOR_TRANSFER = 79
+CMD_RESOLVE_COLOR_RECT_SRGB = 80
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -177,19 +178,19 @@ _TEXTURE_LAYOUTS += tuple(_TEXTURE_LAYOUTS[fmt]
                           for fmt in _SRGB_BASE_FORMATS.values())
 
 
-def _srgb_linear_byte(encoded: int) -> int:
-    """Inverse sRGB transfer, rounded once to the nearest linear byte.
+def _srgb_linear_value(encoded: int, maximum: int) -> int:
+    """Inverse sRGB transfer, rounded to the nearest linear integer.
 
     The low branch applies to byte values 0..10 (encoded/255 <= 0.04045).
     For the other bytes the normalized value is ((200*c+2805)/53805)**(12/5).
-    Compare its fifth power to each half-byte threshold using integers, so
+    Compare its fifth power to each half-integer threshold using integers, so
     neither host libm rounding nor floating-point execution enters the table.
     """
     if encoded <= 10:
-        return (encoded * 100 + 646) // 1292
-    numerator = (200 * encoded + 2805) ** 12 * 510 ** 5
+        return (encoded * maximum * 100 + 255 * 646) // (255 * 1292)
+    numerator = (200 * encoded + 2805) ** 12 * (2 * maximum) ** 5
     denominator = 53805 ** 12
-    lo, hi = 0, 255
+    lo, hi = 0, maximum
     while lo < hi:
         mid = (lo + hi) // 2
         if numerator >= denominator * (2 * mid + 1) ** 5:
@@ -199,20 +200,22 @@ def _srgb_linear_byte(encoded: int) -> int:
     return lo
 
 
-_SRGB_LINEAR_BYTES = tuple(_srgb_linear_byte(c) for c in range(256))
+_SRGB_LINEAR_BYTES = tuple(_srgb_linear_value(c, 255) for c in range(256))
+_SRGB_LINEAR_WORDS = tuple(_srgb_linear_value(c, 65535) for c in range(256))
 
-def _linear_srgb_byte(linear: int) -> int:
+
+def _linear_srgb_byte(linear: int, maximum: int = 255) -> int:
     """Forward sRGB transfer, rounded to the nearest encoded byte.
 
-    Only zero lies in the low linear branch on the byte grid. Above it,
-    compare (linear/255)**(5/12) to ((2*m+1)/510 + .055)/1.055
+    The low branch is a rational scale. Above it,
+    compare (linear/maximum)**(5/12) to ((2*m+1)/510 + .055)/1.055
     by raising both positive sides to the twelfth power. The integer
     comparison gives the exact half-byte rounding threshold.
     """
-    if linear == 0:
-        return 0
+    if linear * 10000000 <= maximum * 31308:
+        return (2 * linear * 1292 * 255 + maximum * 100) // (2 * maximum * 100)
     numerator = linear ** 5 * 107610 ** 12
-    denominator = 255 ** 5
+    denominator = maximum ** 5
     lo, hi = 0, 255
     while lo < hi:
         mid = (lo + hi) // 2
@@ -389,6 +392,16 @@ class GpuDevice:
     def resolve_color_rect(self, source: int, samples: int, sx: int, sy: int,
                            dx: int, dy: int, width: int, height: int) -> bool:
         """Resolve equally weighted RGBA8 sample planes into the bound target."""
+        return self._resolve_color_rect(source, samples, sx, sy, dx, dy, width, height, False)
+
+    def resolve_color_rect_srgb(self, source: int, samples: int, sx: int, sy: int,
+                                dx: int, dy: int, width: int, height: int) -> bool:
+        """Resolve explicitly sRGB-encoded sample planes through linear UNORM16."""
+        return self._resolve_color_rect(source, samples, sx, sy, dx, dy, width, height, True)
+
+    def _resolve_color_rect(self, source: int, samples: int, sx: int, sy: int,
+                            dx: int, dy: int, width: int, height: int,
+                            srgb: bool) -> bool:
         if (not self._valid_sample_span(source, samples)
                 or not all(type(v) is int for v in (sx, sy, dx, dy, width, height))
                 or width <= 0 or height <= 0
@@ -412,8 +425,15 @@ class GpuDevice:
         for line in range(height):
             start = (sy + line) * stride + sx * PIXEL_BYTES
             rows = (plane[start:start + row_bytes] for plane in planes)
-            resolved = bytes((sum(channel) + samples // 2) // samples
-                             for channel in zip(*rows))
+            if srgb:
+                resolved = bytes(
+                    (sum(channel) + samples // 2) // samples if i % PIXEL_BYTES == 3 else
+                    _linear_srgb_byte((sum(_SRGB_LINEAR_WORDS[c] for c in channel)
+                                       + samples // 2) // samples, 65535)
+                    for i, channel in enumerate(zip(*rows)))
+            else:
+                resolved = bytes((sum(channel) + samples // 2) // samples
+                                 for channel in zip(*rows))
             self.memory.write(self._pixel_address(dx, dy + line), resolved)
         return True
 
@@ -2613,6 +2633,7 @@ class GpuDevice:
         CMD_SET_DEPTH_BOUNDS: (4, "set_depth_bounds", True),
         CMD_SET_BLEND_CONSTANT: (2, "set_blend_constant", True),
         CMD_SET_COLOR_TRANSFER: (2, "set_color_transfer", True),
+        CMD_RESOLVE_COLOR_RECT_SRGB: (9, "resolve_color_rect_srgb", True),
         CMD_SET_BORDER_COLOR: (2, "set_border_color", True),
         CMD_SET_ALPHA_STATE: (3, "set_alpha_state", True),
         CMD_SET_INDEX_FORMAT: (2, "set_index_format", True),
