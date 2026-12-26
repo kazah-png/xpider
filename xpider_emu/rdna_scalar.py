@@ -129,7 +129,9 @@ def _source(selector: int, registers: list[int], literal: int) -> int:
 # Special mask registers and qword immediates are deliberately not aliases
 # for a pair. Shift and bit-test counts are ordinary dword operands.
 MASK64 = (1 << 64) - 1
-SOP1_64 = frozenset((4, 6, 8))  # MOV, CMOV, NOT
+SOP1_PAIR_64 = frozenset((4, 6, 8, 12))  # MOV, CMOV, NOT, BREV
+SOP1_REDUCE_64 = frozenset((14, 16, 18, 20, 22, 24))
+SOP1_64 = SOP1_PAIR_64 | SOP1_REDUCE_64
 SOP2_LOGIC_64 = {
     15: operator.and_, 17: operator.or_, 19: operator.xor,
     21: lambda a, b: a & ~b, 23: lambda a, b: a | ~b,
@@ -157,7 +159,13 @@ def decode_scalar64(word):
         op = src1
         if op not in SOP1_64:
             return None
-        kind, sources, pairs = "scalar64-unary", (src0,), (src0, dst)
+        kind, sources = "scalar64-unary", (src0,)
+        if op in SOP1_REDUCE_64:
+            if dst >= SGPR_COUNT:
+                raise ScalarProgramError("unsupported scalar reduction destination")
+            pairs = (src0,)
+        else:
+            pairs = (src0, dst)
     elif word & SOPC_MASK == SOPC_ENCODING:
         op = dst
         if op not in SOPC_64:
@@ -194,7 +202,26 @@ def execute_scalar64(kind, op, dst, sources, registers, literal, scc):
     if kind == "scalar64-unary":
         if op == 6 and not scc:
             return scc
-        result = MASK64 ^ a if op == 8 else a
+        if op in SOP1_REDUCE_64:
+            if op in (14, 16):  # BCNT0, BCNT1
+                result = a.bit_count()
+                if op == 14:
+                    result = 64 - result
+                scc = int(result != 0)
+            elif op in (18, 20):  # FF0, FF1 (least significant bit first)
+                candidate = MASK64 ^ a if op == 18 else a
+                result = (candidate & -candidate).bit_length() - 1
+            else:  # FLBIT unsigned, or first bit unlike the sign
+                candidate = MASK64 ^ a if op == 24 and a >> 63 else a
+                result = 64 - candidate.bit_length() if candidate else -1
+            registers[dst] = result & MASK32
+            return scc
+        if op == 12:
+            result = 0
+            for bit in range(64):
+                result = (result << 1) | ((a >> bit) & 1)
+        else:
+            result = MASK64 ^ a if op == 8 else a
         if op == 8:
             scc = int(result != 0)
     elif kind == "scalar64-compare":

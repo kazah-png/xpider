@@ -1858,7 +1858,7 @@ remain restricted to the separate virtual reservation arena.
   ABSDIFF takes the absolute value of the wrapped signed difference
   (INT_MIN remains 0x80000000) and sets SCC for nonzero results.
   The first 64-bit scalar subset shares the same SCC rules:
-  SOP1 `S_MOV_B64`, `S_CMOV_B64`, `S_NOT_B64`; SOP2
+  SOP1 `S_MOV_B64`, `S_CMOV_B64`, `S_NOT_B64`, `S_BREV_B64`; SOP2
   `S_CSELECT_B64`, `S_AND_B64`, `S_OR_B64`, `S_XOR_B64`,
   `S_ANDN2_B64`, `S_ORN2_B64`, `S_NAND_B64`, `S_NOR_B64`,
   `S_XNOR_B64`, `S_LSHL_B64`, `S_LSHR_B64`, `S_ASHR_I64`;
@@ -1874,6 +1874,18 @@ remain restricted to the separate virtual reservation arena.
   or a single following literal word. Qword literals, qword
   inline constants and special register pairs are not supported.
   Odd or incomplete pairs are rejected at decode time.
+  Six additional SOP1 forms reduce a qword to a single ordinary
+  SGPR (including an odd register or either word of the source).
+  `S_BCNT0_I32_B64` and `S_BCNT1_I32_B64` count zero and one bits,
+  respectively, setting SCC iff the count is nonzero.
+  `S_FF0_I32_B64` and `S_FF1_I32_B64` search from the least
+  significant bit; `S_FLBIT_I32_B64` finds the first one from
+  the most significant bit and `S_FLBIT_I32_I64` finds the
+  first bit unlike the sign. Searches return the zero-based
+  distance from the indicated end, or 0xffffffff when no
+  matching bit exists. BREV reverses all 64 bits; BREV and
+  the searches preserve SCC. Reductions snapshot both input
+  words and only write the named destination dword.
   The 32-bit sources can be an ordinary scalar register, an inline integer, or one
   literal operand per instruction. `S_BRANCH` and `S_CBRANCH_SCC0/1` use a
   signed word displacement relative to the next instruction. Targets must
@@ -1898,7 +1910,7 @@ remain restricted to the separate virtual reservation arena.
   continue with empty EXEC. The wave executes the standalone scalar
   subset's nineteen SOP2 arithmetic/bitwise/select operations and twelve
   signed/unsigned SOPC predicates against the same SGPR file, plus
-  the nineteen qword scalar forms above with ordinary even SGPR pairs.
+  the twenty-six qword scalar forms above with ordinary even SGPR pairs.
   SCC has the same carry, borrow, signed-overflow, selection and
   nonzero-result rules as the scalar dispatch. SOPC sets it to the
   predicate result. CSELECT reads but does not change it; MUL preserves it. The two scalar sources may be SGPRs,
