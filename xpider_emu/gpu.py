@@ -114,6 +114,8 @@ CMD_RESOLVE_COLOR_RECT_SRGB = 80
 CMD_SET_DEPTH_RANGE = 81
 CMD_GENERATE_TEXTURE_MIPS_SRGB = 82
 CMD_SET_FILL_MODE = 83
+CMD_DRAW_INDEXED_INDIRECT = 84
+CMD_DRAW_MULTISAMPLE_INDEXED_INDIRECT = 85
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -2221,6 +2223,75 @@ class GpuDevice:
                                       primitives, color)
         return True
 
+    def _draw_indexed_indirect(self, vertex_offset, index_offset, instance_offset,
+                               argument_offset, draw, *, layered, budget):
+        """Snapshot a five-DWORD record and execute one bounded direct batch."""
+        if (not all(type(v) is int and 0 <= v < VRAM_SIZE
+                    for v in (vertex_offset, index_offset, instance_offset))
+                or type(argument_offset) is not int or argument_offset % 4
+                or not 0 <= argument_offset <= VRAM_SIZE - 20):
+            return False
+        try:
+            raw = self.memory.read(VRAM_BASE + argument_offset, 20)
+        except MemoryFault:
+            return False
+        indices, instances, first_index, base, first_instance = struct.unpack("<IIIiI", raw)
+        if (indices > budget or instances > MAX_INSTANCES or indices * instances > budget):
+            return False
+        if not indices or not instances:
+            return True  # no geometry, instance data or attachment access
+        record_size = LAYERED_INSTANCE_BYTES if layered else INSTANCE_BYTES
+        index_offset += first_index * self.index_width
+        instance_offset += first_instance * record_size
+        # The existing direct path checks complete selected spans,
+        # geometry, translations, texture feedback and attachment state.
+        # This record overrides the base vertex only for this batch.
+        previous = self.base_vertex
+        try:
+            self.base_vertex = base
+            return draw(vertex_offset, index_offset, indices, instance_offset, instances)
+        finally:
+            self.base_vertex = previous
+
+    def draw_indexed_indirect(self, vertex_offset: int, index_offset: int,
+                              instance_offset: int, argument_offset: int,
+                              mode: int, color: int) -> bool:
+        """Fetch draw arguments from VRAM for any ordinary indexed instance layout."""
+        if (type(mode) is not int or not 0 <= mode <= 5
+                or type(color) is not int or not 0 <= color <= DEPTH_MAX):
+            return False
+        draws = (lambda *args: self.draw_indexed_instanced(*args, color),
+                 self.draw_indexed_shaded_instanced, self.draw_textured_instanced,
+                 self.draw_textured_shaded_instanced, self.draw_textured_array_instanced,
+                 self.draw_textured_array_shaded_instanced)
+        return self._draw_indexed_indirect(vertex_offset, index_offset, instance_offset,
+                                           argument_offset, draws[mode],
+                                           layered=mode >= 4, budget=MAX_INDICES)
+
+    def draw_multisample_indexed_indirect(self, offset: int, depth_offset: int, samples: int,
+                                          vertex_offset: int, index_offset: int,
+                                          instance_offset: int, argument_offset: int,
+                                          mode: int) -> bool:
+        """Fetch one indirect indexed triangle batch into explicit sample planes."""
+        if (type(mode) is not int or mode not in (1, 4, 5)
+                or self.primitive_topology not in (TOPOLOGY_TRIANGLES, TOPOLOGY_STRIP, TOPOLOGY_FAN)
+                or type(vertex_offset) is not int or vertex_offset % 4
+                or not self._valid_sample_span(offset, samples)
+                or not self._valid_sample_depth_span(depth_offset, samples)
+                or (offset < depth_offset + samples * DEPTH_STENCIL_READBACK_BYTES
+                    and depth_offset < offset + samples * FRAMEBUFFER_BYTES)):
+            return False
+
+        def draw(*args):
+            if mode == 1:
+                return self.draw_multisample_shaded_instanced(offset, depth_offset, samples, *args)
+            return self.draw_multisample_textured_array_instanced(
+                offset, depth_offset, samples, *args, int(mode == 5))
+
+        return self._draw_indexed_indirect(vertex_offset, index_offset, instance_offset,
+                                           argument_offset, draw, layered=mode >= 4,
+                                           budget=MAX_MULTISAMPLE_INDICES)
+
     def _draw_solid_geometry(self, vertices, primitives, color: int) -> None:
         for primitive in primitives:
             if len(primitive) == 3:
@@ -2716,6 +2787,8 @@ class GpuDevice:
         CMD_SET_BLEND_EQUATION: (7, "set_blend_equation", True),
         CMD_SET_DEPTH_TEXTURE_COMPARE: (5, "set_depth_texture_compare", True),
         CMD_DRAW_INDEXED_INSTANCED: (7, "draw_indexed_instanced", True),
+        CMD_DRAW_INDEXED_INDIRECT: (7, "draw_indexed_indirect", True),
+        CMD_DRAW_MULTISAMPLE_INDEXED_INDIRECT: (9, "draw_multisample_indexed_indirect", True),
         CMD_DRAW_TEXTURED_INSTANCED: (6, "draw_textured_instanced", True),
         CMD_DRAW_VERTICES: (5, "draw_vertices", True),
         CMD_DRAW_TEXTURED_VERTICES: (4, "draw_textured_vertices", True),

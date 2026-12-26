@@ -1954,7 +1954,10 @@ allocation-family ownership, not a separately enumerable process heap.
   `80` RESOLVE_COLOR_RECT_SRGB(source offset, sample count, sx, sy, dx, dy, width, height),
   `81` SET_DEPTH_RANGE(minimum, maximum),
   `82` GENERATE_TEXTURE_MIPS_SRGB(offset, width, height, levels),
-  `83` SET_FILL_MODE(mode)
+  `83` SET_FILL_MODE(mode),
+  `84` DRAW_INDEXED_INDIRECT(vertex offset, index offset, instance offset, argument offset, mode, color),
+  `85` DRAW_MULTISAMPLE_INDEXED_INDIRECT(colour offset, depth offset, sample count,
+  vertex offset, index offset, instance offset, argument offset, mode)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -3206,6 +3209,35 @@ allocation-family ownership, not a separately enumerable process heap.
   front-face culling (`2`). A positive signed area is front facing in this
   y-down framebuffer, so the mode discards the opposite winding for solid,
   shaded and depth-tested triangles; an unknown mode rejects the buffer.
+- The two indirect indexed draw packets fetch a single 20-byte
+  [draw argument record](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_draw_indexed_instanced_indirect_args)
+  from a checked, four-byte-aligned VRAM offset when the packet executes.
+  Its little-endian fields are index count per instance, instance
+  count, first index, signed base vertex, and first instance (`<IIIiI`).
+  First index selects the packed 16/32-bit index range, and first
+  instance selects the 8-byte translation or 12-byte layered instance
+  range, using nonwrapping arithmetic. The record's signed base
+  overrides the bound base vertex only for this batch; the previous
+  binding is restored even on failure. Restart cuts are recognized
+  before rebasing, as in the direct draw.
+  Command 84 mode 0 selects solid instanced geometry (with its explicit
+  RGBA word), 1 affine RGBA/depth, 2 textured, 3 modulated textured,
+  4 layered textured and 5 layered modulated textured. Command 85
+  accepts modes 1, 4 and 5 for explicit multisample triangles, retaining
+  the corresponding direct path's valid topology, vertex alignment,
+  attachment ranges and non-overlap rules. Each count is independently
+  limited to the direct budget (4096 indices, or 256 with samples;
+  64 instances), and their product cannot exceed the index budget.
+  A zero count is a successful no-draw after packet, base-offset and
+  record checks, with no geometry, texture, instance or attachment
+  memory access. Nonzero draws use the checked direct paths: only
+  the selected index and instance ranges are read, the vertex prefix
+  and all translations are validated, and staged fragment behavior
+  is unchanged. The argument bytes are snapshotted before any draw,
+  including when they alias an output. A preceding synthetic shader
+  may produce the arguments; there is no native indirect buffer
+  descriptor, count-buffer execution, command-list generation or
+  asynchronous GPU scheduling.
 - `SET_FILL_MODE(mode)` (83) selects the original filled triangles (0,
   default) or a synthetic wireframe outline (1). Cull and reject
   degenerate triangles before constructing the outline. Each of the
