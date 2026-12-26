@@ -38,6 +38,8 @@ DRIVE_FIXED = 3
 FILE_BASIC_INFO = 0
 FILE_STANDARD_INFO = 1
 FILE_NAME_INFO = 2
+FILE_STREAM_INFO = 7
+FILE_COMPRESSION_INFO = 8
 FILE_ATTRIBUTE_TAG_INFO = 9
 FILE_FULL_DIRECTORY_INFO = 14
 FILE_FULL_DIRECTORY_RESTART_INFO = 15
@@ -528,6 +530,16 @@ class VirtualFiles:
             # No disk clusters, sparse extents or pending deletes.
             # A directory has no byte stream; its synthetic extent is zero.
             return struct.pack("<QQIBB2x", size, size, 1, 0, int(entry.directory)), 0
+        if info_class == FILE_STREAM_INFO:
+            # One unnamed data stream, no alternate names or disk allocation.
+            # Directories are metadata objects and have no data stream at all.
+            if entry.directory:
+                return None, ERROR_NO_MORE_FILES
+            name = "::$DATA".encode("utf-16-le")
+            return struct.pack("<IIQQ", 0, len(name), size, size) + name, 0
+        if info_class == FILE_COMPRESSION_INFO:
+            # COMPRESSION_FORMAT_NONE, no compression units or disk clusters.
+            return struct.pack("<Q8x", size), 0
         if info_class == FILE_ATTRIBUTE_TAG_INFO:
             return struct.pack("<II", attr, 0), 0
         if info_class == FILE_NAME_INFO:
@@ -855,7 +867,13 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             return fail(error)
         if not output:
             return fail(ERROR_INVALID_PARAMETER)
+        if info_class == FILE_STREAM_INFO and (type(output) is not int
+                                               or not 0 < output < 1 << 64
+                                               or output % 8):
+            return fail(ERROR_INVALID_PARAMETER)
         if capacity is not None and capacity < len(record):
+            if info_class == FILE_STREAM_INFO:
+                return fail(ERROR_INSUFFICIENT_BUFFER)
             if info_class != FILE_NAME_INFO or capacity < 4:
                 return fail(ERROR_INVALID_PARAMETER)
             # FILE_NAME_INFO publishes the required byte length on a

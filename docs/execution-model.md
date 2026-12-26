@@ -1499,13 +1499,17 @@ remain restricted to the separate virtual reservation arena.
   the bytes are identical. These IDs are scoped to this guest table,
   not permanent or host disk identities. Link count is 1.
 - [`GetFileInformationByHandleEx`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getfileinformationbyhandleex)
-  supports four read-only fixed record classes, using their Win64
+  supports five read-only fixed record classes, using their Win64
   layouts: FileBasicInfo (0, 40 bytes: four fixed timestamps including
   change time, file/directory attributes and zero padding), FileStandardInfo
   (1, 24 bytes: allocation and EOF lengths both equal the supplied
   byte count (zero for directories), link count 1, delete-pending zero,
   directory flag 1 for directories and 0 for files, zero padding),
-  FileAttributeTagInfo (9, eight bytes: attributes and zero reparse tag),
+  [FileCompressionInfo](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_compression_info)
+  (8, 16 bytes: byte extent followed by COMPRESSION_FORMAT_NONE and
+  zero unit, chunk, cluster shifts and reserved bytes; zero extent
+  for directories), FileAttributeTagInfo (9, eight bytes: attributes
+  and zero reparse tag),
   FileIdInfo (18, 24 bytes: 64-bit volume serial
   and a 128-bit little-endian representation of the same file index).
   The class and buffer size use their low DWORDs. The declared size
@@ -1516,6 +1520,19 @@ remain restricted to the separate virtual reservation arena.
   0 on failure; success preserves optional last error. Neither changes
   a cursor, allocates a handle nor reads host metadata. Allocation length
   is a property of the byte-backed synthetic file, not a disk layout.
+- [FileStreamInfo](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_stream_info)
+  (7) returns a single 38-byte record for each regular file in flat
+  or tree mode, including metadata-only and empty files. The 24-byte
+  header contains a zero next offset, name byte length 14, and
+  identical 64-bit stream and allocation lengths; the UTF-16LE
+  name `::$DATA` follows without a terminator. The guest output must
+  be eight-byte aligned. A short capacity fails with
+  ERROR_INSUFFICIENT_BUFFER without publishing a partial record;
+  an invalid aligned span or misaligned output fails with
+  ERROR_INVALID_PARAMETER. Directories have no byte stream in this
+  model and return ERROR_NO_MORE_FILES. The unnamed stream describes
+  existing bytes, not a new path spelling; alternate named streams,
+  physical allocation and compression are absent.
 - In explicit tree mode only, five volume-discovery imports describe
   the one synthetic C: drive: [GetLogicalDrives](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getlogicaldrives)
   returns mask 4 and [GetLogicalDriveStringsW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getlogicaldrivestringsw)

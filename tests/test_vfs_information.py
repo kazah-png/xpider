@@ -117,7 +117,7 @@ class FileInformationTests(unittest.TestCase):
             self.assertEqual(self.call(LEGACY, self.handle, pointer), 0)
             self.assertEqual(self.errors[-1], 87)
         for cls in range(30):
-            if cls not in (0, 1, 9, 18):
+            if cls not in (0, 1, 7, 8, 9, 18):
                 self.assertEqual(self.call(EXTENDED, self.handle, cls, OUT, 104), 0)
                 self.assertEqual(self.errors[-1], 87)
         for cls in (0, 1, 9, 18):
@@ -148,7 +148,7 @@ class FileInformationTests(unittest.TestCase):
         self.assertEqual(self.errors, [123])
 
 
-def guest():
+def guest(*, streams=False):
     names = ("CreateFileW", LEGACY, EXTENDED, "CloseHandle")
     iat = {name: 0x20d0+i*8 for i, name in enumerate(names)}
     code = bytearray()
@@ -167,8 +167,12 @@ def guest():
     rel("48 8d 15", 0x3000)
     call(LEGACY)
     rel("89 05", 0x3180)
-    for cls, addr, size, status in ((0,0x3040,40,0x3184), (1,0x3070,24,0x3188),
-                                    (18,0x3090,24,0x318c), (18,0x30b0,23,0x3190)):
+    queries = ((0,0x3040,40,0x3184), (1,0x3070,24,0x3188),
+               (18,0x3090,24,0x318c), (18,0x30b0,23,0x3190))
+    if streams:
+        queries += ((7,0x30e0,38,0x319c), (8,0x3110,16,0x31a0),
+                    (7,0x3130,37,0x31a4))
+    for cls, addr, size, status in queries:
         emit("48 89 d9 48 ba")
         code.extend(struct.pack("<Q", 0xdeadbeef00000000|cls))
         rel("4c 8d 05", addr)
