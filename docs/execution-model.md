@@ -2018,6 +2018,12 @@ allocation-family ownership, not a separately enumerable process heap.
   `93` RUN_WAVE32_WORKGROUPS_BUFFER(code offset, word count, output offset, groups x, groups y, groups z,
   waves per group, data offset, data size),
   `94` RUN_WAVE32_WORKGROUPS_MUTABLE(code offset, word count, groups x, groups y, groups z,
+  waves per group, data offset, data size),
+  `95` RUN_WAVE32_WORKGROUPS_INDIRECT(code offset, word count, output offset, argument offset,
+  waves per group),
+  `96` RUN_WAVE32_WORKGROUPS_BUFFER_INDIRECT(code offset, word count, output offset, argument offset,
+  waves per group, data offset, data size),
+  `97` RUN_WAVE32_WORKGROUPS_MUTABLE_INDIRECT(code offset, word count, argument offset,
   waves per group, data offset, data size)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
@@ -2374,8 +2380,24 @@ allocation-family ownership, not a separately enumerable process heap.
   loads/stores/atomics and single final write as command 88. No
   separate v0 output for 94. Late failures leave destination bytes
   unchanged. Commands 86–91 keep their original one-wave-per-group
-  entry ABI and independent LDS; no indirect multi-wave packet yet.
-- In commands 92–94, the exact public gfx1030 `S_BARRIER` encoding
+  entry ABI and independent LDS.
+- The indirect workgroup commands (95–97) combine the existing
+  [D3D12 dispatch argument record shape](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_dispatch_arguments)
+  (three aligned little-endian DWORD group counts) with a fixed packet
+  field of 1..32 waves per group. The wave count is not stored in the
+  argument record and is validated even for an empty dispatch. Each
+  dimension must be at most 64; positive dimensions times the fixed
+  wave count must not exceed 64 total waves. Zero in any dimension
+  suppresses the complete dispatch after fixed packet validation and
+  the exact record read, without touching code/data/output. A successful
+  positive dispatch uses the corresponding direct workgroup path,
+  including group-local LDS, cooperative barriers, and complete checked
+  output or staged mutable global window. Argument bytes may alias the
+  output or global window, because the dimensions are captured first;
+  a ring retry reads the current record again. A preceding single-
+  or multi-wave shader may generate or clear the record. No actual
+  D3D12 ExecuteIndirect signatures, driver or hardware scheduling.
+- In commands 92–97, the exact public gfx1030 `S_BARRIER` encoding
   `BF8A0000` suspends the current wave until the remaining live waves
   in that group have arrived. By the
   [RDNA 2 ISA workgroup rule](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=37),
@@ -2400,7 +2422,7 @@ allocation-family ownership, not a separately enumerable process heap.
   `DS_WRITE_B8/B16/B32` and `DS_READ_U8/I8/U16/I16/B32`. The two instruction
   words count once against the instruction budget, and branch targets
   cannot land in the operand word. Single-wave and original grid commands
-  start each wave with a private zeroed 4 KiB scratch area; commands 92–94
+  start each wave with a private zeroed 4 KiB scratch area; commands 92–97
   instead share that area within a group as described above;
   active lanes supply byte addresses in VGPRs plus the unsigned 16-bit
   instruction offset. Byte, halfword and dword operations share the same

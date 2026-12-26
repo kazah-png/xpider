@@ -12,7 +12,8 @@ import struct
 
 from .memory import MemoryFault
 from .rdna_scalar import MAX_PROGRAM_WORDS, ScalarProgramError, execute_scalar
-from .rdna_wave import (MAX_GLOBAL_BYTES, MAX_GRID_GROUPS, WAVE_LANES, WaveProgramError,
+from .rdna_wave import (MAX_GLOBAL_BYTES, MAX_GRID_GROUPS, MAX_GROUP_WAVES,
+                        WAVE_LANES, WaveProgramError,
                         execute_wave32, execute_wave32_mutable, execute_wave32_grid,
                         execute_wave32_grid_mutable, grid_group_count,
                         execute_wave32_workgroups, execute_wave32_workgroups_mutable,
@@ -128,6 +129,9 @@ CMD_RUN_WAVE32_GRID_MUTABLE_INDIRECT = 91
 CMD_RUN_WAVE32_WORKGROUPS = 92
 CMD_RUN_WAVE32_WORKGROUPS_BUFFER = 93
 CMD_RUN_WAVE32_WORKGROUPS_MUTABLE = 94
+CMD_RUN_WAVE32_WORKGROUPS_INDIRECT = 95
+CMD_RUN_WAVE32_WORKGROUPS_BUFFER_INDIRECT = 96
+CMD_RUN_WAVE32_WORKGROUPS_MUTABLE_INDIRECT = 97
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -2781,13 +2785,18 @@ class GpuDevice:
                 code, x, y, z, waves_per_group, global_data=global_data))
 
     def _run_grid_indirect(self, code_offset, word_count, argument_offset, *,
-                           output_offset=None, data_window=None, mutable=False):
+                           output_offset=None, data_window=None, mutable=False,
+                           waves_per_group=None):
         # Validate fixed packet fields even for an empty dispatch. The
         # argument record is the only memory accessed on that no-op path.
         if (not all(type(v) is int for v in (code_offset, word_count, argument_offset))
                 or not 1 <= word_count <= MAX_PROGRAM_WORDS
                 or code_offset % 4 or not 0 <= code_offset <= VRAM_SIZE - word_count * 4
                 or argument_offset % 4 or not 0 <= argument_offset <= VRAM_SIZE - 12):
+            return False
+        if (waves_per_group is not None
+                and (type(waves_per_group) is not int
+                     or not 1 <= waves_per_group <= MAX_GROUP_WAVES)):
             return False
         if not mutable and (type(output_offset) is not int or output_offset % 4
                             or not 0 <= output_offset <= VRAM_SIZE - 4):
@@ -2810,9 +2819,12 @@ class GpuDevice:
         if 0 in dims:
             return True
         if mutable:
+            if waves_per_group is not None:
+                return self.run_wave32_workgroups_mutable(code_offset, word_count,
+                                                         *dims, waves_per_group, *data_window)
             return self.run_wave32_grid_mutable(code_offset, word_count, *dims, *data_window)
         return self._run_wave32_grid(code_offset, word_count, output_offset, *dims,
-                                     data_window=data_window)
+                                     data_window=data_window, waves_per_group=waves_per_group)
 
     def run_wave32_grid_indirect(self, code_offset: int, word_count: int,
                                  output_offset: int, argument_offset: int) -> bool:
@@ -2830,6 +2842,33 @@ class GpuDevice:
                                          argument_offset: int, data_offset: int, data_size: int) -> bool:
         return self._run_grid_indirect(code_offset, word_count, argument_offset,
                                       data_window=(data_offset, data_size), mutable=True)
+
+    def run_wave32_workgroups_indirect(self, code_offset: int, word_count: int,
+                                       output_offset: int, argument_offset: int,
+                                       waves_per_group: int) -> bool:
+        if type(waves_per_group) is not int:
+            return False
+        return self._run_grid_indirect(code_offset, word_count, argument_offset,
+                                      output_offset=output_offset, waves_per_group=waves_per_group)
+
+    def run_wave32_workgroups_buffer_indirect(self, code_offset: int, word_count: int,
+                                              output_offset: int, argument_offset: int,
+                                              waves_per_group: int,
+                                              data_offset: int, data_size: int) -> bool:
+        if type(waves_per_group) is not int:
+            return False
+        return self._run_grid_indirect(code_offset, word_count, argument_offset,
+                                      output_offset=output_offset, waves_per_group=waves_per_group,
+                                      data_window=(data_offset, data_size))
+
+    def run_wave32_workgroups_mutable_indirect(self, code_offset: int, word_count: int,
+                                               argument_offset: int, waves_per_group: int,
+                                               data_offset: int, data_size: int) -> bool:
+        if type(waves_per_group) is not int:
+            return False
+        return self._run_grid_indirect(code_offset, word_count, argument_offset, mutable=True,
+                                      waves_per_group=waves_per_group,
+                                      data_window=(data_offset, data_size))
 
     def run_wave32_mutable(self, code_offset: int, word_count: int,
                            data_offset: int, data_size: int) -> bool:
@@ -2918,6 +2957,9 @@ class GpuDevice:
         CMD_RUN_WAVE32_WORKGROUPS: (8, "run_wave32_workgroups", True),
         CMD_RUN_WAVE32_WORKGROUPS_BUFFER: (10, "run_wave32_workgroups_buffer", True),
         CMD_RUN_WAVE32_WORKGROUPS_MUTABLE: (9, "run_wave32_workgroups_mutable", True),
+        CMD_RUN_WAVE32_WORKGROUPS_INDIRECT: (6, "run_wave32_workgroups_indirect", True),
+        CMD_RUN_WAVE32_WORKGROUPS_BUFFER_INDIRECT: (8, "run_wave32_workgroups_buffer_indirect", True),
+        CMD_RUN_WAVE32_WORKGROUPS_MUTABLE_INDIRECT: (7, "run_wave32_workgroups_mutable_indirect", True),
         CMD_RUN_WAVE32_BUFFER: (6, "run_wave32_buffer", True),
         CMD_RUN_WAVE32_MUTABLE: (5, "run_wave32_mutable", True),
         CMD_SET_DEPTH_STENCIL_ATTACHMENT: (2, "set_depth_stencil_attachment", True),
