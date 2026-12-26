@@ -78,7 +78,7 @@ class BlendEquationTests(unittest.TestCase):
         self.assertTrue(gpu.set_blend_equation(*state))
         write_texels(memory, TEXTURE_ADDRESS, 1, 1, [pixel(src)])
         for i in range(6):
-            for value in (-1, 5 if i%3 == 0 else 10, True, 1.0):
+            for value in (-1, 5 if i%3 == 0 else 14, True, 1.0):
                 bad = list(state)
                 bad[i] = value
                 self.assertFalse(gpu.set_blend_equation(*bad))
@@ -143,7 +143,7 @@ class BlendEquationTests(unittest.TestCase):
         ring.write_pointer = 1
         self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 0)
         self.assertEqual((gpu.blend, ring.read_pointer), (0, 14))
-        helper.write(memory, ring, 1, [1, 4, 0, 10])
+        helper.write(memory, ring, 1, [1, 4, 0, 14])
         ring.write_pointer = 5
         self.assertEqual(services[("gpu.dll", "RingDoorbell")](handle), 0)
         self.assertEqual((gpu.blend, ring.read_pointer), (0, 14))

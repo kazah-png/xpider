@@ -108,6 +108,7 @@ CMD_SET_MULTISAMPLE_POSITIONS = 74
 CMD_DRAW_MULTISAMPLE_SHADED_POINTS_LINES = 75
 CMD_DRAW_MULTISAMPLE_TEXTURED_POINTS_LINES = 76
 CMD_SET_DEPTH_BOUNDS = 77
+CMD_SET_BLEND_CONSTANT = 78
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -144,7 +145,8 @@ BLEND_LOGIC = 5
 BLEND_ADD, BLEND_SUBTRACT, BLEND_REVERSE_SUBTRACT, BLEND_MIN, BLEND_MAX = range(5)
 (BLEND_ZERO, BLEND_ONE, BLEND_SRC_COLOR, BLEND_INV_SRC_COLOR,
  BLEND_DST_COLOR, BLEND_INV_DST_COLOR, BLEND_SRC_ALPHA, BLEND_INV_SRC_ALPHA,
- BLEND_DST_ALPHA, BLEND_INV_DST_ALPHA) = range(10)
+ BLEND_DST_ALPHA, BLEND_INV_DST_ALPHA, BLEND_CONSTANT_COLOR,
+ BLEND_INV_CONSTANT_COLOR, BLEND_CONSTANT_ALPHA, BLEND_INV_CONSTANT_ALPHA) = range(14)
 TEXTURE_RGBA8 = 0
 TEXTURE_BGRA8 = 1
 TEXTURE_R8 = 2
@@ -251,6 +253,7 @@ class GpuDevice:
         self.texture_lod_fraction = 0
         self.blend = BLEND_COPY
         self.blend_equation = None
+        self.blend_constant = _PIXEL_MASK
         self.logic_op = None
         self.alpha_compare = operator.gt  # legacy nonzero-alpha rule
         self.alpha_reference = 0
@@ -1480,12 +1483,19 @@ class GpuDevice:
         ops = (rgb_op, alpha_op)
         factors = (rgb_source, rgb_dest, alpha_source, alpha_dest)
         if (not all(type(op) is int and BLEND_ADD <= op <= BLEND_MAX for op in ops)
-                or not all(type(f) is int and BLEND_ZERO <= f <= BLEND_INV_DST_ALPHA
+                or not all(type(f) is int and BLEND_ZERO <= f <= BLEND_INV_CONSTANT_ALPHA
                            for f in factors)):
             return False
         self.blend_equation = (rgb_op, rgb_source, rgb_dest, alpha_op, alpha_source, alpha_dest)
         self.blend = BLEND_CUSTOM
         self.logic_op = None
+        return True
+
+    def set_blend_constant(self, rgba: int) -> bool:
+        """Store independent RGBA8 factor bytes for subsequent custom draws."""
+        if type(rgba) is not int or not 0 <= rgba <= _PIXEL_MASK:
+            return False
+        self.blend_constant = rgba
         return True
 
     def set_logic_op(self, table: int) -> bool:
@@ -1680,6 +1690,7 @@ class GpuDevice:
 
     def _custom_blend(self, source: int, destination: int) -> int:
         src_alpha, dst_alpha = (source >> 24) & 255, (destination >> 24) & 255
+        constant_alpha = self.blend_constant >> 24
         result = 0
         for shift in range(0, 32, 8):
             src, dst = (source >> shift) & 255, (destination >> shift) & 255
@@ -1689,8 +1700,10 @@ class GpuDevice:
             elif op == BLEND_MAX:
                 value = max(src, dst)
             else:
+                constant = (self.blend_constant >> shift) & 255
                 factors = (0, 255, src, 255-src, dst, 255-dst,
-                           src_alpha, 255-src_alpha, dst_alpha, 255-dst_alpha)
+                           src_alpha, 255-src_alpha, dst_alpha, 255-dst_alpha,
+                           constant, 255-constant, constant_alpha, 255-constant_alpha)
                 a, b = src * factors[sf], dst * factors[df]
                 total = (a + b if op == BLEND_ADD else
                          a - b if op == BLEND_SUBTRACT else b - a)
@@ -2543,6 +2556,7 @@ class GpuDevice:
         CMD_SET_TEXTURE_SWIZZLE: (5, "set_texture_swizzle", True),
         CMD_SET_DEPTH_BIAS: (3, "set_depth_bias", True),
         CMD_SET_DEPTH_BOUNDS: (4, "set_depth_bounds", True),
+        CMD_SET_BLEND_CONSTANT: (2, "set_blend_constant", True),
         CMD_SET_BORDER_COLOR: (2, "set_border_color", True),
         CMD_SET_ALPHA_STATE: (3, "set_alpha_state", True),
         CMD_SET_INDEX_FORMAT: (2, "set_index_format", True),

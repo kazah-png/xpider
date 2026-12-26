@@ -1900,7 +1900,8 @@ allocation-family ownership, not a separately enumerable process heap.
   sample count, vertex offset, index offset, index count),
   `76` DRAW_MULTISAMPLE_TEXTURED_POINTS_LINES(colour offset, depth offset,
   sample count, vertex offset, index offset, index count, shaded),
-  `77` SET_DEPTH_BOUNDS(enable, minimum, maximum)
+  `77` SET_DEPTH_BOUNDS(enable, minimum, maximum),
+  `78` SET_BLEND_CONSTANT(rgba)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -2979,9 +2980,11 @@ allocation-family ownership, not a separately enumerable process heap.
   Each equation takes two factor selectors: 0 zero, 1 one, 2 source
   component, 3 inverse source component, 4 destination component,
   5 inverse destination component, 6 source alpha, 7 inverse source
-  alpha, 8 destination alpha, 9 inverse destination alpha. Component
-  factors use the current component (including alpha for the alpha
-  equation); inverse factors are 255 minus the byte. Divide factor
+  alpha, 8 destination alpha, 9 inverse destination alpha,
+  10 constant component, 11 inverse constant component, 12 constant
+  alpha, 13 inverse constant alpha. Component factors use the
+  current component (including alpha for the alpha equation);
+  inverse factors are 255 minus the byte. Divide factor
   bytes by 255, multiply the corresponding source/destination values,
   combine the signed terms, then round the sum once to the nearest
   integer and clamp to 0..255. Minimum and maximum ignore factors
@@ -2995,6 +2998,23 @@ allocation-family ownership, not a separately enumerable process heap.
   semantics. These are synthetic byte equations, not hardware blend
   registers; there is no gamma correction or automatic conversion
   to premultiplied colour.
+- `SET_BLEND_CONSTANT(rgba)` stores a single packed little-endian RGBA8
+  value, initially all 255. This independent dynamic state is retained
+  across fixed/custom/logic equation selections and texture/target
+  rebinds; setting it neither enables blending nor changes the equation.
+  Custom factors 10–13 choose the stored component, its inverse,
+  the stored alpha for every channel, or its inverse respectively.
+  The same shared fragment path applies these factors to textured
+  and depth-tested shaded primitives and each explicit multisample
+  destination independently. MIN/MAX ignore all factors as before.
+  Raw solid draws, clears, copies and resolves ignore this state.
+  Invalid values leave the state intact; a truncated command is not
+  consumed. The public blend-factor model follows
+  [Vulkan's factor definitions](https://registry.khronos.org/VulkanSC/specs/1.0-extensions/man/html/VkBlendFactor.html)
+  with the all-one default described by
+  [D3D12 OMSetBlendFactor](https://learn.microsoft.com/en-us/windows/desktop/api/d3d12/nf-d3d12-id3d12graphicscommandlist-omsetblendfactor).
+  The command and byte arithmetic are synthetic, not a graphics API or
+  physical hardware register.
 - `SET_LOGIC_OP(table)` selects bitwise colour combination instead
   of fixed or custom blending in the textured quad and shared
   depth-tested indexed RGBA/textured fragment paths. The table

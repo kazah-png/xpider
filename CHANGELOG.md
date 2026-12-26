@@ -99,6 +99,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- SET_BLEND_CONSTANT (78) stores independent RGBA8 blend factor bytes;
+  four new custom factor selectors use its component or alpha and
+  their inverses. The constant persists across equation/attachment
+  changes and is applied independently to each shaded destination
+  sample without changing raw draws or MIN/MAX. Six regressions
+  contrast 2,400 combinations in two ordinary paths and 81 full
+  multisample batches, plus invalid state, rings and a guest fixture.
+
 - Four untyped gfx1030 MUBUF dword store widths now share the checked
   raw resource addressing of the reads. Only the mutable window can
   use stores; every active complete record must fit and ordinary
