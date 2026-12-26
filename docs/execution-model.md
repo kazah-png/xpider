@@ -1337,6 +1337,47 @@ remain restricted to the separate virtual reservation arena.
   flags, page commitment for private heaps or host memory APIs are
   implemented.
 
+### Fixed local memory
+
+The same `--win32-memory` opt-in provides the fixed-object subset of
+[LocalAlloc](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-localalloc),
+[LocalReAlloc](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-localrealloc)
+and the corresponding LocalFree, LocalSize, LocalHandle, LocalLock,
+LocalUnlock and LocalFlags imports. Windows implements local allocation
+over the process heap; the synthetic runtime instead uses an independent
+16 MiB arena at 0x7FF903000000 (up to 512 blocks of 4 MiB) to enforce
+allocation-family ownership, not a separately enumerable process heap.
+
+- LocalAlloc accepts LMEM_FIXED (0) or LMEM_ZEROINIT (0x40); every
+  new block is zeroed for determinism and 16-byte aligned. The
+  minimum logical extent is one byte for a zero-byte request.
+  The returned guest pointer is also the fixed-object handle.
+  LocalSize reports that logical extent, not the padded backing.
+- LocalReAlloc accepts zero and combinations of LMEM_MOVEABLE
+  (2, permission to move an existing fixed object) and LMEM_ZEROINIT.
+  No conversion into a movable handle is performed. Growth within
+  current backing stays in place; beyond it, a move is allowed only
+  with LMEM_MOVEABLE and enough quota for both blocks. Preserve the
+  smaller logical prefix, zero newly exposed bytes and retain the
+  old allocation on failure. Shrink keeps backing capacity until free.
+- LocalHandle and LocalLock return the same live fixed pointer;
+  LocalFlags returns zero and LocalUnlock returns zero with
+  ERROR_NOT_LOCKED (158). They create no locks. LocalFree returns
+  zero on success or a null no-op, otherwise the supplied handle.
+  All ownership checks require the exact live base and mapping
+  identity; do not free an interior or foreign pointer or any
+  object owned by another guest memory family. Freed addresses can
+  be reused on a subsequent allocation.
+- Failed size/handle/lock/unlock/reallocation/free operations on
+  unknown handles report error 6, with LocalFlags returning
+  LMEM_INVALID_HANDLE (0x8000) and LocalSize/LocalLock/LocalHandle/
+  LocalReAlloc returning zero. Unsupported flags or malformed
+  full-width arguments report error 87; exhaustion or growth
+  requiring an unavailable move reports error 8. Success preserves
+  last error (when the thread services are enabled).
+  No movable/discarded objects, LMEM_MODIFY, global-memory handles,
+  host heap access or native allocation internals are modeled.
+
 ## Virtual file system
 
 - With `--vfs-dir DIR` the runner loads the regular files of an explicitly

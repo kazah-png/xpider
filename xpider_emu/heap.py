@@ -11,6 +11,7 @@ import struct
 
 from .memory import MemoryFault
 from .process_heap import ProcessHeap, PROCESS_HEAP_SYMBOLS, process_heap_services
+from .local_memory import LocalMemory, LOCAL_MEMORY_SYMBOLS, local_memory_services
 from .system_info import SYSTEM_SYMBOLS, system_services
 
 
@@ -220,7 +221,7 @@ class GuestHeap:
         return None
 
 
-def memory_services(heap: GuestHeap, *, set_last_error=None, process_heap=None):
+def memory_services(heap: GuestHeap, *, set_last_error=None, process_heap=None, local_memory=None):
     """Return the ``(dll, symbol)`` mapping for the synthetic allocation API."""
     def fail():
         if set_last_error is not None:
@@ -281,12 +282,15 @@ def memory_services(heap: GuestHeap, *, set_last_error=None, process_heap=None):
     if process_heap is None:
         process_heap = ProcessHeap(heap.memory)
     callbacks.update(process_heap_services(process_heap, set_last_error=set_last_error))
+    if local_memory is None:
+        local_memory = LocalMemory(heap.memory)
+    callbacks.update(local_memory_services(local_memory, set_last_error=set_last_error))
     callbacks.update(system_services(heap.memory, page_size=QUERY_PAGE_SIZE,
                                      granularity=GRANULARITY, set_last_error=set_last_error))
     return callbacks
 
 
-MEMORY_SYMBOLS = ("VirtualAlloc", "VirtualFree", "VirtualQuery", "VirtualProtect") + PROCESS_HEAP_SYMBOLS + SYSTEM_SYMBOLS
+MEMORY_SYMBOLS = ("VirtualAlloc", "VirtualFree", "VirtualQuery", "VirtualProtect") + PROCESS_HEAP_SYMBOLS + LOCAL_MEMORY_SYMBOLS + SYSTEM_SYMBOLS
 
 
 def memory_service_placeholders():
