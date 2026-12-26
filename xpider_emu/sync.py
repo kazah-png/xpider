@@ -9,6 +9,7 @@ clock deadline across every retry. Zero polls, INFINITE has no deadline.
 
 from dataclasses import dataclass, field
 
+from .handle_services import duplicate_handle_service
 from .memory import MemoryFault
 from .threads import (THREAD_HANDLE_BASE, TICKS_PER_MILLISECOND,
                       ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER)
@@ -834,6 +835,14 @@ class EventTable:
             obj.signaled = True
             self._wake(obj)
 
+    def duplicate(self, handle: int) -> tuple[int, int]:
+        """Alias a live ordinary wait object; thread completions stay separate."""
+        obj = self._objects.get(handle) if type(handle) is int else None
+        if not isinstance(obj, (Event, Mutex, Semaphore, WaitableTimer)):
+            return 0, ERROR_INVALID_HANDLE
+        alias = self._add(obj)
+        return (alias, 0) if alias else (0, ERROR_NOT_ENOUGH_MEMORY)
+
     def close(self, handle: int) -> int:
         """Release one issued handle; refuse a close during a registered wait."""
         obj = self._objects.get(handle)
@@ -1224,6 +1233,8 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
         ("kernel32.dll", "WaitForSingleObject"): wait_for_single_object,
         ("kernel32.dll", "WaitForMultipleObjects"): wait_for_multiple_objects,
         ("kernel32.dll", "CloseHandle"): lambda handle, *_args: table.close(handle),
+        ("kernel32.dll", "DuplicateHandle"): duplicate_handle_service(
+            memory, table.duplicate, set_last_error=set_last_error),
         **critical_section_services(table.critical_sections, set_last_error),
         **srw_lock_services(table.srw_locks),
         **condition_variable_services(table.conditions, set_last_error),
@@ -1235,7 +1246,7 @@ SYNC_SYMBOLS = ("CreateEventW", "CreateMutexW", "CreateSemaphoreW",
                 "CreateWaitableTimerW", "OpenEventW", "OpenMutexW", "OpenSemaphoreW",
                 "OpenWaitableTimerW", "SetWaitableTimer", "CancelWaitableTimer", "SetEvent",
                 "ResetEvent", "ReleaseMutex", "ReleaseSemaphore",
-                "WaitForSingleObject", "WaitForMultipleObjects", "CloseHandle") + CRITICAL_SECTION_SYMBOLS + SRW_LOCK_SYMBOLS + CONDITION_VARIABLE_SYMBOLS + ADDRESS_WAIT_SYMBOLS
+                "WaitForSingleObject", "WaitForMultipleObjects", "CloseHandle", "DuplicateHandle") + CRITICAL_SECTION_SYMBOLS + SRW_LOCK_SYMBOLS + CONDITION_VARIABLE_SYMBOLS + ADDRESS_WAIT_SYMBOLS
 
 
 def sync_service_placeholders():

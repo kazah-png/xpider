@@ -103,23 +103,28 @@ emulators.
 ## How much is tested
 
 This is a dated CI snapshot, not an automatically updated count. The
-[23 December 2026 run](https://github.com/kazah-png/xpider/actions/runs/51339116083)
-at commit [1ee7744](https://github.com/kazah-png/xpider/commit/1ee7744a73148a37b0f03ca5f809f07d0b1a5e38)
+[26 December 2026 run](https://github.com/kazah-png/xpider/actions/runs/51983432448)
+at the 50.08% weighted planning milestone, commit
+[51fd849](https://github.com/kazah-png/xpider/commit/51fd8493bcb34d5df3612d570673b79ce71aa77e),
 passed all four unit-test jobs and packaging.
 
 | CI environment | Discovered | Passed | Skipped |
 | --- | ---: | ---: | ---: |
-| Ubuntu, Python 3.10 | 1,023 | 980 | 43 |
-| Ubuntu, Python 3.13 | 1,023 | 980 | 43 |
-| Windows, Python 3.10 | 1,023 | 1,013 | 10 |
-| Windows, Python 3.13 | 1,023 | 1,013 | 10 |
+| Ubuntu, Python 3.10 | 2,024 | 1,981 | 43 |
+| Ubuntu, Python 3.13 | 2,024 | 1,981 | 43 |
+| Windows, Python 3.10 | 2,024 | 1,990 | 34 |
+| Windows, Python 3.13 | 2,024 | 1,990 | 34 |
 
-The [Ubuntu 3.13](https://github.com/kazah-png/xpider/actions/runs/51339116083/job/158605536351)
-and [Windows 3.13](https://github.com/kazah-png/xpider/actions/runs/51339116083/job/158605536369)
-logs enumerate the same test IDs with disjoint skip sets. Every one of
-the 1,023 tests passed on at least one of the two systems; no single
-platform passed every test. Skips reflect platform/toolchain requirements,
-not a measured percentage of commercial software compatibility.
+The [Ubuntu 3.13](https://github.com/kazah-png/xpider/actions/runs/51983432448/job/160724959448)
+and [Windows 3.13](https://github.com/kazah-png/xpider/actions/runs/51983432448/job/160724959355)
+logs enumerate the same 2,024 distinct test IDs with disjoint skip sets.
+Every test passed on at least one of the two systems for that exact
+revision; no single platform passed every test. Skips reflect
+platform/toolchain requirements, not a measured percentage of
+commercial software compatibility. The earlier
+[23 December snapshot](https://github.com/kazah-png/xpider/actions/runs/51339116083)
+at [1ee7744](https://github.com/kazah-png/xpider/commit/1ee7744a73148a37b0f03ca5f809f07d0b1a5e38)
+counted 1,023 tests, all passing somewhere across the two systems.
 
 For a Markdown report from an individual
 checkout, run `python -m scripts.run_tests` after building the native core.

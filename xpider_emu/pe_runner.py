@@ -12,6 +12,7 @@ from .process_heap import PROCESS_HEAP_HANDLE, ProcessHeap, ProcessHeapTable
 from .local_memory import LocalMemory
 from .heap import (MEMORY_SYMBOLS, GuestHeap, memory_service_placeholders,
                    memory_services)
+from .handle_services import duplicate_handle_service
 from .host_services import HostServiceCPU, StackArgumentService
 from .input import INPUT_SYMBOLS, InputDevice, input_services, input_service_placeholders
 from .jit import BlockJit
@@ -26,7 +27,7 @@ from .vfs import (FILE_SYMBOLS, FILE_TREE_SYMBOLS, TREE_ROOT, CURRENT_DIRECTORY_
 from .sync import SYNC_SYMBOLS, EventTable, event_services, sync_service_placeholders
 from .threads import (CLIENT_PROCESS_OFFSET, CLIENT_THREAD_OFFSET, LAST_ERROR_OFFSET,
                       MAIN_THREAD_ID, SYNTHETIC_PROCESS_ID, THREAD_EXIT_ADDRESS,
-                      THREAD_SYMBOLS, Scheduler, thread_services)
+                      THREAD_SYMBOLS, Scheduler, thread_services, ERROR_INVALID_HANDLE)
 from .thread_description import THREAD_DESCRIPTION_SYMBOLS, thread_description_services
 from .tls import TLSDirectory, parse_tls
 from .unwind import unwind_directory, unwind_functions
@@ -364,6 +365,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     occupied = set()
     thread_addresses = {}
     close_addresses = []
+    duplicate_addresses = []
     sync_addresses = {}
     tls_addresses = {}
     gpu_addresses = {}
@@ -393,6 +395,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
             if module.name.casefold() == "kernel32.dll":
                 if symbol.name == "CloseHandle":
                     close_addresses.append(address)
+                if symbol.name == "DuplicateHandle":
+                    duplicate_addresses.append(address)
                 if symbol.name in THREAD_SYMBOLS or symbol.name in THREAD_DESCRIPTION_SYMBOLS:
                     thread_addresses.setdefault(symbol.name, []).append(address)
                 elif symbol.name in TLS_SYMBOLS + FLS_SYMBOLS:
@@ -566,6 +570,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         if win32_sync:
             for key, callback in event_services(event_table, memory,
                                                 set_last_error=last_error_setter).items():
+                if key[1] == "DuplicateHandle":
+                    continue  # shared object-table routing installed below
                 address = sync_addresses.get(key[1])
                 if address is not None:
                     if key[1] == "SetWaitableTimer":
@@ -646,15 +652,18 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
             for address in memory_addresses.get(key[1], ()):
                 cpu.replace_service(address, callback)
     file_close = None
+    file_table = None
     if files is not None:
         table = VirtualFiles(files, tree=file_tree)
-        cpu.files = table
+        cpu.files = file_table = table
         file_callbacks = file_services(table, memory, set_last_error=last_error_setter,
                                        current_directory_record=(PROCESS_PARAMS_BASE + 0x38,
                                                                  PROCESS_DIRECTORY_ADDRESS) if file_tree else None)
         file_close = file_callbacks[("kernel32.dll", "CloseHandle")]
         for key, callback in file_callbacks.items():
-            if key[1] in ("CreateFileW", "DuplicateHandle"):
+            if key[1] == "DuplicateHandle":
+                continue  # shared object-table routing installed below
+            if key[1] == "CreateFileW":
                 callback = StackArgumentService(callback, 3)
             elif key[1] in ("GetVolumeInformationW", "GetVolumeInformationByHandleW"):
                 callback = StackArgumentService(callback, 4)
@@ -665,6 +674,20 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
             address = file_addresses.get(key[1])
             if address is not None:
                 cpu.replace_service(address, callback)
+    if duplicate_addresses and (win32_sync or file_table is not None):
+        def duplicate_object(handle):
+            # A live sync object selects its own table, including an
+            # unsupported thread completion. No fall-through on rejection.
+            if event_table is not None and event_table.get(handle) is not None:
+                return event_table.duplicate(handle)
+            if file_table is not None:
+                return file_table.duplicate(handle)
+            return 0, ERROR_INVALID_HANDLE
+
+        duplicate_callback = StackArgumentService(duplicate_handle_service(
+            memory, duplicate_object, set_last_error=last_error_setter), 3)
+        for address in duplicate_addresses:
+            cpu.replace_service(address, duplicate_callback)
     if close_addresses and (win32_threads or win32_sync or files is not None):
         def close_handle(handle, *_args):
             # Handle spaces are disjoint. A rejected close (e.g. active

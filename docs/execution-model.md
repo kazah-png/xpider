@@ -824,8 +824,19 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   Close is conservatively refused for any alias with a registered
   waiter on the shared object. A multiple wait mentioning two aliases
   of the same object is rejected before acquisition, with error 87.
-  No cross-process sharing, inheritance, access-rights enforcement,
-  security attributes or file-mapping names are modeled.
+  Names are not required for handle aliases: with the sync opt-in,
+  the same checked seven-argument `DuplicateHandle` service described
+  below can duplicate an ordinary live event, mutex, semaphore or
+  timer using the synthetic current-process pseudo-handle for both
+  process arguments and only the noninheritable SAME_ACCESS mode.
+  A duplicate consumes one of the 24 slots, shares the original
+  state even after closing the first numeric handle, and keeps any
+  named object alive until its final reference closes. Thread
+  completions cannot be duplicated. A successful call preserves
+  last error; bad source handles return error 6, invalid flags or
+  output error 87, and exhausted handles error 8. This does not
+  add cross-process sharing, inheritance, access-rights enforcement,
+  security attributes or file-mapping names.
 - [CreateWaitableTimerW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createwaitabletimerw)
   creates a separate wait object with null security attributes,
   initially nonsignaled. The low DWORD of manual-reset selects persistent
@@ -1538,9 +1549,12 @@ allocation-family ownership, not a separately enumerable process heap.
   directory handles; mapping aliases count against the existing
   32-handle limit. Rejected calls do not allocate or change the output.
   There is no cross-process duplication, inheritance, access conversion,
-  DUPLICATE_CLOSE_SOURCE, search, thread, synchronization or host-handle
-  duplication. This service is available only with explicitly supplied
-  virtual files, not as a platform-security facility.
+  DUPLICATE_CLOSE_SOURCE, search, thread or host-handle duplication.
+  With the sync opt-in, the same service also aliases ordinary wait
+  objects as described above; virtual file and wait-object handle
+  spaces are disjoint and a rejected duplication never falls through
+  to a different object table. Each family requires its respective
+  opt-in; this is not a platform-security facility.
   [`ReadFile`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-readfile)
   consumes all five Win64 arguments. Only a null OVERLAPPED pointer
   is accepted, the requested length uses its low DWORD, and a writable

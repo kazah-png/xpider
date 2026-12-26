@@ -99,6 +99,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Same-process DuplicateHandle now also aliases live ordinary events,
+  mutexes, semaphores and waitable timers under the sync opt-in.
+  Named and unnamed objects keep shared state and last-close identity.
+  The virtual file path and sync path share argument validation and
+  route by object table even when both families are enabled.
+
 - Indirect compute grid commands 89–91 read the x/y/z counts from a
   checked 12-byte VRAM snapshot. A prior shader can produce the
   dimensions or suppress a grid with a zero count. Positive counts

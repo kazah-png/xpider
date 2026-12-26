@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 
+from .handle_services import DUPLICATE_SAME_ACCESS, duplicate_handle_service
 from .memory import MemoryFault
 from .threads import CURRENT_PROCESS, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, FILETIME_EPOCH
 
@@ -56,7 +57,6 @@ VOLUME_NAME_DOS = 0
 VOLUME_NAME_NONE = 4
 MAX_DIRECTORY_HANDLES = 32
 MAX_FILE_HANDLES = 1024
-DUPLICATE_SAME_ACCESS = 2
 OPEN_EXISTING = 3
 FILE_SHARE_MASK = 7
 INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
@@ -1163,32 +1163,6 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         error = table.change_directory(name, publish=publish_current_directory)
         return fail(error) if error else 1
 
-    def duplicate_handle(source_process, source, target_process, output,
-                         desired_access, inherit, options):
-        # Only the single synthetic process and the unchanged-access,
-        # noninheritable subset exist. No host/cross-process handles,
-        # CLOSE_SOURCE, access conversion or pseudo-object duplication.
-        if (type(source_process) is not int or type(target_process) is not int
-                or source_process != CURRENT_PROCESS or target_process != CURRENT_PROCESS):
-            return fail(ERROR_INVALID_HANDLE)
-        if (type(source) is not int or not 0 <= source < 1 << 64):
-            return fail(ERROR_INVALID_HANDLE)
-        if (not all(type(v) is int and 0 <= v < 1 << 64
-                    for v in (desired_access, inherit, options))
-                or inherit & 0xFFFFFFFF or options & 0xFFFFFFFF != DUPLICATE_SAME_ACCESS
-                or type(output) is not int or not 0 < output <= (1 << 64)-8):
-            return fail(ERROR_INVALID_PARAMETER)
-        # No alias is allocated on malformed output or an unavailable slot.
-        try:
-            memory.check_write(output, 8)
-        except MemoryFault:
-            return fail(ERROR_INVALID_PARAMETER)
-        alias, error = table.duplicate(source)
-        if error:
-            return fail(error)
-        memory.write(output, struct.pack("<Q", alias))
-        return 1
-
     def close_handle(handle=0, *_rest):
         return 1 if table.close(handle) else fail(ERROR_INVALID_HANDLE)
 
@@ -1212,7 +1186,8 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         ("kernel32.dll", "MapViewOfFile"): map_view_of_file,
         ("kernel32.dll", "UnmapViewOfFile"): unmap_view_of_file,
         ("kernel32.dll", "CloseHandle"): close_handle,
-        ("kernel32.dll", "DuplicateHandle"): duplicate_handle,
+        ("kernel32.dll", "DuplicateHandle"): duplicate_handle_service(
+            memory, table.duplicate, set_last_error=set_last_error),
     }
     if table._tree:
         callbacks.update({
