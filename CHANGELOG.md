@@ -99,6 +99,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Indirect compute grid commands 89–91 read the x/y/z counts from a
+  checked 12-byte VRAM snapshot. A prior shader can produce the
+  dimensions or suppress a grid with a zero count. Positive counts
+  share the existing direct dispatch paths and all staged-publication
+  checks; zero counts do not access the code or data window.
+
 - Synthetic mutable compute grids (command 88) execute up to 64 fresh
   wave32 groups in x-fastest order against one private global window.
   Existing checked memory operations can see prior groups' writes;

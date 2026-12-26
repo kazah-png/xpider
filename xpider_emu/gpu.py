@@ -12,7 +12,7 @@ import struct
 
 from .memory import MemoryFault
 from .rdna_scalar import MAX_PROGRAM_WORDS, ScalarProgramError, execute_scalar
-from .rdna_wave import (MAX_GLOBAL_BYTES, WAVE_LANES, WaveProgramError,
+from .rdna_wave import (MAX_GLOBAL_BYTES, MAX_GRID_GROUPS, WAVE_LANES, WaveProgramError,
                         execute_wave32, execute_wave32_mutable, execute_wave32_grid,
                         execute_wave32_grid_mutable, grid_group_count)
 
@@ -120,6 +120,9 @@ CMD_DRAW_MULTISAMPLE_INDEXED_INDIRECT = 85
 CMD_RUN_WAVE32_GRID = 86
 CMD_RUN_WAVE32_GRID_BUFFER = 87
 CMD_RUN_WAVE32_GRID_MUTABLE = 88
+CMD_RUN_WAVE32_GRID_INDIRECT = 89
+CMD_RUN_WAVE32_GRID_BUFFER_INDIRECT = 90
+CMD_RUN_WAVE32_GRID_MUTABLE_INDIRECT = 91
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -2738,6 +2741,57 @@ class GpuDevice:
         return self._run_wave32_grid(code_offset, word_count, output_offset, x, y, z,
                                      data_window=(data_offset, data_size))
 
+    def _run_grid_indirect(self, code_offset, word_count, argument_offset, *,
+                           output_offset=None, data_window=None, mutable=False):
+        # Validate fixed packet fields even for an empty dispatch. The
+        # argument record is the only memory accessed on that no-op path.
+        if (not all(type(v) is int for v in (code_offset, word_count, argument_offset))
+                or not 1 <= word_count <= MAX_PROGRAM_WORDS
+                or code_offset % 4 or not 0 <= code_offset <= VRAM_SIZE - word_count * 4
+                or argument_offset % 4 or not 0 <= argument_offset <= VRAM_SIZE - 12):
+            return False
+        if not mutable and (type(output_offset) is not int or output_offset % 4
+                            or not 0 <= output_offset <= VRAM_SIZE - 4):
+            return False
+        if data_window is not None:
+            data_offset, data_size = data_window
+            if (not all(type(v) is int for v in data_window)
+                    or not 4 <= data_size <= MAX_GLOBAL_BYTES
+                    or data_offset % 4 or data_size % 4
+                    or not 0 <= data_offset <= VRAM_SIZE - data_size):
+                return False
+        try:
+            # Snapshot before executing: the output or mutable window
+            # may intentionally contain this very record.
+            dims = struct.unpack("<III", self.memory.read(VRAM_BASE + argument_offset, 12))
+        except MemoryFault:
+            return False
+        if any(v > MAX_GRID_GROUPS for v in dims):
+            return False
+        if 0 in dims:
+            return True
+        if mutable:
+            return self.run_wave32_grid_mutable(code_offset, word_count, *dims, *data_window)
+        return self._run_wave32_grid(code_offset, word_count, output_offset, *dims,
+                                     data_window=data_window)
+
+    def run_wave32_grid_indirect(self, code_offset: int, word_count: int,
+                                 output_offset: int, argument_offset: int) -> bool:
+        return self._run_grid_indirect(code_offset, word_count, argument_offset,
+                                      output_offset=output_offset)
+
+    def run_wave32_grid_buffer_indirect(self, code_offset: int, word_count: int,
+                                        output_offset: int, argument_offset: int,
+                                        data_offset: int, data_size: int) -> bool:
+        return self._run_grid_indirect(code_offset, word_count, argument_offset,
+                                      output_offset=output_offset,
+                                      data_window=(data_offset, data_size))
+
+    def run_wave32_grid_mutable_indirect(self, code_offset: int, word_count: int,
+                                         argument_offset: int, data_offset: int, data_size: int) -> bool:
+        return self._run_grid_indirect(code_offset, word_count, argument_offset,
+                                      data_window=(data_offset, data_size), mutable=True)
+
     def run_wave32_mutable(self, code_offset: int, word_count: int,
                            data_offset: int, data_size: int) -> bool:
         """Publish only a completed mutable VRAM window, not the final v0."""
@@ -2819,6 +2873,9 @@ class GpuDevice:
         CMD_RUN_WAVE32_GRID: (7, "run_wave32_grid", True),
         CMD_RUN_WAVE32_GRID_BUFFER: (9, "run_wave32_grid_buffer", True),
         CMD_RUN_WAVE32_GRID_MUTABLE: (8, "run_wave32_grid_mutable", True),
+        CMD_RUN_WAVE32_GRID_INDIRECT: (5, "run_wave32_grid_indirect", True),
+        CMD_RUN_WAVE32_GRID_BUFFER_INDIRECT: (7, "run_wave32_grid_buffer_indirect", True),
+        CMD_RUN_WAVE32_GRID_MUTABLE_INDIRECT: (6, "run_wave32_grid_mutable_indirect", True),
         CMD_RUN_WAVE32_BUFFER: (6, "run_wave32_buffer", True),
         CMD_RUN_WAVE32_MUTABLE: (5, "run_wave32_mutable", True),
         CMD_SET_DEPTH_STENCIL_ATTACHMENT: (2, "set_depth_stencil_attachment", True),

@@ -1962,6 +1962,11 @@ allocation-family ownership, not a separately enumerable process heap.
   `87` RUN_WAVE32_GRID_BUFFER(code offset, word count, output offset, groups x, groups y, groups z,
   data offset, data size),
   `88` RUN_WAVE32_GRID_MUTABLE(code offset, word count, groups x, groups y, groups z,
+  data offset, data size),
+  `89` RUN_WAVE32_GRID_INDIRECT(code offset, word count, output offset, argument offset),
+  `90` RUN_WAVE32_GRID_BUFFER_INDIRECT(code offset, word count, output offset, argument offset,
+  data offset, data size),
+  `91` RUN_WAVE32_GRID_MUTABLE_INDIRECT(code offset, word count, argument offset,
   data offset, data size)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
@@ -2275,6 +2280,25 @@ allocation-family ownership, not a separately enumerable process heap.
   Any late access or instruction-budget failure leaves the original
   bytes intact. This is a deterministic serial pipeline, not a model
   of GPU memory ordering, concurrent groups, caches or barriers.
+- The three indirect grid commands (89–91) fetch exactly three aligned
+  little-endian DWORD group counts (x, y, z) from VRAM at execution time,
+  in the shape of the public
+  [D3D12 dispatch arguments](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_dispatch_arguments)
+  record. This is a synthetic packet, not D3D12 ExecuteIndirect.
+  Each count must be at most 64 and a nonempty product must be at most
+  64. If any count is zero the command succeeds without reading code
+  or data or writing output, after validating fixed packet offsets,
+  alignment, code word count and data-window length and reading the
+  complete argument record. Positive counts reuse the respective
+  direct dispatch checks and staged publication, including all
+  code/data/output span and permission rules. The record is snapshotted
+  before execution, so it may overlap an output or mutable window without
+  changing the number of groups already selected. A prior command may
+  generate or clear this record: a shader-written nonzero count can
+  launch later groups or zero can suppress them, without a guest CPU
+  readback. A failed indirect command writes nothing; a ring retry
+  fetches the argument record again. No native command signature,
+  resource transitions, asynchronous dispatch or hardware scheduler.
 - The local data share (LDS) subset accepts public 64-bit encodings for
   `DS_WRITE_B8/B16/B32` and `DS_READ_U8/I8/U16/I16/B32`. The two instruction
   words count once against the instruction budget, and branch targets
