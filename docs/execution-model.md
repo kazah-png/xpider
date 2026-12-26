@@ -2332,6 +2332,7 @@ allocation-family ownership, not a separately enumerable process heap.
   plain scalar load path. No driver descriptor heaps or physical
   resource translation are implemented.
 - Both window dispatches accept gfx1030 untyped MUBUF
+  `BUFFER_LOAD_UBYTE/SBYTE/USHORT/SSHORT` and
   `BUFFER_LOAD_DWORD/X2/X3/X4` from an independently bounded raw
   V# resource. SRSRC selects four consecutive four-aligned ordinary
   SGPRs; the first three words hold the same 48-bit window-relative
@@ -2344,8 +2345,12 @@ allocation-family ownership, not a separately enumerable process heap.
   SGPR or inline zero. The unsigned 12-bit instruction displacement
   is added to those offsets and the base without wrapping. Base,
   displacement, scalar and active lane offsets must each be
-  dword-aligned, the whole advertised resource must lie in the window,
-  and each active lane's complete dword group must fit in the resource.
+  naturally aligned for the operation (byte: unrestricted, short: two
+  bytes, dword and wider: four bytes). The whole advertised resource
+  must lie in the window, and each active lane's complete record must
+  fit in the resource. Narrow loads read exactly one or two bytes in
+  little-endian order and zero- or sign-extend to a complete VGPR;
+  they do not require a readable surrounding dword.
   All active reads finish before the destination VGPR group is
   published, even when it aliases VADDR. Inactive lanes preserve all
   destination words; EXEC, VCC and SCC are unchanged. Earlier writes
@@ -2354,9 +2359,11 @@ allocation-family ownership, not a separately enumerable process heap.
   structured resources, cache/coherency modifiers and out-of-resource
   accesses; it does not implement native OOB zero-fill, formatted
   access or driver descriptors. The mutable dispatch additionally
-  supports `BUFFER_STORE_DWORD/X2/X3/X4` using the same raw resource
-  layout, OFFEN and scalar/immediate offset rules, with VDATA naming
-  consecutive source VGPRs. The full span of every active record is
+  supports `BUFFER_STORE_BYTE/SHORT` and `BUFFER_STORE_DWORD/X2/X3/X4`
+  using the same raw resource layout, OFFEN and scalar/immediate offset
+  rules, with VDATA naming consecutive source VGPRs. The narrow stores
+  write only the low eight or sixteen bits, preserving neighboring
+  bytes. Half-VGPR D16 variants remain unsupported. The full span of every active record is
   checked before any write, and overlapping ordinary stores (even
   partially overlapping records) are rejected. Adjacent spans are
   allowed. The source VGPR group, descriptor and all masks/flags

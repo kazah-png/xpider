@@ -111,13 +111,15 @@ SMEM_MASK = 0xFC000000
 SMEM_NULL = 125
 SMEM_LOAD_COUNTS = {0: 1, 1: 2, 2: 4, 3: 8, 4: 16,
                     8: 1, 9: 2, 10: 4, 11: 8, 12: 16}
-# Untyped raw MUBUF dword transfers (gfx1030). Restrict to the canonical
+# Untyped raw MUBUF byte, short and dword transfers (gfx1030). Restrict to the canonical
 # RDNA raw descriptor flags and ordinary SGPR offsets or inline zero.
 MUBUF_ENCODING = 0xE0000000
 MUBUF_MASK = 0xFC000000
-MUBUF_LOAD_COUNTS = {12: 1, 13: 2, 15: 3, 14: 4}
-MUBUF_STORE_COUNTS = {28: 1, 29: 2, 31: 3, 30: 4}
-MUBUF_COUNTS = {**MUBUF_LOAD_COUNTS, **MUBUF_STORE_COUNTS}
+MUBUF_LOAD_WIDTHS = {8: 1, 9: 1, 10: 2, 11: 2, 12: 4, 13: 8, 15: 12, 14: 16}
+MUBUF_LOAD_SIGNED = frozenset((9, 11))
+MUBUF_STORE_WIDTHS = {24: 1, 26: 2, 28: 4, 29: 8, 31: 12, 30: 16}
+MUBUF_WIDTHS = {**MUBUF_LOAD_WIDTHS, **MUBUF_STORE_WIDTHS}
+MUBUF_COUNTS = {op: max(1, width // 4) for op, width in MUBUF_WIDTHS.items()}
 MUBUF_RAW_FLAGS = 0x31014000
 MUBUF_ZERO = 128
 GLOBAL_LOAD_MASK = 0xFFFFF000
@@ -635,7 +637,7 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                     or (addr >= VGPR_COUNT if offen else addr != 0)
                     or not (soffset < SGPR_COUNT or soffset == MUBUF_ZERO)):
                 raise WaveProgramError("unsupported vector buffer operand")
-            result[pc] = _Instruction("buffer-store" if op in MUBUF_STORE_COUNTS
+            result[pc] = _Instruction("buffer-store" if op in MUBUF_STORE_WIDTHS
                                       else "buffer-load", op, dst, addr, resource,
                                       word & 0xFFF, index, soffset, int(offen))
             continue
@@ -995,13 +997,16 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
             continue
         if kind in ("buffer-load", "buffer-store"):
             count = MUBUF_COUNTS[op]
+            width = MUBUF_WIDTHS[op]
+            element_width = min(width, 4)
+            alignment_mask = element_width - 1
             low, high, extent, flags = scalar_registers[src1:src1+4]
             offset = 0 if src2 == MUBUF_ZERO else scalar_registers[src2]
             # Canonical raw V#: 48-bit byte base, no stride or swizzle,
             # byte extent, resource level 1 and raw OOB mode 3.
             # Like SMEM, this bounded model rejects out-of-resource
             # requests instead of claiming native hardware OOB policy.
-            if high >> 16 or flags != MUBUF_RAW_FLAGS or (low | offset | literal) & 3:
+            if high >> 16 or flags != MUBUF_RAW_FLAGS or (low | offset | literal) & alignment_mask:
                 raise WaveProgramError("unsupported vector buffer descriptor or alignment")
             base = low | (high << 32)
             if base > len(global_data) or extent > len(global_data) - base:
@@ -1012,7 +1017,7 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
                 if not exec_mask & (1 << lane):
                     continue
                 relative = offset + literal + lane_offset
-                if lane_offset & 3 or relative > extent - 4*count:
+                if lane_offset & alignment_mask or relative > extent - width:
                     raise WaveProgramError("unaligned or out-of-range vector buffer address")
                 addresses.append((lane, base + relative))
             if kind == "buffer-store":
@@ -1020,17 +1025,20 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
                 # is private until wave termination, and all addresses
                 # are validated before the first write.
                 ordered = sorted(address for _, address in addresses)
-                if any(left + 4*count > right for left, right in zip(ordered, ordered[1:])):
+                if any(left + width > right for left, right in zip(ordered, ordered[1:])):
                     raise WaveProgramError("conflicting vector buffer lane writes")
+                mask = (1 << (8 * element_width)) - 1
                 for lane, address in addresses:
-                    struct.pack_into(f"<{count}I", global_data, address,
-                                     *(registers[dst+i][lane] for i in range(count)))
+                    record = b"".join((registers[dst+i][lane] & mask).to_bytes(element_width, "little")
+                                      for i in range(count))
+                    global_data[address:address+width] = record
             else:
                 values = [list(registers[dst+i]) for i in range(count)]
                 for lane, address in addresses:
-                    record = struct.unpack_from(f"<{count}I", global_data, address)
-                    for vector, value in zip(values, record):
-                        vector[lane] = value
+                    for i, vector in enumerate(values):
+                        start = address + i * element_width
+                        vector[lane] = int.from_bytes(global_data[start:start+element_width],
+                                                      "little", signed=op in MUBUF_LOAD_SIGNED) & MASK32
                 # Publish only after every active record succeeds, including
                 # the case where VADDR aliases one of the outputs.
                 for i, vector in enumerate(values):
