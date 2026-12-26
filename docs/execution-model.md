@@ -2071,8 +2071,15 @@ allocation-family ownership, not a separately enumerable process heap.
   (ties clear it). MUL keeps the low dword and preserves SCC.
   ABSDIFF takes the absolute value of the wrapped signed difference
   (INT_MIN remains 0x80000000) and sets SCC for nonzero results.
+  The dword SOP1 subset also includes `S_CMOV_B32`, `S_NOT_B32`,
+  `S_WQM_B32`, `S_BREV_B32`, `S_BCNT0_I32_B32`, `S_BCNT1_I32_B32`,
+  `S_FF0_I32_B32`, `S_FF1_I32_B32`, `S_FLBIT_I32_B32` and `S_FLBIT_I32`.
+  CMOV preserves the destination unless SCC is set. NOT and WQM set
+  SCC from their result; WQM expands every nonempty group of four bits
+  independently and does not change EXEC. The count, reversal and search
+  rules below apply at the dword width as well.
   The first 64-bit scalar subset shares the same SCC rules:
-  SOP1 `S_MOV_B64`, `S_CMOV_B64`, `S_NOT_B64`, `S_BREV_B64`; SOP2
+  SOP1 `S_MOV_B64`, `S_CMOV_B64`, `S_NOT_B64`, `S_WQM_B64`, `S_BREV_B64`; SOP2
   `S_CSELECT_B64`, `S_AND_B64`, `S_OR_B64`, `S_XOR_B64`,
   `S_ANDN2_B64`, `S_ORN2_B64`, `S_NAND_B64`, `S_NOR_B64`,
   `S_XNOR_B64`, `S_LSHL_B64`, `S_LSHR_B64`, `S_ASHR_I64`;
@@ -2124,7 +2131,8 @@ allocation-family ownership, not a separately enumerable process heap.
   continue with empty EXEC. The wave executes the standalone scalar
   subset's nineteen SOP2 arithmetic/bitwise/select operations and twelve
   signed/unsigned SOPC predicates against the same SGPR file, plus
-  the twenty-six qword scalar forms above with ordinary even SGPR pairs.
+  ten dword SOP1 forms and the twenty-seven qword scalar forms above
+  with ordinary even SGPR pairs for qword operands.
   SCC has the same carry, borrow, signed-overflow, selection and
   nonzero-result rules as the scalar dispatch. SOPC sets it to the
   predicate result. CSELECT reads but does not change it; MUL preserves it. The two scalar sources may be SGPRs,

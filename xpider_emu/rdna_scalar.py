@@ -125,11 +125,54 @@ def _source(selector: int, registers: list[int], literal: int) -> int:
     return literal  # LITERAL is the only other selector accepted at decode time.
 
 
+# Ordinary scalar SOP1 operands; opcodes 3..24 alternate dword/qword.
+SOP1_UNARY_32 = frozenset((5, 7, 9, 11, 13, 15, 17, 19, 21, 23))
+
+
+def unary_scalar(op: int, value: int, previous: int, scc: int,
+                 width: int = 32) -> tuple[int, int]:
+    """Shared SOP1 arithmetic after decoding the operand width.
+
+    Normalize the qword opcode to its adjacent dword opcode. Reductions
+    always return a single dword, including the no-match sentinel.
+    """
+    if width == 64:
+        op -= 1
+    mask = (1 << width) - 1
+    if op == 3:
+        return value, scc
+    if op == 5:
+        return (value if scc else previous), scc
+    if op == 7:
+        result = mask ^ value
+        return result, int(result != 0)
+    if op == 9:
+        # Expand each nonempty four-lane group, without changing EXEC.
+        result = sum(15 << shift for shift in range(0, width, 4)
+                     if value & (15 << shift))
+        return result, int(result != 0)
+    if op == 11:
+        result = 0
+        for bit in range(width):
+            result = (result << 1) | ((value >> bit) & 1)
+        return result, scc
+    if op in (13, 15):
+        count = value.bit_count()
+        result = width - count if op == 13 else count
+        return result, int(result != 0)
+    if op in (17, 19):
+        candidate = mask ^ value if op == 17 else value
+        return ((candidate & -candidate).bit_length() - 1) & MASK32, scc
+    # FLBIT or first bit unlike the sign; neither changes SCC.
+    candidate = mask ^ value if op == 23 and value >> (width - 1) else value
+    return (width - candidate.bit_length() if candidate else MASK32), scc
+
+
 # First 64-bit scalar forms: ordinary even-aligned SGPR pairs only.
 # Special mask registers and qword immediates are deliberately not aliases
 # for a pair. Shift and bit-test counts are ordinary dword operands.
 MASK64 = (1 << 64) - 1
-SOP1_PAIR_64 = frozenset((4, 6, 8, 12))  # MOV, CMOV, NOT, BREV
+SOP1_PAIR_64 = frozenset((4, 6, 8, 10, 12))  # MOV, CMOV, NOT, WQM, BREV
 SOP1_REDUCE_64 = frozenset((14, 16, 18, 20, 22, 24))
 SOP1_64 = SOP1_PAIR_64 | SOP1_REDUCE_64
 SOP2_LOGIC_64 = {
@@ -200,30 +243,11 @@ def execute_scalar64(kind, op, dst, sources, registers, literal, scc):
 
     a = qword(sources[0])
     if kind == "scalar64-unary":
-        if op == 6 and not scc:
-            return scc
         if op in SOP1_REDUCE_64:
-            if op in (14, 16):  # BCNT0, BCNT1
-                result = a.bit_count()
-                if op == 14:
-                    result = 64 - result
-                scc = int(result != 0)
-            elif op in (18, 20):  # FF0, FF1 (least significant bit first)
-                candidate = MASK64 ^ a if op == 18 else a
-                result = (candidate & -candidate).bit_length() - 1
-            else:  # FLBIT unsigned, or first bit unlike the sign
-                candidate = MASK64 ^ a if op == 24 and a >> 63 else a
-                result = 64 - candidate.bit_length() if candidate else -1
-            registers[dst] = result & MASK32
+            result, scc = unary_scalar(op, a, 0, scc, 64)
+            registers[dst] = result
             return scc
-        if op == 12:
-            result = 0
-            for bit in range(64):
-                result = (result << 1) | ((a >> bit) & 1)
-        else:
-            result = MASK64 ^ a if op == 8 else a
-        if op == 8:
-            scc = int(result != 0)
+        result, scc = unary_scalar(op, a, qword(dst), scc, 64)
     elif kind == "scalar64-compare":
         if op in (14, 15):
             count = _source(sources[1], registers, literal) & 63
@@ -280,6 +304,8 @@ def _decode(words: tuple[int, ...]) -> dict[int, Instruction]:
             kind, op, dst, selectors = wide
         elif word & SOP1_MASK == SOP1_ENCODING and src1 == S_MOV_B32:
             kind, op, selectors = "move", S_MOV_B32, (src0,)
+        elif word & SOP1_MASK == SOP1_ENCODING and src1 in SOP1_UNARY_32:
+            kind, op, selectors = "unary", src1, (src0,)
         elif word & SOPC_MASK == SOPC_ENCODING and sopc_op < 2 * len(COMPARE):
             kind, op, selectors = "compare", sopc_op, (src0, src1)
             dst = 0
@@ -332,6 +358,9 @@ def execute_scalar(code: bytes) -> int:
         operands = tuple(_source(src, registers, literal) for src in selectors)
         if kind == "move":
             registers[dst] = operands[0]
+            continue
+        if kind == "unary":
+            registers[dst], scc = unary_scalar(op, operands[0], registers[dst], scc)
             continue
         a, b = operands
         if kind == "compare":

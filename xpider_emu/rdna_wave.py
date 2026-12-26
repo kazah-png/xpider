@@ -21,7 +21,8 @@ from .rdna_scalar import (BINARY_OPS, COMPARE, LITERAL, MASK32, MAX_PROGRAM_STEP
                           S_CBRANCH_SCC1, S_ENDPGM, SGPR_COUNT, SOP1_ENCODING,
                           SOP1_MASK, SOP2_ENCODING, SOP2_MASK, SOPC_ENCODING,
                           SOPC_MASK, SOPP_MASK, S_MOV_B32, ScalarProgramError,
-                          binary_scalar, compare_scalar, decode_scalar64, execute_scalar64)
+                          binary_scalar, compare_scalar, decode_scalar64, execute_scalar64,
+                          SOP1_UNARY_32, unary_scalar)
 
 
 WAVE_LANES = 32
@@ -814,6 +815,8 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             src1 = 0
             if op == S_MOV_B32 and (dst < SGPR_COUNT or dst == EXEC_LO):
                 kind = "scalar-move"
+            elif op in SOP1_UNARY_32 and dst < SGPR_COUNT:
+                kind = "scalar-unary"
             elif op in (S_AND_SAVEEXEC_B32, S_XOR_SAVEEXEC_B32) and dst < SGPR_COUNT:
                 kind = "saveexec"
             else:
@@ -1394,6 +1397,10 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
         if kind.startswith("scalar64-"):
             sources = (src0,) if kind == "scalar64-unary" else (src0, src1)
             scc = execute_scalar64(kind, op, dst, sources, scalar_registers, literal, scc)
+            continue
+        if kind == "scalar-unary":
+            value = scalar_source(src0, literal)
+            scalar_registers[dst], scc = unary_scalar(op, value, scalar_registers[dst], scc)
             continue
         if kind in ("scalar-binary", "scalar-compare"):
             # Scalar instructions execute once even when no vector lane is active.
