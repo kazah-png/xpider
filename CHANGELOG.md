@@ -99,6 +99,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Decode the unmodified V_MAD_U64_U32 and V_MAD_I64_I32 VOP3B
+  forms with a consecutive VGPR accumulator and destination pair.
+  Both 64-bit result words and the bit-64 lane mask publish from
+  snapshotted operands. Six tests compare independent arithmetic,
+  overlapping pairs, scalar aliases, rejected fields and a guest
+  texture across the four CPU execution paths.
+
 - Set independent ordered two/four/eight-sample patterns from a
   checked packed VRAM table of distinct eighth-pixel positions.
   The snapshot and reset affect all seven multisample draw paths,

@@ -142,6 +142,8 @@ V_ADD_CO_U32, V_SUB_CO_U32, V_SUBREV_CO_U32 = 783, 784, 793
 V_ADD_CO_CI_U32, V_SUB_CO_CI_U32, V_SUBREV_CO_CI_U32 = 296, 297, 298
 CARRY_INPUT_OPS = frozenset((V_ADD_CO_CI_U32, V_SUB_CO_CI_U32, V_SUBREV_CO_CI_U32))
 CARRY_OPS = CARRY_INPUT_OPS | {V_ADD_CO_U32, V_SUB_CO_U32, V_SUBREV_CO_U32}
+V_MAD_U64_U32, V_MAD_I64_I32 = 374, 375
+MAD64_OPS = frozenset((V_MAD_U64_U32, V_MAD_I64_I32))
 V_MOV_B32 = 1
 V_READFIRSTLANE_B32 = 2
 V_CVT_F32_I32 = 5
@@ -640,17 +642,20 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             continue
         if word & VOP3A_MASK == VOP3A_ENCODING:
             op, dst = (word >> 16) & 0x3FF, word & 0xFF
-            # Integer and selected FP32 operations use unmodified VOP3A.
+            # Integer and selected FP32 operations use unmodified VOP3.
             # Never ignore ABS, OP_SEL, CLAMP, OMOD or NEG.
             compare = op in COMPARE_OPS
             select = op == V_CNDMASK_E64
             carry = op in CARRY_OPS
-            sdst = (word >> 8) & 0x7f if carry else 0
-            valid_dest = (dst < SGPR_COUNT or dst == VCC_LO) if compare else dst < VGPR_COUNT
+            mad64 = op in MAD64_OPS
+            dual = carry or mad64
+            sdst = (word >> 8) & 0x7f if dual else 0
+            valid_dest = (dst < SGPR_COUNT or dst == VCC_LO) if compare else (
+                dst + (2 if mad64 else 1) <= VGPR_COUNT)
             if ((op not in TERNARY_U32 and op not in FLOAT_TERNARY
-                 and op not in VOP3_BINARY and not compare and not select and not carry)
-                    or not valid_dest or word & (0x8000 if carry else 0xFF00)
-                    or (carry and not (sdst < SGPR_COUNT or sdst == VCC_LO))):
+                 and op not in VOP3_BINARY and not compare and not select and not dual)
+                    or not valid_dest or word & (0x8000 if dual else 0xFF00)
+                    or (dual and not (sdst < SGPR_COUNT or sdst == VCC_LO))):
                 raise WaveProgramError("unsupported VOP3 operation, destination or modifier")
             if index == len(words):
                 raise WaveProgramError("missing VOP3A operand word")
@@ -665,6 +670,10 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                 raise WaveProgramError("nonzero unused VOP3 source")
             if (select or op in CARRY_INPUT_OPS) and not (src2 < SGPR_COUNT or src2 == VCC_LO):
                 raise WaveProgramError("unsupported VOP3 mask source")
+            if mad64 and not VGPR_SELECTOR_BASE <= src2 < VGPR_SELECTOR_BASE + VGPR_COUNT - 1:
+                # The bounded widening MAD accepts a complete consecutive
+                # vector accumulator pair only, not a scalar or literal qword.
+                raise WaveProgramError("unsupported VOP3 accumulator pair")
             selectors = (src0, src1) if two_sources else (src0, src1, src2)
             if any(not (src < SGPR_COUNT or src in (EXEC_LO, VCC_LO, LITERAL)
                         or 128 <= src <= 208 or src in FLOAT_INLINE
@@ -684,7 +693,8 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                 literal = words[index]
                 index += 1
             kind = ("compare-e64" if compare else "select-e64" if select
-                    else "carry-e64" if carry else "binary-e64" if binary else "ternary")
+                    else "carry-e64" if carry else "mad64" if mad64
+                    else "binary-e64" if binary else "ternary")
             result[pc] = _Instruction(kind, VOP3_BINARY[op] if binary else op,
                                       dst, src0, src1, literal, index, src2, sdst)
             continue
@@ -1070,6 +1080,30 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
                 scalar_registers[dst] = mask
             else:
                 vcc = mask
+            continue
+        if kind == "mad64":
+            right = vector_source(src1, literal)
+            base = src2 - VGPR_SELECTOR_BASE
+            add_low, add_high = registers[base:base+2]
+            low, high = list(registers[dst]), list(registers[dst+1])
+            mask = 0
+            # Snapshot both source words and scalar operands before either
+            # destination retires. Signed MAD sign-extends each operand
+            # to the conceptual 65-bit result; the mask is bit 64, not a
+            # test for signed 64-bit overflow.
+            signed = op == V_MAD_I64_I32
+            for lane, (a, b, lo, hi) in enumerate(zip(left, right, add_low, add_high)):
+                if not exec_mask & (1 << lane):
+                    continue
+                value = (_signed32(a) * _signed32(b) + (_signed32(hi) << 32) + lo
+                         if signed else a * b + (hi << 32) + lo)
+                low[lane], high[lane] = value & MASK32, (value >> 32) & MASK32
+                mask |= ((value >> 64) & 1) << lane
+            registers[dst:dst+2] = (tuple(low), tuple(high))
+            if sdst == VCC_LO:
+                vcc = mask
+            else:
+                scalar_registers[sdst] = mask
             continue
         if kind in ("carry-e32", "carry-e64"):
             wide = kind == "carry-e64"

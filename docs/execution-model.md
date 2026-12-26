@@ -1874,6 +1874,28 @@ remain restricted to the separate virtual reservation arena.
   rule. Reject CLAMP, OMOD, NEG and unsupported destinations
   or mask sources. These public gfx1030 encodings were checked
   against LLVM; no physical GPU or wave64 behavior is established.
+  Two more unmodified VOP3B forms, `V_MAD_U64_U32` (374) and
+  `V_MAD_I64_I32` (375), multiply two dwords and add one qword
+  to produce a 64-bit vector result and an explicit scalar mask.
+  SRC0 and SRC1 independently select supported dword VGPR, SGPR,
+  inline, EXEC/VCC data or shared literal operands; the two-scalar
+  read budget still applies. SRC2 is restricted to a consecutive
+  VGPR pair in this subset, low dword first. Both accumulator and
+  destination must fit in v0..v31 (last possible pair v30:v31),
+  with no scalar or literal qword accumulator. Unsigned operands
+  are zero-extended, signed operands sign-extended according to
+  [AMD RDNA 2 ISA §12.12](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf);
+  the concatenated result includes bit 64, which becomes the
+  lane's scalar result bit, not a signed-overflow predicate.
+  This interpretation is also explicit in the
+  [RDNA 4 ISA widening MAD pseudocode](https://docs.amd.com/api/khub/documents/uQpkEvk3pv~kfAb2x~j4uw/content#page=509).
+  Low and high destination words wrap modulo 2^64. Both words
+  and the mask publish from complete input snapshots, including
+  overlapping pairs and aliased scalar operands. Inactive lane
+  words are preserved, inactive mask bits cleared, and EXEC/SCC
+  and unselected VCC preserved. Reject CLAMP, OMOD, NEG and
+  unsupported operand groups. LLVM gfx1030 confirms both public
+  encodings; no physical GPU or hardware execution is assumed.
   The first three-source VOP3A subset uses 64-bit instruction words with
   up to one following literal dword. It includes `V_MAD_I32_I24`,
   `V_MAD_U32_U24` (multiply low signed/unsigned 24-bit values, add a
@@ -1912,7 +1934,7 @@ remain restricted to the separate virtual reservation arena.
   and literal words are not branch targets. EXEC and VCC/SCC behavior is
   unchanged; aliased sources are read before writing active lanes.
   The opcodes follow the [AMD RDNA 2 ISA, sections 6.2 and 12.12](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf)
-  and have been checked with LLVM's gfx1030 disassembler. VOP3B, floating
+  and have been checked with LLVM's gfx1030 disassembler. Other VOP3B forms, floating
   VOP3 modifiers and hardware scheduling remain absent.
   The first FP32 subset adds `V_CVT_F32_{I32,U32}`,
   `V_CVT_{I32,U32}_F32`, `V_ADD_F32`, `V_SUB_F32`,
