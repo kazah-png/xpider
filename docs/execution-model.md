@@ -2196,9 +2196,9 @@ remain restricted to the separate virtual reservation arena.
   Inactive lanes retain every destination. All active reads must fit in the
   window; arithmetic does not wrap into it.
   For this read-only dispatch, global stores and atomics are rejected even if unreachable.
-  The scalar-address variant, cache/coherency flags and accesses
-  outside the supplied span are unsupported. The previous
-  `RUN_WAVE32` cannot use global loads. `S_WAITCNT vmcnt(0)` is a no-op
+  The scalar-address variant of the GLOBAL instructions, cache/coherency
+  flags and accesses outside the supplied span are unsupported. The previous
+  `RUN_WAVE32` cannot use window loads. `S_WAITCNT vmcnt(0)` is a no-op
   because loads complete synchronously. As with LDS, a failure leaves the
   output untouched and branches cannot target an operand word. A synthetic
   PE reverses a row of input colors using lane-addressed loads and draws
@@ -2207,6 +2207,27 @@ remain restricted to the separate virtual reservation arena.
   records. The ring path also checks incomplete commands.
   These offsets are a synthetic ABI, not hardware virtual addresses or
   unrestricted VRAM access.
+- Both explicit data-window dispatches also implement the public
+  gfx1030 SMEM `S_LOAD_DWORD`, `S_LOAD_DWORDX2/X4/X8/X16`
+  forms for uniform constants. The eight-byte instruction supplies
+  an even-aligned ordinary SGPR base pair, a signed 21-bit byte
+  displacement and either an ordinary SGPR containing an unsigned
+  byte offset or NULL (125). Each address component loses its low
+  two bits independently, as specified by
+  [RDNA 2 ISA section 7.2](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
+  Reject a negative combined displacement/offset or a complete
+  record outside the window, without wrapping. Destinations are
+  one, two (even-aligned), or four/eight/sixteen (four-aligned)
+  consecutive ordinary SGPRs, and the complete little-endian data
+  is fetched before any destination changes, including base/offset
+  aliases. Scalar loads run once even with empty EXEC, preserving
+  EXEC, VCC and SCC; the mutable dispatch sees earlier stores in
+  the same private snapshot. `S_WAITCNT lgkmcnt(0)` remains a
+  synchronous no-op. No data-window binding means the form is
+  rejected even if unreachable. Reserved fields, GLC/DLC,
+  descriptor-based SMEM forms and special register offsets other
+  than NULL are rejected. There is no physical scalar cache,
+  out-of-order completion or address translation.
 - `RUN_WAVE32_MUTABLE` binds a disjoint, aligned read/write VRAM window of
   4 bytes to 64 KiB, a multiple of four; unlike the previous command there
   is no v0 output span. It executes against a private copy of that window

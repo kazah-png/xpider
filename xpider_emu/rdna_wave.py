@@ -104,6 +104,12 @@ GLOBAL_ATOMIC_ALU = {
     0xDD748000: (8, 4),  # DEC_X2
 }
 GLOBAL_ATOMIC_GLC = 0x10000
+# Public gfx1030 SMEM, ordinary scalar register pairs and destinations.
+# All cache modifiers, descriptor-based forms and special offsets are absent.
+SMEM_ENCODING = 0xF4000000
+SMEM_MASK = 0xFC000000
+SMEM_NULL = 125
+SMEM_LOAD_COUNTS = {0: 1, 1: 2, 2: 4, 3: 8, 4: 16}
 GLOBAL_LOAD_MASK = 0xFFFFF000
 GLOBAL_SADDR_OFF = 0x7D
 S_WAIT_LGKMCNT_ZERO = 0xBF8CC07F
@@ -570,6 +576,26 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
         if word in (S_WAIT_LGKMCNT_ZERO, S_WAIT_VMCNT_ZERO):
             result[pc] = _Instruction("wait", 0, 0, 0, 0, 0, index)
             continue
+        if word & SMEM_MASK == SMEM_ENCODING:
+            op = (word >> 18) & 0xFF
+            if op not in SMEM_LOAD_COUNTS or word & 0x3E000:
+                raise WaveProgramError("unsupported scalar memory operation or modifier")
+            if index == len(words):
+                raise WaveProgramError("missing scalar memory operand word")
+            operands = words[index]
+            index += 1
+            base = 2 * (word & 63)
+            dst = (word >> 6) & 127
+            soffset = operands >> 25
+            count = SMEM_LOAD_COUNTS[op]
+            if (base + 1 >= SGPR_COUNT or dst + count > SGPR_COUNT
+                    or dst % min(count, 4) or operands & 0x01E00000
+                    or not (soffset < SGPR_COUNT or soffset == SMEM_NULL)):
+                raise WaveProgramError("unsupported scalar memory operand")
+            displacement = ((operands & 0x1FFFFF) ^ 0x100000) - 0x100000
+            result[pc] = _Instruction("scalar-load", op, dst, base, soffset,
+                                      displacement, index)
+            continue
         global_op = word & GLOBAL_LOAD_MASK
         if (global_op & ~GLOBAL_ATOMIC_GLC) in GLOBAL_ATOMIC_ALU:
             if index == len(words):
@@ -842,9 +868,9 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
     if len(code) % 4 or not 1 <= len(code) // 4 <= MAX_PROGRAM_WORDS:
         raise WaveProgramError("invalid wave program length")
     instructions = _decode(struct.unpack(f"<{len(code) // 4}I", code))
-    if global_data is None and any(ins.kind == "global-load"
+    if global_data is None and any(ins.kind in ("global-load", "scalar-load")
                                    for ins in instructions.values()):
-        raise WaveProgramError("global load needs an explicit data window")
+        raise WaveProgramError("global or scalar load needs an explicit data window")
     if not isinstance(global_data, bytearray) and any(
             ins.kind in ("global-store", "global-atomic") for ins in instructions.values()):
         raise WaveProgramError("global store or atomic needs an explicit mutable data window")
@@ -876,6 +902,24 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
             return registers[0]
         if kind == "wait":
             # Local and global loads retire synchronously; no pending counters.
+            continue
+        if kind == "scalar-load":
+            # Scalar instructions execute even with empty EXEC. The public
+            # SMEM address drops two low bits of each byte component, not
+            # merely of the final sum. Negative combined offsets are
+            # undefined in the ISA; reject them in the bounded model.
+            base = (scalar_registers[src0] | (scalar_registers[src0+1] << 32)) & ~3
+            offset = 0 if src1 == SMEM_NULL else scalar_registers[src1] & ~3
+            offset += literal & ~3
+            count = SMEM_LOAD_COUNTS[op]
+            address = base + offset
+            if offset < 0 or not 0 <= address <= len(global_data) - 4*count:
+                raise WaveProgramError("out-of-range scalar memory address")
+            # Full group read before either base or offset can be
+            # overwritten by an aliased destination. No implicit cache,
+            # hardware counters or host address translation.
+            values = struct.unpack_from(f"<{count}I", global_data, address)
+            scalar_registers[dst:dst+count] = values
             continue
         if kind == "global-atomic":
             width, alu = GLOBAL_ATOMIC_ALU[op & ~GLOBAL_ATOMIC_GLC]
