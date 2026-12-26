@@ -140,6 +140,24 @@ the interpreter's semantic helper; the direct native core uses
 the legacy legal-extension whitelist. The emitted block backend
 still falls back on these VEX forms. See the [Intel SDM, Vol. 2B](https://cdrdv2-public.intel.com/782151/253667-sdm-vol-2b.pdf).
 
+The eight uniform-count VEX forms VPSRLW/D/Q, VPSRAW/D and
+VPSLLW/D/Q (VEX.66.0F D1/D2/D3, E1/E2, F1/F2/F3) instead use
+ModRM.reg as the destination, VEX.vvvv as the data register and
+ModRM.r/m as the count. Even when the data width is 256 bits,
+the count is an XMM register or an entire m128 read (unaligned
+allowed); only its low unsigned qword supplies the common count.
+The upper count qword and high YMM half are ignored, not interpreted
+as additional lane counts. VEX.W is ignored. Logical results zero
+for oversized counts and arithmetic right shifts fill with the sign.
+The source/count snapshots precede every aliased destination write;
+a short memory source leaves both vector halves and flags unchanged.
+The Python JIT compiles the decoded operands and calls the shared
+semantic helper, and the direct native core uses the checked XMM
+read and saturating lane shift. The emitted block backend still
+falls back on the VEX forms. This follows the
+[Intel SDM, Vol. 2B](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2b-manual.pdf)
+PSLL, PSRL and PSRA operand definitions.
+
 The three legacy SSE2 packed shuffles use opcode 0F 70 with mandatory
 prefixes 66 (PSHUFD), F3 (PSHUFHW) or F2 (PSHUFLW). Every immediate is
 four two-bit selectors: PSHUFD permutes the four 32-bit elements,

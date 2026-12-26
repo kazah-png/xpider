@@ -99,6 +99,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The interpreter, Python JIT and direct native core now handle all
+  eight uniform-count VPSRLW/D/Q, VPSRAW/D and VPSLLW/D/Q forms.
+  Both data widths consume an exact XMM or m128 count source, with
+  the unsigned low qword applied to every lane. Source aliases,
+  saturated counts and short-span faults preserve the defined state.
+
 - Same-process DuplicateHandle now also aliases live ordinary events,
   mutexes, semaphores and waitable timers under the sync opt-in.
   Named and unnamed objects keep shared state and last-close identity.

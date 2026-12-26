@@ -76,6 +76,14 @@ PACKED_WIDEN_SIZES = {base + i: pair for base in (0x20, 0x30)
                       for i, pair in enumerate(_WIDEN_PAIRS)}
 
 
+# Uniform register or m128 count: the complete low qword applies to every lane.
+PACKED_COUNT_SHIFTS = {
+    0xD1: (16, "right"), 0xE1: (16, "arith"), 0xF1: (16, "left"),
+    0xD2: (32, "right"), 0xE2: (32, "arith"), 0xF2: (32, "left"),
+    0xD3: (64, "right"), 0xF3: (64, "left"),
+}
+
+
 # VEX 0F 71..73 /digit ib register-only shifts. Byte shifts move
 # within each whole 128-bit lane; the other forms shift integer elements.
 VEX_IMMEDIATE_SHIFTS = {
@@ -1451,9 +1459,19 @@ class CPU:
 
     def _vex_immediate_shift(self, dest: int, src: int, width: int,
                              lane_bits: int, kind: str, count: int) -> None:
+        self._vex_lane_shift(dest, src, width, lane_bits, kind,
+                             count * 8 if lane_bits == 128 else count)
+
+    def _vex_count_shift(self, dest: int, src: int, operand, width: int,
+                         lane_bits: int, kind: str) -> None:
+        # Even with a YMM data source, load exactly m128/XMM for the count.
+        # Both inputs must be captured before a potentially aliased write.
+        count = self._read_vex_operand(operand, 128, aligned=False) & ((1 << 64)-1)
+        self._vex_lane_shift(dest, src, width, lane_bits, kind, count)
+
+    def _vex_lane_shift(self, dest: int, src: int, width: int,
+                        lane_bits: int, kind: str, count: int) -> None:
         source = self._read_vector(src, width)
-        if lane_bits == 128:
-            count *= 8
         result = self._lane128_binary(
             lambda _dest, value: self._xmm_lane_shift(value, lane_bits, count, kind),
             source, source, width)
@@ -2344,6 +2362,10 @@ class CPU:
                     lambda dest, src: self._xmm_pack(dest, src, source_bits, signed),
                     left, source, bits)
                 self._write_vector(reg, result, bits)
+                return
+            if prefix == 1 and opcode in PACKED_COUNT_SHIFTS:
+                _, reg, rm = self._modrm(rex)
+                self._vex_count_shift(reg, vvvv, rm, bits, *PACKED_COUNT_SHIFTS[opcode])
                 return
             if prefix == 1 and opcode in (0x71, 0x72, 0x73):
                 # ModRM.reg is the opcode extension; VEX.vvvv names
@@ -3584,13 +3606,12 @@ class CPU:
                             self.xmm[f"xmm{reg}"], source,
                             high=second != 0xd5, signed=second != 0xe4)
                         return
-                    if second in (0xd1, 0xd2, 0xd3, 0xe1, 0xe2, 0xf1, 0xf2, 0xf3):
+                    if second in PACKED_COUNT_SHIFTS:
                         # SSE2 variable count reads all 128 source bits,
                         # but uses only its full unsigned low qword.
                         _, reg, rm = self._modrm(rex)
                         count = self._read_xmm_operand(rm, aligned=False) & ((1 << 64)-1)
-                        bits = (16, 32, 64)[(second & 15)-1]
-                        kind = {0xd0: "right", 0xe0: "arith", 0xf0: "left"}[second & 0xf0]
+                        bits, kind = PACKED_COUNT_SHIFTS[second]
                         name = f"xmm{reg}"
                         self.xmm[name] = self._xmm_lane_shift(self.xmm[name], bits,
                                                              count, kind)

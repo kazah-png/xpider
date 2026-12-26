@@ -4455,6 +4455,23 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
                   gpr_width);
         return 1;
     }
+    if (vex.pp == 1 && (opcode == 0xD1 || opcode == 0xD2 || opcode == 0xD3
+            || opcode == 0xE1 || opcode == 0xE2
+            || opcode == 0xF1 || opcode == 0xF2 || opcode == 0xF3)) {
+        /* Uniform unsigned qword count in XMM/m128, independent of L.
+         * Fetch the whole 16-byte source before publishing any result,
+         * including when the count register aliases the destination. */
+        unsigned lane_bits = 16u << ((opcode & 15u) - 1u);
+        unsigned kind = (opcode >> 4) == 0xD ? 0u : ((opcode >> 4) == 0xE ? 1u : 2u);
+        unsigned count;
+        if (!read_vec_operand(cpu, &op, 128, 0, next_rip, source)) return 0;
+        count = source[0] > 64 ? 64 : (unsigned)source[0];
+        read_vec(cpu, (int)vex.vvvv, vex.bits, left);
+        for (index = 0; index < words; index++)
+            result[index] = shift_lanes(left[index], lane_bits, count, kind);
+        write_vec(cpu, reg, vex.bits, result);
+        return 1;
+    }
     if (vex.pp == 1 && (opcode == 0x71 || opcode == 0x72 || opcode == 0x73)) {
         /* Per-lane shift groups. The destination is VEX.vvvv: ModRM.reg is
          * the opcode extension, so the r/m operand is only the source. */
