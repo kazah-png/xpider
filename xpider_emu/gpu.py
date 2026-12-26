@@ -103,6 +103,7 @@ CMD_RESOLVE_DEPTH_STENCIL = 69
 CMD_DRAW_MULTISAMPLE_TEXTURED_ARRAY_INSTANCED = 70
 CMD_DRAW_MULTISAMPLE_SHADED_INDEXED = 71
 CMD_SET_MULTISAMPLE_COVERAGE = 72
+CMD_DRAW_MULTISAMPLE_SHADED_INSTANCED = 73
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -864,6 +865,37 @@ class GpuDevice:
         vertices = list(struct.iter_unpack("<iiII", raw_vertices))
         triangles = [(tuple(vertices[i] for i in primitive), None)
                      for primitive in primitives]
+        return self._draw_multisample_depth_batch(offset, depth_offset, samples,
+                                                   triangles, textured=False, affine=True)
+
+    def draw_multisample_shaded_instanced(self, offset: int, depth_offset: int,
+                                          samples: int, vertex_offset: int,
+                                          index_offset: int, index_count: int,
+                                          instance_offset: int, instance_count: int) -> bool:
+        """Draw translated affine RGBA/depth triangles without a bound texture."""
+        if (self.primitive_topology not in (TOPOLOGY_TRIANGLES, TOPOLOGY_STRIP, TOPOLOGY_FAN)
+                or type(instance_count) is not int or not 1 <= instance_count <= MAX_INSTANCES
+                or type(index_count) is not int
+                or not 1 <= index_count <= MAX_MULTISAMPLE_INDICES // instance_count
+                or type(vertex_offset) is not int or vertex_offset % 4
+                or not self._valid_sample_span(offset, samples)
+                or not self._valid_sample_depth_span(depth_offset, samples)):
+            return False
+        instances = self._instance_translations(index_count, instance_offset, instance_count)
+        if instances is None:
+            return False
+        geometry = self._indexed_geometry(vertex_offset, index_offset, index_count, 16)
+        if geometry is None:
+            return False
+        raw_vertices, primitives = geometry
+        vertices = list(struct.iter_unpack("<iiII", raw_vertices))
+        if not self._valid_translations(vertices, instances):
+            return False
+        # The input tables may overlap either attachment. Resolve every
+        # translation before the staged batch writes either output.
+        triangles = [(tuple((vertices[i][0]+dx, vertices[i][1]+dy, *vertices[i][2:])
+                            for i in primitive), None)
+                     for dx, dy in instances for primitive in primitives]
         return self._draw_multisample_depth_batch(offset, depth_offset, samples,
                                                    triangles, textured=False, affine=True)
 
@@ -2344,6 +2376,7 @@ class GpuDevice:
         CMD_DRAW_MULTISAMPLE_TEXTURED_ARRAY_INSTANCED: (10, "draw_multisample_textured_array_instanced", True),
         CMD_DRAW_MULTISAMPLE_SHADED_INDEXED: (7, "draw_multisample_shaded_indexed", True),
         CMD_SET_MULTISAMPLE_COVERAGE: (3, "set_multisample_coverage", True),
+        CMD_DRAW_MULTISAMPLE_SHADED_INSTANCED: (9, "draw_multisample_shaded_instanced", True),
         CMD_READ_DEPTH_STENCIL: (2, "read_depth_stencil", True),
         CMD_GENERATE_TEXTURE_MIPS: (5, "generate_texture_mips", True),
         CMD_SET_TEXTURE_LOD: (2, "set_texture_lod", True),

@@ -99,6 +99,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Untextured multisample indexed triangles can now use a packed table
+  of signed translations, with at most 64 instances and 256 total
+  index invocations. The full batch shares staged colour and D32/S8
+  sample planes and honours affine RGBA, depth, stencil and sample
+  coverage without texture feedback. Six tests compare translated
+  batches with separate draws and cover aliases, overflow and the
+  guest command ring.
+
 - Multisample indexed texture-array instances with per-instance signed
   translation and layer selection. Validate the complete tables, vertex
   prefix, all selected mip spans and both staged sample attachments.

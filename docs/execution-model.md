@@ -1716,7 +1716,9 @@ remain restricted to the separate virtual reservation arena.
   instance count, shaded),
   `71` DRAW_MULTISAMPLE_SHADED_INDEXED(colour offset, depth offset, sample count,
   vertex offset, index offset, index count),
-  `72` SET_MULTISAMPLE_COVERAGE(sample mask, alpha-to-coverage enable)
+  `72` SET_MULTISAMPLE_COVERAGE(sample mask, alpha-to-coverage enable),
+  `73` DRAW_MULTISAMPLE_SHADED_INSTANCED(colour offset, depth offset, sample count,
+  vertex offset, index offset, index count, instance offset, instance count)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -2241,7 +2243,19 @@ remain restricted to the separate virtual reservation arena.
   Primitive order shares staged sample records; ordinary framebuffer and
   private depth/stencil remain separate. This does not add point/line
   multisampling, hardware descriptors or shader execution.
-- `SET_MULTISAMPLE_COVERAGE` changes the shared mask for all six
+- `DRAW_MULTISAMPLE_SHADED_INSTANCED` extends the untextured affine
+  indexed route with packed eight-byte instance records of signed
+  DWORD dx/dy (unaligned tables are permitted). There are 1..64 instances;
+  index count times instance count must not exceed 256, including restart
+  cuts. Every translated coordinate in the loaded vertex prefix must fit
+  a signed DWORD even if the vertex is unused or the instance is clipped.
+  All tables are snapshotted before output, including aliases; invalid
+  translations or attachment records reject the entire batch. Draws
+  follow instance order, then primitive order on shared staged samples,
+  with the same affine interpolation, depth/stencil, coverage and colour
+  operations as the non-instanced shaded route. Texture state is ignored.
+  This is bounded screen-space translation, not hardware instancing.
+- `SET_MULTISAMPLE_COVERAGE` changes the shared mask for all seven
   explicit sample draw commands. The mask is a DWORD in 0..255; bit i
   enables sample plane i (bits beyond the current sample count are
   ignored, not lost from state). The second DWORD is strictly 0 or 1.
