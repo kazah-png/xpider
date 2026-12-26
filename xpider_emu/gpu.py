@@ -113,10 +113,12 @@ CMD_SET_COLOR_TRANSFER = 79
 CMD_RESOLVE_COLOR_RECT_SRGB = 80
 CMD_SET_DEPTH_RANGE = 81
 CMD_GENERATE_TEXTURE_MIPS_SRGB = 82
+CMD_SET_FILL_MODE = 83
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
 CULL_FRONT = 2
+FILL_SOLID, FILL_WIREFRAME = range(2)
 DEPTH_MAX = 0xFFFFFFFF
 DEPTH_LESS = 1
 _COMPARISONS = (
@@ -309,6 +311,7 @@ class GpuDevice:
         self.queues = [{"fence": 0, "buffers": 0}]
         self.scissor = (0, 0, FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT)
         self.cull = CULL_NONE
+        self.fill_mode = FILL_SOLID
         self.index_width = 4
         self.base_vertex = 0
         self.primitive_topology = TOPOLOGY_TRIANGLES
@@ -499,6 +502,13 @@ class GpuDevice:
         if mode not in (CULL_NONE, CULL_BACK, CULL_FRONT):
             return False
         self.cull = mode
+        return True
+
+    def set_fill_mode(self, mode: int) -> bool:
+        """Choose filled triangles or their synthetic sampled outlines."""
+        if type(mode) is not int or mode not in (FILL_SOLID, FILL_WIREFRAME):
+            return False
+        self.fill_mode = mode
         return True
 
     def set_alpha_state(self, comparison: int, reference: int) -> bool:
@@ -753,7 +763,7 @@ class GpuDevice:
 
     def _rasterize(self, x0: int, y0: int, x1: int, y1: int,
                    x2: int, y2: int, shade, *, sample_scale=2, sample=(1, 1)) -> None:
-        """Walk the triangle; edge weights sum to sample_scale squared times area."""
+        """Walk coverage; weights sum to sample_scale squared times the supplied normalization."""
         area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)
         if area == 0:
             return
@@ -765,6 +775,10 @@ class GpuDevice:
         if area < 0:
             x1, y1, x2, y2 = x2, y2, x1, y1
             area = -area
+        if self.fill_mode == FILL_WIREFRAME:
+            self._rasterize_outline(((x0, y0), (x1, y1), (x2, y2)),
+                                    shade, sample_scale, sample)
+            return
         clip_left, clip_top, clip_right, clip_bottom = self._clip_bounds()
         left = max(clip_left, min(x0, x1, x2))
         right = min(clip_right - 1, max(x0, x1, x2))
@@ -791,6 +805,53 @@ class GpuDevice:
                 w2 = (ax - cx) * (py - cy) - (ay - cy) * (px - cx)
                 if w0 >= min0 and w1 >= min1 and w2 >= min2:
                     shade(x, y, w0, w1, w2, area)
+
+    def _sampled_line_points(self, ax, ay, bx, by, sample_scale, sample):
+        """Yield visible inclusive major-axis samples and exact edge weights."""
+        left, top, right, bottom = self._clip_bounds()
+        horizontal = abs(bx - ax) >= abs(by - ay)
+        start, end = (ax, bx) if horizontal else (ay, by)
+        minor0, minor1 = (ay, by) if horizontal else (ax, bx)
+        low, high = (left, right) if horizontal else (top, bottom)
+        other_low, other_high = (top, bottom) if horizontal else (left, right)
+        length = abs(end - start) * sample_scale
+        if length == 0:
+            if left <= ax < right and top <= ay < bottom:
+                yield ax, ay, 0, 1
+            return
+        u, v = sample if horizontal else sample[::-1]
+        half = sample_scale // 2
+        direction = 1 if end > start else -1
+        for pos in range(max(low, min(start, end)), min(high - 1, max(start, end)) + 1):
+            t = min(length, max(0, ((pos-start)*sample_scale + u-half) * direction))
+            centre = (minor0*sample_scale+half)*(length-t) + (minor1*sample_scale+half)*t
+            minor = (centre + (half-v)*length) // (sample_scale*length)
+            if other_low <= minor < other_high:
+                x, y = (pos, minor) if horizontal else (minor, pos)
+                yield x, y, t, length
+
+    def _rasterize_outline(self, vertices, shade, sample_scale, sample):
+        """Feed one edge interpolant per sample to the normal triangle shader."""
+        # The winding is already positive. Canonicalize the starting
+        # vertex so overlapping corner samples do not depend on cyclic
+        # vertex order. The first covering edge wins within this triangle.
+        start = min(range(3), key=vertices.__getitem__)
+        seen = set()
+        for edge in range(3):
+            i = (start + edge) % 3
+            j = (i + 1) % 3
+            for x, y, t, length in self._sampled_line_points(
+                    *vertices[i], *vertices[j], sample_scale, sample):
+                if (x, y) in seen:
+                    continue
+                seen.add((x, y))
+                # w1,w2,w0 weight vertices 0,1,2. Preserve the shader's
+                # existing denominator contract, using length in place
+                # of the ordinary doubled-area normalization.
+                weights = [0, 0, 0]
+                weights[(i+1) % 3] = (length-t)*sample_scale**2
+                weights[(j+1) % 3] = t*sample_scale**2
+                shade(x, y, *weights, length)
 
     def draw_triangle(self, x0: int, y0: int, x1: int, y1: int,
                       x2: int, y2: int, color: int) -> None:
@@ -1233,14 +1294,6 @@ class GpuDevice:
             upper = chain[self.texture_level + 1] if self.texture_lod_fraction else None
         else:
             vertex_colors = (first[3], second[3])
-        left, top, right, bottom = self._clip_bounds()
-        horizontal = abs(bx - ax) >= abs(by - ay)
-        start, end = (ax, bx) if horizontal else (ay, by)
-        minor0, minor1 = (ay, by) if horizontal else (ax, bx)
-        low, high = (left, right) if horizontal else (top, bottom)
-        other_low, other_high = (top, bottom) if horizontal else (left, right)
-        length = abs(end - start) * 8
-
         def shade(plane, x, y, t, scale):
             depth = self._fragment_depth(az * (scale-t) + bz * t, scale, self.depth_bias[0])
             if textured:
@@ -1259,21 +1312,8 @@ class GpuDevice:
         for plane, sample in enumerate(self._sample_positions[samples]):
             if not self.sample_mask & (1 << plane):
                 continue
-            if length == 0:
-                # A point or coincident pair emits its first vertex in
-                # every eligible plane of the containing pixel.
-                if left <= ax < right and top <= ay < bottom:
-                    shade(plane, ax, ay, 0, 1)
-                continue
-            u, v = sample if horizontal else sample[::-1]
-            direction = 1 if end > start else -1
-            for pos in range(max(low, min(start, end)), min(high-1, max(start, end)) + 1):
-                t = min(length, max(0, ((pos-start)*8 + u-4) * direction))
-                centre = (minor0*8+4)*(length-t) + (minor1*8+4)*t
-                minor = (centre + (4-v)*length) // (8*length)
-                if other_low <= minor < other_high:
-                    x, y = (pos, minor) if horizontal else (minor, pos)
-                    shade(plane, x, y, t, length)
+            for x, y, t, length in self._sampled_line_points(ax, ay, bx, by, 8, sample):
+                shade(plane, x, y, t, length)
 
     def _depth_index(self, x: int, y: int) -> int:
         return y * FRAMEBUFFER_WIDTH + x
@@ -2622,6 +2662,7 @@ class GpuDevice:
         CMD_DRAW_SHADED_TRIANGLE: (10, "draw_shaded_triangle", False),
         CMD_SET_SCISSOR: (5, "set_scissor", False),
         CMD_SET_CULL: (2, "set_cull", True),
+        CMD_SET_FILL_MODE: (2, "set_fill_mode", True),
         CMD_CLEAR_DEPTH: (2, "clear_depth", False),
         CMD_DRAW_TRIANGLE_Z: (11, "draw_triangle_z", False),
         CMD_DRAW_TEXTURED_TRIANGLES: (4, "draw_textured_triangles", True),

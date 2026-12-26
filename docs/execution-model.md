@@ -1925,7 +1925,8 @@ allocation-family ownership, not a separately enumerable process heap.
   `79` SET_COLOR_TRANSFER(mode),
   `80` RESOLVE_COLOR_RECT_SRGB(source offset, sample count, sx, sy, dx, dy, width, height),
   `81` SET_DEPTH_RANGE(minimum, maximum),
-  `82` GENERATE_TEXTURE_MIPS_SRGB(offset, width, height, levels)
+  `82` GENERATE_TEXTURE_MIPS_SRGB(offset, width, height, levels),
+  `83` SET_FILL_MODE(mode)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -3177,6 +3178,27 @@ allocation-family ownership, not a separately enumerable process heap.
   front-face culling (`2`). A positive signed area is front facing in this
   y-down framebuffer, so the mode discards the opposite winding for solid,
   shaded and depth-tested triangles; an unknown mode rejects the buffer.
+- `SET_FILL_MODE(mode)` (83) selects the original filled triangles (0,
+  default) or a synthetic wireframe outline (1). Cull and reject
+  degenerate triangles before constructing the outline. Each of the
+  three inclusive edges follows the existing sampled line rule: integer
+  vertices are pixel centres, each visible major-axis pixel selects the
+  nearest minor-axis grid sample (ties toward the greater coordinate),
+  and interpolation clamps to the original endpoints. Ordinary draws
+  use centre samples; explicit sample planes use their selected
+  eighth-pixel positions. Normalize to positive winding and start
+  at the lexicographically smallest (x,y) vertex; the first covering
+  edge owns a sample, so even overlapping rounded edges and corners
+  run fragment tests and writes at most once per triangle per sample.
+  The exact edge weights feed the ordinary triangle path, retaining
+  affine and perspective-correct attributes, original face stencil,
+  transformed depth and triangle slope bias, and all existing alpha,
+  sample coverage, blending and mask rules. This applies to every
+  triangle geometry route, not point/line topologies, quads, clears,
+  copies or resolves. State persists independently of target/texture
+  binding, cull and topology; invalid modes preserve the state.
+  This is a bounded screen-space outline, not native hardware
+  wireframe, clipping-generated edges, or a hardware line rule.
 - `DRAW_TRIANGLE_Z` interpolates unsigned 32-bit depth with the same integer
   barycentric numerators as the shaded triangles and rounds once. By default,
   a fragment passes if its depth is strictly smaller than the stored depth;
