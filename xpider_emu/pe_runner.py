@@ -654,7 +654,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                                                                  PROCESS_DIRECTORY_ADDRESS) if file_tree else None)
         file_close = file_callbacks[("kernel32.dll", "CloseHandle")]
         for key, callback in file_callbacks.items():
-            if key[1] == "CreateFileW":
+            if key[1] in ("CreateFileW", "DuplicateHandle"):
                 callback = StackArgumentService(callback, 3)
             elif key[1] in ("GetVolumeInformationW", "GetVolumeInformationByHandleW"):
                 callback = StackArgumentService(callback, 4)

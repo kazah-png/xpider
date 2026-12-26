@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from fnmatch import fnmatchcase
 
 from .memory import MemoryFault
-from .threads import ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, FILETIME_EPOCH
+from .threads import CURRENT_PROCESS, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, FILETIME_EPOCH
 
 
 MAX_FILES = 32
@@ -55,6 +55,8 @@ FILE_TYPE_DISK = 1
 VOLUME_NAME_DOS = 0
 VOLUME_NAME_NONE = 4
 MAX_DIRECTORY_HANDLES = 32
+MAX_FILE_HANDLES = 1024
+DUPLICATE_SAME_ACCESS = 2
 OPEN_EXISTING = 3
 FILE_SHARE_MASK = 7
 INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
@@ -293,7 +295,7 @@ class VirtualFiles:
         except ValueError:
             return INVALID_HANDLE
         data = self._contents.get(name)
-        if data is None:
+        if data is None or len(self._handles) >= MAX_FILE_HANDLES:
             return INVALID_HANDLE
         handle = self._allocate_handle()
         if handle != INVALID_HANDLE:
@@ -315,7 +317,8 @@ class VirtualFiles:
             parent = canonical.rpartition("\\")[0]
             error = ERROR_FILE_NOT_FOUND if parent in self._directories else ERROR_PATH_NOT_FOUND
             return INVALID_HANDLE, error
-        if sum(entry.directory for entry in self._handles.values()) >= MAX_DIRECTORY_HANDLES:
+        if (len(self._handles) >= MAX_FILE_HANDLES
+                or sum(entry.directory for entry in self._handles.values()) >= MAX_DIRECTORY_HANDLES):
             return INVALID_HANDLE, ERROR_TOO_MANY_OPEN_FILES
         handle = self._allocate_handle()
         if handle == INVALID_HANDLE:
@@ -646,6 +649,36 @@ class VirtualFiles:
             return False
         del self._views[address]
         return True
+
+    def duplicate(self, handle: int) -> tuple[int, int]:
+        """Retain the same file/directory or mapping object under a new handle."""
+        if type(handle) is not int:
+            return 0, ERROR_INVALID_HANDLE
+        entry = self._handles.get(handle)
+        if entry is not None:
+            if (len(self._handles) >= MAX_FILE_HANDLES
+                    or (entry.directory and
+                        sum(obj.directory for obj in self._handles.values()) >= MAX_DIRECTORY_HANDLES)):
+                return 0, ERROR_TOO_MANY_OPEN_FILES
+            alias = self._allocate_handle()
+            if alias == INVALID_HANDLE:
+                return 0, ERROR_NOT_ENOUGH_MEMORY
+            # This is the same open object, not another CreateFile call:
+            # reads, seeks and directory continuation are shared. Closing
+            # one numeric handle removes only that reference.
+            self._handles[alias] = entry
+            return alias, 0
+        mapping = self._mappings.get(handle)
+        if mapping is None:
+            # Search handles and view addresses are not file/mapping objects.
+            return 0, ERROR_INVALID_HANDLE
+        if len(self._mappings) >= MAX_MAPPINGS:
+            return 0, ERROR_NOT_ENOUGH_MEMORY
+        alias = self._allocate_handle()
+        if alias == INVALID_HANDLE:
+            return 0, ERROR_NOT_ENOUGH_MEMORY
+        self._mappings[alias] = mapping
+        return alias, 0
 
     def close(self, handle: int) -> int:
         if self._handles.pop(handle, None) is not None:
@@ -1130,6 +1163,32 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         error = table.change_directory(name, publish=publish_current_directory)
         return fail(error) if error else 1
 
+    def duplicate_handle(source_process, source, target_process, output,
+                         desired_access, inherit, options):
+        # Only the single synthetic process and the unchanged-access,
+        # noninheritable subset exist. No host/cross-process handles,
+        # CLOSE_SOURCE, access conversion or pseudo-object duplication.
+        if (type(source_process) is not int or type(target_process) is not int
+                or source_process != CURRENT_PROCESS or target_process != CURRENT_PROCESS):
+            return fail(ERROR_INVALID_HANDLE)
+        if (type(source) is not int or not 0 <= source < 1 << 64):
+            return fail(ERROR_INVALID_HANDLE)
+        if (not all(type(v) is int and 0 <= v < 1 << 64
+                    for v in (desired_access, inherit, options))
+                or inherit & 0xFFFFFFFF or options & 0xFFFFFFFF != DUPLICATE_SAME_ACCESS
+                or type(output) is not int or not 0 < output <= (1 << 64)-8):
+            return fail(ERROR_INVALID_PARAMETER)
+        # No alias is allocated on malformed output or an unavailable slot.
+        try:
+            memory.check_write(output, 8)
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        alias, error = table.duplicate(source)
+        if error:
+            return fail(error)
+        memory.write(output, struct.pack("<Q", alias))
+        return 1
+
     def close_handle(handle=0, *_rest):
         return 1 if table.close(handle) else fail(ERROR_INVALID_HANDLE)
 
@@ -1153,6 +1212,7 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         ("kernel32.dll", "MapViewOfFile"): map_view_of_file,
         ("kernel32.dll", "UnmapViewOfFile"): unmap_view_of_file,
         ("kernel32.dll", "CloseHandle"): close_handle,
+        ("kernel32.dll", "DuplicateHandle"): duplicate_handle,
     }
     if table._tree:
         callbacks.update({
@@ -1177,7 +1237,7 @@ FILE_SYMBOLS = ("CreateFileW", "ReadFile", "SetFilePointer", "SetFilePointerEx",
                 "GetFileAttributesExW", "GetFileTime", "GetFileInformationByHandle",
                 "GetFileInformationByHandleEx", "FindFirstFileW", "FindNextFileW",
                 "FindClose", "CreateFileMappingW", "MapViewOfFile",
-                "UnmapViewOfFile", "CloseHandle")
+                "UnmapViewOfFile", "CloseHandle", "DuplicateHandle")
 
 
 def file_service_placeholders(*, tree=False):

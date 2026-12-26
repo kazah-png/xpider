@@ -1493,6 +1493,26 @@ allocation-family ownership, not a separately enumerable process heap.
   named and handle metadata expose zero extent. Directory GetFileTime
   requires FILE_READ_ATTRIBUTES or GENERIC_READ. CloseHandle releases
   the handle; FindClose accepts only search handles.
+  [`DuplicateHandle`](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-duplicatehandle)
+  accepts a live regular file, virtual directory or read-only mapping
+  handle, with both process arguments exactly the synthetic
+  GetCurrentProcess pseudo-handle (all 64 bits set). It reads all
+  seven ABI arguments, checks a writable eight-byte output before
+  allocating, and permits only DUPLICATE_SAME_ACCESS (2), noninheritable
+  duplicates. The desired access DWORD is ignored in that mode.
+  The new nonrecycled numeric handle refers to the same open object:
+  regular file positions and directory continuation/restart state are
+  shared, while separately opened objects retain independent cursors.
+  Closing either alias leaves the other valid. Mapping aliases retain
+  the same immutable bytes and extent; existing views have independent
+  lifetimes. Metadata-only access is preserved. The file/directory
+  table is limited to 1,024 live handles total, including at most 32
+  directory handles; mapping aliases count against the existing
+  32-handle limit. Rejected calls do not allocate or change the output.
+  There is no cross-process duplication, inheritance, access conversion,
+  DUPLICATE_CLOSE_SOURCE, search, thread, synchronization or host-handle
+  duplication. This service is available only with explicitly supplied
+  virtual files, not as a platform-security facility.
   [`ReadFile`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-readfile)
   consumes all five Win64 arguments. Only a null OVERLAPPED pointer
   is accepted, the requested length uses its low DWORD, and a writable
