@@ -105,6 +105,7 @@ CMD_DRAW_MULTISAMPLE_SHADED_INDEXED = 71
 CMD_SET_MULTISAMPLE_COVERAGE = 72
 CMD_DRAW_MULTISAMPLE_SHADED_INSTANCED = 73
 CMD_SET_MULTISAMPLE_POSITIONS = 74
+CMD_DRAW_MULTISAMPLE_SHADED_POINTS_LINES = 75
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -892,6 +893,26 @@ class GpuDevice:
         return self._draw_multisample_depth_batch(offset, depth_offset, samples,
                                                    triangles, textured=False, affine=True)
 
+    def draw_multisample_shaded_points_lines(self, offset: int, depth_offset: int,
+                                             samples: int, vertex_offset: int,
+                                             index_offset: int, index_count: int) -> bool:
+        """Draw indexed affine points or lines into explicit sample planes."""
+        if (self.primitive_topology not in (TOPOLOGY_POINTS, TOPOLOGY_LINES, TOPOLOGY_LINE_STRIP)
+                or type(index_count) is not int or not 1 <= index_count <= MAX_MULTISAMPLE_INDICES
+                or type(vertex_offset) is not int or vertex_offset % 4
+                or not self._valid_sample_span(offset, samples)
+                or not self._valid_sample_depth_span(depth_offset, samples)):
+            return False
+        geometry = self._indexed_geometry(vertex_offset, index_offset, index_count, 16)
+        if geometry is None:
+            return False
+        raw_vertices, primitives = geometry
+        vertices = list(struct.iter_unpack("<iiII", raw_vertices))
+        segments = [(tuple(vertices[i] for i in primitive), None)
+                    for primitive in primitives]
+        return self._draw_multisample_depth_batch(offset, depth_offset, samples,
+                                                   segments, textured=False, affine=True)
+
     def draw_multisample_shaded_instanced(self, offset: int, depth_offset: int,
                                           samples: int, vertex_offset: int,
                                           index_offset: int, index_count: int,
@@ -1004,6 +1025,9 @@ class GpuDevice:
 
     def _rasterize_multisample_primitive(self, samples, vertices, colors, records, *,
                                          textured, layer, affine):
+        if len(vertices) < 3:
+            self._rasterize_multisample_line(samples, vertices, colors, records)
+            return
         first, second, third = vertices
         ax, ay, z0 = first[:3]
         bx, by, z1 = second[:3]
@@ -1014,8 +1038,6 @@ class GpuDevice:
         if back_face:
             second, third = third, second
         depths = (first[2], second[2], third[2])
-        mask = self._color_bits
-        pixels = FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT
         if affine:
             vertex_colors = (first[3], second[3], third[3])
         if textured:
@@ -1044,27 +1066,78 @@ class GpuDevice:
                 source = self._interpolate_color(vertex_colors, (w1, w2, w0), scale)
             else:
                 source = first[3]
-            if (textured or affine) and not self._alpha_passes(source):
-                return
-            if plane >= self._coverage_count(source, samples):
-                return
-            index = plane * pixels + self._depth_index(x, y)
-            at = index * DEPTH_STENCIL_RECORD_BYTES
-            stored, old = struct.unpack_from("<II", records, at)
-            passed, stencil = self._evaluate_fragment(stored, old, depth,
-                                                       back_face=back_face)
-            struct.pack_into("<II", records, at,
-                             depth if passed and self.depth_write else stored, stencil)
-            if passed and mask:
-                at = index * PIXEL_BYTES
-                previous = struct.unpack_from("<I", colors, at)[0]
-                result = self._blend_values(source, previous) if textured or affine else source
-                struct.pack_into("<I", colors, at, (result & mask) | (previous & ~mask))
+            self._stage_sample_fragment(samples, plane, x, y, depth, source,
+                                        colors, records, shaded=textured or affine,
+                                        back_face=back_face)
 
         for plane, sample in enumerate(self._sample_positions[samples]):
             if not self.sample_mask & (1 << plane):
                 continue
             self._rasterize(*coords, shade, sample_scale=8, sample=sample)
+
+    def _stage_sample_fragment(self, samples, plane, x, y, depth, source,
+                               colors, records, *, shaded, back_face=False):
+        if shaded and not self._alpha_passes(source):
+            return
+        if plane >= self._coverage_count(source, samples):
+            return
+        index = plane * FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT + self._depth_index(x, y)
+        at = index * DEPTH_STENCIL_RECORD_BYTES
+        stored, old = struct.unpack_from("<II", records, at)
+        passed, stencil = self._evaluate_fragment(stored, old, depth, back_face=back_face)
+        struct.pack_into("<II", records, at,
+                         depth if passed and self.depth_write else stored, stencil)
+        mask = self._color_bits
+        if passed and mask:
+            at = index * PIXEL_BYTES
+            previous = struct.unpack_from("<I", colors, at)[0]
+            result = self._blend_values(source, previous) if shaded else source
+            struct.pack_into("<I", colors, at, (result & mask) | (previous & ~mask))
+
+    def _rasterize_multisample_line(self, samples, vertices, colors, records):
+        """One nearest minor-axis sample per visible inclusive major pixel.
+
+        Integer vertices describe pixel centres. Each plane independently
+        shifts its major-axis position and minor-axis sample grid by the
+        selected eighth-pixel offsets. Interpolation clamps to the original
+        endpoints; clipping never changes the weights. This is a synthetic
+        line rule, not a hardware diamond-exit or wide-line rasterizer.
+        """
+        ax, ay, az, ac = vertices[0]
+        bx, by, bz, bc = vertices[-1]
+        left, top, right, bottom = self._clip_bounds()
+        horizontal = abs(bx - ax) >= abs(by - ay)
+        start, end = (ax, bx) if horizontal else (ay, by)
+        minor0, minor1 = (ay, by) if horizontal else (ax, bx)
+        low, high = (left, right) if horizontal else (top, bottom)
+        other_low, other_high = (top, bottom) if horizontal else (left, right)
+        length = abs(end - start) * 8
+
+        def shade(plane, x, y, t, scale):
+            depth = self._biased_depth((az * (scale-t) + bz * t + scale//2)//scale,
+                                       self.depth_bias[0])
+            color = self._interpolate_color((ac, bc), (scale-t, t), scale)
+            self._stage_sample_fragment(samples, plane, x, y, depth, color,
+                                        colors, records, shaded=True)
+
+        for plane, sample in enumerate(self._sample_positions[samples]):
+            if not self.sample_mask & (1 << plane):
+                continue
+            if length == 0:
+                # A point or coincident pair emits its first vertex in
+                # every eligible plane of the containing pixel.
+                if left <= ax < right and top <= ay < bottom:
+                    shade(plane, ax, ay, 0, 1)
+                continue
+            u, v = sample if horizontal else sample[::-1]
+            direction = 1 if end > start else -1
+            for pos in range(max(low, min(start, end)), min(high-1, max(start, end)) + 1):
+                t = min(length, max(0, ((pos-start)*8 + u-4) * direction))
+                centre = (minor0*8+4)*(length-t) + (minor1*8+4)*t
+                minor = (centre + (4-v)*length) // (8*length)
+                if other_low <= minor < other_high:
+                    x, y = (pos, minor) if horizontal else (minor, pos)
+                    shade(plane, x, y, t, length)
 
     def _depth_index(self, x: int, y: int) -> int:
         return y * FRAMEBUFFER_WIDTH + x
@@ -2402,6 +2475,7 @@ class GpuDevice:
         CMD_SET_MULTISAMPLE_COVERAGE: (3, "set_multisample_coverage", True),
         CMD_DRAW_MULTISAMPLE_SHADED_INSTANCED: (9, "draw_multisample_shaded_instanced", True),
         CMD_SET_MULTISAMPLE_POSITIONS: (3, "set_multisample_positions", True),
+        CMD_DRAW_MULTISAMPLE_SHADED_POINTS_LINES: (7, "draw_multisample_shaded_points_lines", True),
         CMD_READ_DEPTH_STENCIL: (2, "read_depth_stencil", True),
         CMD_GENERATE_TEXTURE_MIPS: (5, "generate_texture_mips", True),
         CMD_SET_TEXTURE_LOD: (2, "set_texture_lod", True),

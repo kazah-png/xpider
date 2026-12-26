@@ -1777,7 +1777,9 @@ remain restricted to the separate virtual reservation arena.
   `72` SET_MULTISAMPLE_COVERAGE(sample mask, alpha-to-coverage enable),
   `73` DRAW_MULTISAMPLE_SHADED_INSTANCED(colour offset, depth offset, sample count,
   vertex offset, index offset, index count, instance offset, instance count),
-  `74` SET_MULTISAMPLE_POSITIONS(sample count, pattern offset)
+  `74` SET_MULTISAMPLE_POSITIONS(sample count, pattern offset),
+  `75` DRAW_MULTISAMPLE_SHADED_POINTS_LINES(colour offset, depth offset,
+  sample count, vertex offset, index offset, index count)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -2336,8 +2338,8 @@ remain restricted to the separate virtual reservation arena.
   offsets are four-byte aligned, packed indices may be unaligned, and
   input tables may alias either output because they are snapshotted.
   Primitive order shares staged sample records; ordinary framebuffer and
-  private depth/stencil remain separate. This does not add point/line
-  multisampling, hardware descriptors or shader execution.
+  private depth/stencil remain separate. This command is triangle-only;
+  it does not add hardware descriptors or shader execution.
 - `DRAW_MULTISAMPLE_SHADED_INSTANCED` extends the untextured affine
   indexed route with packed eight-byte instance records of signed
   DWORD dx/dy (unaligned tables are permitted). There are 1..64 instances;
@@ -2350,6 +2352,33 @@ remain restricted to the separate virtual reservation arena.
   with the same affine interpolation, depth/stencil, coverage and colour
   operations as the non-instanced shaded route. Texture state is ignored.
   This is bounded screen-space translation, not hardware instancing.
+- `DRAW_MULTISAMPLE_SHADED_POINTS_LINES` uses the same explicit sample
+  spans and 16-byte affine vertices for indexed point lists, line lists
+  and line strips (cuts allowed only in strips). The existing index
+  widths, signed base vertex, 256-index budget, 4,096-vertex prefix and
+  checked input snapshots apply; triangle topologies are rejected.
+  Integer positions denote pixel centres. A point or coincident pair
+  emits the first vertex once in each eligible sample plane of its
+  containing pixel. For a nondegenerate line, walk the inclusive
+  integer major-axis pixel range (x on a tie); evaluate the original
+  segment at that plane's major-axis position displaced from the pixel
+  centre by its sample offset minus four eighths. Clamp interpolation
+  to both endpoints. Choose the closest minor-axis sample on that
+  plane's grid, ties toward the larger pixel index. Interpolated depth
+  and all RGBA channels use the same clamped rational weight and
+  half-up rounding. Clipping to viewport and scissor bounds the walk
+  even at opposite signed-DWORD endpoints, without changing weights.
+  Non-triangle fragments ignore culling and slope-scaled bias and use
+  constant depth bias and front stencil state. Alpha comparison,
+  sample mask, alpha-to-coverage, depth/stencil effects, blend and
+  colour write mask follow the same staged sample-fragment rules as
+  affine triangles. Shared endpoints in line strips may be visited
+  twice in primitive order, as in the ordinary inclusive line rule.
+  Both complete attachments and every stencil word are validated
+  before publication, including empty coverage or cut-only batches;
+  no bound texture or private display/depth state is touched.
+  This is a fixed synthetic nearest-sample line rule, not a hardware
+  diamond-exit rule, configurable point size, wide line or line shader.
 - `SET_MULTISAMPLE_POSITIONS` changes the ordered sample pattern for
   exactly one of the supported counts (2, 4 or 8). The VRAM byte
   offset points to exactly N packed pairs of unsigned bytes (x,y),
@@ -2360,14 +2389,14 @@ remain restricted to the separate virtual reservation arena.
   that table) do not change the pattern. Offset 0xffffffff resets
   only that count to its default positions, with no memory access.
   Invalid or incomplete records retain every previous pattern.
-  Plane order is exactly table order for all seven explicit sample
+  Plane order is exactly table order for all eight explicit sample
   draw paths, including coverage mask bits and the alpha-to-coverage
   prefix. Positions affect geometric coverage and interpolated
   depth, colour and texture coordinates; ordinary centred draws,
   clears, copies, equal-weight colour resolves and explicit depth/stencil
   resolves do not consult them. This is a bounded subpixel pattern per sample count,
   not a hardware sample-pattern descriptor or per-pixel grid.
-- `SET_MULTISAMPLE_COVERAGE` changes the shared mask for all seven
+- `SET_MULTISAMPLE_COVERAGE` changes the shared mask for all eight
   explicit sample draw commands. The mask is a DWORD in 0..255; bit i
   enables sample plane i (bits beyond the current sample count are
   ignored, not lost from state). The second DWORD is strictly 0 or 1.
