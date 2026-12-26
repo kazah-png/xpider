@@ -1702,7 +1702,8 @@ remain restricted to the separate virtual reservation arena.
   command-line mode registers nothing.
 - `--experimental-kernelx` registers one reference-derived KernelX experiment
   (`GetConsoleType`), and `--win32-tls` registers synthetic `TlsAlloc`,
-  `TlsFree`, `TlsSetValue` and `TlsGetValue` implementations.
+  `TlsFree`, `TlsSetValue` and `TlsGetValue` implementations plus
+  the four callback-free FLS counterparts.
 - The TLS services keep their values in a runtime-side table with 64 indexes,
   so `TlsAlloc` returns `0` upwards and `TLS_OUT_OF_INDEXES` when exhausted.
   Allocation is process-wide; each cooperative thread reads and writes its
@@ -1726,8 +1727,30 @@ remain restricted to the separate virtual reservation arena.
   TlsAlloc exhaustion sets ERROR_NOT_ENOUGH_MEMORY (8). Successful
   allocation, free and set preserve last error. Without the thread
   services (or an explicit Python `set_last_error` callback), no error
-  slot is exposed by TLS alone. There is no per-worker static TLS, FLS
+  slot is exposed by TLS alone. There is no per-worker static TLS
   or TLS destructor support.
+- The same `--win32-tls` opt-in enables
+  [FlsAlloc](https://learn.microsoft.com/en-us/windows/win32/api/fibersapi/nf-fibersapi-flsalloc),
+  [FlsFree](https://learn.microsoft.com/en-us/windows/win32/api/fibersapi/nf-fibersapi-flsfree),
+  [FlsSetValue](https://learn.microsoft.com/en-us/windows/win32/api/fibersapi/nf-fibersapi-flssetvalue)
+  and [FlsGetValue](https://learn.microsoft.com/en-us/windows/win32/api/fibersapi/nf-fibersapi-flsgetvalue).
+  Each synthetic thread has one implicit fiber, consistent with the
+  no-fiber-switching case. A separate process-wide FLS table has 64
+  indices (0..63), independent of every TLS index, including numerically
+  equal ones. Slot arguments use the low DWORD, values are opaque QWORDs.
+  FlsAlloc accepts only a null callback pointer: non-null callbacks
+  return FLS_OUT_OF_INDEXES (0xffffffff) and error 87 without allocating.
+  Exhaustion returns the same sentinel and error 8. Invalid or freed
+  indices return zero with error 87; successful gets clear last error
+  even for a null value, and other successful operations preserve it
+  when thread services are enabled. Free clears the index for all
+  threads without freeing guest memory; reallocation begins unset.
+  The scheduler discards only the exiting implicit fiber's values
+  before notifying thread completion, leaving allocated process indices
+  and other threads unchanged. No real fiber objects, stack switching
+  or destructor callbacks are executed. The standalone
+  `fls_services(table)` helper accepts its own table and optional
+  current-thread and last-error callbacks just like TLS.
 
 ## Synthetic GPU device
 

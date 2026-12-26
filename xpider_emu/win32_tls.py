@@ -1,4 +1,4 @@
-"""Opt-in synthetic thread-local storage services.
+"""Opt-in synthetic thread-local and implicit-fiber-local storage services.
 
 These are explicit stand-ins for the kernel32 ``TlsAlloc``, ``TlsFree``,
 ``TlsSetValue`` and ``TlsGetValue`` calls. Values live inside this runtime,
@@ -11,6 +11,7 @@ from .cpu import MASK64
 
 
 TLS_SYMBOLS = ("TlsAlloc", "TlsFree", "TlsSetValue", "TlsGetValue")
+FLS_SYMBOLS = ("FlsAlloc", "FlsFree", "FlsSetValue", "FlsGetValue")
 MAX_TLS_INDEXES = 64
 TLS_OUT_OF_INDEXES = 0xFFFFFFFF
 ERROR_NOT_ENOUGH_MEMORY = 8
@@ -54,6 +55,10 @@ class TlsTable:
     def get(self, index: int = 0, *_args, thread: int = 0) -> int:
         value = self.get_checked(index, thread=thread)
         return 0 if value is None else value
+
+    def discard_thread(self, thread: int) -> None:
+        """Drop one implicit fiber's values without freeing process indexes."""
+        self._values.pop(thread, None)
 
     def get_checked(self, index: int, *, thread: int = 0) -> int | None:
         """Distinguish a live slot containing zero from an invalid index."""
@@ -117,4 +122,30 @@ def tls_services(table: TlsTable | None = None, *, current_thread=None,
         ("kernel32.dll", "TlsFree"): free,
         ("kernel32.dll", "TlsSetValue"): set_value,
         ("kernel32.dll", "TlsGetValue"): get_value,
+    }
+
+def fls_services(table: TlsTable | None = None, *, current_thread=None,
+                 set_last_error=None):
+    """FLS for the implicit fiber of each synthetic thread.
+
+    The caller supplies a table distinct from its TLS table. With no
+    fiber switching, the slot lifetime and allocation model is the same
+    as TLS, but the namespaces are independent. Callback execution is
+    not modeled: reject non-null FlsAlloc callbacks without allocating.
+    """
+    services = tls_services(table, current_thread=current_thread,
+                            set_last_error=set_last_error)
+
+    def alloc(callback=0, *_args):
+        if type(callback) is not int or callback != 0:
+            if set_last_error is not None:
+                set_last_error(ERROR_INVALID_PARAMETER)
+            return TLS_OUT_OF_INDEXES
+        return services[("kernel32.dll", "TlsAlloc")]()
+
+    return {
+        ("kernel32.dll", "FlsAlloc"): alloc,
+        ("kernel32.dll", "FlsFree"): services[("kernel32.dll", "TlsFree")],
+        ("kernel32.dll", "FlsSetValue"): services[("kernel32.dll", "TlsSetValue")],
+        ("kernel32.dll", "FlsGetValue"): services[("kernel32.dll", "TlsGetValue")],
     }

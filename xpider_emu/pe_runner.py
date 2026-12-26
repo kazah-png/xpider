@@ -28,7 +28,7 @@ from .threads import (CLIENT_PROCESS_OFFSET, CLIENT_THREAD_OFFSET, LAST_ERROR_OF
                       THREAD_SYMBOLS, Scheduler, thread_services)
 from .tls import TLSDirectory, parse_tls
 from .unwind import unwind_directory, unwind_functions
-from .win32_tls import TLS_SYMBOLS, TlsTable, tls_services
+from .win32_tls import FLS_SYMBOLS, TLS_SYMBOLS, TlsTable, fls_services, tls_services
 
 
 STACK_BASE = 0x7FFF00000000
@@ -260,7 +260,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     win32_environment resolves explicit command-line and environment services.
     win32_module exposes non-owning queries of the one synthetic PE module.
     With ``win32_tls`` enabled, dynamic TLS indexes belong to the runtime
-    and stored values are selected by the currently scheduled thread.
+    and stored values are selected by the currently scheduled thread. A
+    separate FLS table models each thread's implicit fiber without callbacks.
     The optional file mapping is flat by default; ``file_tree=True`` retains
     bounded relative paths and derives directories from those explicit bytes.
     It adds current-directory queries and changes within the synthetic root.
@@ -323,8 +324,9 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     registry = {(module.casefold(), symbol): callback
                 for (module, symbol), callback in (services or {}).items()}
     if win32_tls:
-        for key, callback in tls_services().items():
-            registry.setdefault(key, callback)
+        for service_set in (tls_services(), fls_services()):
+            for key, callback in service_set.items():
+                registry.setdefault(key, callback)
     if win32_threads:
         for key, callback in thread_services().items():
             registry.setdefault(key, callback)
@@ -388,7 +390,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                     close_addresses.append(address)
                 if symbol.name in THREAD_SYMBOLS:
                     thread_addresses.setdefault(symbol.name, []).append(address)
-                elif symbol.name in TLS_SYMBOLS:
+                elif symbol.name in TLS_SYMBOLS + FLS_SYMBOLS:
                     tls_addresses.setdefault(symbol.name, []).append(address)
                 elif symbol.name in SYNC_SYMBOLS:
                     sync_addresses[symbol.name] = address
@@ -566,14 +568,21 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                     cpu.replace_service(address, callback)
     if win32_tls:
         cpu.tls = TlsTable()
+        cpu.fls = TlsTable()
+        if cpu.scheduler is not None:
+            cpu.scheduler.add_halt_observer(cpu.fls.discard_thread)
 
         def current_thread():
             return cpu.scheduler.index if cpu.scheduler is not None else 0
 
-        for key, callback in tls_services(cpu.tls, current_thread=current_thread,
-                                          set_last_error=last_error_setter).items():
-            for address in tls_addresses.get(key[1], ()):
-                cpu.replace_service(address, callback)
+        for service_set in (
+                tls_services(cpu.tls, current_thread=current_thread,
+                             set_last_error=last_error_setter),
+                fls_services(cpu.fls, current_thread=current_thread,
+                             set_last_error=last_error_setter)):
+            for key, callback in service_set.items():
+                for address in tls_addresses.get(key[1], ()):
+                    cpu.replace_service(address, callback)
     if gpu:
         device = GpuDevice(memory)
         cpu.gpu = device

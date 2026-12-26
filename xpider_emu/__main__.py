@@ -26,6 +26,7 @@ from .heap import memory_service_placeholders
 from .sync import sync_service_placeholders
 from .vfs import file_service_placeholders, load_directory
 from .threads import thread_services
+from .win32_tls import fls_services as win32_fls_services
 from .win32_tls import tls_services as win32_tls_services
 from .unwind import (describe_unwind, summarize_unwind, unwind_directory,
                      unwind_frames, unwind_functions)
@@ -193,6 +194,7 @@ def resolve_services(experimental_kernelx: bool, win32_tls: bool,
         services.update(kernelx_services())
     if win32_tls:
         services.update(win32_tls_services())
+        services.update(win32_fls_services())
     if win32_threads:
         services.update(thread_services())
     if win32_sync:
@@ -383,7 +385,7 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--input", action="store_true",
                        help="enable the synthetic controller device")
     check.add_argument("--win32-tls", action="store_true",
-                       help="enable synthetic TlsAlloc/TlsFree/TlsSetValue/TlsGetValue services")
+                       help="enable synthetic TLS and implicit-fiber FLS slot services")
     check.add_argument("--ignore-exception-directory", action="store_true", help="ignore exception metadata for controlled tests")
     run = commands.add_parser("run-pe", help="run a self-contained test PE")
     run.add_argument("path", type=Path, help="path to the PE file")
@@ -414,7 +416,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--gpu", action="store_true",
                      help="map synthetic video memory and enable the device API")
     run.add_argument("--win32-tls", action="store_true",
-                     help="enable synthetic TlsAlloc/TlsFree/TlsSetValue/TlsGetValue services")
+                     help="enable synthetic TLS and implicit-fiber FLS slot services")
     run.add_argument("--framebuffer", type=Path, metavar="PNG",
                      help="write the 64x64 synthetic framebuffer to a PNG after the run (needs --gpu)")
     run.add_argument("--input", action="store_true",

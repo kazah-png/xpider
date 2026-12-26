@@ -50,7 +50,7 @@ def make_tls_import_pe():
 
 
 
-def make_thread_tls_pe():
+def make_thread_tls_pe(*, fls=False):
     """Two cooperative threads share an index but not its stored pointer."""
     names = (*IMPORT_NAMES, "CreateThread", "SwitchToThread")
     iat = {name: 0x20C0 + i * 8 for i, name in enumerate(names)}
@@ -73,6 +73,8 @@ def make_thread_tls_pe():
         relative("48 89 05", results + slot * 8)
 
     emit("48 83 ec 38")
+    if fls:
+        emit("31 c9")
     call("TlsAlloc")
     emit("89 c3 89 d9 ba 0b 00 00 00")
     call("TlsSetValue")                  # caller stores 11
@@ -85,6 +87,8 @@ def make_thread_tls_pe():
     get(2)                              # caller still has 11
     emit("89 d9")
     call("TlsFree")
+    if fls:
+        emit("31 c9")
     call("TlsAlloc")                     # same index, all values reset
     relative("48 89 05", results + 3 * 8)
     call("SwitchToThread")
@@ -113,6 +117,7 @@ def make_thread_tls_pe():
         struct.pack_into("<Q", data, 0x480 + index * 8, rva)
         struct.pack_into("<Q", data, 0x4C0 + index * 8, rva)
         offset = 0x400 + rva - 0x2000
+        name = "Fls" + name[3:] if fls and name.startswith("Tls") else name
         data[offset:offset + 2 + len(name) + 1] = b"\0\0" + name.encode("ascii") + b"\0"
     return data
 

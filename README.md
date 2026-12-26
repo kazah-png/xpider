@@ -5,7 +5,7 @@
 # Xpider: experimental x86-64 foundation
 
 [![Tests](https://github.com/kazah-png/xpider/actions/workflows/tests.yml/badge.svg)](https://github.com/kazah-png/xpider/actions/workflows/tests.yml)
-[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-46.2%25%20estimated-orange)](docs/progress.md)
+[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-46.4%25%20estimated-orange)](docs/progress.md)
 
 This project is an early research foundation for a future emulator. **It is not yet a functional Xbox One or Xbox Series X emulator and cannot run games for either console.** It runs synthetic programs and a minimal compiler-built test and can inspect certain 64-bit PE32+ files. Successfully inspecting a file does not mean it can be executed.
 
@@ -23,7 +23,7 @@ experiment, the GPU and the virtual file system stay separate.
 | Flag | Enables | Limits |
 | --- | --- | --- |
 | `--experimental-kernelx` | `kernelx.dll!GetConsoleType` | one reference-derived experiment |
-| `--win32-tls` | `TlsAlloc`, `TlsFree`, `TlsSetValue`, `TlsGetValue` | 64 shared indexes, values private to each synthetic thread; last-error reporting with thread services |
+| `--win32-tls` | `TlsAlloc`, `TlsFree`, `TlsSetValue`, `TlsGetValue`, `FlsAlloc`, `FlsFree`, `FlsSetValue`, `FlsGetValue` | independent 64-index TLS and implicit-fiber FLS tables; no FLS callbacks, values private to each synthetic thread; last-error reporting with thread services |
 | `--win32-threads` | cooperative threads, identity/status and per-thread last-error | 8 threads, 2000-instruction quantum, no parallelism |
 | `--win32-sync` | events, mutexes, semaphores, relative one-shot/periodic timers, single/multiple waits, critical sections, SRW locks and condition variables (critical-section and SRW modes) | 24 wait objects, 16 handles per wait, 64 opaque sections and 64 live SRW locks, synthetic finite timeouts |
 | `--win32-memory` | `VirtualAlloc`, `VirtualFree`, `VirtualQuery`, `VirtualProtect`, `GetProcessHeap`, `HeapAlloc`, `HeapReAlloc`, `HeapSize`, `HeapFree`, `HeapCreate`, `HeapDestroy`, `GetProcessHeaps`; `GetSystemInfo`, `GetNativeSystemInfo`, processor/group counts, affinity and topology queries | 16 MiB reservation arena with whole-allocation data protections, default and private heaps; one synthetic logical processor, 4 KiB pages and 64 KiB allocation granularity; no host queries |
@@ -117,7 +117,7 @@ The 88 partially covered pixels in the right frame are checked independently
 against the subpixel coverage oracle. This is a deterministic synthetic
 rasterization fixture, not a game screenshot or a hardware capture.
 
-`--experimental-kernelx` opts into `kernelx.dll!GetConsoleType` for both `check-pe` and `run-pe`. `--win32-tls` likewise opts into synthetic `TlsAlloc`, `TlsFree`, `TlsSetValue` and `TlsGetValue` services, and `--win32-threads` enables cooperative synthetic threads behind `CreateThread`, with `--win32-sync` adding synthetic events, critical sections, SRW locks, condition variables and blocking waits and `--gpu` mapping a synthetic 2D video device, while `--vfs-dir` exposes an explicitly chosen directory as read-only guest files and `--win32-memory` adds bounded virtual-memory and default/private process-heap services, while `--win32-clock` provides a deterministic timer built on the instruction counter; values, threads, video memory and files live in the runtime; neither flag is enabled by default and neither adds general Windows or Xbox API support. It follows the behavior of the [SlimEra reference](https://github.com/XWine1/SlimEra) and returns the Xbox One console-type constant. The Python service registry also supports an explicitly bound `GetCommandLineW` with synthetic guest data; it never exposes the host command line. These experiments do not implement the rest of KernelX or establish Xbox compatibility. The reference's license is included in `third_party/SlimEra.LICENSE`.
+`--experimental-kernelx` opts into `kernelx.dll!GetConsoleType` for both `check-pe` and `run-pe`. `--win32-tls` likewise opts into synthetic `TlsAlloc`, `TlsFree`, `TlsSetValue` and `TlsGetValue` services and their independent, callback-free FLS counterparts, and `--win32-threads` enables cooperative synthetic threads behind `CreateThread`, with `--win32-sync` adding synthetic events, critical sections, SRW locks, condition variables and blocking waits and `--gpu` mapping a synthetic 2D video device, while `--vfs-dir` exposes an explicitly chosen directory as read-only guest files and `--win32-memory` adds bounded virtual-memory and default/private process-heap services, while `--win32-clock` provides a deterministic timer built on the instruction counter; values, threads, video memory and files live in the runtime; neither flag is enabled by default and neither adds general Windows or Xbox API support. It follows the behavior of the [SlimEra reference](https://github.com/XWine1/SlimEra) and returns the Xbox One console-type constant. The Python service registry also supports an explicitly bound `GetCommandLineW` with synthetic guest data; it never exposes the host command line. These experiments do not implement the rest of KernelX or establish Xbox compatibility. The reference's license is included in `third_party/SlimEra.LICENSE`.
 
 For controlled Python callers, `create_pe_cpu(image, files={"left/a": b"one", "right/a": b"two"}, file_tree=True)`
 retains a bounded, explicit relative directory tree instead of collapsing
@@ -157,7 +157,7 @@ A trusted callback can raise `GuestExit(code)` from the same module to halt a te
 - `xpider_emu/host_services.py`: explicit calls to synthetic test services.
 - `xpider_emu/preflight.py`: non-executing reports of known loader restrictions and unresolved imports.
 - `xpider_emu/unwind.py`: bounded parsing and validation of `.pdata` RUNTIME_FUNCTION and UNWIND_INFO records. It describes metadata only; exceptions are never delivered.
-- `xpider_emu/win32_tls.py`: opt-in synthetic `TlsAlloc`/`TlsFree`/`TlsSetValue`/`TlsGetValue` services with runtime-side allocation and independent per-thread values.
+- `xpider_emu/win32_tls.py`: opt-in synthetic TLS and implicit-fiber FLS services with independent index namespaces and per-thread values.
 - `xpider_emu/tls.py`: bounded parsing and validation of the TLS directory. The runner installs the template as a synthetic per-thread block and runs the callbacks through generated loader stubs, before the entry point and again on process detach.
 - `xpider_emu/environment.py`: opt-in bounded command-line and environment services.
 - `xpider_emu/startup_data.py`: explicitly supplied synthetic command-line and environment buffers, not a Windows or Xbox process structure.
