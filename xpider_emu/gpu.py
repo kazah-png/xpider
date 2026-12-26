@@ -109,6 +109,7 @@ CMD_DRAW_MULTISAMPLE_SHADED_POINTS_LINES = 75
 CMD_DRAW_MULTISAMPLE_TEXTURED_POINTS_LINES = 76
 CMD_SET_DEPTH_BOUNDS = 77
 CMD_SET_BLEND_CONSTANT = 78
+CMD_SET_COLOR_TRANSFER = 79
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -199,6 +200,39 @@ def _srgb_linear_byte(encoded: int) -> int:
 
 
 _SRGB_LINEAR_BYTES = tuple(_srgb_linear_byte(c) for c in range(256))
+
+def _linear_srgb_byte(linear: int) -> int:
+    """Forward sRGB transfer, rounded to the nearest encoded byte.
+
+    Only zero lies in the low linear branch on the byte grid. Above it,
+    compare (linear/255)**(5/12) to ((2*m+1)/510 + .055)/1.055
+    by raising both positive sides to the twelfth power. The integer
+    comparison gives the exact half-byte rounding threshold.
+    """
+    if linear == 0:
+        return 0
+    numerator = linear ** 5 * 107610 ** 12
+    denominator = 255 ** 5
+    lo, hi = 0, 255
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if numerator >= denominator * (200 * (2 * mid + 1) + 5610) ** 12:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+_LINEAR_SRGB_BYTES = tuple(_linear_srgb_byte(c) for c in range(256))
+COLOR_TRANSFER_LINEAR, COLOR_TRANSFER_SRGB = range(2)
+
+
+def _transfer_rgb(rgba: int, table: tuple[int, ...]) -> int:
+    """Apply a byte transfer curve only to RGB, never alpha."""
+    return (rgba & 0xFF000000) | sum(
+        table[(rgba >> shift) & 255] << shift for shift in (0, 8, 16))
+
+
 SWIZZLE_R, SWIZZLE_G, SWIZZLE_B, SWIZZLE_A = range(4)
 SWIZZLE_ZERO, SWIZZLE_ONE = 4, 5
 _SWIZZLE_IDENTITY = (SWIZZLE_R, SWIZZLE_G, SWIZZLE_B, SWIZZLE_A)
@@ -254,6 +288,7 @@ class GpuDevice:
         self.blend = BLEND_COPY
         self.blend_equation = None
         self.blend_constant = _PIXEL_MASK
+        self.color_transfer = COLOR_TRANSFER_LINEAR
         self.logic_op = None
         self.alpha_compare = operator.gt  # legacy nonzero-alpha rule
         self.alpha_reference = 0
@@ -1498,9 +1533,18 @@ class GpuDevice:
         self.blend_constant = rgba
         return True
 
+    def set_color_transfer(self, mode: int) -> bool:
+        """Select linear byte or sRGB output for the shared fragment path."""
+        if (type(mode) is not int or mode not in (COLOR_TRANSFER_LINEAR, COLOR_TRANSFER_SRGB)
+                or (mode == COLOR_TRANSFER_SRGB and self.blend == BLEND_LOGIC)):
+            return False
+        self.color_transfer = mode
+        return True
+
     def set_logic_op(self, table: int) -> bool:
         """Select a 4-bit truth table over source and destination color bits."""
-        if type(table) is not int or not 0 <= table <= 15:
+        if (type(table) is not int or not 0 <= table <= 15
+                or self.color_transfer == COLOR_TRANSFER_SRGB):
             return False
         self.logic_op = table
         self.blend_equation = None
@@ -1661,9 +1705,7 @@ class GpuDevice:
         if format_id != self.texture_format:
             # Convert only the decoded colour components. Alpha and the
             # synthetic linear border colour never enter the transfer curve.
-            rgba = (rgba & 0xFF000000) | sum(
-                _SRGB_LINEAR_BYTES[(rgba >> shift) & 255] << shift
-                for shift in (0, 8, 16))
+            rgba = _transfer_rgb(rgba, _SRGB_LINEAR_BYTES)
         # Always read the encoded texel, even if all four selectors are
         # constants. The selection applies to decoded components, not to
         # storage byte order, and it precedes filtering and alpha discard.
@@ -1716,11 +1758,24 @@ class GpuDevice:
     def _blend_fragment(self, x: int, y: int, source: int) -> int:
         """Combine a filtered sample that passed the alpha test with the target."""
         if self.blend == BLEND_COPY:
-            return source
+            return self._blend_values(source, 0)
         return self._blend_values(source, self.pixel(x, y))
 
     def _blend_values(self, source: int, destination: int) -> int:
-        """Blend an RGBA sample with its own destination word."""
+        """Merge a linear RGBA fragment into its own destination word."""
+        if self.color_transfer == COLOR_TRANSFER_SRGB:
+            # The existing synthetic blend arithmetic is linear RGBA8,
+            # including its single rounding/clamp. Only RGB of the
+            # stored destination is decoded; the result is encoded.
+            if self.blend == BLEND_COPY:
+                return _transfer_rgb(source, _LINEAR_SRGB_BYTES)
+            destination = _transfer_rgb(destination, _SRGB_LINEAR_BYTES)
+            linear = self._blend_linear_values(source, destination)
+            return _transfer_rgb(linear, _LINEAR_SRGB_BYTES)
+        return self._blend_linear_values(source, destination)
+
+    def _blend_linear_values(self, source: int, destination: int) -> int:
+        """Existing linear byte blend equations or raw logic table."""
         if self.blend == BLEND_COPY:
             return source
         if self.blend == BLEND_LOGIC:
@@ -2557,6 +2612,7 @@ class GpuDevice:
         CMD_SET_DEPTH_BIAS: (3, "set_depth_bias", True),
         CMD_SET_DEPTH_BOUNDS: (4, "set_depth_bounds", True),
         CMD_SET_BLEND_CONSTANT: (2, "set_blend_constant", True),
+        CMD_SET_COLOR_TRANSFER: (2, "set_color_transfer", True),
         CMD_SET_BORDER_COLOR: (2, "set_border_color", True),
         CMD_SET_ALPHA_STATE: (3, "set_alpha_state", True),
         CMD_SET_INDEX_FORMAT: (2, "set_index_format", True),

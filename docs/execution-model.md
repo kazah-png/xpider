@@ -1901,7 +1901,8 @@ allocation-family ownership, not a separately enumerable process heap.
   `76` DRAW_MULTISAMPLE_TEXTURED_POINTS_LINES(colour offset, depth offset,
   sample count, vertex offset, index offset, index count, shaded),
   `77` SET_DEPTH_BOUNDS(enable, minimum, maximum),
-  `78` SET_BLEND_CONSTANT(rgba)
+  `78` SET_BLEND_CONSTANT(rgba),
+  `79` SET_COLOR_TRANSFER(mode)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -2996,8 +2997,8 @@ allocation-family ownership, not a separately enumerable process heap.
   depth/stencil tests still precede blending; the colour mask applies
   after it. Solid draws, clears and copies retain their previous
   semantics. These are synthetic byte equations, not hardware blend
-  registers; there is no gamma correction or automatic conversion
-  to premultiplied colour.
+  registers; there is no automatic conversion to premultiplied colour.
+  The optional output transfer below wraps these existing equations.
 - `SET_BLEND_CONSTANT(rgba)` stores a single packed little-endian RGBA8
   value, initially all 255. This independent dynamic state is retained
   across fixed/custom/logic equation selections and texture/target
@@ -3015,6 +3016,32 @@ allocation-family ownership, not a separately enumerable process heap.
   [D3D12 OMSetBlendFactor](https://learn.microsoft.com/en-us/windows/desktop/api/d3d12/nf-d3d12-id3d12graphicscommandlist-omsetblendfactor).
   The command and byte arithmetic are synthetic, not a graphics API or
   physical hardware register.
+- `SET_COLOR_TRANSFER(mode)` selects 0 (default linear/raw bytes) or
+  1 (sRGB output) for the shared textured and depth-tested shaded
+  fragment path, including every explicit multisample destination.
+  The state is independent of texture format and target binding and
+  does not alter existing memory. In mode 1, incoming fragment colour
+  is already linear RGBA8; stored destination RGB is decoded through
+  the inverse sRGB table (quantized to linear bytes), the existing
+  fixed or custom blend equation runs in that linear byte space, and
+  the resulting RGB is encoded to sRGB bytes. COPY encodes the source
+  RGB directly, without reading the destination. Alpha never enters
+  either transfer curve, and alpha/discard, sample coverage and
+  depth/stencil tests still precede the merger. The channel write mask
+  preserves untouched encoded destination bytes after conversion.
+  The forward curve uses exact integer half-byte threshold comparisons
+  for the standard [sRGB curve](https://www.w3.org/Graphics/Color/srgb),
+  following [D3D's linear-space blending principle](https://learn.microsoft.com/en-us/windows/desktop/direct3d11/d3d10-graphics-programming-guide-output-merger-stage).
+  This is a deliberately quantized synthetic path, not physical
+  floating-point blend precision or a native attachment format.
+  Raw solid and legacy Gouraud draws, clears, colour copies, byte
+  resolves and presentation remain byte operations; no implicit
+  retagging or gamma-aware resolve is performed. sRGB output and
+  bitwise logic combination are intentionally unsupported together:
+  either setter rejects an incompatible selection without changing
+  state. Select linear output before enabling logic, or a fixed/custom
+  equation before enabling sRGB. Invalid or truncated commands do
+  not publish new transfer state.
 - `SET_LOGIC_OP(table)` selects bitwise colour combination instead
   of fixed or custom blending in the textured quad and shared
   depth-tested indexed RGBA/textured fragment paths. The table

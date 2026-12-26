@@ -99,6 +99,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- SET_COLOR_TRANSFER (79) provides a checked sRGB output mode for
+  ordinary and explicit per-sample shaded fragments. It decodes stored
+  RGB to linear bytes, blends in the existing linear byte model, and
+  encodes the result while preserving alpha and masked channels.
+  Six regressions cover the complete transfer table, 2,560 blend
+  batches in both ordinary paths, 81 multisample batches, nonlinear
+  sampling/alpha order, raw byte operations, rings and a guest fixture.
+
 - SET_BLEND_CONSTANT (78) stores independent RGBA8 blend factor bytes;
   four new custom factor selectors use its component or alpha and
   their inverses. The constant persists across equation/attachment
