@@ -654,8 +654,8 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   terminated; explicit thread exit is not a process-exit callback.
 - With `--win32-sync`, `kernel32!CreateEventW`, `CreateMutexW`,
   `CreateSemaphoreW`, `SetEvent`, `ResetEvent`, `ReleaseMutex`,
-  `ReleaseSemaphore`, `WaitForSingleObject`, `WaitForMultipleObjects` and
-  `SignalObjectAndWait` model kernel wait objects.
+  `ReleaseSemaphore`, `WaitForSingleObject`, `WaitForMultipleObjects`,
+  their nonalertable Ex variants and `SignalObjectAndWait` model kernel wait objects.
   [CreateEventW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createeventw)
   and [CreateMutexW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createmutexw)
   accept only null security attributes. BOOL arguments use
@@ -686,6 +686,16 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   Subsequent waits behave normally after acquisition until a new owner
   terminates while holding the mutex. The runtime cannot repair the protected
   guest state; the guest must decide whether it remains consistent.
+  [WaitForSingleObjectEx](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobjectex)
+  and [WaitForMultipleObjectsEx](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitformultipleobjectsex)
+  share the existing checked single-object and wait-any/wait-all paths
+  when the low DWORD of the alertable flag is zero. The multiple-object
+  variant reads its fifth argument from the Win64 guest stack, not a
+  spare register. A nonzero flag is unsupported: it returns WAIT_FAILED
+  with error 87 before acquiring any object or reading the handle array,
+  and clears the calling thread's pending wait registration and deadline.
+  No APC or I/O completion callback delivery is modeled. Nonalertable
+  re-entry, timeout, abandonment and last-error behavior are unchanged.
   [SignalObjectAndWait](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-signalobjectandwait)
   accepts a virtual event, owned mutex or non-full semaphore to signal
   (one semaphore permit or one recursion-level release) and any live

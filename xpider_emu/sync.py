@@ -1268,6 +1268,17 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
                                      timeout & 0xFFFFFFFF)
         return fail(ERROR_INVALID_HANDLE, result) if result == WAIT_FAILED else result
 
+    def wait_for_single_object_ex(handle=0, timeout=0, alertable=0, *_rest):
+        if alertable & 0xFFFFFFFF:
+            return invalid_wait()
+        return wait_for_single_object(handle, timeout)
+
+    def wait_for_multiple_objects_ex(count=0, handles_pointer=0, wait_all=0,
+                                     timeout=0, alertable=0, *_rest):
+        if alertable & 0xFFFFFFFF:
+            return invalid_wait()
+        return wait_for_multiple_objects(count, handles_pointer, wait_all, timeout)
+
     return {
         ("kernel32.dll", "CreateEventW"): create_event,
         ("kernel32.dll", "CreateMutexW"): create_mutex,
@@ -1289,6 +1300,8 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
         ("kernel32.dll", "ReleaseSemaphore"): release_semaphore,
         ("kernel32.dll", "WaitForSingleObject"): wait_for_single_object,
         ("kernel32.dll", "WaitForMultipleObjects"): wait_for_multiple_objects,
+        ("kernel32.dll", "WaitForSingleObjectEx"): wait_for_single_object_ex,
+        ("kernel32.dll", "WaitForMultipleObjectsEx"): wait_for_multiple_objects_ex,
         ("kernel32.dll", "SignalObjectAndWait"): signal_and_wait,
         ("kernel32.dll", "CloseHandle"): lambda handle, *_args: table.close(handle),
         ("kernel32.dll", "DuplicateHandle"): duplicate_handle_service(
@@ -1304,7 +1317,9 @@ SYNC_SYMBOLS = ("CreateEventW", "CreateMutexW", "CreateSemaphoreW",
                 "CreateWaitableTimerW", "OpenEventW", "OpenMutexW", "OpenSemaphoreW",
                 "OpenWaitableTimerW", "SetWaitableTimer", "CancelWaitableTimer", "SetEvent",
                 "ResetEvent", "ReleaseMutex", "ReleaseSemaphore",
-                "WaitForSingleObject", "WaitForMultipleObjects", "SignalObjectAndWait", "CloseHandle", "DuplicateHandle") + CRITICAL_SECTION_SYMBOLS + SRW_LOCK_SYMBOLS + CONDITION_VARIABLE_SYMBOLS + ADDRESS_WAIT_SYMBOLS
+                "WaitForSingleObject", "WaitForMultipleObjects",
+                "WaitForSingleObjectEx", "WaitForMultipleObjectsEx",
+                "SignalObjectAndWait", "CloseHandle", "DuplicateHandle") + CRITICAL_SECTION_SYMBOLS + SRW_LOCK_SYMBOLS + CONDITION_VARIABLE_SYMBOLS + ADDRESS_WAIT_SYMBOLS
 
 
 def sync_service_placeholders():
