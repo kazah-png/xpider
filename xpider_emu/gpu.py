@@ -111,6 +111,7 @@ CMD_SET_DEPTH_BOUNDS = 77
 CMD_SET_BLEND_CONSTANT = 78
 CMD_SET_COLOR_TRANSFER = 79
 CMD_RESOLVE_COLOR_RECT_SRGB = 80
+CMD_SET_DEPTH_RANGE = 81
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -314,6 +315,7 @@ class GpuDevice:
         self.depth_compare = _COMPARISONS[DEPTH_LESS]
         self.depth_write = True
         self.depth_bounds = None  # optional inclusive stored-depth interval
+        self.depth_range = (0, DEPTH_MAX)  # incoming normalized D32 mapping
         self.depth_bias = (0, 0)  # signed depth units, signed factor / 256
         self._depth_stencil_attachments = {}
         self.set_depth_stencil_attachment(0)
@@ -566,6 +568,15 @@ class GpuDevice:
         self.depth_bounds = (minimum, maximum) if enabled else None
         return True
 
+    def set_depth_range(self, minimum: int, maximum: int) -> bool:
+        """Map normalized vertex depth into an inclusive D32 viewport range."""
+        if (not all(type(v) is int and 0 <= v <= DEPTH_MAX
+                    for v in (minimum, maximum))
+                or minimum > maximum):
+            return False
+        self.depth_range = (minimum, maximum)
+        return True
+
     def set_depth_bias(self, constant: int, slope_factor: int) -> bool:
         """Decode signed DWORD constant and 1/256 slope multiplier."""
         if not all(type(value) is int and 0 <= value <= DEPTH_MAX
@@ -588,12 +599,22 @@ class GpuDevice:
         # The depth gradient is these two numerators divided by the signed
         # area. Their absolute maximum is independent of winding.
         slope = max(abs(dz1 * dy2 - dz2 * dy1), abs(dx1 * dz2 - dx2 * dz1))
-        divisor = area * 256
+        minimum, maximum = self.depth_range
+        # The bias uses the gradient of the transformed depth plane,
+        # not rounded vertex depths or the unscaled input slope.
+        slope *= maximum - minimum
+        divisor = area * 256 * DEPTH_MAX
         magnitude = (2 * abs(factor) * slope + divisor) // (2 * divisor)
         return constant + (-magnitude if factor < 0 else magnitude)
 
-    @staticmethod
-    def _biased_depth(depth: int, bias: int) -> int:
+    def _fragment_depth(self, total: int, scale: int, bias: int) -> int:
+        """Transform the exact interpolant, round once, then add signed bias."""
+        minimum, maximum = self.depth_range
+        if minimum == 0 and maximum == DEPTH_MAX:
+            depth = (total + scale // 2) // scale
+        else:
+            denominator = scale * DEPTH_MAX
+            depth = minimum + (total * (maximum - minimum) + denominator // 2) // denominator
         return min(DEPTH_MAX, max(0, depth + bias))
 
     def set_depth_stencil_attachment(self, slot: int) -> bool:
@@ -1147,7 +1168,7 @@ class GpuDevice:
         def shade(x, y, w0, w1, w2, area):
             scale = 64 * area
             total = depths[2] * w0 + depths[0] * w1 + depths[1] * w2
-            depth = self._biased_depth((total + scale // 2) // scale, bias)
+            depth = self._fragment_depth(total, scale, bias)
             if textured:
                 wa, wb, wc = w1 * bw * cw, w2 * aw * cw, w0 * aw * bw
                 denominator = wa + wb + wc
@@ -1220,8 +1241,7 @@ class GpuDevice:
         length = abs(end - start) * 8
 
         def shade(plane, x, y, t, scale):
-            depth = self._biased_depth((az * (scale-t) + bz * t + scale//2)//scale,
-                                       self.depth_bias[0])
+            depth = self._fragment_depth(az * (scale-t) + bz * t, scale, self.depth_bias[0])
             if textured:
                 wa, wb = (scale-t)*bw, t*aw
                 denominator = wa + wb
@@ -1279,7 +1299,7 @@ class GpuDevice:
             scale = 4 * area
             # w0 weights the vertex opposite edge a->b, which is vertex c.
             total = depths[2] * w0 + depths[0] * w1 + depths[1] * w2
-            depth = self._biased_depth((total + scale // 2) // scale, bias)
+            depth = self._fragment_depth(total, scale, bias)
             index = self._depth_index(x, y)
             if not self._fragment_passes(index, depth, back_face=back_face):
                 return
@@ -2214,8 +2234,7 @@ class GpuDevice:
 
         def shade(x, y, w0, w1, w2, area):
             scale = 4 * area
-            depth = self._biased_depth((az*w1 + bz*w2 + cz*w0 + scale//2)//scale,
-                                       bias)
+            depth = self._fragment_depth(az*w1 + bz*w2 + cz*w0, scale, bias)
             color = self._interpolate_color(colors, (w1, w2, w0), scale)
             self._shade_color_fragment(x, y, depth, color, back_face=back_face)
 
@@ -2227,8 +2246,7 @@ class GpuDevice:
 
         def shade(x, y, t, length):
             start = length - t
-            depth = self._biased_depth((az*start + bz*t + length//2)//length,
-                                       self.depth_bias[0])
+            depth = self._fragment_depth(az*start + bz*t, length, self.depth_bias[0])
             color = self._interpolate_color((ac, bc), (start, t), length)
             self._shade_color_fragment(x, y, depth, color)
 
@@ -2291,9 +2309,8 @@ class GpuDevice:
 
         def shade(x, y, t, length):
             start = length - t
-            depth = (az * start + bz * t + length // 2) // length
             # Slope-scaled bias is defined only for triangle depth planes.
-            depth = self._biased_depth(depth, self.depth_bias[0])
+            depth = self._fragment_depth(az * start + bz * t, length, self.depth_bias[0])
             wa, wb = start * bw, t * aw
             denominator = wa + wb
             u = (wa * au + wb * bu + denominator // 2) // denominator
@@ -2334,8 +2351,7 @@ class GpuDevice:
 
         def shade(x: int, y: int, w0: int, w1: int, w2: int, area: int) -> None:
             scale = 4 * area
-            depth = (w0 * cz + w1 * az + w2 * bz + scale // 2) // scale
-            depth = self._biased_depth(depth, bias)
+            depth = self._fragment_depth(w0 * cz + w1 * az + w2 * bz, scale, bias)
             # w1 weights the first vertex, w2 the second and w0 the third, so
             # every term is scaled by the other two homogeneous weights.
             wa, wb, wc = w1 * cw * bw, w2 * aw * cw, w0 * aw * bw
@@ -2631,6 +2647,7 @@ class GpuDevice:
         CMD_SET_TEXTURE_SWIZZLE: (5, "set_texture_swizzle", True),
         CMD_SET_DEPTH_BIAS: (3, "set_depth_bias", True),
         CMD_SET_DEPTH_BOUNDS: (4, "set_depth_bounds", True),
+        CMD_SET_DEPTH_RANGE: (3, "set_depth_range", True),
         CMD_SET_BLEND_CONSTANT: (2, "set_blend_constant", True),
         CMD_SET_COLOR_TRANSFER: (2, "set_color_transfer", True),
         CMD_RESOLVE_COLOR_RECT_SRGB: (9, "resolve_color_rect_srgb", True),

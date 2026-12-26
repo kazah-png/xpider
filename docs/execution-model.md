@@ -1923,7 +1923,8 @@ allocation-family ownership, not a separately enumerable process heap.
   `77` SET_DEPTH_BOUNDS(enable, minimum, maximum),
   `78` SET_BLEND_CONSTANT(rgba),
   `79` SET_COLOR_TRANSFER(mode),
-  `80` RESOLVE_COLOR_RECT_SRGB(source offset, sample count, sx, sy, dx, dy, width, height)
+  `80` RESOLVE_COLOR_RECT_SRGB(source offset, sample count, sx, sy, dx, dy, width, height),
+  `81` SET_DEPTH_RANGE(minimum, maximum)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -3173,6 +3174,28 @@ allocation-family ownership, not a separately enumerable process heap.
   The incoming depth is the left operand. Write `0` retains the stored depth
   even on a passing fragment; write `1` stores the new depth. Other values
   reject the command without changing depth state. The default is `(1, 1)`.
+- `SET_DEPTH_RANGE(minimum, maximum)` independently maps incoming
+  normalized vertex depth into a viewport D32 interval. The two words
+  are unsigned 32-bit integers, minimum <= maximum; the default
+  (0, 0xFFFFFFFF) is identity, and equal endpoints flatten the incoming
+  depth plane. If the exact interpolant is total/scale in unsigned D32
+  units, the mapped value is minimum plus the half-up rounded ratio
+  total * (maximum - minimum) / (scale * 0xFFFFFFFF). Round only after
+  scaling, not at each vertex or before the transform. Triangle
+  slope-scaled bias uses the gradient of this transformed plane;
+  constant bias is still in final D32 units. After bias, saturation is
+  to the full D32 range, not the viewport interval. Applies to every
+  depth-bearing ordinary and explicit per-sample draw, including
+  indexed geometry, translated instances, points and inclusive lines.
+  It does not change screen-space coverage, texture interpolation,
+  previously stored depth, stored-depth bounds, clears, depth snapshots
+  or resolves. Target/attachment, viewport rectangle and depth-state
+  changes leave the range intact. Invalid or incomplete commands
+  do not install a new range. This follows the depth-range mapping
+  principle of the public
+  [Direct3D rasterizer viewport](https://learn.microsoft.com/windows/win32/direct3d11/d3d10-graphics-programming-guide-rasterizer-stage-getting-started)
+  using a synthetic integer D32 model, not an actual clip-space transform,
+  floating-point viewport or hardware register.
 - `SET_DEPTH_BOUNDS(enable, minimum, maximum)` adds an independent
   inclusive test on the depth *currently stored* at each covered pixel or
   sample, rather than the incoming interpolated or biased depth. The
@@ -3195,10 +3218,11 @@ allocation-family ownership, not a separately enumerable process heap.
   two's-complement 32-bit integers. The constant is in D32 depth units;
   the multiplier is in units of 1/256. For each nondegenerate triangle,
   compute the maximum of the absolute screen-space depth gradients
-  `|dz/dx|` and `|dz/dy|` from the three vertices. Multiply by the
+  `|dz/dx|` and `|dz/dy|` from the three vertices, after scaling by the
+  selected depth range's exact width divided by 0xFFFFFFFF. Multiply by the
   signed factor divided by 256, round to nearest with ties away from
   zero, and add the constant. Then add this per-triangle bias to each
-  rounded interpolated depth and saturate to 0..0xFFFFFFFF, before depth
+  rounded, viewport-mapped interpolated depth and saturate to 0..0xFFFFFFFF, before depth
   comparison or storage. The calculation uses exact integer ratios
   and is independent of winding and clipping. A comparison failure
   takes the usual stencil depth-fail path; disabling depth writes
