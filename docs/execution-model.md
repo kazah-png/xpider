@@ -2051,7 +2051,9 @@ allocation-family ownership, not a separately enumerable process heap.
   `96` RUN_WAVE32_WORKGROUPS_BUFFER_INDIRECT(code offset, word count, output offset, argument offset,
   waves per group, data offset, data size),
   `97` RUN_WAVE32_WORKGROUPS_MUTABLE_INDIRECT(code offset, word count, argument offset,
-  waves per group, data offset, data size)
+  waves per group, data offset, data size),
+  `98` PROJECT_VERTICES(source offset, destination offset, count, record bytes,
+  viewport x, viewport y, width, height)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -3489,6 +3491,32 @@ allocation-family ownership, not a separately enumerable process heap.
   The incoming depth is the left operand. Write `0` retains the stored depth
   even on a passing fragment; write `1` stores the new depth. Other values
   reject the command without changing depth state. The default is `(1, 1)`.
+- `PROJECT_VERTICES` converts an explicit authored vertex stream to the
+  existing screen-space layouts before a later draw. The input and output
+  have the same record width: 8 (XY), 16 (XY/D32/RGBA8), 24 (textured),
+  or 28 (textured and tinted) bytes. The two signed input position words
+  use 1/256 units; the textured layouts supply their existing positive
+  unsigned W word in the same units, while the other two imply W=256.
+  The command writes integer screen coordinates by applying the
+  [viewport scaling](https://learn.microsoft.com/en-us/windows/win32/direct3d11/d3d10-graphics-programming-guide-rasterizer-stage-getting-started)
+  to the exact ratios X/W and Y/W, flipping Y. Per axis this is one
+  rational evaluation, rounded to the closest integer (ties toward
+  positive infinity): x + (W+X) * width/(2W) and y + (W-Y) * height/(2W).
+  The packet origin is a signed DWORD; width and height are positive
+  signed-DWORD magnitudes. The viewport endpoint and every resulting
+  position must fit a signed DWORD. Off-viewport vertices are not
+  clamped. The depth is already normalized D32 and is copied unchanged,
+  along with UV, W and colour fields. Count is 1..4096; complete
+  DWORD-aligned source and destination spans must be in VRAM beyond
+  the display surface, readable/writable respectively. Snapshot the
+  full source and stage all projected vertices before a single write
+  (in-place or partially overlapping buffers are permitted). A zero W,
+  overflow or invalid span leaves the output unchanged, including on
+  a ring retry. This command neither reads nor changes current viewport,
+  scissor, attachment, texture or fragment state; draw-time clipping
+  and depth range remain separate. It is an initial synthetic XY/W
+  transformation, not general homogeneous clipping, vertex shaders,
+  subpixel vertex coordinates or a physical graphics pipeline.
 - `SET_DEPTH_RANGE(minimum, maximum)` independently maps incoming
   normalized vertex depth into a viewport D32 interval. The two words
   are unsigned 32-bit integers, minimum <= maximum; the default

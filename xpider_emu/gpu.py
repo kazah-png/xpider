@@ -132,6 +132,7 @@ CMD_RUN_WAVE32_WORKGROUPS_MUTABLE = 94
 CMD_RUN_WAVE32_WORKGROUPS_INDIRECT = 95
 CMD_RUN_WAVE32_WORKGROUPS_BUFFER_INDIRECT = 96
 CMD_RUN_WAVE32_WORKGROUPS_MUTABLE_INDIRECT = 97
+CMD_PROJECT_VERTICES = 98
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -2046,6 +2047,52 @@ class GpuDevice:
         self.primitive_restart = bool(restart)
         return True
 
+    def project_vertices(self, source: int, dest: int, count: int, stride: int,
+                         x_word: int, y_word: int, width: int, height: int) -> bool:
+        """Convert authored fixed-point X/Y to the existing screen-space records.
+
+        The caller supplies an explicit integer viewport, independent of
+        raster clipping state. Textured records already carry unsigned
+        positive W in 1/256 units; the other layouts imply W = 256.
+        X/Y use the same fixed-point units. All other fields, including
+        pre-normalized D32 and W, remain bit-for-bit unchanged.
+        """
+        if (not all(type(v) is int for v in
+                    (source, dest, count, stride, x_word, y_word, width, height))
+                or stride not in (8, 16, TEXTURED_VERTEX_BYTES, TEXTURED_SHADED_VERTEX_BYTES)
+                or not 1 <= count <= MAX_VERTICES
+                or not all(0 <= v <= DEPTH_MAX for v in (x_word, y_word))
+                or not all(1 <= v <= 0x7FFFFFFF for v in (width, height))):
+            return False
+        x = x_word - (1 << 32) if x_word & (1 << 31) else x_word
+        y = y_word - (1 << 32) if y_word & (1 << 31) else y_word
+        if x + width > 0x7FFFFFFF or y + height > 0x7FFFFFFF:
+            return False
+        size = count * stride
+        if not all(offset % 4 == 0 and FRAMEBUFFER_BYTES <= offset <= VRAM_SIZE - size
+                   for offset in (source, dest)):
+            return False
+        try:
+            # Snapshot before calculation, including overlapping buffers.
+            records = bytearray(self.memory.read(VRAM_BASE + source, size))
+            self.memory.check_write(VRAM_BASE + dest, size)
+            for at in range(0, size, stride):
+                px, py = struct.unpack_from("<ii", records, at)
+                w = struct.unpack_from("<I", records, at + 20)[0] if stride >= 24 else 256
+                if not w:
+                    return False
+                # One exact rational division per axis. Round half toward
+                # +infinity, including positions outside the viewport.
+                sx = x + ((w + px) * width + w) // (2 * w)
+                sy = y + ((w - py) * height + w) // (2 * w)
+                if not all(-0x80000000 <= v <= 0x7FFFFFFF for v in (sx, sy)):
+                    return False
+                struct.pack_into("<ii", records, at, sx, sy)
+            self.memory.write(VRAM_BASE + dest, records)
+        except MemoryFault:
+            return False
+        return True
+
     def _indexed_geometry(self, vertex_offset: int, index_offset: int,
                           index_count: int, stride: int):
         """Snapshot and validate the entire batch before returning primitives."""
@@ -2928,6 +2975,7 @@ class GpuDevice:
         CMD_SET_VIEWPORT: (5, "set_viewport", False),
         CMD_DRAW_TRIANGLE: (8, "draw_triangle", False),
         CMD_DRAW_INDEXED: (5, "draw_indexed", True),
+        CMD_PROJECT_VERTICES: (9, "project_vertices", True),
         CMD_SET_TEXTURE: (4, "set_texture", True),
         CMD_DRAW_TEXTURED_QUAD: (5, "draw_textured_quad", True),
         CMD_SET_BLEND: (2, "set_blend", True),
