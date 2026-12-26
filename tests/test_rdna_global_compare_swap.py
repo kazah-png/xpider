@@ -175,7 +175,7 @@ class GlobalCompareSwapTests(unittest.TestCase):
                 code=words(0xBEFE0380,first,second,END)
                 self.assertEqual(execute_wave32_mutable(code,global_data=bytes(width)),bytes(width))
                 for bad in ((first,), (first|0x1000,second,END), (first|0x20000,second,END),
-                            (first,second^0x7d0000,END),(first,(second&~255)|31,END),
+                            (first,second^0x7c0000,END),(first,(second&~255)|31,END),
                             (first,(second&~0xff00)|((max_source+1)<<8),END),
                             (0xBF820001,first,second,END)):
                     with self.assertRaises(WaveProgramError):

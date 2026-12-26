@@ -72,7 +72,7 @@ GLOBAL_STORE_DWORDX4 = 0xDC788000
 GLOBAL_STORE_WIDTHS = {GLOBAL_STORE_BYTE: 1, GLOBAL_STORE_SHORT: 2,
                        GLOBAL_STORE_DWORD: 4, GLOBAL_STORE_DWORDX2: 8,
                        GLOBAL_STORE_DWORDX3: 12, GLOBAL_STORE_DWORDX4: 16}
-# Public gfx1030 dword and qword global atomics, no scalar base or cache
+# Public gfx1030 dword and qword global atomics, no extra cache
 # modifiers. Map to the shared integer atomic ALU (exchange uses op 45,
 # compare/exchange op 48 with global's reversed operand order).
 GLOBAL_ATOMIC_ALU = {
@@ -561,6 +561,14 @@ class _Instruction(NamedTuple):
     sdst: int = 0
 
 
+def _valid_global_address(addr: int, saddr: int) -> bool:
+    # OFF uses a full vector address pair; a scalar base
+    # replaces that pair with one unsigned vector offset.
+    return (addr < VGPR_COUNT
+            and (addr + 1 < VGPR_COUNT if saddr == GLOBAL_SADDR_OFF
+                 else saddr % 2 == 0 and saddr + 1 < SGPR_COUNT))
+
+
 def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
     result = {}
     index = 0
@@ -608,13 +616,13 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             width, alu = GLOBAL_ATOMIC_ALU[global_op & ~GLOBAL_ATOMIC_GLC]
             count = width // 4
             source_count = 2 * count if alu == 48 else count
-            if (addr + 1 >= VGPR_COUNT or data + source_count > VGPR_COUNT
-                    or saddr != GLOBAL_SADDR_OFF
+            if (not _valid_global_address(addr, saddr)
+                    or data + source_count > VGPR_COUNT
                     or (dst + count > VGPR_COUNT if returning else dst != 0)):
                 raise WaveProgramError("unsupported global atomic operand")
             displacement = ((word & 0xFFF) ^ 0x800) - 0x800
             result[pc] = _Instruction("global-atomic", global_op, dst, addr, data,
-                                      displacement, index)
+                                      displacement, index, saddr)
             continue
         if global_op in GLOBAL_LOAD_WIDTHS or global_op in GLOBAL_STORE_WIDTHS:
             if index == len(words):
@@ -626,12 +634,7 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             store = global_op in GLOBAL_STORE_WIDTHS
             width = (GLOBAL_STORE_WIDTHS if store else GLOBAL_LOAD_WIDTHS)[global_op]
             count = max(1, width // 4)
-            # OFF uses a full vector address pair; a scalar base
-            # replaces that pair with one unsigned vector offset.
-            if (addr >= VGPR_COUNT
-                    or (saddr == GLOBAL_SADDR_OFF and addr + 1 >= VGPR_COUNT)
-                    or (saddr != GLOBAL_SADDR_OFF
-                        and (saddr % 2 or saddr + 1 >= SGPR_COUNT))
+            if (not _valid_global_address(addr, saddr)
                     or (store and (data + count > VGPR_COUNT or dst))
                     or (not store and (data or dst + count > VGPR_COUNT))):
                 raise WaveProgramError("unsupported global memory operand")
@@ -947,10 +950,7 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
             # Validate every active complete word before the first RMW.
             # Unlike ordinary stores, identical lane addresses are legal.
             addresses = []
-            for lane, (low, high) in enumerate(zip(registers[src0], registers[src0 + 1])):
-                if not exec_mask & (1 << lane):
-                    continue
-                address = (low | (high << 32)) + literal
+            for lane, address in global_addresses(src0, src2, literal):
                 if address % width or not 0 <= address <= len(global_data) - width:
                     raise WaveProgramError("unaligned or out-of-range global atomic address")
                 addresses.append((lane, address))

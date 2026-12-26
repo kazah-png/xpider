@@ -173,7 +173,7 @@ class GlobalQwordAtomicTests(unittest.TestCase):
             for returning in (False,True):
                 first,second = atom(op,dst=30 if returning else 0,returning=returning)
                 for bad in ((first,), (first|0x1000,second,END), (first|0x20000,second,END),
-                            (first,second^0x7d0000,END), (first,(second&~255)|31,END),
+                            (first,second^0x7c0000,END), (first,(second&~255)|31,END),
                             (first,(second&~0xff00)|0x1f00,END),
                             (first,(second&0xffffff)|0x1f000000,END),
                             (0xBF820001,first,second,END)):

@@ -2317,8 +2317,11 @@ allocation-family ownership, not a separately enumerable process heap.
   The returning form sets GLC and writes the immediately preceding memory
   value to VDST;
   the nonreturning form requires zero in that unused field. Both use a
-  two-VGPR 64-bit window-relative address and signed 12-bit offset with
-  SADDR=off. The dword form uses one data VGPR and the qword form uses two
+  two-VGPR 64-bit window-relative address with SADDR=off, or an ordinary
+  even SGPR base pair and one unsigned per-lane VGPR byte offset.
+  Both add a signed 12-bit displacement without wrapping; the same address
+  validation and calculation serve global loads, stores and atomics.
+  The dword form uses one data VGPR and the qword form uses two
   consecutive VGPRs, low word first, for both data and optional return.
   CMPSWAP and CMPSWAP_X2 instead consume two or four consecutive data
   VGPRs: replacement first, comparison second (each qword low first),
@@ -2329,8 +2332,8 @@ allocation-family ownership, not a separately enumerable process heap.
   This operand order follows the global atomic description in
   [AMD's CDNA2 ISA §12.16](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/instinct-mi200-cdna2-instruction-set-architecture.pdf)
   and the RDNA 2 ISA's corresponding global/buffer and LDS distinction.
-  Complete register groups are checked. Other cache flags, scalar addressing
-  and all unsupported opcodes are rejected during decoding, including
+  Complete register groups are checked. Other cache flags, special scalar
+  address selectors and all unsupported opcodes are rejected during decoding, including
   unreachable instructions. All active complete word spans must be in range
   and naturally aligned (4 or 8 bytes in this synthetic model) before any
   update. Unlike ordinary stores, repeated addresses are legal;

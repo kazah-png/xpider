@@ -99,6 +99,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- The thirteen bounded global integer atomic operations, at both dword
+  and qword widths, accept ordinary scalar base pairs plus unsigned
+  lane offsets in addition to the existing full vector addresses.
+  They share address checks with loads and stores and retain staged
+  returns, deterministic lane order and private-window rollback.
+
 - Ramp a voice's integer sample rate across output-clock frames
   without resetting the rational cursor. Exact floor sums integrate
   the quantized rates across skipped capture frames and recover

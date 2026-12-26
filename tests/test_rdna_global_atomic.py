@@ -156,7 +156,7 @@ class GlobalAtomicTests(unittest.TestCase):
             for returning in (False,True):
                 first,second=atom(op,dst=31 if returning else 0,returning=returning)
                 for bad in ((first,), (first|0x1000,second,END), (first|0x20000,second,END),
-                            (first,second^0x7d0000,END), (first,(second&~255)|31,END),
+                            (first,second^0x7c0000,END), (first,(second&~255)|31,END),
                             (first,(second&~0xff00)|0x2000,END),
                             (first,(second&0xffffff)|0x20000000,END),
                             (0xBF820001,first,second,END)):
