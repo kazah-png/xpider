@@ -2354,8 +2354,9 @@ allocation-family ownership, not a separately enumerable process heap.
   checked grid dimensions and add a positive 1..32 waves per group;
   the mathematical product of groups and waves per group is at most
   64. Each group allocates one zeroed 4 KiB LDS array. Its waves execute
-  in ascending ordinal order, each to completion before the next
-  begins, sharing this array including local reads, writes and atomics.
+  in ascending ordinal order until a barrier or termination, sharing
+  this array including local reads, writes and atomics. Without a barrier
+  each wave still executes to completion before the next begins.
   The next group gets a fresh array. Every wave still starts with fresh
   VGPR/SGPR state and EXEC/VCC/SCC and an independent 256-instruction
   budget. The program is decoded once; s0..6 retain the grid ABI, s7
@@ -2365,8 +2366,7 @@ allocation-family ownership, not a separately enumerable process heap.
   analogous in purpose to [SV_GroupIndex](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/sv-groupindex).
   The public [thread-group shared storage concept](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-variable-syntax)
   motivates the separate allocation; there is no hardware register
-  assignment or actual group barrier: later waves see completed earlier
-  waves, never partially executed waves. Commands 92 and 93 publish
+  assignment. Commands 92 and 93 publish
   all final v0 words group-major, then wave-major, then lane-major
   (128 bytes per wave), after all waves succeed. Command 93 shares
   the checked immutable global window; 94 shares one private mutable
@@ -2375,6 +2375,27 @@ allocation-family ownership, not a separately enumerable process heap.
   separate v0 output for 94. Late failures leave destination bytes
   unchanged. Commands 86–91 keep their original one-wave-per-group
   entry ABI and independent LDS; no indirect multi-wave packet yet.
+- In commands 92–94, the exact public gfx1030 `S_BARRIER` encoding
+  `BF8A0000` suspends the current wave until the remaining live waves
+  in that group have arrived. By the
+  [RDNA 2 ISA workgroup rule](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=37),
+  a wave reaching the terminal `S_ENDPGM` no longer participates;
+  even a wave with empty EXEC must rendezvous while it is live.
+  Each phase advances live waves in ascending ordinal order to their
+  next barrier or terminal instruction. The supported synchronized
+  subset requires all remaining live waves to reach the same decoded
+  barrier PC; incompatible PCs fail the entire dispatch, rather than
+  speculate about divergent hardware behavior. The wave's registers,
+  flags, next instruction and remaining 256-instruction lifetime budget
+  survive each suspension; a barrier consumes an instruction and never
+  resets the budget. Repeated visits to the same PC form distinct phases.
+  LDS and the optional mutable global snapshot are immediately visible
+  to subsequently executing waves in this synchronous model. There is
+  no asynchronous hardware memory ordering, independent scheduling
+  within a phase, or inter-group barrier. All three commands retain
+  whole-dispatch rollback and ordinal output order, including when
+  waves finish out of order. Nonzero reserved encoding bits and the
+  barrier in any older isolated dispatch are rejected, even if not reached.
 - The local data share (LDS) subset accepts public 64-bit encodings for
   `DS_WRITE_B8/B16/B32` and `DS_READ_U8/I8/U16/I16/B32`. The two instruction
   words count once against the instruction budget, and branch targets

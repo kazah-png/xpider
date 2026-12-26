@@ -7,7 +7,8 @@ hardware scheduling. Explicit data windows supply bounded global memory;
 only the separate mutable dispatch supports stores and global atomics.
 Grid dispatches run independent waves with explicit group IDs; the mutable
 grid shares one private global snapshot across sequential groups. Explicit
-multi-wave workgroups also share one LDS allocation within each group.
+multi-wave workgroups share one LDS allocation within each group and
+can advance waves cooperatively through checked barrier phases.
 """
 
 import math
@@ -26,6 +27,7 @@ from .rdna_scalar import (BINARY_OPS, COMPARE, LITERAL, MASK32, MAX_PROGRAM_STEP
 WAVE_LANES = 32
 MAX_GRID_GROUPS = 64
 MAX_GROUP_WAVES = 32
+S_BARRIER = 0xBF8A0000
 VGPR_COUNT = 32
 LDS_BYTES = 4096
 MAX_GLOBAL_BYTES = 65536
@@ -598,6 +600,9 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                 raise WaveProgramError("unexpected data after S_ENDPGM")
             result[pc] = _Instruction("end", 0, 0, 0, 0, 0, index)
             break
+        if word == S_BARRIER:
+            result[pc] = _Instruction("barrier", 0, 0, 0, 0, 0, index)
+            continue
         if word in (S_WAIT_LGKMCNT_ZERO, S_WAIT_VMCNT_ZERO):
             result[pc] = _Instruction("wait", 0, 0, 0, 0, 0, index)
             continue
@@ -954,7 +959,7 @@ def workgroup_wave_count(x: int, y: int, z: int, waves_per_group: int) -> int:
 def execute_wave32_workgroups(code: bytes, x: int, y: int, z: int,
                               waves_per_group: int, *,
                               global_data: bytes | None = None) -> tuple[int, ...]:
-    """Run sequential waves sharing LDS only within each synthetic group."""
+    """Run sequential barrier phases, sharing LDS within each synthetic group."""
     workgroup_wave_count(x, y, z, waves_per_group)
     if global_data is not None:
         _validate_window(global_data)
@@ -974,7 +979,7 @@ def execute_wave32_workgroups_mutable(code: bytes, x: int, y: int, z: int,
 
 
 def _run_workgroups(code, x, y, z, waves_per_group, global_data):
-    instructions = _prepare_wave(code, global_data)
+    instructions = _prepare_wave(code, global_data, allow_barriers=True)
     for gz in range(z):
         for gy in range(y):
             for gx in range(x):
@@ -982,11 +987,44 @@ def _run_workgroups(code, x, y, z, waves_per_group, global_data):
                 # All other execution state is created afresh for each wave.
                 lds = bytearray(LDS_BYTES)
                 group = (gx, gy, gz, x, y, z, (gz*y+gy)*x+gx)
+                runners = []
                 for wave in range(waves_per_group):
                     # s7 wave ordinal, s8 wave count, s9 local invocation
                     # base. This deliberately is not a hardware entry ABI.
                     initial = (*group, wave, waves_per_group, wave * WAVE_LANES)
-                    yield _run_wave32(instructions, global_data, initial, lds=lds)
+                    runners.append(_wave_steps(instructions, global_data, initial, lds=lds))
+                yield from _run_group_phases(runners)
+
+
+def _run_group_phases(runners):
+    """Advance each live wave to its next barrier or terminal instruction.
+
+    All still-live waves must meet at the same decoded instruction. A wave
+    that reaches END leaves the group, matching the public RDNA 2 barrier
+    participation rule. Each suspended generator retains its remaining
+    instruction budget, registers and masks; LDS and global snapshots are
+    shared. The bound is the sum of the individual wave budgets.
+    """
+    live = list(enumerate(runners))
+    results = [None] * len(runners)
+    while live:
+        waiting = []
+        barrier = None
+        for ordinal, runner in live:
+            try:
+                pc = next(runner)
+            except StopIteration as finished:
+                results[ordinal] = finished.value
+                continue
+            if barrier is None:
+                barrier = pc
+            elif pc != barrier:
+                raise WaveProgramError("live waves reached different barriers")
+            waiting.append((ordinal, runner))
+        # All remaining waves have arrived at the same static barrier.
+        # Release only this cohort, in the same ascending ordinal order.
+        live = waiting
+    return results
 
 
 def _run_grid(code, x, y, z, global_data):
@@ -1005,10 +1043,12 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
     return _run_wave32(_prepare_wave(code, global_data), global_data)
 
 
-def _prepare_wave(code: bytes, global_data: bytes | bytearray | None):
+def _prepare_wave(code: bytes, global_data: bytes | bytearray | None, *, allow_barriers=False):
     if len(code) % 4 or not 1 <= len(code) // 4 <= MAX_PROGRAM_WORDS:
         raise WaveProgramError("invalid wave program length")
     instructions = _decode(struct.unpack(f"<{len(code) // 4}I", code))
+    if not allow_barriers and any(ins.kind == "barrier" for ins in instructions.values()):
+        raise WaveProgramError("barrier needs an explicit multi-wave workgroup command")
     if global_data is None and any(ins.kind in ("global-load", "scalar-load", "buffer-load")
                                    for ins in instructions.values()):
         raise WaveProgramError("global, scalar or vector buffer load needs an explicit data window")
@@ -1018,7 +1058,17 @@ def _prepare_wave(code: bytes, global_data: bytes | bytearray | None):
     return instructions
 
 
-def _run_wave32(instructions, global_data, initial_scalars=(), *, lds=None) -> tuple[int, ...]:
+def _run_wave32(instructions, global_data, initial_scalars=()) -> tuple[int, ...]:
+    # The original singleton dispatches cannot suspend at a barrier.
+    runner = _wave_steps(instructions, global_data, initial_scalars)
+    try:
+        next(runner)
+    except StopIteration as finished:
+        return finished.value
+    raise WaveProgramError("unexpected barrier in isolated wave")
+
+
+def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
     registers = [tuple(range(WAVE_LANES))] + [(0,) * WAVE_LANES] * (VGPR_COUNT - 1)
     scalar_registers = [0] * SGPR_COUNT
     scalar_registers[:len(initial_scalars)] = initial_scalars
@@ -1058,9 +1108,15 @@ def _run_wave32(instructions, global_data, initial_scalars=(), *, lds=None) -> t
                     yield lane, base + offset + displacement
 
     for _ in range(MAX_PROGRAM_STEPS):
-        kind, op, dst, src0, src1, literal, index, src2, sdst = instructions[index]
+        pc = index
+        kind, op, dst, src0, src1, literal, index, src2, sdst = instructions[pc]
         if kind == "end":
             return registers[0]
+        if kind == "barrier":
+            # Scalar rendezvous, including waves whose EXEC mask is empty.
+            # The next instruction and the budget live in this generator.
+            yield pc
+            continue
         if kind == "wait":
             # Local and global loads retire synchronously; no pending counters.
             continue
