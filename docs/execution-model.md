@@ -2199,8 +2199,14 @@ remain restricted to the separate virtual reservation arena.
   The device copies the span before running the wave. The public gfx1030
   `GLOBAL_LOAD_DWORD`, `GLOBAL_LOAD_UBYTE`, `GLOBAL_LOAD_SBYTE`,
   `GLOBAL_LOAD_USHORT`, `GLOBAL_LOAD_SSHORT` and
-  `GLOBAL_LOAD_DWORDX2/X3/X4` encodings use both source VGPRs as a 64-bit byte offset into that snapshot, plus a signed 12-bit
-  instruction offset. Reads are little-endian, with the narrow values
+  `GLOBAL_LOAD_DWORDX2/X3/X4` encodings support two address modes:
+  SADDR=off uses both source VGPRs as a 64-bit byte offset into
+  that snapshot; an ordinary even-aligned SGPR base pair
+  s[0:1] through s[30:31] instead provides the 64-bit base
+  and VADDR names a single unsigned 32-bit byte offset (including
+  v31). Both add the signed 12-bit instruction displacement to the
+  full address, without truncation. This follows the public
+  [gfx10 address operands](https://rocmdocs.amd.com/projects/llvm-project/en/latest/reference/AMDGPU/gfx10/gfx10_vaddr_9aeece.html). Reads are little-endian, with the narrow values
   zero- or sign-extended to a dword. Multi-dword reads use consecutive VGPRs
   in memory order, require four-byte alignment and validate the entire
   record before publishing any destination, even when destinations overlap
@@ -2208,8 +2214,8 @@ remain restricted to the separate virtual reservation arena.
   Inactive lanes retain every destination. All active reads must fit in the
   window; arithmetic does not wrap into it.
   For this read-only dispatch, global stores and atomics are rejected even if unreachable.
-  The scalar-address variant of the GLOBAL instructions, cache/coherency
-  flags and accesses outside the supplied span are unsupported. The previous
+  Special scalar pairs, cache/coherency flags and accesses outside
+  the supplied span are unsupported. The previous
   `RUN_WAVE32` cannot use window loads. `S_WAITCNT vmcnt(0)` is a no-op
   because loads complete synchronously. As with LDS, a failure leaves the
   output untouched and branches cannot target an operand word. A synthetic
@@ -2248,6 +2254,8 @@ remain restricted to the separate virtual reservation arena.
   `GLOBAL_STORE_DWORDX2/X3/X4` write one narrow value or a group of
   consecutive data VGPRs in little-endian memory order, at the active
   lane's 64-bit window-relative offset plus a signed 12-bit displacement.
+  The same two address modes as GLOBAL_LOAD are accepted, including
+  the shared scalar base plus one unsigned offset VGPR per lane.
   Narrow stores truncate the low 8 or 16 bits and require natural alignment;
   dword records require four-byte alignment. All active records must fit
   entirely inside the window and be disjoint within each instruction;

@@ -512,7 +512,7 @@ class WaveProgramTests(unittest.TestCase):
     def test_global_load_rejects_unsupported_encodings_and_operand_boundaries(self):
         for words in ((0xDC308000,),                # missing second word
                       (0xDC309000, 0x007D0001),      # DLC flag
-                      (0xDC308000, 0x00000001),      # scalar base
+                      (0xDC308000, 0x00010001),      # odd scalar base
                       (0xDC308000, 0x007D0101),      # extra DATA
                       (0xDC308000, 0x007D001F),      # pair extends past v31
                       (0xDC308000, 0x207D0001),      # v32 destination
@@ -551,7 +551,7 @@ class WaveProgramTests(unittest.TestCase):
                       (0xDC709000, 0x007D0001),  # cache flag
                       (0xDC708000, 0x007D2001),  # v32 data
                       (0xDC708000, 0x017D0001),  # nonzero VDST
-                      (0xDC708000, 0x00000001),  # scalar base
+                      (0xDC708000, 0x00010001),  # odd scalar base
                       (0xDC708000, 0x007D001F),  # out-of-range address pair
                       (0xBF820001, 0xDC708000, 0x007D0001)):  # operand boundary
             with self.subTest(words=words), self.assertRaises(WaveProgramError):

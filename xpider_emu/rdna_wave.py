@@ -626,13 +626,19 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             store = global_op in GLOBAL_STORE_WIDTHS
             width = (GLOBAL_STORE_WIDTHS if store else GLOBAL_LOAD_WIDTHS)[global_op]
             count = max(1, width // 4)
-            if (addr + 1 >= VGPR_COUNT or saddr != GLOBAL_SADDR_OFF
+            # OFF uses a full vector address pair; a scalar base
+            # replaces that pair with one unsigned vector offset.
+            if (addr >= VGPR_COUNT
+                    or (saddr == GLOBAL_SADDR_OFF and addr + 1 >= VGPR_COUNT)
+                    or (saddr != GLOBAL_SADDR_OFF
+                        and (saddr % 2 or saddr + 1 >= SGPR_COUNT))
                     or (store and (data + count > VGPR_COUNT or dst))
                     or (not store and (data or dst + count > VGPR_COUNT))):
                 raise WaveProgramError("unsupported global memory operand")
             displacement = ((word & 0xFFF) ^ 0x800) - 0x800
             result[pc] = _Instruction("global-store" if store else "global-load",
-                                      global_op, dst, addr, data, displacement, index)
+                                      global_op, dst, addr, data, displacement, index,
+                                      saddr)
             continue
         if word & DS_MASK == DS_ENCODING:
             op = (word >> 18) & 0xFF
@@ -896,6 +902,20 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
             return registers[selector - VGPR_SELECTOR_BASE]
         return (scalar_source(selector, literal),) * WAVE_LANES
 
+    def global_addresses(addr: int, saddr: int, displacement: int):
+        """Yield active lane offsets without truncating the address sum."""
+        low_words = registers[addr]
+        if saddr == GLOBAL_SADDR_OFF:
+            base_words = registers[addr + 1]
+            for lane, (low, high) in enumerate(zip(low_words, base_words)):
+                if exec_mask & (1 << lane):
+                    yield lane, (low | (high << 32)) + displacement
+        else:
+            base = scalar_registers[saddr] | (scalar_registers[saddr + 1] << 32)
+            for lane, offset in enumerate(low_words):
+                if exec_mask & (1 << lane):
+                    yield lane, base + offset + displacement
+
     for _ in range(MAX_PROGRAM_STEPS):
         kind, op, dst, src0, src1, literal, index, src2, sdst = instructions[index]
         if kind == "end":
@@ -968,10 +988,7 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
             element_width = min(width, 4)
             mask = (1 << (element_width * 8)) - 1
             writes = []
-            for lane, (low, high) in enumerate(zip(registers[src0], registers[src0 + 1])):
-                if not exec_mask & (1 << lane):
-                    continue
-                address = (low | (high << 32)) + literal
+            for lane, address in global_addresses(src0, src2, literal):
                 if address % element_width or not 0 <= address <= len(global_data) - width:
                     raise WaveProgramError("unaligned or out-of-range global address")
                 record = b"".join((registers[src1 + i][lane] & mask).to_bytes(element_width, "little")
@@ -985,17 +1002,14 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
                 global_data[address:address + width] = record
             continue
         if kind == "global-load":
-            # Use both address registers; overflow/underflow must not alias
-            # the small window. Publish the destination only after all active
-            # reads succeed (the destination can alias either source).
+            # Both address modes use a mathematical sum; overflow or
+            # underflow must not alias the small window. Publish only after
+            # all active reads succeed, including address/destination aliases.
             width = GLOBAL_LOAD_WIDTHS[op]
             count = max(1, width // 4)
             element_width = min(width, 4)
             values = [list(registers[dst + i]) for i in range(count)]
-            for lane, (low, high) in enumerate(zip(registers[src0], registers[src0 + 1])):
-                if not exec_mask & (1 << lane):
-                    continue
-                address = (low | (high << 32)) + literal
+            for lane, address in global_addresses(src0, src2, literal):
                 if address % element_width or not 0 <= address <= len(global_data) - width:
                     raise WaveProgramError("unaligned or out-of-range global address")
                 for i, vector in enumerate(values):
