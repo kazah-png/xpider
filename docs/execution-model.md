@@ -1957,7 +1957,10 @@ allocation-family ownership, not a separately enumerable process heap.
   `83` SET_FILL_MODE(mode),
   `84` DRAW_INDEXED_INDIRECT(vertex offset, index offset, instance offset, argument offset, mode, color),
   `85` DRAW_MULTISAMPLE_INDEXED_INDIRECT(colour offset, depth offset, sample count,
-  vertex offset, index offset, instance offset, argument offset, mode)
+  vertex offset, index offset, instance offset, argument offset, mode),
+  `86` RUN_WAVE32_GRID(code offset, word count, output offset, groups x, groups y, groups z),
+  `87` RUN_WAVE32_GRID_BUFFER(code offset, word count, output offset, groups x, groups y, groups z,
+  data offset, data size)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -2235,6 +2238,27 @@ allocation-family ownership, not a separately enumerable process heap.
   guest renders a gradient advanced by a uniform scalar-controlled loop
   while retaining all per-lane values. All encodings were checked with
   LLVM gfx1030; this is still a bounded synthetic single wave.
+- `RUN_WAVE32_GRID` (86) and `RUN_WAVE32_GRID_BUFFER` (87) run an
+  explicitly bounded three-dimensional grid, one independent wave32
+  per group. All three group counts are positive and their mathematical
+  product is at most 64. The program is decoded and validated once;
+  each group has its own 256-instruction budget, zeroed LDS, fresh
+  EXEC/VCC/SCC and VGPR state with the original lane ID in v0.
+  In this new synthetic entry ABI, s0/s1/s2 are the zero-based group
+  coordinates, s3/s4/s5 the grid dimensions, and s6 the flat group
+  index. Other SGPRs start zero. Groups execute x-fastest, then y,
+  then z, and each publishes its 32 final v0 words in lane order to
+  a single checked aligned output span, 128 bytes per group, only
+  after every group succeeds. The existing individual-wave entry
+  ABI remains unchanged (all initial SGPRs zero).
+  Command 87 snapshots one read-only data window under the existing
+  size/alignment rules, disjoint from both complete code and output
+  spans, and every group sees the same bytes. Global stores and
+  atomics are not allowed, even on an unreachable path. A late
+  out-of-window access or budget failure leaves the entire output
+  unchanged. These are isolated sequential invocations: there is
+  no cross-wave LDS, barrier, inter-group mutable memory, hardware
+  workgroup descriptor/register assignment, or asynchronous scheduler.
 - The local data share (LDS) subset accepts public 64-bit encodings for
   `DS_WRITE_B8/B16/B32` and `DS_READ_U8/I8/U16/I16/B32`. The two instruction
   words count once against the instruction budget, and branch targets

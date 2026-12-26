@@ -13,7 +13,8 @@ import struct
 from .memory import MemoryFault
 from .rdna_scalar import MAX_PROGRAM_WORDS, ScalarProgramError, execute_scalar
 from .rdna_wave import (MAX_GLOBAL_BYTES, WAVE_LANES, WaveProgramError,
-                        execute_wave32, execute_wave32_mutable)
+                        execute_wave32, execute_wave32_mutable, execute_wave32_grid,
+                        grid_group_count)
 
 
 VRAM_BASE = 0x7FFA00000000
@@ -116,6 +117,8 @@ CMD_GENERATE_TEXTURE_MIPS_SRGB = 82
 CMD_SET_FILL_MODE = 83
 CMD_DRAW_INDEXED_INDIRECT = 84
 CMD_DRAW_MULTISAMPLE_INDEXED_INDIRECT = 85
+CMD_RUN_WAVE32_GRID = 86
+CMD_RUN_WAVE32_GRID_BUFFER = 87
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -2686,6 +2689,54 @@ class GpuDevice:
         return self._run_program(code_offset, word_count, output_offset, WAVE_LANES,
                                  lambda code: execute_wave32(code, global_data=data))
 
+    def _run_wave32_grid(self, code_offset, word_count, output_offset,
+                          x, y, z, *, data_window=None):
+        if not all(type(v) is int for v in (code_offset, word_count, output_offset)):
+            return False
+        try:
+            groups = grid_group_count(x, y, z)
+        except WaveProgramError:
+            return False
+        output_words = groups * WAVE_LANES
+        # Do not read the data window until the complete packet and output
+        # span are known to be valid. The shared program path rechecks them.
+        size = word_count * 4
+        output_size = output_words * 4
+        if (not 1 <= word_count <= MAX_PROGRAM_WORDS
+                or code_offset % 4 or not 0 <= code_offset <= VRAM_SIZE - size
+                or output_offset % 4 or not 0 <= output_offset <= VRAM_SIZE - output_size
+                or (code_offset < output_offset + output_size
+                    and output_offset < code_offset + size)):
+            return False
+        data = None
+        if data_window is not None:
+            data_offset, data_size = data_window
+            if (not all(type(v) is int for v in data_window)
+                    or not 4 <= data_size <= MAX_GLOBAL_BYTES
+                    or data_offset % 4 or data_size % 4
+                    or not 0 <= data_offset <= VRAM_SIZE - data_size
+                    or (data_offset < code_offset + size and code_offset < data_offset + data_size)
+                    or (data_offset < output_offset + output_size
+                        and output_offset < data_offset + data_size)):
+                return False
+            try:
+                data = self.memory.read(VRAM_BASE + data_offset, data_size)
+            except MemoryFault:
+                return False
+        # The complete result is staged by execute_wave32_grid. A late
+        # group fault or budget failure publishes no earlier group.
+        return self._run_program(code_offset, word_count, output_offset, output_words,
+                                 lambda code: execute_wave32_grid(code, x, y, z, global_data=data))
+
+    def run_wave32_grid(self, code_offset: int, word_count: int, output_offset: int,
+                         x: int, y: int, z: int) -> bool:
+        return self._run_wave32_grid(code_offset, word_count, output_offset, x, y, z)
+
+    def run_wave32_grid_buffer(self, code_offset: int, word_count: int, output_offset: int,
+                                x: int, y: int, z: int, data_offset: int, data_size: int) -> bool:
+        return self._run_wave32_grid(code_offset, word_count, output_offset, x, y, z,
+                                     data_window=(data_offset, data_size))
+
     def run_wave32_mutable(self, code_offset: int, word_count: int,
                            data_offset: int, data_size: int) -> bool:
         """Publish only a completed mutable VRAM window, not the final v0."""
@@ -2746,6 +2797,8 @@ class GpuDevice:
         CMD_SET_TEXTURE_PITCH: (5, "set_texture_pitch", True),
         CMD_RUN_SCALAR: (4, "run_scalar", True),
         CMD_RUN_WAVE32: (4, "run_wave32", True),
+        CMD_RUN_WAVE32_GRID: (7, "run_wave32_grid", True),
+        CMD_RUN_WAVE32_GRID_BUFFER: (9, "run_wave32_grid_buffer", True),
         CMD_RUN_WAVE32_BUFFER: (6, "run_wave32_buffer", True),
         CMD_RUN_WAVE32_MUTABLE: (5, "run_wave32_mutable", True),
         CMD_SET_DEPTH_STENCIL_ATTACHMENT: (2, "set_depth_stencil_attachment", True),

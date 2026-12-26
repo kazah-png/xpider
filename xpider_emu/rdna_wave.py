@@ -5,6 +5,7 @@ returns v0 on termination. EXEC controls vector writes independently of VCC;
 a private, bounded LDS models byte-addressed local communication, not
 hardware scheduling. Explicit data windows supply bounded global memory;
 only the separate mutable dispatch supports stores and global atomics.
+The optional grid dispatch runs independent waves with explicit group IDs.
 """
 
 import math
@@ -21,6 +22,7 @@ from .rdna_scalar import (BINARY_OPS, COMPARE, LITERAL, MASK32, MAX_PROGRAM_STEP
 
 
 WAVE_LANES = 32
+MAX_GRID_GROUPS = 64
 VGPR_COUNT = 32
 LDS_BYTES = 4096
 MAX_GLOBAL_BYTES = 65536
@@ -910,7 +912,37 @@ def execute_wave32_mutable(code: bytes, *, global_data: bytes) -> bytes:
     return bytes(snapshot)
 
 
+def grid_group_count(x: int, y: int, z: int) -> int:
+    if (not all(type(v) is int and 1 <= v <= MAX_GRID_GROUPS for v in (x, y, z))
+            or x * y * z > MAX_GRID_GROUPS):
+        raise WaveProgramError("invalid wave grid dimensions")
+    return x * y * z
+
+
+def execute_wave32_grid(code: bytes, x: int, y: int, z: int, *,
+                        global_data: bytes | None = None) -> tuple[int, ...]:
+    """Run isolated waves in x-fastest group order with an explicit synthetic ABI."""
+    grid_group_count(x, y, z)
+    if global_data is not None:
+        _validate_window(global_data)
+    instructions = _prepare_wave(code, global_data)
+    result = []
+    for gz in range(z):
+        for gy in range(y):
+            for gx in range(x):
+                # s0..2 group coordinates, s3..5 grid shape, s6 flat group ID.
+                # This is an authored synthetic entry ABI, not a hardware
+                # descriptor/user-SGPR layout. No group shares LDS or registers.
+                initial = (gx, gy, gz, x, y, z, (gz*y+gy)*x+gx)
+                result.extend(_run_wave32(instructions, global_data, initial))
+    return tuple(result)
+
+
 def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple[int, ...]:
+    return _run_wave32(_prepare_wave(code, global_data), global_data)
+
+
+def _prepare_wave(code: bytes, global_data: bytes | bytearray | None):
     if len(code) % 4 or not 1 <= len(code) // 4 <= MAX_PROGRAM_WORDS:
         raise WaveProgramError("invalid wave program length")
     instructions = _decode(struct.unpack(f"<{len(code) // 4}I", code))
@@ -920,8 +952,13 @@ def _execute_wave32(code: bytes, global_data: bytes | bytearray | None) -> tuple
     if not isinstance(global_data, bytearray) and any(
             ins.kind in ("global-store", "global-atomic", "buffer-store") for ins in instructions.values()):
         raise WaveProgramError("global or vector buffer store or atomic needs an explicit mutable data window")
+    return instructions
+
+
+def _run_wave32(instructions, global_data, initial_scalars=()) -> tuple[int, ...]:
     registers = [tuple(range(WAVE_LANES))] + [(0,) * WAVE_LANES] * (VGPR_COUNT - 1)
     scalar_registers = [0] * SGPR_COUNT
+    scalar_registers[:len(initial_scalars)] = initial_scalars
     lds = bytearray(LDS_BYTES)
     index = 0
     vcc = 0
