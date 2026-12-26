@@ -989,6 +989,38 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   A returned code equal to 259 is still a valid termination result: use
   a wait to distinguish it from a running thread. Handle duplication,
   thread access rights and per-thread detach callbacks remain unimplemented.
+- With `--win32-threads`, the first bounded
+  [CreateToolhelp32Snapshot](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/nf-tlhelp32-createtoolhelp32snapshot)
+  subset accepts the low-DWORD flags 2 (process), 4 (thread) or 6
+  (both); the PID argument is ignored for these categories. A snapshot
+  contains only the one synthetic guest process and its live cooperative
+  thread IDs in creation order, including blocked and suspended threads
+  and those whose ordinary thread handles have been closed. Already
+  halted threads are excluded. The immutable inventory is independent
+  of later creation, exit or handle close. There are at most 16 live
+  snapshots, with nonrecycled numeric handles in [0x11000,0x20000).
+  [Thread32First/Next](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/ns-tlhelp32-threadentry32)
+  return an exact 28-byte THREADENTRY32: size, ID and owner PID,
+  descriptive base priority 8, zero obsolete fields and priority delta.
+  [Process32First/Next](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/ns-tlhelp32-processentry32)
+  and their W forms write exact 304-byte ANSI or 568-byte UTF-16
+  x64 records respectively. The sole process has the existing synthetic
+  PID, captured live-thread count, descriptive base priority 8,
+  zero parent/obsolete fields and the fixed module basename fixture.exe
+  with a terminated zero-padded name. No real process, module, heap or
+  host inventory is exposed and no priority scheduler is added.
+  Both families require a readable DWORD dwSize equal to the full
+  modeled structure and a complete writable record. First starts or
+  restarts its category; Next requires a preceding successful First.
+  The process cursor is shared by the ANSI/W variants, but independent
+  from thread traversal. Missing category, unstarted Next or exhaustion
+  fails with 18; invalid handle 6; bad record or unsupported creation
+  flags 87; exhausted snapshot table 8. Creation fails with
+  INVALID_HANDLE_VALUE; enumeration failures return zero without
+  touching output or cursor. Successful operations preserve last error.
+  CloseHandle releases the snapshot via its own handle namespace;
+  snapshots are not waitable or duplicable. There is no inheritance,
+  host access or cross-process enumeration.
 - With both `--win32-threads` and `--win32-memory`,
   [`SetThreadDescription`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-setthreaddescription)
   and [`GetThreadDescription`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreaddescription)

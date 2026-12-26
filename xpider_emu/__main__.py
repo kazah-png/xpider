@@ -26,6 +26,7 @@ from .heap import memory_service_placeholders
 from .sync import sync_service_placeholders
 from .vfs import file_service_placeholders, load_directory
 from .threads import thread_services
+from .toolhelp import toolhelp_services
 from .thread_description import thread_description_services
 from .win32_tls import fls_services as win32_fls_services
 from .win32_tls import tls_services as win32_tls_services
@@ -198,6 +199,7 @@ def resolve_services(experimental_kernelx: bool, win32_tls: bool,
         services.update(win32_fls_services())
     if win32_threads:
         services.update(thread_services())
+        services.update(toolhelp_services())
     if win32_threads and win32_memory:
         services.update(thread_description_services())
     if win32_sync:

@@ -29,6 +29,7 @@ from .threads import (CLIENT_PROCESS_OFFSET, CLIENT_THREAD_OFFSET, LAST_ERROR_OF
                       MAIN_THREAD_ID, SYNTHETIC_PROCESS_ID, THREAD_EXIT_ADDRESS,
                       THREAD_SYMBOLS, Scheduler, thread_services, ERROR_INVALID_HANDLE)
 from .thread_description import THREAD_DESCRIPTION_SYMBOLS, thread_description_services
+from .toolhelp import TOOLHELP_SYMBOLS, ToolhelpTable, toolhelp_services
 from .tls import TLSDirectory, parse_tls
 from .unwind import unwind_directory, unwind_functions
 from .win32_tls import FLS_SYMBOLS, TLS_SYMBOLS, TlsTable, fls_services, tls_services
@@ -331,8 +332,9 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
             for key, callback in service_set.items():
                 registry.setdefault(key, callback)
     if win32_threads:
-        for key, callback in thread_services().items():
-            registry.setdefault(key, callback)
+        for service_set in (thread_services(), toolhelp_services()):
+            for key, callback in service_set.items():
+                registry.setdefault(key, callback)
     if win32_threads and win32_memory:
         for key, callback in thread_description_services().items():
             registry.setdefault(key, callback)
@@ -397,7 +399,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                     close_addresses.append(address)
                 if symbol.name == "DuplicateHandle":
                     duplicate_addresses.append(address)
-                if symbol.name in THREAD_SYMBOLS or symbol.name in THREAD_DESCRIPTION_SYMBOLS:
+                if (symbol.name in THREAD_SYMBOLS or symbol.name in THREAD_DESCRIPTION_SYMBOLS
+                        or symbol.name in TOOLHELP_SYMBOLS):
                     thread_addresses.setdefault(symbol.name, []).append(address)
                 elif symbol.name in TLS_SYMBOLS + FLS_SYMBOLS:
                     tls_addresses.setdefault(symbol.name, []).append(address)
@@ -560,6 +563,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                 memory.map(THREAD_EXIT_ADDRESS, 1, "x", bytes([0xF4]))
             thread_callbacks = thread_services(scheduler, PEB_BASE, THREAD_EXIT_ADDRESS, event_table)
             last_error_setter = thread_callbacks[("kernel32.dll", "SetLastError")]
+            cpu.toolhelp = ToolhelpTable(scheduler)
+            thread_callbacks.update(toolhelp_services(cpu.toolhelp, set_last_error=last_error_setter))
             for key, callback in thread_callbacks.items():
                 if key[1] == "CreateThread":
                     callback = StackArgumentService(callback, 2)
@@ -698,6 +703,11 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                 return event_table.close(handle)
             if win32_threads and handle in cpu.scheduler.thread_handles:
                 return cpu.scheduler.close_thread_handle(handle, event_table)
+            if win32_threads and cpu.toolhelp.in_namespace(handle):
+                result = cpu.toolhelp.close(handle)
+                if not result:
+                    last_error_setter(ERROR_INVALID_HANDLE)
+                return result
             return file_close(handle) if file_close is not None else 0
 
         for address in close_addresses:
