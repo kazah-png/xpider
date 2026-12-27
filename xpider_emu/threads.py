@@ -7,6 +7,7 @@ real parallelism: two threads never execute
 at the same instant, but shared memory interleaves deterministically.
 """
 
+from .cpu import SYNTHETIC_LOGICAL_PROCESSORS
 from .memory import Memory, MemoryFault
 
 
@@ -37,6 +38,9 @@ ERROR_INVALID_PARAMETER = 87
 # describe guest threads; the scheduler never uses them to choose a thread.
 THREAD_PRIORITIES = {-15: 1, -2: 6, -1: 7, 0: 8, 1: 9, 2: 10, 15: 15}
 THREAD_PRIORITY_ERROR_RETURN = 0x7FFFFFFF
+# The only valid affinity in the single-logical-processor guest.
+THREAD_AFFINITY_MASK = (1 << SYNTHETIC_LOGICAL_PROCESSORS) - 1
+GROUP_AFFINITY_RECORD = THREAD_AFFINITY_MASK.to_bytes(8, "little") + bytes(8)
 # A fixed epoch, not the host wall clock. FILETIME counts 100 ns units.
 FILETIME_EPOCH = 116444736000000000  # 1970-01-01 UTC
 FILETIME_PER_TICK = 10
@@ -45,7 +49,8 @@ THREAD_SYMBOLS = frozenset(("CreateThread", "GetCurrentThread", "GetCurrentThrea
                             "GetThreadId", "GetExitCodeThread", "GetThreadTimes", "ExitThread", "CloseHandle",
                             "GetLastError", "SetLastError", "GetCurrentProcess",
                             "GetCurrentProcessId", "GetProcessId", "GetProcessIdOfThread", "GetProcessTimes",
-                            "SuspendThread", "ResumeThread", "GetThreadPriority", "SetThreadPriority"))
+                            "SuspendThread", "ResumeThread", "GetThreadPriority", "SetThreadPriority",
+                            "GetThreadGroupAffinity", "SetThreadGroupAffinity", "SetThreadAffinityMask"))
 
 
 class ThreadExit(Exception):
@@ -447,6 +452,59 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
         scheduler.threads[index].priority = priority
         return 1
 
+    def affinity_target(handle, *, mutating=False):
+        index = thread_index(handle)
+        if index is None or (mutating and (scheduler.cpu.halted if index == scheduler.index
+                                           else scheduler.threads[index].halted)):
+            set_last_error(ERROR_INVALID_HANDLE)
+            return False
+        return True
+
+    def write_group_affinity(output):
+        if type(output) is not int or output <= 0:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        try:
+            scheduler.memory.write(output, GROUP_AFFINITY_RECORD)
+        except MemoryFault:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        return 1
+
+    def get_thread_group_affinity(handle, output, *_args):
+        if not affinity_target(handle):
+            return 0
+        return write_group_affinity(output)
+
+    def set_thread_group_affinity(handle, source, previous=0, *_args):
+        if not affinity_target(handle, mutating=True):
+            return 0
+        if type(source) is not int or source <= 0:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        try:
+            # Snapshot all sixteen bytes before touching an optional,
+            # potentially aliased output. Only group zero, mask one and
+            # zero reserved words are supported in the fixed topology.
+            record = scheduler.memory.read(source, len(GROUP_AFFINITY_RECORD))
+        except MemoryFault:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        if record != GROUP_AFFINITY_RECORD:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        return write_group_affinity(previous) if previous != 0 else 1
+
+    def set_thread_affinity_mask(handle, mask, *_args):
+        if not affinity_target(handle, mutating=True):
+            return 0
+        if type(mask) is not int or mask != THREAD_AFFINITY_MASK:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        # The previous mask is necessarily the same fixed mask. There is
+        # no host affinity operation or change to the round-robin policy.
+        return THREAD_AFFINITY_MASK
+
     def get_exit_code(handle, pointer, *_args):
         index = thread_index(handle)
         if index is None:
@@ -527,6 +585,9 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
         "GetThreadTimes": get_thread_times,
         "GetThreadPriority": get_thread_priority,
         "SetThreadPriority": set_thread_priority,
+        "GetThreadGroupAffinity": get_thread_group_affinity,
+        "SetThreadGroupAffinity": set_thread_group_affinity,
+        "SetThreadAffinityMask": set_thread_affinity_mask,
         "ExitThread": exit_thread,
         "GetLastError": get_last_error,
         "SetLastError": set_last_error,

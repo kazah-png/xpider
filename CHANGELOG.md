@@ -104,6 +104,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Three opt-in thread affinity services agree with the fixed one-
+  processor topology. Checked GROUP_AFFINITY records and full-width
+  affinity masks accept only group zero/mask one, support an optional
+  previous-affinity output, and do not change cooperative scheduling.
+
 - XInputGetKeystroke now includes the two raw trigger threshold keys
   and all eight cardinal/diagonal directions per stick using fixed
   synthetic per-axis regions. Releases precede new presses; movement

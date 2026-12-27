@@ -1038,6 +1038,25 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   state, virtual clocks, quantum nor round-robin order. No native
   priority, dynamic boost, background mode or process class change is
   implemented.
+- With `--win32-threads`,
+  [GetThreadGroupAffinity](https://learn.microsoft.com/windows/win32/api/processtopologyapi/nf-processtopologyapi-getthreadgroupaffinity),
+  [SetThreadGroupAffinity](https://learn.microsoft.com/windows/win32/api/processtopologyapi/nf-processtopologyapi-setthreadgroupaffinity)
+  and [SetThreadAffinityMask](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-setthreadaffinitymask)
+  expose the same fixed single logical processor as synthetic CPUID
+  and the memory opt-in's topology queries. The x64 GROUP_AFFINITY
+  record is exactly 16 bytes: QWORD mask 1, WORD group 0, three zero
+  reserved WORDs. The group setter accepts that complete record only,
+  snapshots it before writing an optional previous-affinity record,
+  and permits input/output aliases. The legacy setter accepts only
+  the full QWORD mask 1 and returns the previous mask 1. Null optional
+  previous output is allowed; invalid mandatory pointers, short
+  spans and unsupported masks, groups or reserved fields return zero
+  and error 87 without writing. Current-thread and issued worker
+  handles use the same lifetime rules as relative priority (error 6
+  on invalid handles or a setter targeting an exited worker).
+  Successful calls preserve last error. Since the only supported
+  affinity is unchanged, no scheduling, priority, clock, processor
+  migration or host-affinity operation is introduced.
 - With `--win32-threads`, the first bounded
   [CreateToolhelp32Snapshot](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/nf-tlhelp32-createtoolhelp32snapshot)
   subset accepts the low-DWORD flags 2 (process), 4 (thread) or 6

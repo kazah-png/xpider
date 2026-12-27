@@ -6394,6 +6394,29 @@ with distinct mask, shifted-add, packing and multiply-high
 semantics in both bounded dispatch paths, not hardware scheduling.
 Exact weighted development 52.90% -> 53.15%.
 
+### Fixed thread affinity review
+
+The cooperative thread opt-in now accepts GetThreadGroupAffinity,
+SetThreadGroupAffinity and SetThreadAffinityMask. The full mask
+and the sixteen-byte x64 group record agree with the synthetic
+CPUID and system topology's single processor; unsupported groups,
+masks and nonzero reserved words fail without output. Previous
+affinity is an optional checked output, with source snapshot before
+overlapping writes. Current-thread and worker handles retain the
+existing lifetime, per-thread last-error and round-robin rules.
+
+Six [regressions](../tests/test_thread_affinity.py) exercise every
+single-bit deviation from the canonical record, full-width invalid
+masks, exact and denied spans including the top of guest address
+space, partial aliasing, process topology coherence, 2,048 seeded
+record operations, worker exit/closure and repeated authored PE
+imports on all four execution selections.
+
+Kernel and OS services remain 46%: these APIs expose and validate
+the existing fixed processor topology rather than adding a new
+scheduler or multiprocessor stage. Exact weighted development
+remains 53.15%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:
