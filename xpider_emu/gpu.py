@@ -154,6 +154,7 @@ CMD_CLIP_PROJECT_GUARDED_TINTED_LINES = 111
 CMD_CLIP_PROJECT_GUARDED_POINTS = 112
 CMD_CLIP_PROJECT_GUARDED_TEXTURE_POINTS = 113
 CMD_CLIP_PROJECT_GUARDED_TINTED_POINTS = 114
+CMD_DRAW_MULTISAMPLE_POINT_LINE_VERTICES_INDIRECT = 115
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -303,6 +304,8 @@ TOPOLOGY_LINES = 3
 TOPOLOGY_LINE_STRIP = 4
 TOPOLOGY_FAN = 5
 _CONNECTED_TOPOLOGIES = (TOPOLOGY_STRIP, TOPOLOGY_LINE_STRIP, TOPOLOGY_FAN)
+_TRIANGLE_TOPOLOGIES = (TOPOLOGY_TRIANGLES, TOPOLOGY_STRIP, TOPOLOGY_FAN)
+_POINT_LINE_TOPOLOGIES = (TOPOLOGY_POINTS, TOPOLOGY_LINES, TOPOLOGY_LINE_STRIP)
 MAX_TEXTURE_SIZE = 256
 MAX_TEXTURE_LAYERS = 16
 TEXTURED_VERTEX_WORDS = 6              # x, y, z, u, v, w
@@ -1134,9 +1137,11 @@ class GpuDevice:
                                           samples: int, vertex_offset: int,
                                           index_offset: int, index_count: int,
                                           instance_offset: int, instance_count: int,
-                                          *, first_vertex=None) -> bool:
-        """Draw translated affine RGBA/depth triangles without a bound texture."""
-        if (self.primitive_topology not in (TOPOLOGY_TRIANGLES, TOPOLOGY_STRIP, TOPOLOGY_FAN)
+                                          *, first_vertex=None, _point_line=False) -> bool:
+        """Draw translated affine RGBA/depth primitives into sample planes."""
+        topologies = (_POINT_LINE_TOPOLOGIES if _point_line and first_vertex is not None
+                      else _TRIANGLE_TOPOLOGIES)
+        if (self.primitive_topology not in topologies
                 or type(instance_count) is not int or not 1 <= instance_count <= MAX_INSTANCES
                 or type(index_count) is not int
                 or not 1 <= index_count <= MAX_MULTISAMPLE_INDICES // instance_count
@@ -1168,9 +1173,12 @@ class GpuDevice:
                                                    samples: int, vertex_offset: int,
                                                    index_offset: int, index_count: int,
                                                    instance_offset: int, instance_count: int,
-                                                   shaded: int, *, first_vertex=None) -> bool:
+                                                   shaded: int, *, first_vertex=None,
+                                                   _point_line=False) -> bool:
         """Draw translated instances with explicit per-instance texture layers."""
-        if (self.primitive_topology not in (TOPOLOGY_TRIANGLES, TOPOLOGY_STRIP, TOPOLOGY_FAN)
+        topologies = (_POINT_LINE_TOPOLOGIES if _point_line and first_vertex is not None
+                      else _TRIANGLE_TOPOLOGIES)
+        if (self.primitive_topology not in topologies
                 or type(instance_count) is not int or not 1 <= instance_count <= MAX_INSTANCES
                 or type(index_count) is not int
                 or not 1 <= index_count <= MAX_MULTISAMPLE_INDICES // instance_count
@@ -2676,8 +2684,25 @@ class GpuDevice:
                                             instance_offset: int, argument_offset: int,
                                             mode: int) -> bool:
         """Draw consecutive indirect triangles into explicit sample planes."""
+        return self._draw_multisample_vertices_indirect(
+            offset, depth_offset, samples, vertex_offset, instance_offset,
+            argument_offset, mode, point_line=False)
+
+    def draw_multisample_point_line_vertices_indirect(self, offset: int, depth_offset: int,
+                                                       samples: int, vertex_offset: int,
+                                                       instance_offset: int, argument_offset: int,
+                                                       mode: int) -> bool:
+        """Draw consecutive indirect points or lines into explicit sample planes."""
+        return self._draw_multisample_vertices_indirect(
+            offset, depth_offset, samples, vertex_offset, instance_offset,
+            argument_offset, mode, point_line=True)
+
+    def _draw_multisample_vertices_indirect(self, offset, depth_offset, samples,
+                                            vertex_offset, instance_offset, argument_offset,
+                                            mode, *, point_line):
+        topologies = _POINT_LINE_TOPOLOGIES if point_line else _TRIANGLE_TOPOLOGIES
         if (type(mode) is not int or mode not in (1, 4, 5)
-                or self.primitive_topology not in (TOPOLOGY_TRIANGLES, TOPOLOGY_STRIP, TOPOLOGY_FAN)
+                or self.primitive_topology not in topologies
                 or type(vertex_offset) is not int or vertex_offset % 4
                 or not self._valid_sample_span(offset, samples)
                 or not self._valid_sample_depth_span(depth_offset, samples)
@@ -2696,10 +2721,10 @@ class GpuDevice:
         if mode == 1:
             return self.draw_multisample_shaded_instanced(
                 offset, depth_offset, samples, vertex_offset, 0, count, instance_offset,
-                instances, first_vertex=first)
+                instances, first_vertex=first, _point_line=point_line)
         return self.draw_multisample_textured_array_instanced(
             offset, depth_offset, samples, vertex_offset, 0, count, instance_offset,
-            instances, int(mode == 5), first_vertex=first)
+            instances, int(mode == 5), first_vertex=first, _point_line=point_line)
 
     def _draw_solid_geometry(self, vertices, primitives, color: int) -> None:
         for primitive in primitives:
@@ -3416,6 +3441,8 @@ class GpuDevice:
         CMD_DRAW_VERTICES_INDIRECT: (6, "draw_vertices_indirect", True),
         CMD_DRAW_MULTISAMPLE_INDEXED_INDIRECT: (9, "draw_multisample_indexed_indirect", True),
         CMD_DRAW_MULTISAMPLE_VERTICES_INDIRECT: (8, "draw_multisample_vertices_indirect", True),
+        CMD_DRAW_MULTISAMPLE_POINT_LINE_VERTICES_INDIRECT: (
+            8, "draw_multisample_point_line_vertices_indirect", True),
         CMD_DRAW_TEXTURED_INSTANCED: (6, "draw_textured_instanced", True),
         CMD_DRAW_VERTICES: (5, "draw_vertices", True),
         CMD_DRAW_TEXTURED_VERTICES: (4, "draw_textured_vertices", True),

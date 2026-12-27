@@ -2274,7 +2274,9 @@ allocation-family ownership, not a separately enumerable process heap.
   `113` CLIP_PROJECT_GUARDED_TEXTURE_POINTS(source offset, destination offset, input vertex count,
   output vertex capacity, count offset, viewport x, viewport y, width, height, minimum W),
   `114` CLIP_PROJECT_GUARDED_TINTED_POINTS(source offset, destination offset, input vertex count,
-  output vertex capacity, count offset, viewport x, viewport y, width, height, minimum W)
+  output vertex capacity, count offset, viewport x, viewport y, width, height, minimum W),
+  `115` DRAW_MULTISAMPLE_POINT_LINE_VERTICES_INDIRECT(colour offset, depth offset, sample count,
+  vertex offset, instance offset, argument offset, mode)
   and `0xFFFFFFFF` END.
 - Packet 109 prepares an ordered line list rather than a triangle fan. Its
   signed little-endian XYZ/W input and flat XY/D32/RGBA output each use
@@ -3983,6 +3985,22 @@ allocation-family ownership, not a separately enumerable process heap.
   first DWORD directly, with no intermediate index buffer.
   The ordinary target and attachment contents are unaffected.
   No new hardware multisample or indirect-command format is implied.
+
+- `DRAW_MULTISAMPLE_POINT_LINE_VERTICES_INDIRECT` extends the
+  same four-DWORD record and modes 1, 4 and 5 to point lists,
+  line lists and line strips, while packets 85 and 108 remain
+  triangle-only. A line-list count must be even; a selected
+  line strip starts a fresh sequence with no restart cuts.
+  All selected translations and texture layers are validated
+  together before either sample attachment is staged. The
+  point/line sample rule, perspective UV/tint interpolation,
+  independent sample mask, depth/stencil and blend state are
+  those of the existing indexed point/line routes. The count
+  from guarded point or line clipping can feed this packet
+  directly, with zero suppression after structural checks.
+  The same 256-vertex-invocation budget, checked selected spans,
+  complete snapshots and all-instance publication apply.
+  No new hardware rasterization rule is introduced.
 
 - `SET_DEPTH_RANGE(minimum, maximum)` independently maps incoming
   normalized vertex depth into a viewport D32 interval. The two words
