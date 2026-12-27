@@ -6,6 +6,13 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Repeated audio, graphics/ring, clock and synchronization imports now
+  all bind to their opted-in synthetic device or service table. The IAT
+  slots remain distinct, but each named function shares its callback
+  (including stack-argument wrappers) across repeated descriptors.
+  All 143 named entries are covered in both repeated-slot layouts;
+  authored PE programs verify shared state in all four engines.
+
 - CVTPS2PD and CVTPD2PS now compile in all four execution paths.
   The shared native helper takes the exact m64/m128 source, snapshots
   both lanes before writeback, and preserves scalar flags and upper YMM

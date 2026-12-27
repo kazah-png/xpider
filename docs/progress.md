@@ -6539,6 +6539,27 @@ VEX); MXCSR status/exceptions and EVEX remain outside this subset,
 and CPUID does not advertise F16C. Exact weighted development
 53.40% -> 53.52%.
 
+### Repeated synthetic service binding review
+
+Audio, GPU/ring, clock and synchronization import address maps now
+retain every distinct IAT slot instead of only the last occurrence of
+each named service. Both repeated symbols within one descriptor and
+separate descriptors with case-insensitive DLL names receive the same
+stateful callback. Stack-argument wrappers and shared handle routing
+remain intact; generic trusted callbacks are unchanged without opt-in.
+
+Six [regressions](../tests/test_repeated_device_imports.py) cover all
+143 named entries in both layouts, wrapper argument counts, disabled
+devices, and authored PE calls that allocate successive voices,
+graphics queues, wait objects and read the same clock frequency
+through both import addresses in all four execution selections.
+The previous implementation left the earlier entries at their stubs.
+
+The loader (63%), audio (29%), GPU (78%) and kernel/services (46%)
+estimates remain unchanged: this corrects access to already modeled
+services rather than adding new facilities. Exact weighted development
+remains 53.52%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

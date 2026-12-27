@@ -409,13 +409,13 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                 elif symbol.name in TLS_SYMBOLS + FLS_SYMBOLS:
                     tls_addresses.setdefault(symbol.name, []).append(address)
                 elif symbol.name in SYNC_SYMBOLS:
-                    sync_addresses[symbol.name] = address
+                    sync_addresses.setdefault(symbol.name, []).append(address)
             if (module.name.casefold() == "gpu.dll"
                     and symbol.name in GPU_SYMBOLS):
-                gpu_addresses[symbol.name] = address
+                gpu_addresses.setdefault(symbol.name, []).append(address)
             if (module.name.casefold() == "audio.dll"
                     and symbol.name in AUDIO_SYMBOLS):
-                audio_addresses[symbol.name] = address
+                audio_addresses.setdefault(symbol.name, []).append(address)
             if ((module.name.casefold() == "input.dll" and symbol.name in INPUT_SYMBOLS)
                     or (module.name.casefold() in XINPUT_MODULES and symbol.name in XINPUT_SYMBOLS)
                     or (module.name.casefold() in XINPUT_EXTENDED_MODULES
@@ -429,7 +429,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                 memory_addresses.setdefault(symbol.name, []).append(address)
             if (module.name.casefold() == "kernel32.dll"
                     and symbol.name in CLOCK_SYMBOLS):
-                clock_addresses[symbol.name] = address
+                clock_addresses.setdefault(symbol.name, []).append(address)
             if (module.name.casefold() == "kernel32.dll"
                     and symbol.name in ENVIRONMENT_SYMBOLS):
                 environment_addresses.setdefault(symbol.name, []).append(address)
@@ -584,12 +584,11 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                                                 set_last_error=last_error_setter).items():
                 if key[1] == "DuplicateHandle":
                     continue  # shared object-table routing installed below
-                address = sync_addresses.get(key[1])
-                if address is not None:
-                    if key[1] == "SetWaitableTimer":
-                        callback = StackArgumentService(callback, 2)
-                    elif key[1] == "WaitForMultipleObjectsEx":
-                        callback = StackArgumentService(callback, 1)
+                if key[1] == "SetWaitableTimer":
+                    callback = StackArgumentService(callback, 2)
+                elif key[1] == "WaitForMultipleObjectsEx":
+                    callback = StackArgumentService(callback, 1)
+                for address in sync_addresses.get(key[1], ()):
                     cpu.replace_service(address, callback)
     if win32_tls:
         cpu.tls = TlsTable()
@@ -615,15 +614,13 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         entries = list(gpu_services(device, event_table).items())
         entries += list(ring_services(device, cpu.gpu_rings).items())
         for key, callback in entries:
-            address = gpu_addresses.get(key[1])
-            if address is not None:
+            for address in gpu_addresses.get(key[1], ()):
                 cpu.replace_service(address, callback)
     if audio:
         device = AudioDevice(now=lambda: cpu.tsc)
         cpu.audio = device
         for key, callback in audio_services(device, memory).items():
-            address = audio_addresses.get(key[1])
-            if address is not None:
+            for address in audio_addresses.get(key[1], ()):
                 cpu.replace_service(address, callback)
     if input_device:
         controller = InputDevice(now=lambda: cpu.tsc, script=input_script)
@@ -634,8 +631,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     if win32_clock:
         for key, callback in clock_services(cpu, getattr(cpu, "scheduler", None),
                                             memory, set_last_error=last_error_setter).items():
-            address = clock_addresses.get(key[1])
-            if address is not None:
+            for address in clock_addresses.get(key[1], ()):
                 cpu.replace_service(address, callback)
     if win32_environment:
         for key, callback in environment_services(memory, startup, environment,

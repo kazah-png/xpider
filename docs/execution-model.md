@@ -4371,6 +4371,18 @@ allocation-family ownership, not a separately enumerable process heap.
   are not a full RDNA 2 shader pipeline, graphics API, display driver, or
   console interface.
 
+## Repeated synthetic device imports
+
+- When the corresponding service family is enabled, every named IAT
+  entry for the same audio, graphics/ring, clock or synchronization
+  function is bound to the same callback, including occurrences in
+  separate descriptors with differently cased DLL names.
+- Stub addresses remain distinct; this does not change symbol matching,
+  overlapping IAT validation, the explicit opt-ins or shared handle
+  dispatch. Stack-argument wrappers remain attached to every occurrence.
+  Without the opt-in, explicitly registered trusted callbacks retain
+  their original meaning.
+
 ## Synthetic audio device
 
 - `--audio` enables an `audio.dll` endpoint with up to eight voices. Each voice
