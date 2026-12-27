@@ -600,7 +600,7 @@ class VirtualFiles:
         return mapping, 0
 
     def map_view(self, memory, handle: int, offset: int, size: int,
-                 *, access: int = FILE_MAP_READ) -> tuple[int, int]:
+                 *, access: int = FILE_MAP_READ, requested_base: int = 0) -> tuple[int, int]:
         """Copy an exact slice into a bounded read-only or private writable view.
 
         File contents and the mapping object remain immutable. FILE_MAP_COPY
@@ -616,7 +616,9 @@ class VirtualFiles:
         if (type(offset) is not int or type(size) is not int
                 or not 0 <= offset < extent or not 0 <= size <= extent - offset):
             return 0, ERROR_INVALID_PARAMETER
-        if offset % VIEW_GRANULARITY:
+        if type(requested_base) is not int or not 0 <= requested_base < 1 << 64:
+            return 0, ERROR_INVALID_PARAMETER
+        if offset % VIEW_GRANULARITY or requested_base % VIEW_GRANULARITY:
             return 0, ERROR_MAPPED_ALIGNMENT
         size = size or extent - offset
         if len(self._views) >= MAX_VIEWS:
@@ -624,21 +626,31 @@ class VirtualFiles:
         # The table belongs to a single guest memory while views are live.
         if any(view[0] is not memory for view in self._views.values()):
             return 0, ERROR_INVALID_PARAMETER
-        candidate = VIEW_BASE
         end = VIEW_BASE + VIEW_SIZE
         # Also retain the address of an owned view whose mapping was
         # externally removed: its numeric record must not be overwritten.
         owned = [(start, start + view[1]) for start, view in self._views.items()]
-        for start, stop in sorted((*memory.mapped_ranges(), *owned)):
-            if stop <= candidate:
-                continue
-            if start >= end or candidate + size <= start:
-                break
-            candidate = (stop + VIEW_GRANULARITY - 1) & -VIEW_GRANULARITY
-            if candidate >= end:
+        ranges = (*memory.mapped_ranges(), *owned)
+        if requested_base:
+            # Explicit placement is exact and remains confined to the same
+            # synthetic arena. Never replace or silently relocate a view.
+            candidate = requested_base
+            if (not VIEW_BASE <= candidate <= end - size
+                    or any(start < candidate + size and candidate < stop
+                           for start, stop in ranges)):
+                return 0, ERROR_INVALID_ADDRESS
+        else:
+            candidate = VIEW_BASE
+            for start, stop in sorted(ranges):
+                if stop <= candidate:
+                    continue
+                if start >= end or candidate + size <= start:
+                    break
+                candidate = (stop + VIEW_GRANULARITY - 1) & -VIEW_GRANULARITY
+                if candidate >= end:
+                    return 0, ERROR_NOT_ENOUGH_MEMORY
+            if candidate + size > end:
                 return 0, ERROR_NOT_ENOUGH_MEMORY
-        if candidate + size > end:
-            return 0, ERROR_NOT_ENOUGH_MEMORY
         try:
             token = memory.map(candidate, size, "rw" if access == FILE_MAP_COPY else "r",
                                data[offset:offset+size])
@@ -996,10 +1008,14 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         mapping, error = table.create_mapping(handle, size)
         return fail(error) if error else mapping
 
-    def map_view_of_file(handle, access, high, low, size):
+    def map_view_of_file_ex(handle, access, high, low, size, base):
         offset = ((high & 0xFFFFFFFF) << 32) | (low & 0xFFFFFFFF)
-        address, error = table.map_view(memory, handle, offset, size, access=access & 0xFFFFFFFF)
+        address, error = table.map_view(memory, handle, offset, size, access=access & 0xFFFFFFFF,
+                                        requested_base=base)
         return fail(error) if error else address
+
+    def map_view_of_file(handle, access, high, low, size):
+        return map_view_of_file_ex(handle, access, high, low, size, 0)
 
     def unmap_view_of_file(address=0, *_rest):
         return 1 if table.unmap_view(memory, address) else fail(ERROR_INVALID_ADDRESS)
@@ -1193,6 +1209,7 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         ("kernel32.dll", "FindClose"): find_close,
         ("kernel32.dll", "CreateFileMappingW"): create_file_mapping,
         ("kernel32.dll", "MapViewOfFile"): map_view_of_file,
+        ("kernel32.dll", "MapViewOfFileEx"): map_view_of_file_ex,
         ("kernel32.dll", "UnmapViewOfFile"): unmap_view_of_file,
         ("kernel32.dll", "CloseHandle"): close_handle,
         ("kernel32.dll", "DuplicateHandle"): duplicate_handle_service(
@@ -1220,7 +1237,7 @@ FILE_SYMBOLS = ("CreateFileW", "ReadFile", "SetFilePointer", "SetFilePointerEx",
                 "GetFileSize", "GetFileSizeEx", "GetFileType", "GetFileAttributesW",
                 "GetFileAttributesExW", "GetFileTime", "GetFileInformationByHandle",
                 "GetFileInformationByHandleEx", "FindFirstFileW", "FindNextFileW",
-                "FindClose", "CreateFileMappingW", "MapViewOfFile",
+                "FindClose", "CreateFileMappingW", "MapViewOfFile", "MapViewOfFileEx",
                 "UnmapViewOfFile", "CloseHandle", "DuplicateHandle")
 
 

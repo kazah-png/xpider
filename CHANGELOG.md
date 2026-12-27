@@ -104,6 +104,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- MapViewOfFileEx supports exact 64 KiB-aligned guest placements
+  within the existing view arena, with checked collisions, a null-base
+  first-fit path and both read-only/private-copy access modes.
+
 - PAGE_WRITECOPY and FILE_MAP_COPY virtual file views. Each copy is
   independently writable, eagerly allocated under existing quotas and
   discarded on unmap. The original data and read-only views remain

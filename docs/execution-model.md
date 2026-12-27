@@ -1904,6 +1904,18 @@ allocation-family ownership, not a separately enumerable process heap.
   requires the exact still-owned view base, returns 1 on success and
   releases the guest region. Unmapped addresses can be reused; mapping
   handles share the monotonic file/search namespace and are not recycled.
+  [MapViewOfFileEx](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-mapviewoffileex)
+  consumes the same five arguments plus a full 64-bit requested base
+  in the sixth Win64 position. A null base uses the existing first-fit
+  path. A nonzero address must be 64 KiB-aligned, inside the same
+  synthetic view arena, with the entire selected byte extent available.
+  It succeeds only at that exact base; it does not replace occupied
+  regions, move another mapping, or silently fall back to first fit.
+  A live owned view record remains reserved even after trusted setup
+  removes or replaces its memory region. Misalignment returns 1132;
+  an aligned address outside the arena or colliding with an existing
+  span returns 487. Quotas, per-process isolation, read-only/private-copy
+  permissions, and source/handle lifetime rules are unchanged.
   Views do not move file cursors or make any new file accessible.
   Invalid or unsupported mapping calls return zero; optional last-error
   codes include 5 for access, 6 for wrong handles, 8 for capacity,
