@@ -1,4 +1,4 @@
-"""Exact positive-W XY clip-space triangle preparation for the synthetic GPU."""
+"""Exact positive-W clip-space triangle preparation for the synthetic GPU."""
 
 from fractions import Fraction
 
@@ -10,15 +10,28 @@ def clip_triangle_xy(vertices):
     at every generated vertex. Keep rational homogeneous points until after
     clipping rather than rounding intersections or divided coordinates.
     """
+    return _clip(vertices, depth=False)
+
+
+def clip_triangle_xyz(vertices):
+    """Clip (X,Y,Z,W) against the lateral planes and 0 <= Z <= W."""
+    return _clip(vertices, depth=True)
+
+
+def _clip(vertices, *, depth):
     poly = [tuple(Fraction(v) for v in point) for point in vertices]
-    for axis, sign in ((0, 1), (0, -1), (1, 1), (1, -1)):
+    planes = [lambda p: p[-1] + p[0], lambda p: p[-1] - p[0],
+              lambda p: p[-1] + p[1], lambda p: p[-1] - p[1]]
+    if depth:
+        planes.extend((lambda p: p[2], lambda p: p[-1] - p[2]))
+    for distance in planes:
         if not poly:
             break
         output = []
         prev = poly[-1]
-        dprev = prev[2] + sign * prev[axis]
+        dprev = distance(prev)
         for point in poly:
-            d = point[2] + sign * point[axis]
+            d = distance(point)
             if (dprev < 0) != (d < 0):
                 t = dprev / (dprev - d)
                 crossing = tuple(a + t * (b - a) for a, b in zip(prev, point))
@@ -35,21 +48,36 @@ def clip_triangle_xy(vertices):
 
 def screen_triangle_list(vertices, x, y, width, height):
     """Project clipped points once, then emit the surviving fan in input order."""
-    polygon = clip_triangle_xy(vertices)
-    normalized = [(px / w, py / w) for px, py, w in polygon]
+    return _screen_fan(clip_triangle_xy(vertices), x, y, width, height, depth=False)
+
+
+def screen_depth_triangle_list(vertices, x, y, width, height):
+    """Emit integer XY and normalized D32 after exact six-plane clipping."""
+    return _screen_fan(clip_triangle_xyz(vertices), x, y, width, height, depth=True)
+
+
+def _screen_fan(polygon, x, y, width, height, *, depth):
+    normalized = [(p[0] / p[-1], p[1] / p[-1]) for p in polygon]
     area = sum(a[0] * b[1] - a[1] * b[0]
                for a, b in zip(normalized, normalized[1:] + normalized[:1]))
     if area == 0:
         return []
     points = []
-    for px, py, w in polygon:
+    for p in polygon:
+        px, py, w = p[0], p[1], p[-1]
         # Exact rational division and one round-half-toward-positive-infinity.
         sx = x + ((w + px) * width + w) // (2 * w)
         sy = y + ((w - py) * height + w) // (2 * w)
         point = (sx, sy)
-        if not points or point != points[-1]:
+        if depth:
+            # Z/W is affine in divided screen coordinates. Quantize only
+            # after clipping, leaving the rasterizer's depth range separate.
+            point += ((2 * p[2] * 0xFFFFFFFF + w) // (2 * w),)
+        # When rounding collapses neighbouring XYs, retain the first vertex
+        # and its depth, not a second point with an undefined screen edge.
+        if not points or point[:2] != points[-1][:2]:
             points.append(point)
-    if len(points) > 1 and points[0] == points[-1]:
+    if len(points) > 1 and points[0][:2] == points[-1][:2]:
         points.pop()
     result = []
     for i in range(1, len(points) - 1):

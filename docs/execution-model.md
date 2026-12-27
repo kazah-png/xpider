@@ -2144,7 +2144,9 @@ allocation-family ownership, not a separately enumerable process heap.
   viewport x, viewport y, width, height),
   `99` CLIP_PROJECT_TRIANGLES(source offset, destination offset, input vertex count,
   output vertex capacity, count offset, viewport x, viewport y, width, height),
-  `100` DRAW_VERTICES_INDIRECT(vertex offset, instance offset, argument offset, mode, color)
+  `100` DRAW_VERTICES_INDIRECT(vertex offset, instance offset, argument offset, mode, color),
+  `101` CLIP_PROJECT_DEPTH_TRIANGLES(source offset, destination offset, input vertex count,
+  output vertex capacity, count offset, viewport x, viewport y, width, height, color)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -3630,6 +3632,26 @@ allocation-family ownership, not a separately enumerable process heap.
   zero count, leaves the vertex buffer untouched, and all unused output
   bytes are preserved. No other GPU state is changed.
 
+- `CLIP_PROJECT_DEPTH_TRIANGLES` extends the explicit preparation stage
+  with signed XYZ and positive unsigned W in packed 16-byte `<iiiI`
+  records, all in the same fixed-point units. The four lateral planes
+  are followed by the two inclusive depth planes (0 <= Z <= W) as in
+  the public [D3D rasterizer clip volume](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_rasterizer_desc).
+  Each generated clip-space vertex retains its exact rational Z and W;
+  depth is quantized once after division, as Z/W scaled to unsigned D32
+  with half-up rounding. Output is the existing 16-byte `<iiII` XY,
+  normalized D32 and packed RGBA layout, using one constant color word
+  for the whole packet. Up to seven triangles can survive per input
+  triangle. If adjacent vertices round to identical screen XY, the first
+  vertex and its normalized depth are retained, and collapsed/reversed
+  integer triangles are omitted as before. Depth-range mapping, depth
+  bias and fragment comparison still occur at draw time, not during
+  this preparation. The same count, alignment, capacity, snapshot and
+  commit-on-success rules apply, with the respective 16-byte strides.
+  This is an explicit six-plane, positive-W subset (not clipping W<=0,
+  varying color/texture interpolation, subpixel geometry or a native
+  graphics pipeline). The earlier XY-only packet is unchanged.
+
 - `DRAW_VERTICES_INDIRECT` executes a bounded consecutive vertex batch
   with translated instances. A complete four-DWORD aligned argument
   record uses the [D3D12_DRAW_ARGUMENTS](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_draw_arguments)
@@ -3647,8 +3669,8 @@ allocation-family ownership, not a separately enumerable process heap.
   translations, W, sampled texture spans/layers and feedback before
   rasterizing. Unselected prefixes/suffixes need not be mapped.
   Instance order and texture-layer restoration match the direct routes.
-  The output count of `CLIP_PROJECT_TRIANGLES` can be written directly
-  into the first argument DWORD: a fully clipped list then suppresses its
+  The output count of either clip/project command can be written directly
+  into the first argument DWORD (solid mode for XY, affine mode for XY/D32/RGBA): a fully clipped list then suppresses its
   draw without guest CPU readback. This is a synthetic packet only,
   not a D3D driver or hardware indirect command signature.
 
