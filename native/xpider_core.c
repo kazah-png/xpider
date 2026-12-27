@@ -1189,6 +1189,7 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
                    unsigned second);
 static int run_conversion(xpider_cpu *cpu, unsigned rex,
                           unsigned mandatory, unsigned second);
+static int run_mpsad(xpider_cpu *cpu, unsigned rex, unsigned bits, int first);
 
 /* The 0F escape: MOVZX/MOVSX, IMUL, SETcc, CMOVcc and the multi-byte NOP. */
 /* Helpers defined below the dispatch table they are called from. */
@@ -1315,6 +1316,12 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
         if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
         if ((reg & 7) != 0) return -1;
         return 1;
+    }
+    if (second == 0x3A && mandatory == 0x66) {
+        uint8_t third;
+        if (!fetch8(cpu, &third)) return 0;
+        if (third != 0x42) return -1;
+        return run_mpsad(cpu, rex, 128, -1);
     }
     if (second == 0x38 && mandatory == 0x66) {
         uint8_t third;
@@ -2774,6 +2781,48 @@ static int read_vec_operand(xpider_cpu *cpu, const struct operand *op,
     }
     for (index = 0; index < bits / 64; index++)
         if (!load_n(cpu, address + index * 8, 8, &words[index])) return 0;
+    return 1;
+}
+
+/* first < 0 is the destructive legacy form, which preserves upper YMM.
+ * Both sources are complete snapshots before any destination write. */
+static int run_mpsad(xpider_cpu *cpu, unsigned rex, unsigned bits, int first) {
+    struct operand op;
+    uint64_t left[4], source[4], result[4] = {0, 0, 0, 0};
+    uint8_t immediate;
+    int reg;
+    if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+    if (!fetch8(cpu, &immediate)) return 0;
+    if (op.kind != OP_REG) {
+        uint64_t address = address_of(cpu, &op, cpu->rip);
+        if (find_segment(cpu, address, bits / 8, XPIDER_PERM_READ) == NULL) {
+            raise_fault(cpu, XPIDER_FAULT_READ, address);
+            return 0;
+        }
+    }
+    if (!read_vec_operand(cpu, &op, bits, 0, cpu->rip, source)) return 0;
+    read_vec(cpu, first < 0 ? reg : first, bits, left);
+    for (unsigned half = 0; half < bits / 128; half++) {
+        unsigned control = (immediate >> (3 * half)) & 7u;
+        unsigned a = 16 * half + ((control & 4u) ? 4u : 0u);
+        unsigned b = 16 * half + 4 * (control & 3u);
+        for (unsigned lane = 0; lane < 8; lane++) {
+            unsigned total = 0;
+            for (unsigned j = 0; j < 4; j++) {
+                unsigned ai = a + lane + j, bi = b + j;
+                unsigned x = (unsigned)(left[ai / 8] >> (8 * (ai % 8))) & 255u;
+                unsigned y = (unsigned)(source[bi / 8] >> (8 * (bi % 8))) & 255u;
+                total += x >= y ? x - y : y - x;
+            }
+            result[half * 2 + lane / 4] |= (uint64_t)total << (16 * (lane % 4));
+        }
+    }
+    if (first < 0) {
+        cpu->xmm[reg][0] = result[0];
+        cpu->xmm[reg][1] = result[1];
+    } else {
+        write_vec(cpu, reg, bits, result);
+    }
     return 1;
 }
 
@@ -4292,6 +4341,8 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
         set_flag(cpu, XPIDER_FLAG_OF, 0);
         return 1;
     }
+    if (vex.map == 3 && vex.pp == 1 && opcode == 0x42)
+        return run_mpsad(cpu, vex.rex, vex.bits, (int)vex.vvvv);
     if (vex.map == 3 && vex.pp == 1 && opcode == 0x1D) {
         uint64_t immediate;
         unsigned destination_bits = vex.bits / 2, mode;

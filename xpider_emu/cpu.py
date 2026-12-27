@@ -839,6 +839,21 @@ class CPU:
         return result
 
     @staticmethod
+    def _packed_mpsad(left: int, source: int, immediate: int, bits: int) -> int:
+        """Eight four-byte SADs per independent 128-bit lane."""
+        result = 0
+        for half in range(bits // 128):
+            control = (immediate >> (3 * half)) & 7
+            a = 16 * half + (4 if control & 4 else 0)
+            b = 16 * half + 4 * (control & 3)
+            for lane in range(8):
+                total = sum(abs(((left >> (8 * (a + lane + j))) & 255)
+                                - ((source >> (8 * (b + j))) & 255))
+                            for j in range(4))
+                result |= total << (128 * half + 16 * lane)
+        return result
+
+    @staticmethod
     def _xmm_alignr(destination: int, source: int, immediate: int) -> int:
         shift = (immediate & 0xFF) * 8
         if shift >= 256:
@@ -1387,6 +1402,13 @@ class CPU:
 
     def _sse_three_byte_3a(self, opcode: int, rex: int, start: int) -> None:
         """Decode the 66-prefixed 0F 3A SSE map subset."""
+        if opcode == 0x42:
+            _, reg, rm = self._modrm(rex)
+            immediate = self._fetch(1)
+            source = self._read_xmm_operand(rm, aligned=False)
+            self.xmm[f"xmm{reg}"] = self._packed_mpsad(
+                self.xmm[f"xmm{reg}"], source, immediate, 128)
+            return
         if opcode == 0x44:
             # PCLMULQDQ multiplies two selected qwords without carries.
             _, reg, rm = self._modrm(rex)
@@ -3173,6 +3195,13 @@ class CPU:
                 result = self._lane128_binary(
                     lambda dest, src: permute(src), source, source, bits)
                 self._write_vector(reg, result, bits)
+                return
+            if opcode == 0x42:
+                _, reg, rm = self._modrm(rex)
+                immediate = self._fetch(1)
+                source = self._read_vex_operand(rm, bits, aligned=False)
+                left = self._read_vector(vvvv, bits)
+                self._write_vector(reg, self._packed_mpsad(left, source, immediate, bits), bits)
                 return
             if opcode == 0x0F:
                 # VPALIGNR concatenates and shifts each 128-bit lane.

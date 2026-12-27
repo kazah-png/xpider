@@ -636,6 +636,11 @@ def _decode_vex(window, address):
             next_rip += 1
         return length, _bmi2_neutral(bmi2, reg, vvvv, operand, width,
                                      immediate, next_rip), False
+    if map_id == 3 and prefix == 1 and opcode == 0x42:
+        if length >= len(window):
+            return None
+        return length + 1, _sse_mpsad(reg, vvvv, operand, bits, window[length],
+                                      next_rip + 1, vex=True), False
     if map_id == 3 and prefix == 1 and opcode == 0x1D:
         if vvvv != 0 or rex & 8 or length >= len(window):
             return None
@@ -730,6 +735,17 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
         if reg & 7:
             return None
         return length, _nop, False
+    if mandatory == 0x66 and second == 0x3A:
+        if length >= len(window) or window[length] != 0x42:
+            return None
+        decoded = _decode_modrm(window, length + 1, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        if length >= len(window):
+            return None
+        return length + 1, _sse_mpsad(reg, reg, operand, 128, window[length],
+                                      address + length + 1), False
     if mandatory == 0x66 and second == 0x38:
         if length >= len(window) or window[length] not in (*range(12), 0x17, 0x1C, 0x1D, 0x1E,
                                                       *PACKED_WIDEN_SIZES, 0x28, 0x29, 0x2A, 0x2B, 0x37, *range(0x38, 0x42)):
@@ -1967,6 +1983,22 @@ def _decode_sse(window, address, length, rex, width, mandatory, second):
     if store:
         return length, _sse_store(reg, operand, scalar, aligned, next_rip), False
     return length, _sse_load(reg, operand, scalar, aligned, next_rip), False
+
+
+def _sse_mpsad(reg, first, operand, bits, immediate, next_rip, *, vex=False):
+    def handler(cpu):
+        cpu.rip = next_rip
+        source = cpu._read_vex_operand(_guest_operand(cpu, operand, next_rip),
+                                       bits, aligned=False)
+        left = cpu._read_vector(first, bits)
+        result = cpu._packed_mpsad(left, source, immediate, bits)
+        if vex:
+            cpu._write_vector(reg, result, bits)
+        else:
+            cpu.xmm[f"xmm{reg}"] = result
+        return False
+
+    return handler
 
 
 def _sse_minposuw(reg, operand, next_rip, *, vex=False):

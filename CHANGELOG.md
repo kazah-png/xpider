@@ -6,6 +6,14 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Support MPSADBW and both VMPSADBW widths in the interpreter, decoded
+  Python JIT and direct native core. The immediate selects separate
+  fixed and sliding four-byte blocks in each lane. Full-span reads
+  precede aliased register writes; legacy preserves upper YMM, VEX.128
+  clears it and VEX.256 replaces it. Six regressions compare all
+  immediate bytes, seeded inputs, exact spans and 8,208 GNU hardware
+  results. Emitted blocks still delegate these forms.
+
 - Repeated audio, graphics/ring, clock and synchronization imports now
   all bind to their opted-in synthetic device or service table. The IAT
   slots remain distinct, but each named function shares its callback

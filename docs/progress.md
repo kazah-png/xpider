@@ -6560,6 +6560,29 @@ estimates remain unchanged: this corrects access to already modeled
 services rather than adding new facilities. Exact weighted development
 remains 53.52%.
 
+### Sliding-window packed byte difference review
+
+MPSADBW and both VMPSADBW widths add eight unsigned four-byte
+absolute-difference sums per independent 128-bit lane. An immediate
+selects a distinct sliding source offset and fixed second-source
+block, with separate upper-lane fields for VEX.256. Exact full-width
+reads precede all aliased destination writes, preserve scalar flags,
+and retain the legacy versus VEX upper-YMM rules. The Python JIT
+decodes these operands and immediate once; portable direct native
+execution handles each encoding without interpreting it.
+
+Six [regressions](../tests/test_mpsadbw.py) exercise every immediate,
+656 boundary/seeded vector pairs, all register aliases, WIG variants,
+exact unaligned RIP and scaled-index operands, short/split/execute-only
+spans, and invalid mandatory prefixes. GNU hardware checks 8,208
+results across legacy, VEX.128 and VEX.256. Emitted blocks still
+delegate these forms; the synthetic packed-arithmetic alignment
+policy and CPUID remain unchanged.
+
+CPU 38% and recompiler 98% remain unchanged: this fills one packed
+arithmetic family without completing the broader SIMD or emitted
+block coverage. Exact weighted development remains 53.52%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

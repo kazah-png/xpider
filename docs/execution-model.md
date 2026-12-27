@@ -329,6 +329,22 @@ m128 source (the existing relaxed data-alignment policy applies).
 VEX.L must be zero and encoded VEX.vvvv must be all ones; W is ignored.
 See [Intel SDM, PHMINPOSUW](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 
+Legacy MPSADBW (`66 0F 3A 42 /r ib`) and VMPSADBW
+(`VEX.128/256.66.0F3A.WIG 42 /r ib`) calculate eight unsigned
+four-byte absolute-difference sums in each independent 128-bit lane.
+The control selects a fixed four-byte block in r/m (bits 1:0) and
+the starting position of the sliding first operand (bit 2); VEX.256
+uses bits 5:3 for the high lane. Higher unused control bits are ignored.
+The sums are eight packed words per lane, with no flags changed.
+Legacy preserves upper YMM; VEX.128 clears it and VEX.256 replaces it.
+All forms read the complete source before writing a possibly aliased
+destination. Memory is one exact readable m128/m256 span, using the
+existing relaxed synthetic packed-arithmetic alignment and RIP after
+imm8. Python JIT decodes the immediate and operands once; the direct
+native core implements all three forms, while emitted blocks delegate.
+See [Intel SDM, MPSADBW](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+
+
 MOVNTDQA (`66 0F 38 2A /r`) and VMOVNTDQA (VEX.128/256)
 are memory-only aligned vector loads. They require a complete
 readable 16- or 32-byte span aligned to its width, and do not
