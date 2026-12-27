@@ -6464,6 +6464,26 @@ widths and two-dword-to-qword mask construction in the shared
 dispatches, not hardware scheduling or unrestricted ISA coverage.
 Exact weighted development 53.15% -> 53.40%.
 
+### Legacy processor and NUMA topology review
+
+Seven memory-opt-in queries expose the existing single-processor
+topology through legacy x64 relationship records, process group
+affinity and both narrow and extended NUMA mask/processor queries.
+The legacy capacity is counted in bytes and the group capacity in
+WORD elements; both share checked complete output and required-size
+publication with the existing Ex route. Unknown processors produce
+the documented absent-node sentinels with a synthetic error;
+bad pointers and reserved bytes preserve output. The extended
+processor record is snapshotted before writing an aliased result.
+
+Six [regressions](../tests/test_system_topology_legacy.py) check
+all 255 unknown narrow processors, 2,048 seeded extended records,
+legacy/Ex layout agreement, exact upper-address spans, overlapping
+outputs, short capacities and repeated imports on every execution
+selection. Kernel and OS services remain 46%: the guest has more
+ways to query the same topology, not a new hardware or scheduling
+stage. Exact weighted development remains 53.40%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

@@ -1429,6 +1429,35 @@ disjoint from the length field; success returns one and the actual
 size, leaving other bytes untouched. Failures other than shortage
 leave both outputs unchanged.
 
+The legacy [GetLogicalProcessorInformation](https://learn.microsoft.com/windows/win32/api/sysinfoapi/nf-sysinfoapi-getlogicalprocessorinformation)
+uses the same checked byte-capacity convention, but returns exactly
+three 32-byte x64 records (96 bytes): core, NUMA node and package.
+Each contains an eight-byte processor mask of 1, the relationship
+DWORD, four alignment bytes and a zeroed 16-byte union (no SMT,
+node number zero). It does not invent cache or group records.
+[GetProcessGroupAffinity](https://learn.microsoft.com/windows/win32/api/processtopologyapi/nf-processtopologyapi-getprocessgroupaffinity)
+accepts the current-process pseudo-handle and consumes a readable/
+writable WORD group count, not a byte-capacity DWORD. Zero capacity
+reports error 122 and writes the required count 1 only. Sufficient
+capacity writes exactly one WORD group zero and count 1; count and
+the written array must be disjoint.
+
+[GetNumaHighestNodeNumber](https://learn.microsoft.com/windows/win32/api/systemtopologyapi/nf-systemtopologyapi-getnumahighestnodenumber)
+writes DWORD zero. GetNumaNodeProcessorMask and
+GetNumaNodeProcessorMaskEx accept the low BYTE and WORD node selectors
+respectively and write QWORD mask 1 or the complete 16-byte group
+affinity (mask 1, group/reserved zero) for node zero. Other nodes fail
+without changing the output. GetNumaProcessorNode accepts the low
+BYTE processor selector and writes BYTE node zero for processor zero.
+[GetNumaProcessorNodeEx](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-getnumaprocessornodeex)
+reads one complete four-byte PROCESSOR_NUMBER and writes a WORD node
+zero for group zero, processor zero. Unknown processors return zero
+with synthetic error 87 and the documented all-ones node sentinel
+(0xff or 0xffff); invalid record pointers, output spans or nonzero
+reserved input bytes fail without writing. The Ex input is snapshotted
+before a potentially aliased output. Successful BOOL queries preserve
+last error. There is no physical NUMA allocation or migration.
+
 These synthetic queries do not enable real thread parallelism,
 set host affinity, or inspect or allocate host memory. Successful
 queries preserve optional last error. Invalid buffers for void

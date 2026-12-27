@@ -34,7 +34,10 @@ SYSTEM_SYMBOLS = ("GetSystemInfo", "GetNativeSystemInfo", "GetActiveProcessorCou
                   "GetMaximumProcessorCount", "GetActiveProcessorGroupCount",
                   "GetMaximumProcessorGroupCount", "GetCurrentProcessorNumber",
                   "GetCurrentProcessorNumberEx", "GetProcessAffinityMask",
-                  "GetLogicalProcessorInformationEx")
+                  "GetLogicalProcessorInformationEx", "GetLogicalProcessorInformation",
+                  "GetProcessGroupAffinity", "GetNumaHighestNodeNumber",
+                  "GetNumaNodeProcessorMask", "GetNumaNodeProcessorMaskEx",
+                  "GetNumaProcessorNode", "GetNumaProcessorNodeEx")
 
 
 def system_info_record(page_size, granularity):
@@ -73,6 +76,12 @@ def system_services(memory, *, page_size, granularity, set_last_error=None):
     info = system_info_record(page_size, granularity)
     number = PROCESSOR_NUMBER_LAYOUT.pack(0, 0, 0)
     relationships = _relationship_records()
+    # Legacy x64 SYSTEM_LOGICAL_PROCESSOR_INFORMATION contains a QWORD
+    # mask, DWORD relationship, four padding bytes and 16-byte union.
+    # Core flags and NUMA node number are zero; package has no payload.
+    legacy = b"".join(struct.pack("<QI20x", ACTIVE_MASK, kind) for kind in
+                      (RELATION_PROCESSOR_CORE, RELATION_NUMA_NODE, RELATION_PROCESSOR_PACKAGE))
+    group_affinity = GROUP_AFFINITY_LAYOUT.pack(ACTIVE_MASK, 0)
     affinity = ACTIVE_MASK.to_bytes(8, "little")
 
     def fail(error=ERROR_INVALID_PARAMETER):
@@ -89,14 +98,14 @@ def system_services(memory, *, page_size, granularity, set_last_error=None):
     def overlap(a, length_a, b, length_b):
         return a < b + length_b and b < a + length_a
 
-    def write_record(output, record):
+    def write_record(output, record, *, result=0):
         if not pointer(output):
             return fail()
         try:
             memory.write(output, record)
         except MemoryFault:
             return fail()
-        return 0  # VOID in the Win32 ABI.
+        return result  # Zero for the VOID queries, one for BOOL success.
 
     def get_system_info(output=0, *_rest):
         return write_record(output, info)
@@ -123,23 +132,23 @@ def system_services(memory, *, page_size, granularity, set_last_error=None):
         memory.write(system_mask, affinity)
         return 1
 
-    def get_logical_information(relationship=0, output=0, returned_length=0, *_rest):
-        record = relationships.get(unsigned_arg(relationship, 0xFFFFFFFF))
+    def write_sized_record(record, output, returned_length, *, length_bytes=4, unit=1):
+        """Share checked size-in/out publication for byte and element counts."""
         if record is None or not pointer(returned_length):
             return fail()
         try:
-            capacity = int.from_bytes(memory.read(returned_length, 4), "little")
-            memory.check_write(returned_length, 4)
+            capacity = int.from_bytes(memory.read(returned_length, length_bytes), "little")
+            memory.check_write(returned_length, length_bytes)
         except MemoryFault:
             return fail()
-        # The length field is in/out; the payload must not overwrite it.
-        # Check only the supplied or actually written extent, not the
-        # unused buffer tail. A zero-length query does not read the payload.
-        extent = min(capacity, len(record))
-        if extent and pointer(output) and overlap(output, extent, returned_length, 4):
+        # Check only the supplied or written extent, not the unused tail.
+        # A zero-capacity query does not access the payload at all.
+        extent = min(capacity * unit, len(record))
+        if extent and pointer(output) and overlap(output, extent, returned_length, length_bytes):
             return fail()
-        size = len(record).to_bytes(4, "little")
-        if capacity < len(record):
+        required = len(record) // unit
+        size = required.to_bytes(length_bytes, "little")
+        if capacity < required:
             memory.write(returned_length, size)
             return fail(ERROR_INSUFFICIENT_BUFFER)
         if not pointer(output):
@@ -152,6 +161,61 @@ def system_services(memory, *, page_size, granularity, set_last_error=None):
         memory.write(returned_length, size)
         return 1
 
+    def get_logical_information(relationship=0, output=0, returned_length=0, *_rest):
+        return write_sized_record(relationships.get(unsigned_arg(relationship, 0xFFFFFFFF)),
+                                  output, returned_length)
+
+    def get_legacy_information(output=0, returned_length=0, *_rest):
+        return write_sized_record(legacy, output, returned_length)
+
+    def get_process_group_affinity(handle=0, group_count=0, group_array=0, *_rest):
+        if handle != CURRENT_PROCESS:
+            return fail(ERROR_INVALID_HANDLE)
+        return write_sized_record(bytes(2), group_array, group_count, length_bytes=2, unit=2)
+
+    def get_numa_highest_node(output=0, *_rest):
+        return write_record(output, bytes(4), result=1)
+
+    def get_numa_mask(node=0, output=0, *_rest):
+        if unsigned_arg(node, 0xFF) != 0:
+            return fail()
+        return write_record(output, affinity, result=1)
+
+    def get_numa_mask_ex(node=0, output=0, *_rest):
+        if unsigned_arg(node, 0xFFFF) != 0:
+            return fail()
+        return write_record(output, group_affinity, result=1)
+
+    def write_processor_node(output, width, exists):
+        if not pointer(output):
+            return fail()
+        try:
+            memory.write(output, bytes(width) if exists else b"\xff"*width)
+        except MemoryFault:
+            return fail()
+        # Unknown processors return the documented absent-node sentinel
+        # and a failed BOOL in this bounded model. Invalid pointers or
+        # a malformed PROCESSOR_NUMBER reserved byte write nothing.
+        return 1 if exists else fail()
+
+    def get_numa_processor_node(processor=0, output=0, *_rest):
+        processor = unsigned_arg(processor, 0xFF)
+        if processor is None:
+            return fail()
+        return write_processor_node(output, 1, processor == 0)
+
+    def get_numa_processor_node_ex(source=0, output=0, *_rest):
+        if not pointer(source):
+            return fail()
+        try:
+            group, processor, reserved = PROCESSOR_NUMBER_LAYOUT.unpack(memory.read(source, 4))
+        except MemoryFault:
+            return fail()
+        if reserved:
+            return fail()
+        # Snapshot the complete input before writing even an aliased output.
+        return write_processor_node(output, 2, group == 0 and processor == 0)
+
     return {
         ("kernel32.dll", "GetSystemInfo"): get_system_info,
         ("kernel32.dll", "GetNativeSystemInfo"): get_system_info,
@@ -163,4 +227,11 @@ def system_services(memory, *, page_size, granularity, set_last_error=None):
         ("kernel32.dll", "GetCurrentProcessorNumberEx"): get_processor_ex,
         ("kernel32.dll", "GetProcessAffinityMask"): get_process_affinity,
         ("kernel32.dll", "GetLogicalProcessorInformationEx"): get_logical_information,
+        ("kernel32.dll", "GetLogicalProcessorInformation"): get_legacy_information,
+        ("kernel32.dll", "GetProcessGroupAffinity"): get_process_group_affinity,
+        ("kernel32.dll", "GetNumaHighestNodeNumber"): get_numa_highest_node,
+        ("kernel32.dll", "GetNumaNodeProcessorMask"): get_numa_mask,
+        ("kernel32.dll", "GetNumaNodeProcessorMaskEx"): get_numa_mask_ex,
+        ("kernel32.dll", "GetNumaProcessorNode"): get_numa_processor_node,
+        ("kernel32.dll", "GetNumaProcessorNodeEx"): get_numa_processor_node_ex,
     }

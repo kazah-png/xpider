@@ -104,6 +104,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Seven additional fixed-topology Win32 queries expose legacy processor
+  relationships, process group affinity and single-node NUMA identities.
+  Checked byte and element lengths, exact x64 records and absent-node
+  sentinels agree with the existing guest-only topology.
+
 - Public scalar BFE_U32/I32 and BFE_U64/I64 extract complete
   in-source fields with checked selector bounds, sign extension
   and nonzero SCC. BFM_B64 accepts two dword selectors, truncates
