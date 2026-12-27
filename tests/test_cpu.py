@@ -5558,7 +5558,7 @@ class CPUTests(unittest.TestCase):
                         and cpu.flags["sf"] and cpu.flags["pf"])
 
         # RORX eax, edx, 4 rotates right without touching the flags.
-        cpu = cpu_for(bytes.fromhex("c4 e3 73 f0 c2 04 f4"))
+        cpu = cpu_for(bytes.fromhex("c4 e3 7b f0 c2 04 f4"))
         cpu.regs.update(rax=0, rdx=0x12345678)
         cpu.flags.update(cf=False, of=False, zf=False, sf=False, pf=False)
         cpu.run()

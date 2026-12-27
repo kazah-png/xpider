@@ -4057,6 +4057,62 @@ static int run_vex_lane_form(xpider_cpu *cpu, struct vex_prefix *vex,
     return -2;                              /* not one of ours */
 }
 
+/* Flag-neutral VEX-encoded general-purpose BMI2. The complete scalar
+ * input is read before publishing either destination, independent of host
+ * BMI2 support. Invalid prefix fields are rejected before any data access. */
+static int run_bmi2_neutral(xpider_cpu *cpu, struct vex_prefix *vex,
+                             uint8_t opcode) {
+    struct operand op;
+    unsigned width = (vex->rex & 8) ? 64 : 32;
+    uint64_t mask = width_mask(width), source, other, result, high, low;
+    unsigned count, i, selected = 0;
+    int reg;
+    uint8_t immediate = 0;
+    int rotate = vex->map == 3 && vex->pp == 3 && opcode == 0xF0;
+    if (!rotate) {
+        if (vex->map != 2 || vex->pp == 0 ||
+            (opcode != 0xF5 && opcode != 0xF6 && opcode != 0xF7))
+            return -2;
+        if ((opcode == 0xF5 && vex->pp == 1) ||
+            (opcode == 0xF6 && vex->pp != 3)) return -1;
+    }
+    if (vex->bits != 128 || (rotate && vex->vvvv != 0)) return -1;
+    if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+    if (rotate && !fetch8(cpu, &immediate)) return 0;
+    if (!read_operand(cpu, &op, width, cpu->rip, &source)) return 0;
+    other = cpu->regs[vex->vvvv] & mask;
+    if (rotate) {
+        count = immediate & (width - 1);
+        result = count ? (source >> count) | (source << (width-count)) : source;
+    } else if (opcode == 0xF6) {
+        widen_product(cpu->regs[2] & mask, source, &high, &low, width);
+        /* Low then high implements the architectural identical-dest case. */
+        write_reg(cpu, (int)vex->vvvv, low, width);
+        write_reg(cpu, reg, high, width);
+        return 1;
+    } else if (opcode == 0xF7) {
+        count = (unsigned)(other & (width-1));
+        if (vex->pp == 1) result = source << count;
+        else {
+            result = source >> count;
+            if (vex->pp == 2 && count && (source & ((uint64_t)1 << (width-1))))
+                result |= mask ^ (mask >> count);
+        }
+    } else {
+        result = 0;
+        for (i = 0; i < width; i++) {
+            if (!(source & ((uint64_t)1 << i))) continue;
+            if (vex->pp == 2)
+                result |= ((other >> i) & 1) << selected;
+            else
+                result |= ((other >> selected) & 1) << i;
+            selected++;
+        }
+    }
+    write_reg(cpu, reg, result & mask, width);
+    return 1;
+}
+
 static int run_vex(xpider_cpu *cpu, uint8_t first) {
     struct vex_prefix vex;
     struct operand op;
@@ -4066,6 +4122,10 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
     int reg;
     if (!decode_vex(cpu, first, &vex)) return 0;
     if (!fetch8(cpu, &opcode)) return 0;
+    {
+        int handled = run_bmi2_neutral(cpu, &vex, opcode);
+        if (handled != -2) return handled;
+    }
     words = vex.bits / 64;
     if (vex.map == 1 && vex.pp == 0 && opcode == 0x77) {
         for (index = 0; index < 16; index++) {

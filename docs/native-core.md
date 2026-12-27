@@ -189,6 +189,16 @@ flags only after the full source read, and never write either vector.
 The Python block and emitted block engines still use their fallback
 boundary for these flag-setting VEX instructions.
 
+The seven flag-neutral scalar BMI2 forms (SHLX/SARX/SHRX, PEXT/PDEP,
+MULX and RORX) now execute directly in the native core, rather than
+falling back through the byte decoder. W selects 32/64-bit GPRs, not
+vector operands. MULX reuses the portable widened unsigned product,
+publishing low then high after both reads (the high half wins if
+destinations are identical). Shifts and bit selections use bounded
+unsigned operations with no host BMI2 dependency. The Python JIT
+uses decoded operand closures; emitted VEX blocks still fall back.
+Exact source reads precede any register write and flags are retained.
+
 ## Contract
 
 `native/xpider_core.h` is the ABI the Python runtime speaks:

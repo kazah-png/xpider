@@ -19,7 +19,7 @@ device registers a write hook on guest memory and drops any cached block whose
 bytes were overwritten.
 """
 
-from .cpu import (DivideError, PACKED_COUNT_SHIFTS, PACKED_WIDEN_SIZES, REGISTERS,
+from .cpu import (BMI2_NEUTRAL_FORMS, DivideError, PACKED_COUNT_SHIFTS, PACKED_WIDEN_SIZES, REGISTERS,
                   VEX_IMMEDIATE_SHIFTS, VEX_VARIABLE_SHIFTS)
 from .memory import MemoryFault
 
@@ -613,6 +613,20 @@ def _decode_vex(window, address):
         return None
     length, reg, operand = decoded
     next_rip = address + length
+    bmi2 = BMI2_NEUTRAL_FORMS.get((map_id, prefix, opcode))
+    if bmi2 is not None:
+        if bits != 128 or (bmi2 == "rorx" and vvvv != 0):
+            return None
+        width = 64 if rex & 8 else 32
+        immediate = 0
+        if bmi2 == "rorx":
+            if length >= len(window):
+                return None
+            immediate = window[length]
+            length += 1
+            next_rip += 1
+        return length, _bmi2_neutral(bmi2, reg, vvvv, operand, width,
+                                     immediate, next_rip), False
     if map_id == 3:
         # The 0F 3A map is the immediate map: every form there ends in an imm8.
         if length + 1 > len(window):
@@ -2089,6 +2103,16 @@ def _vex_delegate(prefix_byte, start, next_rip):
             cpu.rip = _s
             raise
         cpu.rip = _n
+        return False
+    return handler
+
+
+def _bmi2_neutral(kind, dest, other, operand, width, immediate, next_rip):
+    """Compile the scalar operands instead of delegating the VEX byte decode."""
+    def handler(cpu, _k=kind, _d=dest, _v=other, _o=operand,
+                _w=width, _i=immediate, _n=next_rip):
+        cpu.rip = _n
+        cpu._bmi2_neutral(_k, _d, _v, _guest_operand(cpu, _o, _n), _w, _i)
         return False
     return handler
 

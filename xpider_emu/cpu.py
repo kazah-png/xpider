@@ -48,8 +48,8 @@ covers the bitwise AND/ANDN/OR/XOR families, VMOVD/VMOVQ, VPHADD/VPHSUB,
 VPMADDUBSW, VPSIGN, VPMULHRSW and the is4-masked VPBLENDVB/VBLENDVPS/
 VBLENDVPD. Only the explicitly aligned moves and the non-temporal stores
 check alignment; other SSE/AVX memory operands may be unaligned.
-The scalar BMI1 subset (ANDN, BEXTR, BLSI/BLSMSK/BLSR, BZHI) and BMI2 subset
-(SHLX/SARX/SHRX, PEXT/PDEP, MULX, RORX) are decoded from their VEX 0F 38/3A
+The scalar BMI1 subset (ANDN, BEXTR, BLSI/BLSMSK/BLSR) and BMI2 subset
+(BZHI, SHLX/SARX/SHRX, PEXT/PDEP, MULX, RORX) are decoded from their VEX 0F 38/3A
 encodings; only the VEX.L=0 form is accepted and the flag-only variants leave
 RFLAGS untouched. CPUID returns a documented synthetic identity with a
 conservative feature set, and RDTSC reads a deterministic per-instruction
@@ -100,6 +100,14 @@ VEX_IMMEDIATE_SHIFTS = {
     (0x72, 2): (32, "right"), (0x72, 4): (32, "arith"), (0x72, 6): (32, "left"),
     (0x73, 2): (64, "right"), (0x73, 6): (64, "left"),
     (0x73, 3): (128, "right"), (0x73, 7): (128, "left"),
+}
+
+
+# Flag-neutral general-purpose BMI2 forms (map, pp, opcode).
+BMI2_NEUTRAL_FORMS = {
+    (2, 1, 0xF7): "shlx", (2, 2, 0xF7): "sarx", (2, 3, 0xF7): "shrx",
+    (2, 2, 0xF5): "pext", (2, 3, 0xF5): "pdep",
+    (2, 3, 0xF6): "mulx", (3, 3, 0xF0): "rorx",
 }
 
 
@@ -1943,6 +1951,42 @@ class CPU:
             total = cls._fp_operation(0x58, total, value, 32)
         return (masked & 0xFFFFFFFF) | ((total & 0xFFFFFFFF) << 32)
 
+    def _bmi2_neutral(self, kind, reg, vvvv, rm, width, immediate=0):
+        """Execute checked scalar BMI2 operands without touching flags."""
+        mask = (1 << width) - 1
+        source = self._read_operand(rm, width)
+        if kind == "mulx":
+            product = self._read_reg(2, width) * source
+            # Snapshot both operands and write low first: if the two
+            # destinations alias, MULX architecturally retains the high half.
+            self._write_reg(vvvv, product & mask, width)
+            self._write_reg(reg, product >> width, width)
+            return
+        other = self._read_reg(vvvv, width)
+        if kind == "rorx":
+            count = immediate & (width - 1)
+            result = source if not count else (source >> count) | (source << (width-count))
+        elif kind in ("shlx", "sarx", "shrx"):
+            count = other & (width - 1)
+            if kind == "shlx":
+                result = source << count
+            elif kind == "sarx":
+                result = self._as_signed(source, width) >> count
+            else:
+                result = source >> count
+        else:
+            # In PEXT/PDEP, vvvv is data and r/m is the selection mask.
+            result = 0
+            selected = 0
+            for index in range(width):
+                if source >> index & 1:
+                    if kind == "pext":
+                        result |= ((other >> index) & 1) << selected
+                    else:
+                        result |= ((other >> selected) & 1) << index
+                    selected += 1
+        self._write_reg(reg, result & mask, width)
+
     def _step_vex(self, prefix_byte: int, start: int) -> None:
         """Decode a VEX prefix and dispatch the supported AVX subset."""
         if prefix_byte == 0xC5:
@@ -2424,7 +2468,8 @@ class CPU:
                 self._write_vector(reg, merged, 128)
                 return
         if map_id == 2 and prefix == 0:
-            # BMI1: ANDN, BEXTR, BLSI/BLSMSK/BLSR and BZHI. These only exist
+            # Flag-changing BMI1 and BMI2: ANDN, BEXTR, BLSI/BLSMSK/BLSR
+            # and BZHI. These only exist
             # in the VEX.L=0 scalar encoding with the implicit 66/F2/F3
             # prefix field cleared.
             if opcode in (0xF2, 0xF3, 0xF5, 0xF7):
@@ -2500,81 +2545,17 @@ class CPU:
                 self.flags["zf"] = result == 0
                 self.flags["sf"] = bool(result & sign)
                 return
-        if map_id == 2 and opcode in (0xF5, 0xF6, 0xF7) and prefix in (1, 2, 3):
-            # BMI2 scalar forms: SHLX/SARX/SHRX (F7), PEXT/PDEP (F5) and MULX
-            # (F6). They only exist in the VEX.L=0 encoding.
-            if bits != 128:
-                raise UnsupportedInstruction(
-                    f"BMI2 instruction requires VEX.L=0 at {start:#x}")
-            width = 64 if rex & 8 else 32
-            mask = (1 << width) - 1
-            if opcode == 0xF7:
-                _, reg, rm = self._modrm(rex)
-                source = self._read_operand(rm, width)
-                count = self._read_reg(vvvv, width) & (width - 1)
-                if prefix == 1:
-                    result = (source << count) & mask
-                elif prefix == 2:
-                    result = (self._as_signed(source, width) >> count) & mask
-                else:
-                    result = source >> count
-                self._write_reg(reg, result, width)
-                return
-            if opcode == 0xF5:
-                # PEXT/PDEP take the value in vvvv and the mask from r/m;
-                # verified against MSVC output and native execution.
-                _, reg, rm = self._modrm(rex)
-                source = self._read_reg(vvvv, width)
-                select = self._read_operand(rm, width)
-                result = 0
-                if prefix == 2:
-                    # PEXT packs the selected source bits towards bit 0.
-                    destination_bit = 0
-                    for index in range(width):
-                        if select >> index & 1:
-                            if source >> index & 1:
-                                result |= 1 << destination_bit
-                            destination_bit += 1
-                elif prefix == 3:
-                    # PDEP scatters the low source bits into the mask.
-                    source_bit = 0
-                    for index in range(width):
-                        if select >> index & 1:
-                            if source >> source_bit & 1:
-                                result |= 1 << index
-                            source_bit += 1
-                else:
-                    raise UnsupportedInstruction(
-                        f"unsupported VEX.66 0F 38 F5 at {start:#x}")
-                self._write_reg(reg, result, width)
-                return
-            if prefix != 3:
-                raise UnsupportedInstruction(
-                    f"unsupported VEX.{prefix} 0F 38 F6 at {start:#x}")
-            # MULX: unsigned RDX * r/m; ModRM.reg receives the high half and
-            # vvvv the low half, matching the Intel operand order.
-            _, reg, rm = self._modrm(rex)
-            source = self._read_operand(rm, width)
-            product = self._read_reg(2, width) * source
-            self._write_reg(reg, (product >> width) & mask, width)
-            self._write_reg(vvvv, product & mask, width)
-            return
-        if map_id == 3 and prefix == 3 and opcode == 0xF0:
-            # RORX rotates r/m by an immediate without touching the flags.
-            if bits != 128:
-                raise UnsupportedInstruction(
-                    f"RORX requires VEX.L=0 at {start:#x}")
+        bmi2 = BMI2_NEUTRAL_FORMS.get((map_id, prefix, opcode))
+        if bmi2 is not None:
+            if bits != 128 or (bmi2 == "rorx" and vvvv != 0):
+                raise UnsupportedInstruction(f"reserved BMI2 encoding at {start:#x}")
             width = 64 if rex & 8 else 32
             _, reg, rm = self._modrm(rex)
-            immediate = self._fetch(1)
-            source = self._read_operand(rm, width)
-            count = immediate & (width - 1)
-            result = source
-            if count:
-                result = ((source >> count) |
-                          (source << (width - count))) & ((1 << width) - 1)
-            self._write_reg(reg, result, width)
+            immediate = self._fetch(1) if bmi2 == "rorx" else 0
+            self._bmi2_neutral(bmi2, reg, vvvv, rm, width, immediate)
             return
+        if map_id == 2 and opcode in (0xF5, 0xF6) and prefix in (1, 2, 3):
+            raise UnsupportedInstruction(f"reserved BMI2 prefix at {start:#x}")
         if map_id == 2 and prefix == 1:
             if opcode == 0x00:
                 # VPSHUFB shuffles bytes within each 128-bit lane.

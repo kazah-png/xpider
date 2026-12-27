@@ -402,7 +402,7 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
 
 ## BMI1 and BMI2 scalar forms
 
-- BMI1 adds ANDN, BEXTR, BLSI/BLSMSK/BLSR and BZHI; BMI2 adds SHLX/SARX/SHRX,
+- BMI1 adds ANDN, BEXTR and BLSI/BLSMSK/BLSR; BMI2 adds BZHI, SHLX/SARX/SHRX,
   PEXT/PDEP, MULX and RORX. Each one is decoded only from its VEX.L=0 scalar
   encoding, and the VEX.L=1 form is reported as unsupported because the
   manuals specify `#UD` there.
@@ -412,7 +412,16 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   length in bits 15:8) from vvvv; the BLS forms write their result to vvvv and
   select the operation with ModRM.reg; BZHI reads the bit index from vvvv;
   PEXT/PDEP take the value from vvvv and the mask from r/m; MULX writes the
-  high half to ModRM.reg and the low half to vvvv; RORX rotates by an imm8.
+  high half to ModRM.reg and the low half to vvvv. If the outputs alias,
+  MULX retains the high half (both inputs are captured before either
+  write). RORX rotates by an imm8 and requires encoded VEX.vvvv=1111b.
+  Invalid BMI2 prefix forms are rejected before reading guest data.
+  The seven flag-neutral forms execute with decoded operands in the
+  Python JIT and directly in the portable native core, at both scalar
+  widths; emitted blocks continue to fall back for these VEX forms.
+  Memory forms read exactly m32/m64, including unaligned and
+  RIP-relative inputs, with the RORX immediate included in next RIP.
+  No host BMI2 instructions are required and no CPUID bits are added.
 - ANDN clears CF and OF and sets ZF/SF from the result. BEXTR clears CF and OF
   and sets ZF from the result. BLSI sets CF when the source is non-zero,
   whereas BLSR and BLSMSK set CF when the source is zero; all three clear OF
