@@ -583,6 +583,32 @@ class VirtualFiles:
             return None, ERROR_PATH_NOT_FOUND
         return None, ERROR_FILE_NOT_FOUND
 
+    def volume_capacity(self, name: str | None) -> tuple[int, int]:
+        """Describe only the immutable byte payload of the explicit tree."""
+        if not self._tree:
+            return 0, ERROR_INVALID_PARAMETER
+        if name is not None:
+            if not isinstance(name, str):
+                return 0, ERROR_INVALID_PARAMETER
+            normalized = name.replace("/", "\\")
+            if normalized.endswith("\\\\"):
+                return 0, ERROR_INVALID_PARAMETER
+            root = VIRTUAL_VOLUME_ROOT.casefold()
+            if normalized.casefold() not in (root, EXTENDED_DOS_PREFIX+root):
+                # Accept one trailing directory separator without introducing
+                # parent traversal, device aliases or another host namespace.
+                if normalized.endswith("\\"):
+                    normalized = normalized[:-1]
+                info, error = self.named_information(normalized)
+                if error:
+                    return 0, ERROR_PATH_NOT_FOUND if error == ERROR_FILE_NOT_FOUND else error
+                if info[0] != FILE_ATTRIBUTE_DIRECTORY:
+                    return 0, ERROR_DIRECTORY
+        # Each canonical file contributes its logical length once, including
+        # different names with equal content. Handles and mapped views add no
+        # capacity. In this fixed read-only model there is no free space.
+        return sum(len(data) for data in self._contents.values()), 0
+
     def create_mapping(self, handle: int, size: int) -> tuple[int, int]:
         """Retain immutable file bytes independently of the source handle."""
         error = self.handle_error(handle, require_readable=True)
@@ -1188,6 +1214,33 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         return fail(error) if error else write_volume_information(
             label, label_units, serial, component, flags, filesystem, filesystem_units)
 
+    def get_disk_free_space_ex(directory=0, available=0, total=0, free=0, *_rest, wide=True):
+        if type(directory) is not int or directory < 0:
+            return fail(ERROR_INVALID_PARAMETER)
+        name = None
+        if directory:
+            name = (_read_utf16 if wide else _read_ascii_path)(memory, directory)
+            if name is None:
+                return fail(ERROR_INVALID_PARAMETER)
+        capacity, error = table.volume_capacity(name)
+        if error:
+            return fail(error)
+        outputs = (available, total, free)
+        if any(type(pointer) is not int or pointer < 0 for pointer in outputs):
+            return fail(ERROR_INVALID_PARAMETER)
+        records = sorted((pointer, struct.pack("<Q", value))
+                         for pointer, value in zip(outputs, (0, capacity, 0)) if pointer)
+        if any(a+8 > b for (a, _), (b, _) in zip(records, records[1:])):
+            return fail(ERROR_INVALID_PARAMETER)
+        try:
+            for pointer, _ in records:
+                memory.check_write(pointer, 8)
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        for pointer, data in records:
+            memory.write(pointer, data)
+        return 1
+
     def publish_current_directory(data):
         if current_directory_record is None:
             return True
@@ -1260,13 +1313,16 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             ("kernel32.dll", "GetDriveTypeW"): get_drive_type,
             ("kernel32.dll", "GetVolumeInformationW"): get_volume_information,
             ("kernel32.dll", "GetVolumeInformationByHandleW"): get_volume_information_by_handle,
+            ("kernel32.dll", "GetDiskFreeSpaceExW"): get_disk_free_space_ex,
+            ("kernel32.dll", "GetDiskFreeSpaceExA"): partial(get_disk_free_space_ex, wide=False),
         })
     return callbacks
 
 
 FILE_TREE_SYMBOLS = ("GetCurrentDirectoryW", "SetCurrentDirectoryW", "GetFullPathNameW",
                      "GetFinalPathNameByHandleW", "GetLogicalDrives", "GetLogicalDriveStringsW",
-                     "GetDriveTypeW", "GetVolumeInformationW", "GetVolumeInformationByHandleW")
+                     "GetDriveTypeW", "GetVolumeInformationW", "GetVolumeInformationByHandleW",
+                     "GetDiskFreeSpaceExW", "GetDiskFreeSpaceExA")
 FILE_SYMBOLS = ("CreateFileW", "CreateFileA", "ReadFile", "SetFilePointer", "SetFilePointerEx",
                 "GetFileSize", "GetFileSizeEx", "GetFileType", "GetFileAttributesW",
                 "GetFileAttributesA", "GetFileAttributesExW", "GetFileAttributesExA", "GetFileTime", "GetFileInformationByHandle",

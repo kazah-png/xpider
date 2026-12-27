@@ -1877,7 +1877,26 @@ allocation-family ownership, not a separately enumerable process heap.
   ERROR_INSUFFICIENT_BUFFER (122), unknown roots with 3, invalid
   pointers/overlaps with 87 and wrong/closed handles with 6; success
   preserves last error. Queries allocate no handles and change neither
-  byte nor directory cursors. No physical capacity or space query.
+  byte nor directory cursors. No physical capacity is implied.
+- Tree-only [GetDiskFreeSpaceExW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdiskfreespaceexw)
+  and its A alias report the fixed logical capacity of the supplied
+  immutable volume. The directory can be null (current synthetic
+  drive), the same C: volume-root alias or an existing directory
+  within the explicit tree, including a relative directory under the
+  current directory. One trailing directory separator is accepted;
+  the same path restrictions apply, with the narrow 260-byte ASCII
+  subset for A. This is a byte-level description: total capacity is
+  the sum of every canonical file's immutable logical length once
+  (including equal bytes at distinct paths), and free/available bytes
+  are both zero. Handles, mappings, private views and the selected
+  subdirectory do not change the volume's total. Empty volumes have
+  zero capacity. Up to three optional eight-byte ULARGE_INTEGER
+  outputs are validated together for writable and disjoint spans
+  before any write, including the case where a result reuses the
+  snapshotted path storage. Success returns 1 and preserves last
+  error; missing directories report 3, file names 267, invalid
+  paths or outputs 87. No host storage, per-user quota, physical
+  disk geometry or writable allocation mechanism is exposed.
 - FileNameInfo (2) is available for live file/directory handles in the
   explicit tree, including metadata-only handles. Its
   [FILE_NAME_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_name_info)
