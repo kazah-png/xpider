@@ -39,11 +39,28 @@ S_CSELECT_B32 = 10
 S_AND_B32 = 14
 S_OR_B32 = 16
 S_XOR_B32 = 18
+S_ANDN2_B32 = 20
+S_ORN2_B32 = 22
+S_NAND_B32 = 24
+S_NOR_B32 = 26
+S_XNOR_B32 = 28
 S_LSHL_B32 = 30
 S_LSHR_B32 = 32
 S_ASHR_I32 = 34
+S_BFM_B32 = 36
 S_MUL_I32 = 38
 S_ABSDIFF_I32 = 44
+S_LSHL_ADD_U32 = frozenset(range(46, 50))
+S_PACK_LL_B32_B16 = 50
+S_PACK_LH_B32_B16 = 51
+S_PACK_HH_B32_B16 = 52
+S_MUL_HI_U32 = 53
+S_MUL_HI_I32 = 54
+PACK_HALFWORDS = {
+    S_PACK_LL_B32_B16: (0, 0),
+    S_PACK_LH_B32_B16: (0, 16),
+    S_PACK_HH_B32_B16: (16, 16),
+}
 # SOPC 0..5 compare signed values; 6..11 repeat the predicates unsigned.
 COMPARE = (operator.eq, operator.ne, operator.gt, operator.ge,
            operator.lt, operator.le)
@@ -63,6 +80,11 @@ BITWISE = {
     S_AND_B32: operator.and_,
     S_OR_B32: operator.or_,
     S_XOR_B32: operator.xor,
+    S_ANDN2_B32: lambda a, b: a & ~b,
+    S_ORN2_B32: lambda a, b: a | ~b,
+    S_NAND_B32: lambda a, b: ~(a & b),
+    S_NOR_B32: lambda a, b: ~(a | b),
+    S_XNOR_B32: lambda a, b: ~(a ^ b),
     S_LSHL_B32: lambda a, b: a << (b & 31),
     S_LSHR_B32: lambda a, b: a >> (b & 31),
     S_ASHR_I32: lambda a, b: _signed32(a) >> (b & 31),
@@ -75,7 +97,9 @@ EXTREMA = {
 }
 BINARY_OPS = frozenset((S_ADD_U32, S_SUB_U32, S_ADD_I32, S_SUB_I32,
                         S_ADDC_U32, S_SUBB_U32, S_CSELECT_B32,
-                        S_MUL_I32, S_ABSDIFF_I32, *EXTREMA, *BITWISE))
+                        S_MUL_I32, S_ABSDIFF_I32, S_BFM_B32,
+                        *S_LSHL_ADD_U32, *PACK_HALFWORDS,
+                        S_MUL_HI_U32, S_MUL_HI_I32, *EXTREMA, *BITWISE))
 
 
 def compare_scalar(op: int, a: int, b: int) -> int:
@@ -96,6 +120,22 @@ def binary_scalar(op: int, a: int, b: int, scc: int) -> tuple[int, int]:
         signed, predicate = EXTREMA[op]
         first = predicate(_signed32(a), _signed32(b)) if signed else predicate(a, b)
         return (a if first else b), int(first)
+    if op == S_BFM_B32:
+        # Both selectors use only their low five bits. Truncate the
+        # shifted mask to a dword; the operation does not change SCC.
+        return (((1 << (a & 31)) - 1) << (b & 31)) & MASK32, scc
+    if op in S_LSHL_ADD_U32:
+        # SCC describes overflow of the full shifted sum, not just
+        # carry out of an already truncated shifted source.
+        total = (a << (op - 45)) + b
+        return total & MASK32, int(total > MASK32)
+    if op in PACK_HALFWORDS:
+        a_shift, b_shift = PACK_HALFWORDS[op]
+        return ((a >> a_shift) & 0xFFFF) | (((b >> b_shift) & 0xFFFF) << 16), scc
+    if op in (S_MUL_HI_U32, S_MUL_HI_I32):
+        if op == S_MUL_HI_I32:
+            a, b = _signed32(a), _signed32(b)
+        return ((a * b) >> 32) & MASK32, scc
     if op == S_MUL_I32:
         # Only the low word is retained; signedness does not change it.
         return (a * b) & MASK32, scc
