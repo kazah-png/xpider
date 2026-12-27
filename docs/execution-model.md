@@ -2202,6 +2202,8 @@ allocation-family ownership, not a separately enumerable process heap.
   `105` CLIP_PROJECT_GUARDED_TRIANGLES(source offset, destination offset, input vertex count,
   output vertex capacity, count offset, viewport x, viewport y, width, height, minimum W, color),
   `106` CLIP_PROJECT_GUARDED_TEXTURE_TRIANGLES(source offset, destination offset, input vertex count,
+  output vertex capacity, count offset, viewport x, viewport y, width, height, minimum W),
+  `107` CLIP_PROJECT_GUARDED_TINTED_TRIANGLES(source offset, destination offset, input vertex count,
   output vertex capacity, count offset, viewport x, viewport y, width, height, minimum W)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
@@ -3813,6 +3815,24 @@ allocation-family ownership, not a separately enumerable process heap.
   or raster state, and subsequent draws consume the existing screen
   records. Packet 103 still requires strictly positive unsigned input W;
   this packet provides no tint or native hardware clipping.
+
+- `CLIP_PROJECT_GUARDED_TINTED_TRIANGLES` extends the guarded
+  textured path with perspective RGBA attributes. The 28-byte
+  `<iiiiiiI` source record carries signed XYZ/W/UV and packed RGBA8;
+  the same explicit positive threshold and six homogeneous planes
+  apply. All six varying channels (UV and unpacked RGBA) are
+  interpolated directly with the exact edge parameter, including
+  across the W guard. This is not the screen-affine C·W encoding.
+  No division occurs until each surviving W is positive. Quantize
+  UV and each color channel once and emit the existing 28-byte
+  `<iiIiiII` XY/D32/UV/W/RGBA screen record. The same reduced
+  positive DWORD W ratios serve all varyings in each emitted fan
+  triangle, and an unrepresentable weight triple fails the whole
+  packet. The input snapshot, complete span, guard/capacity checks,
+  disjoint count, success with count zero and unchanged unused bytes
+  apply as before. No texture sample or raster state mutation occurs
+  until drawing. Packet 104 retains its earlier positive-W-only
+  contract and there is no native vertex pipeline.
 
 - `DRAW_VERTICES_INDIRECT` executes a bounded consecutive vertex batch
   with translated instances. A complete four-DWORD aligned argument

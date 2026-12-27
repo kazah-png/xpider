@@ -144,6 +144,7 @@ CMD_CLIP_PROJECT_TEXTURE_TRIANGLES = 103
 CMD_CLIP_PROJECT_TINTED_TRIANGLES = 104
 CMD_CLIP_PROJECT_GUARDED_TRIANGLES = 105
 CMD_CLIP_PROJECT_GUARDED_TEXTURE_TRIANGLES = 106
+CMD_CLIP_PROJECT_GUARDED_TINTED_TRIANGLES = 107
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -2173,6 +2174,17 @@ class GpuDevice:
                                             x_word, y_word, width, height, color=None,
                                             texture=True, minimum_w=minimum_w)
 
+    def clip_project_guarded_tinted_triangles(self, source: int, dest: int, count: int,
+                                              capacity: int, count_offset: int, x_word: int,
+                                              y_word: int, width: int, height: int,
+                                              minimum_w: int) -> bool:
+        """Clip signed XYZ/W/UV and RGBA through the guard before projection."""
+        if type(minimum_w) is not int or not 1 <= minimum_w <= 0x7FFFFFFF:
+            return False
+        return self._clip_project_triangles(source, dest, count, capacity, count_offset,
+                                            x_word, y_word, width, height, color=None,
+                                            texture=True, tint=True, minimum_w=minimum_w)
+
     def _clip_project_triangles(self, source, dest, count, capacity, count_offset,
                                 x_word, y_word, width, height, *, color, varying=False,
                                 texture=False, tint=False, minimum_w=None):
@@ -2188,7 +2200,7 @@ class GpuDevice:
             return False
         with_depth = color is not None or varying or texture
         if minimum_w is not None:
-            input_layout = "<iiiiii" if texture else "<iiii"
+            input_layout = "<iiiiiiI" if tint else "<iiiiii" if texture else "<iiii"
         else:
             input_layout = ("<iiiIiiI" if tint else "<iiiIii" if texture else
                             "<iiiII" if varying else "<iiiI" if with_depth else "<iiI")
@@ -2215,8 +2227,8 @@ class GpuDevice:
             for at in range(0, count, 3):
                 if minimum_w is not None:
                     if texture:
-                        points = screen_texture_triangle_list(vertices[at:at+3], x, y,
-                                                              width, height, minimum_w=minimum_w)
+                        points = project(vertices[at:at+3], x, y, width, height,
+                                         minimum_w=minimum_w)
                     else:
                         points = screen_guarded_triangle_list(vertices[at:at+3], x, y, width,
                                                               height, minimum_w)
@@ -3184,6 +3196,7 @@ class GpuDevice:
         CMD_CLIP_PROJECT_TINTED_TRIANGLES: (10, "clip_project_tinted_triangles", True),
         CMD_CLIP_PROJECT_GUARDED_TRIANGLES: (12, "clip_project_guarded_triangles", True),
         CMD_CLIP_PROJECT_GUARDED_TEXTURE_TRIANGLES: (11, "clip_project_guarded_texture_triangles", True),
+        CMD_CLIP_PROJECT_GUARDED_TINTED_TRIANGLES: (11, "clip_project_guarded_tinted_triangles", True),
         CMD_SET_TEXTURE: (4, "set_texture", True),
         CMD_DRAW_TEXTURED_QUAD: (5, "draw_textured_quad", True),
         CMD_SET_BLEND: (2, "set_blend", True),

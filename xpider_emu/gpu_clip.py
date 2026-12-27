@@ -40,11 +40,13 @@ def clip_triangle_uv(vertices, *, minimum_w=None):
                  depth=True, minimum_w=minimum_w)
 
 
-def clip_triangle_uv_rgba(vertices):
+def clip_triangle_uv_rgba(vertices, *, minimum_w=None):
     """Clip UV and perspective RGBA attributes together in homogeneous space."""
+    if minimum_w is not None:
+        _check_guard(minimum_w)
     records = [(x, y, z, u, v, *(rgba >> shift & 255 for shift in (0, 8, 16, 24)), w)
                for x, y, z, w, u, v, rgba in vertices]
-    return _clip(records, depth=True)
+    return _clip(records, depth=True, minimum_w=minimum_w)
 
 
 def clip_triangle_guarded_xyz(vertices, minimum_w):
@@ -128,10 +130,10 @@ def screen_texture_triangle_list(vertices, x, y, width, height, *, minimum_w=Non
     return _encode_texture_fan(fan, tint=False)
 
 
-def screen_tinted_triangle_list(vertices, x, y, width, height):
+def screen_tinted_triangle_list(vertices, x, y, width, height, *, minimum_w=None):
     """Emit the existing perspective-textured XY/D32/UV/W/RGBA record."""
-    fan = _screen_fan(clip_triangle_uv_rgba(vertices), x, y, width, height,
-                      depth=True, texture=True, tint=True)
+    fan = _screen_fan(clip_triangle_uv_rgba(vertices, minimum_w=minimum_w),
+                      x, y, width, height, depth=True, texture=True, tint=True)
     return _encode_texture_fan(fan, tint=True)
 
 
