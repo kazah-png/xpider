@@ -51,8 +51,13 @@ BUTTON_BITS = {
 }
 XINPUT_BUTTON_MASK = sum(BUTTON_BITS.values())
 XINPUT_STATE_BYTES = 16
+XINPUT_FLAG_GAMEPAD = 1
+# One virtual gamepad type, no optional hardware features, full raw control
+# and virtual motor resolution. These are capability bit masks, not readings.
+XINPUT_CAPABILITIES = struct.pack("<BBHHBB6H", 1, 1, 0, XINPUT_BUTTON_MASK,
+                                  0xFF, 0xFF, *(0xFFFF,) * 6)
 XINPUT_MODULES = ("xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll")
-XINPUT_SYMBOLS = ("XInputGetState", "XInputSetState")
+XINPUT_SYMBOLS = ("XInputGetState", "XInputSetState", "XInputGetCapabilities")
 ERROR_INVALID_PARAMETER = 87
 ERROR_DEVICE_NOT_CONNECTED = 1167
 TRIGGER_MAX = 0xFF
@@ -309,6 +314,12 @@ class InputDevice:
         if visible is None:
             return None
         return struct.pack("<IHBBhhhh", self._xinput_revision[index], *visible)
+
+    def xinput_capabilities(self, index: int) -> bytes | None:
+        """Return the fixed capability record for a connected virtual slot."""
+        if not self._valid_index(index) or self.state(index) is None:
+            return None
+        return XINPUT_CAPABILITIES
 
     def _record_packet(self, index: int, previous, tick: int) -> None:
         current = self._visible_packet_state(index)
@@ -675,6 +686,21 @@ def input_services(device: InputDevice, memory):
         return (0 if device.set_vibration(index & 0xFFFFFFFF, left, right)
                 else ERROR_DEVICE_NOT_CONNECTED)
 
+    def xinput_get_capabilities(index=0, flags=0, pointer=0, *_rest):
+        if (type(index) is not int or not device._valid_index(index & 0xFFFFFFFF)
+                or type(flags) is not int or (flags & 0xFFFFFFFF) not in (0, XINPUT_FLAG_GAMEPAD)
+                or type(pointer) is not int or pointer <= 0 or memory is None):
+            return ERROR_INVALID_PARAMETER
+        try:
+            memory.check_write(pointer, len(XINPUT_CAPABILITIES))
+            record = device.xinput_capabilities(index & 0xFFFFFFFF)
+            if record is None:
+                return ERROR_DEVICE_NOT_CONNECTED
+            memory.write(pointer, record)
+        except MemoryFault:
+            return ERROR_INVALID_PARAMETER
+        return 0
+
     def get_controller_count(*_args):
         return device.count()
 
@@ -855,6 +881,8 @@ def input_services(device: InputDevice, memory):
     return {
         **{(module, "XInputGetState"): xinput_get_state for module in XINPUT_MODULES},
         **{(module, "XInputSetState"): xinput_set_state for module in XINPUT_MODULES},
+        **{(module, "XInputGetCapabilities"): xinput_get_capabilities
+           for module in XINPUT_MODULES},
         ("input.dll", "GetControllerPacket"): get_controller_packet,
         ("input.dll", "GetControllerFilteredPacket"):
             lambda *args: get_controller_packet(*args, filtered=True),

@@ -27,11 +27,11 @@ missing code that a title would execute immediately.
 | Kernel and OS services | 15% | 46% | 6.9 | KernelX experiment, bounded process-local named event, mutex, semaphore and timer namespace with distinct reference handles, shared state and last-close removal plus checked same-process DuplicateHandle aliases of named and unnamed ordinary wait objects with unified virtual file/ordinary wait-object routing, cooperative threads with consistent TEB and process identity queries, independent frozen process/thread and opt-in main-module Toolhelp inventories with exact x64 ANSI/W and thread records, live thread membership and relocated main image extent, independent category cursors, checked lifetimes and no host enumeration, explicit exit/status queries and per-thread and aggregate process timing accounting independent of virtual idle time, counted guest suspension/resume, checked thread-relative priority metadata frozen into Toolhelp records without changing scheduling, bounded per-thread WCHAR descriptions with independent caller-owned fixed local-memory snapshots, sync with finite waits including checked nonalertable Ex variants and checked nonalertable SignalObjectAndWait (one signal/release across cooperative wait retries with original deadline), abandoned-mutex recovery and relative one-shot and periodic waitable timers, opaque recursive critical sections and shared/exclusive SRW locks with cooperative contention, critical-section and shared/exclusive SRW condition waits with notification/expiry and untimed mode-preserving reacquisition, value-based address waits with FIFO single/all notification and fixed virtual deadlines, typed handle closure and first same-process same-access duplication of read-only file, directory and mapping objects with shared open positions and separate alias lifetimes, per-thread last-error for thread queries, dynamic TLS (including successful null retrieval) and independent implicit-fiber FLS slots with callback-free allocation and exit cleanup, and checked event, mutex, semaphore, timer, wait and read-only file operations (including distinct enumeration exhaustion, ambiguous seek results, fixed-time metadata queries and stable canonical file/directory identity with legacy and extended handle metadata, typed file queries and bounded variable-length immediate-child directory batches including stable 128-bit child identifiers with shared layout continuation and restart and checked volume-relative name records with required-byte queries and attribute tags, plus single unnamed data-stream and uncompressed extent records, and explicit tree-only synthetic drive discovery, volume metadata and read-only flags consistent with existing serial and path bounds), heap with distinct unbacked whole reservations, commit/decommit/release and checked x64 reserved/committed/free page queries restricted to its own fixed arena with whole-committed-allocation read-only/read-write data protection and live native mirror refresh, plus independent default process heap with an opaque PEB handle, aligned allocation, exact requested sizes, checked reallocation and free, bounded private heap creation/destruction with nonrecycled handles and checked enumeration, independent fixed local-memory object ownership with LocalAlloc/LocalReAlloc/LocalFree, size/handle/lock/flags and exact failure conventions, fixed system info and one-processor topology with processor/group counts and checked affinity and variable-size core/node/package/group records coherent with synthetic CPUID and allocation geometry, bounded flat or explicit-tree enumeration and immutable virtual file mapping with independent read-only and eager private writable copy views, checked quotas and view lifetime without file mutation or shared writable backing, MapViewOfFileEx exact aligned arena placement with checked collisions and unchanged null-base first fit, dual-opt-in VirtualQuery of owned view extents and actual data protections preserving MEM_MAPPED identity across private writes and handle closure, plus process-wide current directory selection, checked canonical lexical and handle-relative full-path queries (including a reopenable synthetic DOS alias) and PEB metadata within the explicit synthetic root, and a deterministic relative clock with fixed-epoch UTC FILETIME and Gregorian calendar snapshots with checked bidirectional guest-record conversion, and explicit process environment lookup, percent expansion, owned block enumeration and bounded mutation with a coherent PEB pointer, UTF-16 sizing and no host inheritance, plus fixed headless A/W startup records and three process-wide guest-only standard handle slots with checked replacement and previous-value output and read-only virtual input redirection, and non-owning main module identity and ANSI/UTF-16 name/address queries with checked byte/code-unit output and last error |
 | Loader, PE runtime metadata and process model | 6% | 63% | 3.8 | PE mapping, imports, TLS, unwind records, TEB/PEB, module list and process parameters |
 | Storage and content formats | 6% | 4% | 0.2 | explicit immutable flat files and bounded relative directory trees with distinct path identities, immediate-child search and directory metadata; no XVD, packaging or virtual disks |
-| Input and peripherals | 3% | 21% | 0.6 | scripted controllers with buttons, triggers, sticks, jointly checked independent threshold/saturation calibration for six axes and exact readable configuration, coherent independently revision-tagged raw and calibrated connection snapshots and bounded guest-readable raw/filtered full-packet and timestamped press/release FIFOs with checked single and batch reads and overflow accounting, virtual dual-motor output with independent bounded host capture and guest-readable transition FIFO plus first named XInputGetState ABI for three DLL aliases using an independent masked DWORD revision, checked exact 16-byte raw snapshots and disconnected/error returns, and named XInputSetState using exact four-byte motor records and shared virtual capture across the same three DLL aliases; no host hooks or physical force feedback |
+| Input and peripherals | 3% | 22% | 0.7 | scripted controllers with buttons, triggers, sticks, jointly checked independent threshold/saturation calibration for six axes and exact readable configuration, coherent independently revision-tagged raw and calibrated connection snapshots and bounded guest-readable raw/filtered full-packet and timestamped press/release FIFOs with checked single and batch reads and overflow accounting, virtual dual-motor output with independent bounded host capture and guest-readable transition FIFO plus first named XInputGetState ABI for three DLL aliases using an independent masked DWORD revision, checked exact 16-byte raw snapshots and disconnected/error returns, and named XInputSetState using exact four-byte motor records and shared virtual capture across the same three DLL aliases, plus named XInputGetCapabilities with exact 20-byte fixed synthetic gamepad capability records, checked flags and slot availability; no host hooks or physical force feedback |
 | Boot, hypervisor and platform security | 8% | 0% | 0.0 | explicitly out of scope for this research project |
 | Tooling, tests and documentation | 10% | 51% | 5.1 | inspector, preflight, tracing, differential fixtures and CI |
 
-Total estimated progress: 52.4% (no commercial title runs yet)
+Total estimated progress: 52.5% (no commercial title runs yet)
 
 ## Keeping it honest
 
@@ -5822,6 +5822,40 @@ XInput motor-write ABI, not a second credit for the existing motor
 capture stage. Exact weighted development rises from 52.41% to
 52.44% (both display as 52.4%). This remains virtual output only,
 not physical haptics, full XInput support or game compatibility.
+
+### Named XInput capability-query review
+
+XInputGetCapabilities is now bound by name through each of the
+three existing opt-in DLL aliases. The checked subset accepts
+low-DWORD flags 0 and GAMEPAD (1), validates the complete writable
+20-byte record before applying the timeline, and reports a fixed
+synthetic gamepad capability profile whenever the selected slot is
+connected. Type and subtype are GAMEPAD; optional feature flags
+are zero, button support is 0xf3ff, trigger masks are 0xff and
+all stick and virtual motor resolution masks are 0xffff.
+These masks describe the synthetic representation, not current
+input or motor levels, host hardware or physical features.
+A disconnected slot returns 1167 without writing, bad arguments
+return 87 without synchronizing, and success returns 0. Capability
+queries neither drain any event FIFO nor change last error.
+The [public structure](https://learn.microsoft.com/windows/win32/api/xinput/ns-xinput-xinput_capabilities)
+defines the fields and resolution-mask interpretation.
+
+Six [regressions](../tests/test_xinput_capabilities.py) verify the
+exact byte layout through every slot, alias and allowed flag,
+including both DWORD arguments with ignored high halves, complete
+permissions and top-of-address-space bounds. A 2,048-transition
+four-slot ledger contrasts 8,192 capability queries with independent
+connection states, raw input, calibration and virtual motor changes.
+Repeated polls leave event queues, input revisions and capture
+unchanged. An authored PE tests repeated imports, all aliases,
+both valid flags, disconnection and invalid flags across all four
+execution selections; CLI preflight still requires input opt-in.
+
+Input rises from 21% to 22% for the newly verified, separate
+capability-discovery ABI. Exact weighted development rises from
+52.44% to 52.47% (displayed 52.5%). This adds no host enumeration,
+native controller features or demonstrated commercial compatibility.
 
 ## Related work: decomp.dev
 

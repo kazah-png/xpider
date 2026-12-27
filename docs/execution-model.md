@@ -4485,9 +4485,26 @@ allocation-family ownership, not a separately enumerable process heap.
   SetControllerVibration; disconnect resets both levels, duplicates
   produce no extra transition, and motor writes do not themselves
   advance input packet revisions (due scripted changes still apply).
-  No return path changes last error. These two named entry
-  points do not constitute a full XInput API, ordinal support, native
-  controller drivers or hardware enumeration.
+  No return path changes last error.
+- The same aliases accept the named
+  [XInputGetCapabilities](https://learn.microsoft.com/windows/win32/api/xinput/nf-xinput-xinputgetcapabilities)
+  query for a connected slot. Its flags argument is a DWORD: zero
+  or XINPUT_FLAG_GAMEPAD (1) are accepted; other low-DWORD values
+  return 87. The slot and complete writable output are validated
+  before synchronizing. A connected slot receives exactly 20 bytes
+  in the public [XINPUT_CAPABILITIES](https://learn.microsoft.com/windows/win32/api/xinput/ns-xinput-xinput_capabilities)
+  layout: type and subtype 1 (gamepad), optional feature flags zero,
+  supported buttons 0xf3ff, both trigger capability bytes 0xff and
+  four stick and two motor resolution masks 0xffff. These are fixed
+  capability masks for the synthetic gamepad, not live readings or
+  physical force-feedback, wireless, audio or accessory declarations.
+  The record is independent of raw readings, calibration, packet
+  number and current motor levels. The query returns 0 on success,
+  1167 for disconnected slots and 87 for invalid arguments.
+  Failure leaves the output untouched, and the query neither drains
+  queues nor changes last error. These three named entry points do
+  not constitute a full XInput API, ordinal support, native controller
+  drivers or hardware enumeration.
 
 - `GetControllerPacket(index, pointer)` writes a coherent 40-byte
   raw snapshot: little-endian u64 revision, u64 last-change guest tick,
