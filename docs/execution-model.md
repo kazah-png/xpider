@@ -2103,7 +2103,8 @@ allocation-family ownership, not a separately enumerable process heap.
   `98` PROJECT_VERTICES(source offset, destination offset, count, record bytes,
   viewport x, viewport y, width, height),
   `99` CLIP_PROJECT_TRIANGLES(source offset, destination offset, input vertex count,
-  output vertex capacity, count offset, viewport x, viewport y, width, height)
+  output vertex capacity, count offset, viewport x, viewport y, width, height),
+  `100` DRAW_VERTICES_INDIRECT(vertex offset, instance offset, argument offset, mode, color)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -3588,6 +3589,28 @@ allocation-family ownership, not a separately enumerable process heap.
   without changing either output. A fully clipped list succeeds with
   zero count, leaves the vertex buffer untouched, and all unused output
   bytes are preserved. No other GPU state is changed.
+
+- `DRAW_VERTICES_INDIRECT` executes a bounded consecutive vertex batch
+  with translated instances. A complete four-DWORD aligned argument
+  record uses the [D3D12_DRAW_ARGUMENTS](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_draw_arguments)
+  shape: vertex count per instance, instance count, first vertex, first
+  instance. The six modes and 8/12-byte instance layouts match ordinary
+  indexed indirect draws (solid, affine, textured, modulated, layered,
+  layered-modulated); the index buffer, base vertex and restart cuts are
+  ignored. All existing topologies remain available. Only the selected
+  consecutive vertex and instance records are read, and a complete
+  snapshot permits overwriting the argument or geometry buffers during
+  drawing. Counts are bounded to 4096 vertices, 64 instances and 4096
+  total vertex invocations. Either count zero suppresses work after
+  validating the packet and full argument record, with no geometry,
+  texture or attachment access. Positive counts check selected spans,
+  translations, W, sampled texture spans/layers and feedback before
+  rasterizing. Unselected prefixes/suffixes need not be mapped.
+  Instance order and texture-layer restoration match the direct routes.
+  The output count of `CLIP_PROJECT_TRIANGLES` can be written directly
+  into the first argument DWORD: a fully clipped list then suppresses its
+  draw without guest CPU readback. This is a synthetic packet only,
+  not a D3D driver or hardware indirect command signature.
 
 - `SET_DEPTH_RANGE(minimum, maximum)` independently maps incoming
   normalized vertex depth into a viewport D32 interval. The two words

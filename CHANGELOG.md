@@ -104,6 +104,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Nonindexed indirect instancing (command 100) reads a four-DWORD
+  argument record for all six ordinary vertex modes. Clipping can
+  generate the count directly, including zero-work suppression
+  without guest CPU readback.
+
 - Explicit positive-W lateral clipping of authored solid triangles
   before viewport projection (command 99). Exact rational intersections,
   bounded variable-length screen XY output and a separate count slot;

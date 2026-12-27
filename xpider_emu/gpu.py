@@ -135,6 +135,7 @@ CMD_RUN_WAVE32_WORKGROUPS_BUFFER_INDIRECT = 96
 CMD_RUN_WAVE32_WORKGROUPS_MUTABLE_INDIRECT = 97
 CMD_PROJECT_VERTICES = 98
 CMD_CLIP_PROJECT_TRIANGLES = 99
+CMD_DRAW_VERTICES_INDIRECT = 100
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -2380,6 +2381,55 @@ class GpuDevice:
                                            argument_offset, draws[mode],
                                            layered=mode >= 4, budget=MAX_INDICES)
 
+    def draw_vertices_indirect(self, vertex_offset: int, instance_offset: int,
+                               argument_offset: int, mode: int, color: int) -> bool:
+        """Draw one memory-sourced nonindexed, translated instance batch.
+
+        The four-DWORD argument record is independent of index size, base
+        vertex and primitive restart. Only the chosen consecutive vertex and
+        instance records are consumed, and a zero count suppresses the draw.
+        """
+        if (type(mode) is not int or not 0 <= mode <= 5
+                or type(color) is not int or not 0 <= color <= DEPTH_MAX
+                or not all(type(v) is int and 0 <= v < VRAM_SIZE
+                           for v in (vertex_offset, instance_offset))
+                or type(argument_offset) is not int or argument_offset % 4
+                or not 0 <= argument_offset <= VRAM_SIZE - 16):
+            return False
+        try:
+            raw = self.memory.read(VRAM_BASE + argument_offset, 16)
+        except MemoryFault:
+            return False
+        count, instances, first, first_instance = struct.unpack("<4I", raw)
+        if count > MAX_VERTICES or instances > MAX_INSTANCES or count * instances > MAX_INDICES:
+            return False
+        if not count or not instances:
+            return True
+        record_size = LAYERED_INSTANCE_BYTES if mode >= 4 else INSTANCE_BYTES
+        instance_offset += first_instance * record_size
+        if mode >= 2:
+            return self._draw_textured_instances(vertex_offset, 0, count, instance_offset,
+                                                 instances, shaded=mode in (3, 5),
+                                                 layered=mode >= 4, first_vertex=first)
+        translations = self._instance_translations(count, instance_offset, instances)
+        if translations is None:
+            return False
+        stride = 8 if mode == 0 else 16
+        geometry = self._vertex_geometry(vertex_offset, first, count, stride)
+        if geometry is None:
+            return False
+        raw_vertices, primitives = geometry
+        vertices = list(struct.iter_unpack("<ii" if mode == 0 else "<iiII", raw_vertices))
+        if not self._valid_translations(vertices, translations):
+            return False
+        for dx, dy in translations:
+            selected = self._translated_vertices(vertices, dx, dy)
+            if mode == 0:
+                self._draw_solid_geometry(selected, primitives, color)
+            else:
+                self._draw_color_geometry(selected, primitives)
+        return True
+
     def draw_multisample_indexed_indirect(self, offset: int, depth_offset: int, samples: int,
                                           vertex_offset: int, index_offset: int,
                                           instance_offset: int, argument_offset: int,
@@ -2695,8 +2745,9 @@ class GpuDevice:
                                              shaded=True, layered=True)
 
     def _draw_textured_instances(self, vertex_offset, index_offset, index_count,
-                                 instance_offset, instance_count, *, shaded, layered=False):
-        if not layered and not self._can_sample_texture():
+                                 instance_offset, instance_count, *, shaded, layered=False,
+                                 first_vertex=None):
+        if not layered and not self._can_sample_texture(check_readable=first_vertex is not None):
             return False
         instances = self._instance_translations(index_count, instance_offset, instance_count,
                                                 layered=layered)
@@ -2712,7 +2763,9 @@ class GpuDevice:
         else:
             translations = instances
         stride = TEXTURED_SHADED_VERTEX_BYTES if shaded else TEXTURED_VERTEX_BYTES
-        geometry = self._indexed_geometry(vertex_offset, index_offset, index_count, stride)
+        geometry = (self._indexed_geometry(vertex_offset, index_offset, index_count, stride)
+                    if first_vertex is None else
+                    self._vertex_geometry(vertex_offset, first_vertex, index_count, stride))
         if geometry is None:
             return False
         raw_vertices, primitives = geometry
@@ -3100,6 +3153,7 @@ class GpuDevice:
         CMD_SET_DEPTH_TEXTURE_COMPARE: (5, "set_depth_texture_compare", True),
         CMD_DRAW_INDEXED_INSTANCED: (7, "draw_indexed_instanced", True),
         CMD_DRAW_INDEXED_INDIRECT: (7, "draw_indexed_indirect", True),
+        CMD_DRAW_VERTICES_INDIRECT: (6, "draw_vertices_indirect", True),
         CMD_DRAW_MULTISAMPLE_INDEXED_INDIRECT: (9, "draw_multisample_indexed_indirect", True),
         CMD_DRAW_TEXTURED_INSTANCED: (6, "draw_textured_instanced", True),
         CMD_DRAW_VERTICES: (5, "draw_vertices", True),
