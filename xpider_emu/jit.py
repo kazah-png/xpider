@@ -636,6 +636,11 @@ def _decode_vex(window, address):
             next_rip += 1
         return length, _bmi2_neutral(bmi2, reg, vvvv, operand, width,
                                      immediate, next_rip), False
+    if map_id == 3 and prefix == 1 and opcode == 0x1D:
+        if vvvv != 0 or rex & 8 or length >= len(window):
+            return None
+        return length + 1, _vex_single_to_half(reg, operand, bits,
+                                              window[length], next_rip + 1), False
     if map_id == 3:
         # The 0F 3A map is the immediate map: every form there ends in an imm8.
         if length + 1 > len(window):
@@ -2220,6 +2225,14 @@ def _vex_move(register, operand, bits, aligned, load, next_rip):
             cpu._write_vector(_r, cpu._read_vex_operand(guest, _b, _a), _b)
         else:
             cpu._write_vex_operand(guest, cpu._read_vector(_r, _b), _b, _a)
+        return False
+    return handler
+
+
+def _vex_single_to_half(reg, operand, bits, immediate, next_rip):
+    def handler(cpu):
+        cpu.rip = next_rip
+        cpu._vex_single_to_half(reg, _guest_operand(cpu, operand, next_rip), bits, immediate)
         return False
     return handler
 

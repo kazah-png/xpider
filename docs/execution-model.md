@@ -429,9 +429,25 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   short mappings fail without partial publication. VEX.128 clears
   upper YMM and VEX.256 replaces it. The Python JIT decodes both
   forms, the direct native core handles them, and the emitted
-  block engine delegates these VEX instructions. No reverse
-  single-to-half conversion, MXCSR exception handling or EVEX
-  form is added.
+  block engine delegates these VEX instructions.
+- [VCVTPS2PH](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2c-manual.pdf)
+  narrows four XMM or eight YMM binary32 values into exact m64/m128
+  or a single XMM register. Here ModRM.reg is the source and r/m
+  the destination. Both VEX widths clear unused register bytes
+  (the high 64 XMM bits for four lanes and all upper YMM bits).
+  Immediate bits 1:0 select nearest-even, down, up or toward zero;
+  bit 2 selects the fixed synthetic nearest-even MXCSR direction.
+  Higher immediate bits have no value-level effect in this model.
+  Integer significand rounding handles signed zeros, gradual
+  binary16 underflow, the normal boundary, overflow to infinity or
+  the largest finite value according to direction, and quieted NaN
+  sign/payload bits. The entire register is snapshotted before an
+  aliasing destination write; memory publication checks the full
+  narrow span, including RIP-relative displacement after imm8.
+  VEX.W=0 and encoded VEX.vvvv=1111 are required. The interpreter,
+  decoded Python JIT and direct native core handle both forms,
+  while emitted blocks delegate VEX. Neither direction models
+  MXCSR exception/status changes, configurable DAZ/FTZ or EVEX.
 - CPUID does not advertise AVX, AVX2, F16C, BMI1 or BMI2.
 
 ## BMI1 and BMI2 scalar forms

@@ -2233,6 +2233,42 @@ static uint32_t half_to_single(uint32_t source) {
     return sign | (exponent << 23) | ((fraction & 1023u) << 13);
 }
 
+/* Narrow one binary32 lane without depending on the host FP environment.
+ * For very small subnormals, avoid any C shift as wide as the operand. */
+static uint32_t single_to_half(uint32_t source, unsigned mode) {
+    uint32_t sign = (source >> 16) & 0x8000u;
+    unsigned exponent = (source >> 23) & 255u;
+    uint32_t fraction = source & 0x7FFFFFu;
+    int away = (mode == 1 && sign) || (mode == 2 && !sign);
+    uint32_t mantissa, whole, remainder, base, halfway;
+    unsigned shift;
+    if (exponent == 255u)
+        return sign | 0x7C00u | (fraction ? ((fraction >> 13) | 0x200u) : 0u);
+    if (!exponent && !fraction) return sign;
+    if (exponent >= 143u)
+        return sign | ((mode == 0 || away) ? 0x7C00u : 0x7BFFu);
+    mantissa = fraction | (exponent ? 0x800000u : 0u);
+    if (exponent >= 113u) {
+        shift = 13u;
+        base = (exponent - 113u) << 10;
+    } else {
+        shift = 126u - (exponent ? exponent : 1u);
+        base = 0u;
+    }
+    if (shift > 24u) {
+        /* Below half of the smallest binary16 subnormal. Only a
+         * nonzero value rounded away from zero can produce one unit. */
+        return sign | (away && mantissa != 0);
+    }
+    whole = mantissa >> shift;
+    remainder = mantissa & ((1u << shift) - 1u);
+    halfway = 1u << (shift - 1u);
+    if (remainder && (away || (mode == 0 && (remainder > halfway
+                             || (remainder == halfway && (whole & 1u))))))
+        whole++;
+    return sign | (base + whole);
+}
+
 /* Truncating float-to-integer conversion; out of range and NaN give the
  * indefinite value, as the interpreter does. */
 static uint64_t fp_to_int_bits(uint64_t bits, unsigned fp_width,
@@ -4255,6 +4291,33 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
         set_flag(cpu, XPIDER_FLAG_SF, 0);
         set_flag(cpu, XPIDER_FLAG_OF, 0);
         return 1;
+    }
+    if (vex.map == 3 && vex.pp == 1 && opcode == 0x1D) {
+        uint64_t immediate;
+        unsigned destination_bits = vex.bits / 2, mode;
+        if (vex.vvvv != 0 || (vex.rex & 8)) return -1;
+        if (!decode_modrm(cpu, vex.rex, &reg, &op)) return 0;
+        if (!fetch_n(cpu, 1, &immediate)) return 0;
+        mode = immediate & 4u ? 0u : (unsigned)(immediate & 3u);
+        read_vec(cpu, reg, vex.bits, source);
+        for (index = 0; index < 4; index++) result[index] = 0;
+        for (index = 0; index < vex.bits / 32; index++) {
+            uint32_t part = (uint32_t)(source[index / 2] >> (32 * (index % 2)));
+            result[index / 4] |= (uint64_t)single_to_half(part, mode) << (16 * (index % 4));
+        }
+        if (op.kind == OP_REG) {
+            /* Both widths write XMM and zero the unused upper bytes. */
+            write_vec(cpu, op.reg, 128u, result);
+            return 1;
+        }
+        {
+            uint64_t address = address_of(cpu, &op, cpu->rip);
+            if (find_segment(cpu, address, destination_bits / 8, XPIDER_PERM_WRITE) == NULL) {
+                raise_fault(cpu, XPIDER_FAULT_WRITE, address);
+                return 0;
+            }
+        }
+        return write_vec_operand(cpu, &op, destination_bits, 0, cpu->rip, result);
     }
     if (vex.map == 2 && vex.pp == 1 && opcode == 0x13) {
         /* VCVTPH2PS takes half the destination width, never a YMM source.

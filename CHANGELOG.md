@@ -104,6 +104,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- VCVTPS2PH implements the reverse binary32-to-binary16 conversion
+  in both VEX widths with four explicit rounding directions, fixed
+  nearest-even MXCSR selection, gradual underflow and directed
+  overflow. Checked m64/m128 destinations are written as one complete
+  span; XMM results clear unused bytes and the upper YMM half.
+
 - VCVTPH2PS widens all binary16 patterns exactly through VEX.128
   and VEX.256 with m64/m128 sources, preserving signed zero,
   subnormals and quieted NaN payloads. The Python JIT and direct

@@ -45,8 +45,8 @@ packed MADD/MSUB/NMADD/NMSUB and the packed ADDSUB/SUBADD lane variants use
 exact single-rounding arithmetic. AVX2 adds VSIB gathers (VPGATHER*,
 VGATHER*) and the VPMASKMOVD/Q and VMASKMOVPS/PD masked moves. VEX also
 covers the bitwise AND/ANDN/OR/XOR families, VMOVD/VMOVQ, VPHADD/VPHSUB,
-VPMADDUBSW, VPSIGN, VPMULHRSW, VPHMINPOSUW, VMOVNTDQA, exact VCVTPH2PS
-binary16 widening and the is4-masked VPBLENDVB/VBLENDVPS/
+VPMADDUBSW, VPSIGN, VPMULHRSW, VPHMINPOSUW, VMOVNTDQA, VCVTPH2PS/VCVTPS2PH
+binary16 conversion and the is4-masked VPBLENDVB/VBLENDVPS/
 VBLENDVPD. Explicitly aligned moves and non-temporal loads/stores
 check alignment; other SSE/AVX memory operands may be unaligned.
 The scalar BMI1 subset (ANDN, BEXTR, BLSI/BLSMSK/BLSR) and BMI2 subset
@@ -912,6 +912,45 @@ class CPU:
         result = sum(self._half_to_single((source >> (16 * lane)) & 0xFFFF) << (32 * lane)
                      for lane in range(bits // 32))
         self._write_vector(reg, result, bits)
+
+    @staticmethod
+    def _single_to_half(source: int, mode: int) -> int:
+        """Narrow one binary32 bit pattern with a single explicit rounding."""
+        sign = (source >> 16) & 0x8000
+        exponent = (source >> 23) & 255
+        fraction = source & 0x7FFFFF
+        if exponent == 255:
+            return sign | 0x7C00 | ((fraction >> 13) | 0x200 if fraction else 0)
+        if exponent == 0 and not fraction:
+            return sign
+        away = (mode == 1 and bool(sign)) or (mode == 2 and not sign)
+        if exponent >= 143:
+            return sign | (0x7C00 if mode == 0 or away else 0x7BFF)
+        mantissa = fraction | (0x800000 if exponent else 0)
+        if exponent >= 113:
+            shift, base = 13, (exponent - 113) << 10
+        else:
+            # One half subnormal unit equals 2**-24. Float subnormals
+            # share the effective exponent of the smallest normal.
+            shift, base = 126 - max(exponent, 1), 0
+        whole, remainder = divmod(mantissa, 1 << shift)
+        if remainder:
+            halfway = 1 << (shift - 1)
+            if away or (mode == 0 and (remainder > halfway or
+                                       (remainder == halfway and whole & 1))):
+                whole += 1
+        return sign | (base + whole)
+
+    def _vex_single_to_half(self, reg: int, operand, bits: int, immediate: int) -> None:
+        # Bit two selects the synthetic fixed MXCSR direction (nearest).
+        mode = 0 if immediate & 4 else immediate & 3
+        source = self._read_vector(reg, bits)
+        result = sum(self._single_to_half((source >> (32 * lane)) & 0xFFFFFFFF, mode)
+                     << (16 * lane) for lane in range(bits // 32))
+        if operand[0] == "reg":
+            self._write_vector(operand[1], result, 128)
+        else:
+            self.memory.write(self._operand_address(operand), result.to_bytes(bits // 16, "little"))
 
     def _convert_fp_precision(self, operand: tuple[str, int], reg: int,
                               source_width: int, target_width: int) -> None:
@@ -2951,6 +2990,15 @@ class CPU:
             self._write_vector(reg, result, bits)
             return
         if map_id == 3 and prefix == 1:
+            if opcode == 0x1D:
+                # The ModRM reg field is the XMM/YMM source, r/m is the
+                # narrow destination. Fetch imm8 before RIP-relative access.
+                if vvvv != 0 or rex & 8:
+                    raise UnsupportedInstruction(f"reserved VCVTPS2PH encoding at {start:#x}")
+                _, reg, rm = self._modrm(rex)
+                immediate = self._fetch(1)
+                self._vex_single_to_half(reg, rm, bits, immediate)
+                return
             if opcode in (0x10, 0x14, 0x15):
                 # VPBLENDVB/VBLENDVPS/VBLENDVPD read their mask from is4.
                 _, reg, rm = self._modrm(rex)
