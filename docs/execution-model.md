@@ -2101,7 +2101,9 @@ allocation-family ownership, not a separately enumerable process heap.
   `97` RUN_WAVE32_WORKGROUPS_MUTABLE_INDIRECT(code offset, word count, argument offset,
   waves per group, data offset, data size),
   `98` PROJECT_VERTICES(source offset, destination offset, count, record bytes,
-  viewport x, viewport y, width, height)
+  viewport x, viewport y, width, height),
+  `99` CLIP_PROJECT_TRIANGLES(source offset, destination offset, input vertex count,
+  output vertex capacity, count offset, viewport x, viewport y, width, height)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -3565,6 +3567,28 @@ allocation-family ownership, not a separately enumerable process heap.
   and depth range remain separate. It is an initial synthetic XY/W
   transformation, not general homogeneous clipping, vertex shaders,
   subpixel vertex coordinates or a physical graphics pipeline.
+- `CLIP_PROJECT_TRIANGLES` prepares an explicit solid triangle list
+  with packed 12-byte `<iiI` signed X/Y and positive unsigned W records
+  in 1/256 units. It clips each triangle in input order to the four
+  inclusive homogeneous lateral planes (-W <= X <= W and -W <= Y <= W)
+  with exact rational intersections. The surviving polygon is then
+  viewport-mapped as above (Y reversal and a single half-up rounding)
+  and emitted as a consecutive fan of existing 8-byte integer screen XY
+  records, at most 5 triangles per source triangle. Exact zero-area
+  polygons and quantized zero-area or winding-reversed fan triangles
+  are omitted. This is separate from the viewport/scissor state; there
+  is no Z, nonpositive-W clipping, varying attribute interpolation or
+  native graphics pipeline. Input and output capacity are each a
+  positive multiple of three vertices, at most 4096. All three offsets
+  are DWORD-aligned, beyond the display, and their full input,
+  advertised output capacity and 4-byte count spans must be accessible
+  (read for input, write for outputs). The count slot cannot overlap
+  the advertised output span; input can alias either output because it
+  is snapshotted. A zero W or insufficient capacity anywhere fails
+  without changing either output. A fully clipped list succeeds with
+  zero count, leaves the vertex buffer untouched, and all unused output
+  bytes are preserved. No other GPU state is changed.
+
 - `SET_DEPTH_RANGE(minimum, maximum)` independently maps incoming
   normalized vertex depth into a viewport D32 interval. The two words
   are unsigned 32-bit integers, minimum <= maximum; the default

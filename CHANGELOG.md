@@ -104,6 +104,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Explicit positive-W lateral clipping of authored solid triangles
+  before viewport projection (command 99). Exact rational intersections,
+  bounded variable-length screen XY output and a separate count slot;
+  failed capacity or source checks leave both outputs unchanged.
+
 - Dual thread/module opt-in Toolhelp snapshots can include the one
   synthetic main PE, including a relocated image. ANSI/W Module32First
   and Module32Next share an independent cursor and checked fixed-size

@@ -11,6 +11,7 @@ import operator
 import struct
 
 from .memory import MemoryFault
+from .gpu_clip import screen_triangle_list
 from .rdna_scalar import MAX_PROGRAM_WORDS, ScalarProgramError, execute_scalar
 from .rdna_wave import (MAX_GLOBAL_BYTES, MAX_GRID_GROUPS, MAX_GROUP_WAVES,
                         WAVE_LANES, WaveProgramError,
@@ -133,6 +134,7 @@ CMD_RUN_WAVE32_WORKGROUPS_INDIRECT = 95
 CMD_RUN_WAVE32_WORKGROUPS_BUFFER_INDIRECT = 96
 CMD_RUN_WAVE32_WORKGROUPS_MUTABLE_INDIRECT = 97
 CMD_PROJECT_VERTICES = 98
+CMD_CLIP_PROJECT_TRIANGLES = 99
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -2093,6 +2095,53 @@ class GpuDevice:
             return False
         return True
 
+    def clip_project_triangles(self, source: int, dest: int, count: int, capacity: int,
+                               count_offset: int, x_word: int, y_word: int,
+                               width: int, height: int) -> bool:
+        """Clip a bounded authored XY/W solid triangle list before projection.
+
+        Source records are packed signed X/Y and unsigned positive W (12 bytes).
+        Destination records are the existing 8-byte integer screen XY layout;
+        a separate DWORD receives the emitted vertex count. All inputs are
+        snapshotted and all writes checked before publishing either stream.
+        """
+        if (not all(type(v) is int for v in
+                    (source, dest, count, capacity, count_offset, x_word, y_word, width, height))
+                or not all(3 <= n <= MAX_VERTICES and n % 3 == 0 for n in (count, capacity))
+                or not all(0 <= v <= DEPTH_MAX for v in (x_word, y_word))
+                or not all(1 <= v <= 0x7FFFFFFF for v in (width, height))):
+            return False
+        x = x_word - (1 << 32) if x_word & (1 << 31) else x_word
+        y = y_word - (1 << 32) if y_word & (1 << 31) else y_word
+        if x + width > 0x7FFFFFFF or y + height > 0x7FFFFFFF:
+            return False
+        source_size, dest_size = count * 12, capacity * 8
+        if not all(offset % 4 == 0 and FRAMEBUFFER_BYTES <= offset <= VRAM_SIZE - size
+                   for offset, size in ((source, source_size), (dest, dest_size), (count_offset, 4))):
+            return False
+        if dest < count_offset + 4 and count_offset < dest + dest_size:
+            return False
+        try:
+            raw = self.memory.read(VRAM_BASE + source, source_size)
+            self.memory.check_write(VRAM_BASE + dest, dest_size)
+            self.memory.check_write(VRAM_BASE + count_offset, 4)
+            vertices = tuple(struct.iter_unpack("<iiI", raw))
+            if any(w == 0 for _, _, w in vertices):
+                return False
+            output = bytearray()
+            for at in range(0, count, 3):
+                points = screen_triangle_list(vertices[at:at+3], x, y, width, height)
+                if len(output) + len(points) * 8 > dest_size:
+                    return False
+                for sx, sy in points:
+                    output.extend(struct.pack("<ii", sx, sy))
+            if output:
+                self.memory.write(VRAM_BASE + dest, output)
+            self.memory.write(VRAM_BASE + count_offset, struct.pack("<I", len(output) // 8))
+        except MemoryFault:
+            return False
+        return True
+
     def _indexed_geometry(self, vertex_offset: int, index_offset: int,
                           index_count: int, stride: int):
         """Snapshot and validate the entire batch before returning primitives."""
@@ -2976,6 +3025,7 @@ class GpuDevice:
         CMD_DRAW_TRIANGLE: (8, "draw_triangle", False),
         CMD_DRAW_INDEXED: (5, "draw_indexed", True),
         CMD_PROJECT_VERTICES: (9, "project_vertices", True),
+        CMD_CLIP_PROJECT_TRIANGLES: (10, "clip_project_triangles", True),
         CMD_SET_TEXTURE: (4, "set_texture", True),
         CMD_DRAW_TEXTURED_QUAD: (5, "draw_textured_quad", True),
         CMD_SET_BLEND: (2, "set_blend", True),
