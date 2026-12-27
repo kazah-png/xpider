@@ -1,7 +1,7 @@
 """A deterministic synthetic controller device with a scripted timeline.
 
-This is **not** XInput, not a gamepad driver and not a host input hook. It
-models a small part of what a console gives a game: a fixed number of
+This is not a gamepad driver or a host input hook. Its bounded XInput
+read-only projection uses the same deterministic virtual state. It models a small part of what a console gives a game: a fixed number of
 controllers, a button bitmask, analogue triggers and two thumbsticks, plus a
 timeline of changes that is applied as guest time advances. Virtual motor
 outputs and a bounded transition capture likewise stay inside the guest model.
@@ -49,6 +49,12 @@ BUTTON_BITS = {
     "x": 0x4000,
     "y": 0x8000,
 }
+XINPUT_BUTTON_MASK = sum(BUTTON_BITS.values())
+XINPUT_STATE_BYTES = 16
+XINPUT_MODULES = ("xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll")
+XINPUT_SYMBOLS = ("XInputGetState",)
+ERROR_INVALID_PARAMETER = 87
+ERROR_DEVICE_NOT_CONNECTED = 1167
 TRIGGER_MAX = 0xFF
 STICK_MIN = -0x8000
 STICK_MAX = 0x7FFF
@@ -194,6 +200,7 @@ class InputDevice:
         self._button_dropped = [0] * MAX_CONTROLLERS
         self._calibrations = [_DEFAULT_CALIBRATION] * MAX_CONTROLLERS
         self._packet_revision = [0] * MAX_CONTROLLERS
+        self._xinput_revision = [0] * MAX_CONTROLLERS
         self._packet_tick = [0] * MAX_CONTROLLERS
         self._packet_events = [deque(maxlen=MAX_PACKET_EVENTS) for _ in range(MAX_CONTROLLERS)]
         self._packet_dropped = [0] * MAX_CONTROLLERS
@@ -286,8 +293,28 @@ class InputDevice:
                 state.right_trigger & 0xFF, state.left_x, state.left_y,
                 state.right_x, state.right_y)
 
+    @staticmethod
+    def _xinput_visible(raw):
+        # The XInput projection hides reserved and nonstandard button bits.
+        if raw is None:
+            return None
+        return (raw[0] & XINPUT_BUTTON_MASK, *raw[1:])
+
+    def xinput_state(self, index: int) -> bytes | None:
+        """Return a nondestructive XINPUT_STATE for a connected slot."""
+        if not self._valid_index(index):
+            return None
+        self.sync()
+        visible = self._xinput_visible(self._visible_packet_state(index))
+        if visible is None:
+            return None
+        return struct.pack("<IHBBhhhh", self._xinput_revision[index], *visible)
+
     def _record_packet(self, index: int, previous, tick: int) -> None:
-        if previous != self._visible_packet_state(index):
+        current = self._visible_packet_state(index)
+        if self._xinput_visible(previous) != self._xinput_visible(current):
+            self._xinput_revision[index] = (self._xinput_revision[index] + 1) & 0xFFFFFFFF
+        if previous != current:
             self._packet_revision[index] = (self._packet_revision[index] + 1) & _MAX_U64
             self._packet_tick[index] = tick & _MAX_U64
             queue = self._packet_events[index]
@@ -622,6 +649,20 @@ INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
 
 def input_services(device: InputDevice, memory):
     """Return the ``(dll, symbol)`` mapping for the synthetic controller API."""
+    def xinput_get_state(index=0, pointer=0, *_rest):
+        if (type(index) is not int or not device._valid_index(index & 0xFFFFFFFF)
+                or type(pointer) is not int or pointer <= 0 or memory is None):
+            return ERROR_INVALID_PARAMETER
+        try:
+            memory.check_write(pointer, XINPUT_STATE_BYTES)
+            state = device.xinput_state(index & 0xFFFFFFFF)
+            if state is None:
+                return ERROR_DEVICE_NOT_CONNECTED
+            memory.write(pointer, state)
+        except MemoryFault:
+            return ERROR_INVALID_PARAMETER
+        return 0
+
     def get_controller_count(*_args):
         return device.count()
 
@@ -800,6 +841,7 @@ def input_services(device: InputDevice, memory):
         return 1
 
     return {
+        **{(module, "XInputGetState"): xinput_get_state for module in XINPUT_MODULES},
         ("input.dll", "GetControllerPacket"): get_controller_packet,
         ("input.dll", "GetControllerFilteredPacket"):
             lambda *args: get_controller_packet(*args, filtered=True),
@@ -832,4 +874,6 @@ def input_services(device: InputDevice, memory):
 
 def input_service_placeholders():
     """Return placeholder callbacks so preflight can resolve the imports."""
-    return {("input.dll", name): (lambda *_args: 0) for name in INPUT_SYMBOLS}
+    return {**{("input.dll", name): (lambda *_args: 0) for name in INPUT_SYMBOLS},
+            **{(module, name): (lambda *_args: ERROR_DEVICE_NOT_CONNECTED)
+               for module in XINPUT_MODULES for name in XINPUT_SYMBOLS}}

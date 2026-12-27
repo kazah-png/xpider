@@ -14,7 +14,8 @@ from .heap import (MEMORY_SYMBOLS, GuestHeap, memory_service_placeholders,
                    memory_services)
 from .handle_services import duplicate_handle_service
 from .host_services import HostServiceCPU, StackArgumentService
-from .input import INPUT_SYMBOLS, InputDevice, input_services, input_service_placeholders
+from .input import (INPUT_SYMBOLS, XINPUT_MODULES, XINPUT_SYMBOLS, InputDevice,
+                    input_services, input_service_placeholders)
 from .jit import BlockJit
 from .memory import Memory
 from .module_info import (MODULE_PATH, MODULE_BASENAME, MODULE_SYMBOLS,
@@ -414,9 +415,9 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
             if (module.name.casefold() == "audio.dll"
                     and symbol.name in AUDIO_SYMBOLS):
                 audio_addresses[symbol.name] = address
-            if (module.name.casefold() == "input.dll"
-                    and symbol.name in INPUT_SYMBOLS):
-                input_addresses[symbol.name] = address
+            if ((module.name.casefold() == "input.dll" and symbol.name in INPUT_SYMBOLS)
+                    or (module.name.casefold() in XINPUT_MODULES and symbol.name in XINPUT_SYMBOLS)):
+                input_addresses.setdefault(key, []).append(address)
             if (module.name.casefold() == "kernel32.dll"
                     and symbol.name in FILE_SYMBOLS + FILE_TREE_SYMBOLS):
                 file_addresses[symbol.name] = address
@@ -625,8 +626,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         controller = InputDevice(now=lambda: cpu.tsc, script=input_script)
         cpu.input = controller
         for key, callback in input_services(controller, memory).items():
-            address = input_addresses.get(key[1])
-            if address is not None:
+            for address in input_addresses.get(key, ()):
                 cpu.replace_service(address, callback)
     if win32_clock:
         for key, callback in clock_services(cpu, getattr(cpu, "scheduler", None),

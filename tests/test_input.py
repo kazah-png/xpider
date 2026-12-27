@@ -7,7 +7,7 @@ from pe_loader import parse_pe
 from tests.test_cli import run_cli
 from tests.test_pe_loader import make_pe
 from tests.test_tls import build_image
-from xpider_emu.input import (BUTTON_BITS, INPUT_SYMBOLS, STATE_BYTES, VIBRATION_BYTES,
+from xpider_emu.input import (BUTTON_BITS, INPUT_SYMBOLS, XINPUT_MODULES, XINPUT_SYMBOLS, STATE_BYTES, VIBRATION_BYTES,
                               ControllerState, InputDevice,
                               input_service_placeholders, input_services,
                               parse_buttons, parse_script)
@@ -225,9 +225,10 @@ class InputDeviceTests(unittest.TestCase):
 
     def test_placeholders_cover_every_symbol(self):
         placeholders = input_service_placeholders()
-        self.assertEqual({key[1] for key in placeholders}, set(INPUT_SYMBOLS))
-        for callback in placeholders.values():
-            self.assertEqual(callback(), 0)
+        self.assertEqual(set(placeholders), {("input.dll", name) for name in INPUT_SYMBOLS}
+                         | {(module, name) for module in XINPUT_MODULES for name in XINPUT_SYMBOLS})
+        for (dll, _), callback in placeholders.items():
+            self.assertEqual(callback(), 0 if dll == "input.dll" else 1167)
 
 
 class InputGuestTests(unittest.TestCase):

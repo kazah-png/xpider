@@ -4451,6 +4451,31 @@ allocation-family ownership, not a separately enumerable process heap.
   u8 triggers, four s16 axes, two reserved bytes) and returns 1, and
   `GetControllerButtons(index)` returns the mask alone. An unknown or
   disconnected controller and unreadable guest memory return 0.
+- The same explicit `--input` opt-in now accepts the named
+  [XInputGetState](https://learn.microsoft.com/windows/win32/api/xinput/nf-xinput-xinputgetstate)
+  import from `xinput1_4.dll`, `xinput1_3.dll` and `xinput9_1_0.dll`.
+  It exposes the existing four synthetic slots through the public
+  [XINPUT_STATE](https://learn.microsoft.com/windows/win32/api/xinput/ns-xinput-xinput_state)
+  shape: exact 16-byte `<IHBBhhhh` record with a DWORD packet number,
+  WORD buttons, independent byte triggers and four signed stick axes
+  (no synthetic pad or extra bytes). Only the documented XInput
+  button bits are reported; reserved/high bits are zero. Axes are
+  the raw values, not the optional filtered view. The independent
+  32-bit packet number starts at zero per slot and increments once
+  per scripted or explicit update that changes the projected visible
+  state, including connection/disconnection; it wraps modulo 2^32.
+  Hidden/reserved-button changes, calibration, repeated polls and
+  motor changes do not advance it. The entire writable output and
+  low-DWORD slot 0–3 are checked before timeline synchronization.
+  The return is a DWORD status, 0 on success, 1167 for disconnected
+  slots and 87 for invalid arguments in this checked subset.
+  Failure leaves the output untouched, and neither success nor failure
+  changes the thread's last error. Queries do not drain any FIFO.
+  All three import names (and repeated IAT entries) share the same
+  virtual device and packet numbers. This implements only the named
+  state reader, not the full XInput API, XInput ordinals, native
+  controller drivers or hardware enumeration.
+
 - `GetControllerPacket(index, pointer)` writes a coherent 40-byte
   raw snapshot: little-endian u64 revision, u64 last-change guest tick,
   u32 connected flag (0 or 1), reserved zero DWORD, and the existing
@@ -4547,7 +4572,8 @@ allocation-family ownership, not a separately enumerable process heap.
   failed-write rules apply. Disconnected snapshots and queues can be
   queried. Raw packets, button events and motor output are unaffected
   by draining the filtered stream; later calibration never changes
-  previously recorded bytes. No physical input or XInput is used.
+  previously recorded bytes. The filtered stream remains independent
+  from the raw XInput state projection.
 - `ReadControllerButtonEvent(index, pointer)` dequeues the oldest unread
   effective button transition into a checked writable 16-byte record
   (little-endian u64 guest tick, u32 newly pressed bits, u32 newly released
@@ -4612,7 +4638,7 @@ allocation-family ownership, not a separately enumerable process heap.
   after disconnect and never alter motor levels, button/packet FIFOs, or the
   original nondestructive Python capture and its separate loss counter.
 - There is no host gamepad, keyboard or mouse hook, no hardware output,
-  wireless protocol or XInput compatibility layer.
+  wireless protocol or full XInput compatibility layer.
 
 ## Synthetic identification and time
 
