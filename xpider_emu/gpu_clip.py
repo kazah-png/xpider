@@ -1,4 +1,4 @@
-"""Exact positive-W clip-space triangle preparation for the synthetic GPU."""
+"""Exact homogeneous clip-space triangle preparation for the synthetic GPU."""
 
 from fractions import Fraction
 from math import gcd, lcm
@@ -32,10 +32,12 @@ def clip_triangle_rgba(vertices):
     return _clip(weighted, depth=True)
 
 
-def clip_triangle_uv(vertices):
+def clip_triangle_uv(vertices, *, minimum_w=None):
     """Clip XYZ/W/UV, interpolating signed UV in homogeneous edge space."""
+    if minimum_w is not None:
+        _check_guard(minimum_w)
     return _clip([(x, y, z, u, v, w) for x, y, z, w, u, v in vertices],
-                 depth=True)
+                 depth=True, minimum_w=minimum_w)
 
 
 def clip_triangle_uv_rgba(vertices):
@@ -51,9 +53,13 @@ def clip_triangle_guarded_xyz(vertices, minimum_w):
     The guard is in the input's fixed-point units. It is not a hardware
     near-plane descriptor or a projection of the singular W=0 plane.
     """
+    _check_guard(minimum_w)
+    return _clip(vertices, depth=True, minimum_w=minimum_w)
+
+
+def _check_guard(minimum_w):
     if type(minimum_w) is not int or not 1 <= minimum_w <= 0x7FFFFFFF:
         raise ValueError("invalid positive W guard")
-    return _clip(vertices, depth=True, minimum_w=minimum_w)
 
 
 def _clip(vertices, *, depth, minimum_w=None):
@@ -109,7 +115,7 @@ def screen_color_triangle_list(vertices, x, y, width, height):
                        depth=True, color=True)
 
 
-def screen_texture_triangle_list(vertices, x, y, width, height):
+def screen_texture_triangle_list(vertices, x, y, width, height, *, minimum_w=None):
     """Emit XY/D32/UV and exact relative W in the existing u32 layout.
 
     Each surviving fan triangle gets a common scaling of its rational
@@ -117,8 +123,8 @@ def screen_texture_triangle_list(vertices, x, y, width, height):
     scaling. Reduce the three integers before checking their representability.
     Return None instead of silently rounding an unrepresentable weight ratio.
     """
-    fan = _screen_fan(clip_triangle_uv(vertices), x, y, width, height,
-                      depth=True, texture=True)
+    fan = _screen_fan(clip_triangle_uv(vertices, minimum_w=minimum_w),
+                      x, y, width, height, depth=True, texture=True)
     return _encode_texture_fan(fan, tint=False)
 
 

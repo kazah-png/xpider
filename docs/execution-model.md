@@ -2200,7 +2200,9 @@ allocation-family ownership, not a separately enumerable process heap.
   `104` CLIP_PROJECT_TINTED_TRIANGLES(source offset, destination offset, input vertex count,
   output vertex capacity, count offset, viewport x, viewport y, width, height),
   `105` CLIP_PROJECT_GUARDED_TRIANGLES(source offset, destination offset, input vertex count,
-  output vertex capacity, count offset, viewport x, viewport y, width, height, minimum W, color)
+  output vertex capacity, count offset, viewport x, viewport y, width, height, minimum W, color),
+  `106` CLIP_PROJECT_GUARDED_TEXTURE_TRIANGLES(source offset, destination offset, input vertex count,
+  output vertex capacity, count offset, viewport x, viewport y, width, height, minimum W)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -3789,9 +3791,28 @@ allocation-family ownership, not a separately enumerable process heap.
   spans, insufficient capacity or overlapping count and vertex outputs
   reject the packet before publication. Source/output strides are
   16 bytes; input may overlap either output. No change to prior unsigned
-  positive-W packets or draw state. This new guarded stage supports
-  mixed-sign W for flat-colored geometry only; varying-attribute
-  packets still require strictly positive input W.
+  positive-W packets or draw state. This packet emits flat-colored
+  geometry only.
+
+- `CLIP_PROJECT_GUARDED_TEXTURE_TRIANGLES` composes that seven-plane
+  guard with perspective UV preparation. Its 24-byte `<iiiiii` records
+  carry signed XYZ/W/UV, allowing zero or negative input W; the
+  threshold is strictly positive in the same fixed-point units
+  (1 through 0x7fffffff). Both UV components follow the same exact
+  homogeneous edge parameters through all seven planes, including
+  the guard, and no division occurs until each surviving W is positive.
+  The output uses packet 103's existing `<iiIiiI` layout: XY/D32,
+  signed UV quantized once and exact relative W per surviving fan
+  triangle, reduced to positive DWORD ratios. An unrepresentable
+  ratio or insufficient complete destination capacity rejects the
+  whole packet without publishing the count or any vertex bytes.
+  Up to eight fan triangles can survive per source triangle before
+  integer collapse; an empty result publishes zero vertices. The
+  same input snapshot, disjoint count, full-span and state-isolation
+  requirements apply. Guarded clipping changes no texture, attachment
+  or raster state, and subsequent draws consume the existing screen
+  records. Packet 103 still requires strictly positive unsigned input W;
+  this packet provides no tint or native hardware clipping.
 
 - `DRAW_VERTICES_INDIRECT` executes a bounded consecutive vertex batch
   with translated instances. A complete four-DWORD aligned argument
