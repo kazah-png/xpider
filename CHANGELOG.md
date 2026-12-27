@@ -4,6 +4,16 @@ All notable changes to Xpider are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Execute the sixteen ordinary-register RDNA 2 SOPK immediate
+  arithmetic/comparison forms in both the scalar and wave32 dispatches.
+  MOVK/CMOVK and ADDK/MULK use signed immediates, CMPK distinguishes
+  signed and unsigned extensions, and the single-word format requires
+  no literal. Six regressions cover all 65,536 move immediates and
+  4,864 arithmetic/predicate witnesses, empty EXEC and authored
+  texture generation without hardware register or mask changes.
+
 ### Fixed
 
 - Bind three narrow volume-discovery imports in the explicit virtual

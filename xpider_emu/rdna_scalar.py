@@ -24,6 +24,15 @@ SOP2_MASK = 0xC0000000
 SOP2_ENCODING = 0x80000000
 SOPC_MASK = 0xFF800000
 SOPC_ENCODING = 0xBF000000
+SOPK_MASK = 0xF0000000
+SOPK_ENCODING = 0xB0000000
+S_MOVK_I32 = 0
+S_CMOVK_I32 = 2
+S_ADDK_I32 = 15
+S_MULK_I32 = 16
+SOPK_COMPARE = frozenset(range(3, 15))
+SOPK_OPS = frozenset((S_MOVK_I32, S_CMOVK_I32, S_ADDK_I32,
+                      S_MULK_I32, *SOPK_COMPARE))
 S_MOV_B32 = 3
 S_ADD_U32 = 0
 S_SUB_U32 = 1
@@ -112,6 +121,37 @@ def compare_scalar(op: int, a: int, b: int) -> int:
     if op < len(COMPARE):
         a, b = _signed32(a), _signed32(b)
     return int(COMPARE[op % len(COMPARE)](a, b))
+
+
+def decode_sopk(word: int):
+    """Recognize the ordinary-register SOPK arithmetic/comparison forms."""
+    op = (word >> 23) & 31
+    if word & SOPK_MASK != SOPK_ENCODING or op not in SOPK_OPS:
+        return None
+    dst = (word >> 16) & 127
+    if dst >= SGPR_COUNT:
+        raise ScalarProgramError("unsupported scalar immediate register")
+    return op, dst, word & 0xFFFF
+
+
+def immediate_scalar(op: int, previous: int, immediate: int,
+                     scc: int) -> tuple[int, int]:
+    """Return one ordinary SGPR and SCC from a decoded SOPK operation."""
+    signed = (immediate ^ 0x8000) - 0x8000
+    value = signed & MASK32
+    if op == S_MOVK_I32:
+        return value, scc
+    if op == S_CMOVK_I32:
+        return (value if scc else previous), scc
+    if op in SOPK_COMPARE:
+        # The encoded destination is only a comparison source. Unsigned
+        # comparisons zero-extend the immediate rather than sign-extend it.
+        return previous, compare_scalar(op - 3, previous,
+                                        value if op < 9 else immediate)
+    if op == S_ADDK_I32:
+        # Shared signed addition reports mathematical dword overflow in SCC.
+        return binary_scalar(S_ADD_I32, previous, value, scc)
+    return binary_scalar(S_MUL_I32, previous, value, scc)
 
 
 def _extract_field(a: int, b: int, bits: int, signed: bool) -> int:
@@ -384,6 +424,11 @@ def _decode(words: tuple[int, ...]) -> dict[int, Instruction]:
             # SOPP displacements are relative to the next word, not the branch.
             instructions[pc] = ("branch", branch, index + delta, (), 0, index)
             continue
+        immediate = decode_sopk(word)
+        if immediate is not None:
+            op, dst, value = immediate
+            instructions[pc] = ("scalar-immediate", op, dst, (), value, index)
+            continue
         wide = decode_scalar64(word)
         if wide is not None:
             kind, op, dst, selectors = wide
@@ -436,6 +481,9 @@ def execute_scalar(code: bytes) -> int:
             if op == S_BRANCH or (op == S_CBRANCH_SCC0 and not scc) or (
                     op == S_CBRANCH_SCC1 and scc):
                 index = dst
+            continue
+        if kind == "scalar-immediate":
+            registers[dst], scc = immediate_scalar(op, registers[dst], literal, scc)
             continue
         if kind.startswith("scalar64-"):
             scc = execute_scalar64(kind, op, dst, selectors, registers, literal, scc)

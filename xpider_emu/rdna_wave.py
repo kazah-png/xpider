@@ -22,7 +22,7 @@ from .rdna_scalar import (BINARY_OPS, COMPARE, LITERAL, MASK32, MAX_PROGRAM_STEP
                           SOP1_MASK, SOP2_ENCODING, SOP2_MASK, SOPC_ENCODING,
                           SOPC_MASK, SOPP_MASK, S_MOV_B32, ScalarProgramError,
                           binary_scalar, compare_scalar, decode_scalar64, execute_scalar64,
-                          SOP1_UNARY_32, unary_scalar)
+                          decode_sopk, immediate_scalar, SOP1_UNARY_32, unary_scalar)
 
 
 WAVE_LANES = 32
@@ -795,9 +795,14 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             result[pc] = _Instruction("branch", branch, index + displacement, 0, 0, 0, index)
             continue
         try:
-            scalar64 = decode_scalar64(word)
+            immediate = decode_sopk(word)
+            scalar64 = decode_scalar64(word) if immediate is None else None
         except ScalarProgramError as exc:
             raise WaveProgramError(str(exc)) from exc
+        if immediate is not None:
+            op, dst, value = immediate
+            result[pc] = _Instruction("scalar-immediate", op, dst, 0, 0, value, index)
+            continue
         if scalar64 is not None:
             kind, op, dst, selectors = scalar64
             literal = 0
@@ -1393,6 +1398,10 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
             scalar_registers[dst] = exec_mask
             exec_mask = (exec_mask & value) if op == S_AND_SAVEEXEC_B32 else (exec_mask ^ value)
             scc = int(exec_mask != 0)
+            continue
+        if kind == "scalar-immediate":
+            scalar_registers[dst], scc = immediate_scalar(
+                op, scalar_registers[dst], literal, scc)
             continue
         if kind.startswith("scalar64-"):
             sources = (src0,) if kind == "scalar64-unary" else (src0, src1)

@@ -2497,6 +2497,21 @@ allocation-family ownership, not a separately enumerable process heap.
   one following literal. Both source words and any aliased
   selectors are read before publication. No qword literal,
   special-register pair or new EXEC/VCC side effect is added.
+  Sixteen ordinary-register SOPK arithmetic/comparison forms share
+  the scalar and wave decoders. They occupy one dword: bits 27:23
+  select the operation, 22:16 the ordinary SGPR and 15:0 the
+  embedded immediate. S_MOVK_I32 and S_CMOVK_I32 sign-extend the
+  immediate, with CMOVK retaining the old destination unless SCC is
+  set. The six signed and six unsigned S_CMPK predicates compare the
+  addressed SGPR without changing it: the signed variants extend
+  the sign and the unsigned variants extend with zero bits.
+  S_ADDK_I32 adds a signed immediate with wrapping dword result
+  and signed-overflow SCC; S_MULK_I32 retains the low dword of the
+  signed product and preserves SCC. MOVK/CMOVK also preserve SCC.
+  No following literal, special-register destination, hardware
+  register access, version marker, call or wait encoding is added.
+  Encodings match the [RDNA 2 ISA](https://docs.amd.com/v/u/en-US/rdna2-shader-instruction-set-architecture)
+  SOPK table and [LLVM's GFX10 assembly fixtures](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/test/MC/AMDGPU/gfx10_asm_sop.s).
   The dword SOP1 subset also includes `S_CMOV_B32`, `S_NOT_B32`,
   `S_WQM_B32`, `S_BREV_B32`, `S_BCNT0_I32_B32`, `S_BCNT1_I32_B32`,
   `S_FF0_I32_B32`, `S_FF1_I32_B32`, `S_FLBIT_I32_B32` and `S_FLBIT_I32`.
@@ -2557,8 +2572,10 @@ allocation-family ownership, not a separately enumerable process heap.
   continue with empty EXEC. The wave executes the standalone scalar
   subset's thirty-six SOP2 arithmetic/bitwise/select operations and twelve
   signed/unsigned SOPC predicates against the same SGPR file, plus
-  ten dword SOP1 forms and the thirty qword scalar forms above
-  with ordinary even SGPR pairs for qword operands.
+  ten dword SOP1 forms, sixteen ordinary-register SOPK forms and
+  the thirty qword scalar forms above with ordinary even SGPR pairs
+  for qword operands. SOPK performs the same embedded-immediate operations
+  even with empty EXEC, preserving EXEC and VCC.
   SCC has the same carry, borrow, signed-overflow, selection and
   nonzero-result rules as the scalar dispatch. SOPC sets it to the
   predicate result. CSELECT reads but does not change it; MUL, MUL_HI, BFM and PACK preserve it. The two scalar sources may be SGPRs,
