@@ -2182,6 +2182,8 @@ allocation-family ownership, not a separately enumerable process heap.
   `102` CLIP_PROJECT_COLOR_TRIANGLES(source offset, destination offset, input vertex count,
   output vertex capacity, count offset, viewport x, viewport y, width, height),
   `103` CLIP_PROJECT_TEXTURE_TRIANGLES(source offset, destination offset, input vertex count,
+  output vertex capacity, count offset, viewport x, viewport y, width, height),
+  `104` CLIP_PROJECT_TINTED_TRIANGLES(source offset, destination offset, input vertex count,
   output vertex capacity, count offset, viewport x, viewport y, width, height)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
@@ -3735,6 +3737,23 @@ allocation-family ownership, not a separately enumerable process heap.
   draw. This is a bounded perspective-UV preparation stage with
   explicit integer output quantization, not textured tint clipping,
   nonpositive-W clipping or a hardware vertex pipeline.
+
+- `CLIP_PROJECT_TINTED_TRIANGLES` composes the perspective-texture
+  preparation with four perspective-correct RGBA channels. Packed
+  `<iiiIiiI` source records contain signed XYZ, positive unsigned W,
+  signed UV and packed RGBA8. The 28-byte `<iiIiiII` destination
+  is the existing textured-modulated screen vertex. At an exact
+  homogeneous intersection each RGBA channel is interpolated directly,
+  alongside UV; this differs from the C·W encoding of screen-affine
+  color (packet 102). The channels are rounded half-up to bytes once
+  at output. All varying attributes then use the same normalized
+  positive W ratios in textured fragment interpolation. As in packet
+  103, an unrepresentable weight triple fails the whole packet without
+  publishing vertices or count; W is a relative weight, not an absolute
+  homogeneous coordinate. Existing projection, quantization, count,
+  overlap, capacity and state-isolation rules apply with 28-byte strides.
+  No texture access or sampling occurs until draw time; this adds no
+  native vertex shader, nonpositive-W clipping or new hardware state.
 
 - `DRAW_VERTICES_INDIRECT` executes a bounded consecutive vertex batch
   with translated instances. A complete four-DWORD aligned argument

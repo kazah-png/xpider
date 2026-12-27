@@ -38,6 +38,13 @@ def clip_triangle_uv(vertices):
                  depth=True)
 
 
+def clip_triangle_uv_rgba(vertices):
+    """Clip UV and perspective RGBA attributes together in homogeneous space."""
+    records = [(x, y, z, u, v, *(rgba >> shift & 255 for shift in (0, 8, 16, 24)), w)
+               for x, y, z, w, u, v, rgba in vertices]
+    return _clip(records, depth=True)
+
+
 def _clip(vertices, *, depth):
     poly = [tuple(Fraction(v) for v in point) for point in vertices]
     planes = [lambda p: p[-1] + p[0], lambda p: p[-1] - p[0],
@@ -92,6 +99,17 @@ def screen_texture_triangle_list(vertices, x, y, width, height):
     """
     fan = _screen_fan(clip_triangle_uv(vertices), x, y, width, height,
                       depth=True, texture=True)
+    return _encode_texture_fan(fan, tint=False)
+
+
+def screen_tinted_triangle_list(vertices, x, y, width, height):
+    """Emit the existing perspective-textured XY/D32/UV/W/RGBA record."""
+    fan = _screen_fan(clip_triangle_uv_rgba(vertices), x, y, width, height,
+                      depth=True, texture=True, tint=True)
+    return _encode_texture_fan(fan, tint=True)
+
+
+def _encode_texture_fan(fan, *, tint):
     result = []
     for at in range(0, len(fan), 3):
         triangle = fan[at:at+3]
@@ -102,11 +120,14 @@ def screen_texture_triangle_list(vertices, x, y, width, height):
         reduced = [n // divisor for n in integers]
         if any(not 0 < w <= 0xFFFFFFFF for w in reduced):
             return None
-        result.extend((*p[:-1], w) for p, w in zip(triangle, reduced))
+        if tint:
+            result.extend((*p[:5], w, p[5]) for p, w in zip(triangle, reduced))
+        else:
+            result.extend((*p[:-1], w) for p, w in zip(triangle, reduced))
     return result
 
 
-def _screen_fan(polygon, x, y, width, height, *, depth, color=False, texture=False):
+def _screen_fan(polygon, x, y, width, height, *, depth, color=False, texture=False, tint=False):
     normalized = [(p[0] / p[-1], p[1] / p[-1]) for p in polygon]
     area = sum(a[0] * b[1] - a[1] * b[0]
                for a, b in zip(normalized, normalized[1:] + normalized[:1]))
@@ -131,7 +152,13 @@ def _screen_fan(polygon, x, y, width, height, *, depth, color=False, texture=Fal
         if texture:
             # UV is rounded only when emitting signed 1/256-texel units;
             # keep W rational until each surviving triangle is known.
-            point += ((2*p[3]+1)//2, (2*p[4]+1)//2, w)
+            point += ((2*p[3]+1)//2, (2*p[4]+1)//2)
+            if tint:
+                # A perspective varying is interpolated directly in clip
+                # space, unlike the C*W encoding of screen-affine color.
+                rgba = sum(((2*p[5+i]+1)//2) << (8*i) for i in range(4))
+                point += (rgba,)
+            point += (w,)
         # When rounding collapses neighbouring XYs, retain the first vertex
         # and all its attributes, not a second point with an undefined edge.
         if not points or point[:2] != points[-1][:2]:
