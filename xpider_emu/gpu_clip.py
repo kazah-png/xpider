@@ -1,4 +1,4 @@
-"""Exact homogeneous clip-space triangle preparation for the synthetic GPU."""
+"""Exact homogeneous clip-space primitive preparation for the synthetic GPU."""
 
 from fractions import Fraction
 from math import gcd, lcm
@@ -57,6 +57,39 @@ def clip_triangle_guarded_xyz(vertices, minimum_w):
     """
     _check_guard(minimum_w)
     return _clip(vertices, depth=True, minimum_w=minimum_w)
+
+
+def clip_line_guarded_xyz(vertices, minimum_w):
+    """Clip an ordered homogeneous segment without ever dividing by W."""
+    _check_guard(minimum_w)
+    a, b = [tuple(Fraction(v) for v in point) for point in vertices]
+
+    def distances(p):
+        x, y, z, w = p
+        return (w - minimum_w, w + x, w - x, w + y, w - y, z, w - z)
+
+    lo, hi = Fraction(0), Fraction(1)
+    for da, db in zip(distances(a), distances(b)):
+        if da < 0 and db < 0:
+            return ()
+        if da < 0:
+            lo = max(lo, da / (da - db))
+        elif db < 0:
+            hi = min(hi, da / (da - db))
+        if lo > hi:
+            return ()
+    return tuple(tuple(u + t * (v - u) for u, v in zip(a, b)) for t in (lo, hi))
+
+
+def screen_guarded_line_list(vertices, x, y, width, height, minimum_w):
+    """Project the retained pair once; discard segments collapsed in XY."""
+    points = []
+    for px, py, pz, w in clip_line_guarded_xyz(vertices, minimum_w):
+        points.append((x + ((w + px) * width + w) // (2*w),
+                       y + ((w - py) * height + w) // (2*w),
+                       (2*pz*0xFFFFFFFF + w) // (2*w)))
+    return points if len(points) == 2 and points[0][:2] != points[1][:2] else []
+
 
 
 def _check_guard(minimum_w):

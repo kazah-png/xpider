@@ -13,7 +13,8 @@ import struct
 from .memory import MemoryFault
 from .gpu_clip import (screen_triangle_list, screen_depth_triangle_list,
                        screen_color_triangle_list, screen_texture_triangle_list,
-                       screen_tinted_triangle_list, screen_guarded_triangle_list)
+                       screen_tinted_triangle_list, screen_guarded_triangle_list,
+                       screen_guarded_line_list)
 from .rdna_scalar import MAX_PROGRAM_WORDS, ScalarProgramError, execute_scalar
 from .rdna_wave import (MAX_GLOBAL_BYTES, MAX_GRID_GROUPS, MAX_GROUP_WAVES,
                         WAVE_LANES, WaveProgramError,
@@ -146,6 +147,7 @@ CMD_CLIP_PROJECT_GUARDED_TRIANGLES = 105
 CMD_CLIP_PROJECT_GUARDED_TEXTURE_TRIANGLES = 106
 CMD_CLIP_PROJECT_GUARDED_TINTED_TRIANGLES = 107
 CMD_DRAW_MULTISAMPLE_VERTICES_INDIRECT = 108
+CMD_CLIP_PROJECT_GUARDED_LINES = 109
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -2121,7 +2123,7 @@ class GpuDevice:
         a separate DWORD receives the emitted vertex count. All inputs are
         snapshotted and all writes checked before publishing either stream.
         """
-        return self._clip_project_triangles(source, dest, count, capacity, count_offset,
+        return self._clip_project_primitives(source, dest, count, capacity, count_offset,
                                             x_word, y_word, width, height, color=None)
 
     def clip_project_depth_triangles(self, source: int, dest: int, count: int, capacity: int,
@@ -2130,14 +2132,14 @@ class GpuDevice:
         """Clip signed XYZ/positive-W records and emit XY/D32/constant RGBA."""
         if type(color) is not int or not 0 <= color <= DEPTH_MAX:
             return False
-        return self._clip_project_triangles(source, dest, count, capacity, count_offset,
+        return self._clip_project_primitives(source, dest, count, capacity, count_offset,
                                             x_word, y_word, width, height, color=color)
 
     def clip_project_color_triangles(self, source: int, dest: int, count: int, capacity: int,
                                      count_offset: int, x_word: int, y_word: int,
                                      width: int, height: int) -> bool:
         """Clip XYZ/positive-W/RGBA and emit XY/D32/screen-affine RGBA."""
-        return self._clip_project_triangles(source, dest, count, capacity, count_offset,
+        return self._clip_project_primitives(source, dest, count, capacity, count_offset,
                                             x_word, y_word, width, height, color=None,
                                             varying=True)
 
@@ -2145,7 +2147,7 @@ class GpuDevice:
                                        count_offset: int, x_word: int, y_word: int,
                                        width: int, height: int) -> bool:
         """Clip XYZ/positive-W/UV to integer XY/D32/UV and relative W."""
-        return self._clip_project_triangles(source, dest, count, capacity, count_offset,
+        return self._clip_project_primitives(source, dest, count, capacity, count_offset,
                                             x_word, y_word, width, height, color=None,
                                             texture=True)
 
@@ -2153,7 +2155,7 @@ class GpuDevice:
                                       count_offset: int, x_word: int, y_word: int,
                                       width: int, height: int) -> bool:
         """Clip XYZ/W/UV/RGBA and emit perspective-textured tinted records."""
-        return self._clip_project_triangles(source, dest, count, capacity, count_offset,
+        return self._clip_project_primitives(source, dest, count, capacity, count_offset,
                                             x_word, y_word, width, height, color=None,
                                             texture=True, tint=True)
 
@@ -2165,7 +2167,7 @@ class GpuDevice:
         if (type(minimum_w) is not int or not 1 <= minimum_w <= 0x7FFFFFFF
                 or type(color) is not int or not 0 <= color <= DEPTH_MAX):
             return False
-        return self._clip_project_triangles(source, dest, count, capacity, count_offset,
+        return self._clip_project_primitives(source, dest, count, capacity, count_offset,
                                             x_word, y_word, width, height, color=color,
                                             minimum_w=minimum_w)
 
@@ -2176,7 +2178,7 @@ class GpuDevice:
         """Clip signed XYZ/W/UV through the guard before perspective projection."""
         if type(minimum_w) is not int or not 1 <= minimum_w <= 0x7FFFFFFF:
             return False
-        return self._clip_project_triangles(source, dest, count, capacity, count_offset,
+        return self._clip_project_primitives(source, dest, count, capacity, count_offset,
                                             x_word, y_word, width, height, color=None,
                                             texture=True, minimum_w=minimum_w)
 
@@ -2187,16 +2189,29 @@ class GpuDevice:
         """Clip signed XYZ/W/UV and RGBA through the guard before projection."""
         if type(minimum_w) is not int or not 1 <= minimum_w <= 0x7FFFFFFF:
             return False
-        return self._clip_project_triangles(source, dest, count, capacity, count_offset,
+        return self._clip_project_primitives(source, dest, count, capacity, count_offset,
                                             x_word, y_word, width, height, color=None,
                                             texture=True, tint=True, minimum_w=minimum_w)
 
-    def _clip_project_triangles(self, source, dest, count, capacity, count_offset,
+    def clip_project_guarded_lines(self, source: int, dest: int, count: int, capacity: int,
+                                   count_offset: int, x_word: int, y_word: int,
+                                   width: int, height: int, minimum_w: int,
+                                   color: int) -> bool:
+        """Clip ordered signed XYZ/W pairs and emit flat XY/D32/RGBA pairs."""
+        if (type(minimum_w) is not int or not 1 <= minimum_w <= 0x7FFFFFFF
+                or type(color) is not int or not 0 <= color <= DEPTH_MAX):
+            return False
+        return self._clip_project_primitives(source, dest, count, capacity, count_offset,
+                                            x_word, y_word, width, height, color=color,
+                                            minimum_w=minimum_w, lines=True)
+
+    def _clip_project_primitives(self, source, dest, count, capacity, count_offset,
                                 x_word, y_word, width, height, *, color, varying=False,
-                                texture=False, tint=False, minimum_w=None):
+                                texture=False, tint=False, minimum_w=None, lines=False):
+        group = 2 if lines else 3
         if (not all(type(v) is int for v in
                     (source, dest, count, capacity, count_offset, x_word, y_word, width, height))
-                or not all(3 <= n <= MAX_VERTICES and n % 3 == 0 for n in (count, capacity))
+                or not all(group <= n <= MAX_VERTICES and n % group == 0 for n in (count, capacity))
                 or not all(0 <= v <= DEPTH_MAX for v in (x_word, y_word))
                 or not all(1 <= v <= 0x7FFFFFFF for v in (width, height))):
             return False
@@ -2230,8 +2245,11 @@ class GpuDevice:
                        screen_texture_triangle_list if texture else
                        screen_color_triangle_list if varying else
                        screen_depth_triangle_list if with_depth else screen_triangle_list)
-            for at in range(0, count, 3):
-                if minimum_w is not None:
+            for at in range(0, count, group):
+                if lines:
+                    points = screen_guarded_line_list(vertices[at:at+2], x, y, width,
+                                                      height, minimum_w)
+                elif minimum_w is not None:
                     if texture:
                         points = project(vertices[at:at+3], x, y, width, height,
                                          minimum_w=minimum_w)
@@ -3244,6 +3262,7 @@ class GpuDevice:
         CMD_CLIP_PROJECT_GUARDED_TRIANGLES: (12, "clip_project_guarded_triangles", True),
         CMD_CLIP_PROJECT_GUARDED_TEXTURE_TRIANGLES: (11, "clip_project_guarded_texture_triangles", True),
         CMD_CLIP_PROJECT_GUARDED_TINTED_TRIANGLES: (11, "clip_project_guarded_tinted_triangles", True),
+        CMD_CLIP_PROJECT_GUARDED_LINES: (12, "clip_project_guarded_lines", True),
         CMD_SET_TEXTURE: (4, "set_texture", True),
         CMD_DRAW_TEXTURED_QUAD: (5, "draw_textured_quad", True),
         CMD_SET_BLEND: (2, "set_blend", True),

@@ -104,6 +104,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Ordered homogeneous line clipping (command 109) uses an exact
+  segment interval through the positive W guard and all six clip
+  planes, then emits flat XY/D32/RGBA pairs with one rounding.
+  Empty and XY-collapsed pairs are omitted; capacity failure leaves
+  both the vertex stream and count unchanged.
+
 - MapViewOfFileEx supports exact 64 KiB-aligned guest placements
   within the existing view arena, with checked collisions, a null-base
   first-fit path and both read-only/private-copy access modes.

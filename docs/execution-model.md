@@ -2206,8 +2206,21 @@ allocation-family ownership, not a separately enumerable process heap.
   `107` CLIP_PROJECT_GUARDED_TINTED_TRIANGLES(source offset, destination offset, input vertex count,
   output vertex capacity, count offset, viewport x, viewport y, width, height, minimum W),
   `108` DRAW_MULTISAMPLE_VERTICES_INDIRECT(colour offset, depth offset, sample count,
-  vertex offset, instance offset, argument offset, mode)
+  vertex offset, instance offset, argument offset, mode),
+  `109` CLIP_PROJECT_GUARDED_LINES(source offset, destination offset, input vertex count,
+  output vertex capacity, count offset, viewport x, viewport y, width, height, minimum W, color)
   and `0xFFFFFFFF` END.
+- Packet 109 prepares an ordered line list rather than a triangle fan. Its
+  signed little-endian XYZ/W input and flat XY/D32/RGBA output each use
+  16 bytes per vertex. Count and capacity are even, between 2 and 4096.
+  Intersect the original segment parameter interval with the positive W
+  guard, four lateral planes and two depth planes; retain endpoint order.
+  Divide only after clipping, round once, and discard empty or XY-collapsed
+  pairs. Output cannot exceed the input vertex count. The entire input is
+  snapshotted, destination capacity and count are checked and disjoint, and
+  both publish only after every pair fits. It does not change topology or
+  raster state; the count can feed ordinary indirect mode 1 with line-list
+  topology selected explicitly. No hardware line clipping is implied.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
   It reads at most 64 little-endian words in VRAM and starts with `s0` to
