@@ -2323,7 +2323,9 @@ allocation-family ownership, not a separately enumerable process heap.
   `114` CLIP_PROJECT_GUARDED_TINTED_POINTS(source offset, destination offset, input vertex count,
   output vertex capacity, count offset, viewport x, viewport y, width, height, minimum W),
   `115` DRAW_MULTISAMPLE_POINT_LINE_VERTICES_INDIRECT(colour offset, depth offset, sample count,
-  vertex offset, instance offset, argument offset, mode)
+  vertex offset, instance offset, argument offset, mode),
+  `116` DRAW_MULTISAMPLE_POINT_LINE_INDEXED_INDIRECT(colour offset, depth offset, sample count,
+  vertex offset, index offset, instance offset, argument offset, mode)
   and `0xFFFFFFFF` END.
 - Packet 109 prepares an ordered line list rather than a triangle fan. Its
   signed little-endian XYZ/W input and flat XY/D32/RGBA output each use
@@ -4062,6 +4064,24 @@ allocation-family ownership, not a separately enumerable process heap.
   The same 256-vertex-invocation budget, checked selected spans,
   complete snapshots and all-instance publication apply.
   No new hardware rasterization rule is introduced.
+
+- `DRAW_MULTISAMPLE_POINT_LINE_INDEXED_INDIRECT` combines the
+  point/line topologies of packet 115 with the five-DWORD indexed
+  argument record of packet 85: index count, instance count,
+  first index, signed base vertex, first instance. Modes 1, 4 and
+  5 select the same affine and layered texture layouts. The
+  selected index span uses the bound 16- or 32-bit format;
+  first-index and first-instance arithmetic never wraps. Restart
+  on line strips recognizes the raw cut marker before signed
+  rebasing, resets the strip, and permits empty segments. A line
+  list requires an even index count. The existing indexed geometry
+  contract snapshots the vertex prefix through the highest effective
+  index, not just its individual referenced records. The record's
+  base vertex overrides the bound value only for the batch, including
+  on failure. Structural validation, zero-count suppression, the
+  256-index-invocation budget, checked translation/layer validation
+  and whole-batch sample-plane publication stay the same as packet 85.
+  Packets 85 and 108 remain triangle-only, and 115 remains nonindexed.
 
 - `SET_DEPTH_RANGE(minimum, maximum)` independently maps incoming
   normalized vertex depth into a viewport D32 interval. The two words

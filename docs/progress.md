@@ -6417,6 +6417,29 @@ the existing fixed processor topology rather than adding a new
 scheduler or multiprocessor stage. Exact weighted development
 remains 53.15%.
 
+### Indexed indirect point and line sample-plane review
+
+Packet 116 uses the five-DWORD indexed argument record, bound
+index format and restart rule for point lists, line lists and
+line strips. It shares the existing bounded indexed instance
+route and staged colour/depth batch with the triangle packet,
+and the point/line rasterizer with the nonindexed packet.
+Signed rebasing is temporary, cuts are recognized before
+rebasing, and zero counts suppress geometry and attachment reads
+after structural checks. The triangle-only contracts are unchanged.
+
+Six [regressions](../tests/test_gpu_multisample_point_line_indexed_indirect.py)
+contrast 108 complete sample-plane batches with independently
+expanded primitive and instance sequences, including raw strip
+cuts, both index widths, signed bases and programmed sample positions.
+Selected spans, unmapped prefixes, aliased tables, malformed layers
+and stencil records, all-cut strips, wrapped ring retry and authored
+scalar-generated counts on each execution selection are checked.
+
+GPU remains 77%: this composes existing indexed arguments,
+instancing and point/line sample coverage rather than introducing
+a new rasterization stage. Exact weighted development remains 53.15%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

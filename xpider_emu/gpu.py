@@ -155,6 +155,7 @@ CMD_CLIP_PROJECT_GUARDED_POINTS = 112
 CMD_CLIP_PROJECT_GUARDED_TEXTURE_POINTS = 113
 CMD_CLIP_PROJECT_GUARDED_TINTED_POINTS = 114
 CMD_DRAW_MULTISAMPLE_POINT_LINE_VERTICES_INDIRECT = 115
+CMD_DRAW_MULTISAMPLE_POINT_LINE_INDEXED_INDIRECT = 116
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -1139,7 +1140,7 @@ class GpuDevice:
                                           instance_offset: int, instance_count: int,
                                           *, first_vertex=None, _point_line=False) -> bool:
         """Draw translated affine RGBA/depth primitives into sample planes."""
-        topologies = (_POINT_LINE_TOPOLOGIES if _point_line and first_vertex is not None
+        topologies = (_POINT_LINE_TOPOLOGIES if _point_line
                       else _TRIANGLE_TOPOLOGIES)
         if (self.primitive_topology not in topologies
                 or type(instance_count) is not int or not 1 <= instance_count <= MAX_INSTANCES
@@ -1176,7 +1177,7 @@ class GpuDevice:
                                                    shaded: int, *, first_vertex=None,
                                                    _point_line=False) -> bool:
         """Draw translated instances with explicit per-instance texture layers."""
-        topologies = (_POINT_LINE_TOPOLOGIES if _point_line and first_vertex is not None
+        topologies = (_POINT_LINE_TOPOLOGIES if _point_line
                       else _TRIANGLE_TOPOLOGIES)
         if (self.primitive_topology not in topologies
                 or type(instance_count) is not int or not 1 <= instance_count <= MAX_INSTANCES
@@ -2660,20 +2661,43 @@ class GpuDevice:
                                           instance_offset: int, argument_offset: int,
                                           mode: int) -> bool:
         """Fetch one indirect indexed triangle batch into explicit sample planes."""
-        if (type(mode) is not int or mode not in (1, 4, 5)
-                or self.primitive_topology not in (TOPOLOGY_TRIANGLES, TOPOLOGY_STRIP, TOPOLOGY_FAN)
-                or type(vertex_offset) is not int or vertex_offset % 4
-                or not self._valid_sample_span(offset, samples)
-                or not self._valid_sample_depth_span(depth_offset, samples)
-                or (offset < depth_offset + samples * DEPTH_STENCIL_READBACK_BYTES
-                    and depth_offset < offset + samples * FRAMEBUFFER_BYTES)):
+        return self._draw_multisample_indexed_indirect(
+            offset, depth_offset, samples, vertex_offset, index_offset,
+            instance_offset, argument_offset, mode, point_line=False)
+
+    def draw_multisample_point_line_indexed_indirect(self, offset: int, depth_offset: int,
+                                                      samples: int, vertex_offset: int,
+                                                      index_offset: int, instance_offset: int,
+                                                      argument_offset: int, mode: int) -> bool:
+        """Fetch one indirect indexed point/line batch into explicit sample planes."""
+        return self._draw_multisample_indexed_indirect(
+            offset, depth_offset, samples, vertex_offset, index_offset,
+            instance_offset, argument_offset, mode, point_line=True)
+
+    def _valid_sample_indirect(self, offset, depth_offset, samples, vertex_offset,
+                               mode, *, point_line):
+        topologies = _POINT_LINE_TOPOLOGIES if point_line else _TRIANGLE_TOPOLOGIES
+        return (type(mode) is int and mode in (1, 4, 5)
+                and self.primitive_topology in topologies
+                and type(vertex_offset) is int and vertex_offset % 4 == 0
+                and self._valid_sample_span(offset, samples)
+                and self._valid_sample_depth_span(depth_offset, samples)
+                and not (offset < depth_offset + samples * DEPTH_STENCIL_READBACK_BYTES
+                         and depth_offset < offset + samples * FRAMEBUFFER_BYTES))
+
+    def _draw_multisample_indexed_indirect(self, offset, depth_offset, samples,
+                                           vertex_offset, index_offset, instance_offset,
+                                           argument_offset, mode, *, point_line):
+        if not self._valid_sample_indirect(offset, depth_offset, samples, vertex_offset,
+                                           mode, point_line=point_line):
             return False
 
         def draw(*args):
             if mode == 1:
-                return self.draw_multisample_shaded_instanced(offset, depth_offset, samples, *args)
+                return self.draw_multisample_shaded_instanced(
+                    offset, depth_offset, samples, *args, _point_line=point_line)
             return self.draw_multisample_textured_array_instanced(
-                offset, depth_offset, samples, *args, int(mode == 5))
+                offset, depth_offset, samples, *args, int(mode == 5), _point_line=point_line)
 
         return self._draw_indexed_indirect(vertex_offset, index_offset, instance_offset,
                                            argument_offset, draw, layered=mode >= 4,
@@ -2700,14 +2724,8 @@ class GpuDevice:
     def _draw_multisample_vertices_indirect(self, offset, depth_offset, samples,
                                             vertex_offset, instance_offset, argument_offset,
                                             mode, *, point_line):
-        topologies = _POINT_LINE_TOPOLOGIES if point_line else _TRIANGLE_TOPOLOGIES
-        if (type(mode) is not int or mode not in (1, 4, 5)
-                or self.primitive_topology not in topologies
-                or type(vertex_offset) is not int or vertex_offset % 4
-                or not self._valid_sample_span(offset, samples)
-                or not self._valid_sample_depth_span(depth_offset, samples)
-                or (offset < depth_offset + samples * DEPTH_STENCIL_READBACK_BYTES
-                    and depth_offset < offset + samples * FRAMEBUFFER_BYTES)):
+        if not self._valid_sample_indirect(offset, depth_offset, samples, vertex_offset,
+                                           mode, point_line=point_line):
             return False
         args = self._vertex_indirect_arguments(vertex_offset, instance_offset,
                                                argument_offset, MAX_MULTISAMPLE_INDICES)
@@ -3443,6 +3461,8 @@ class GpuDevice:
         CMD_DRAW_MULTISAMPLE_VERTICES_INDIRECT: (8, "draw_multisample_vertices_indirect", True),
         CMD_DRAW_MULTISAMPLE_POINT_LINE_VERTICES_INDIRECT: (
             8, "draw_multisample_point_line_vertices_indirect", True),
+        CMD_DRAW_MULTISAMPLE_POINT_LINE_INDEXED_INDIRECT: (
+            9, "draw_multisample_point_line_indexed_indirect", True),
         CMD_DRAW_TEXTURED_INSTANCED: (6, "draw_textured_instanced", True),
         CMD_DRAW_VERTICES: (5, "draw_vertices", True),
         CMD_DRAW_TEXTURED_VERTICES: (4, "draw_textured_vertices", True),

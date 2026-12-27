@@ -104,6 +104,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Packet 116 draws indirect indexed points, lines and restart-aware
+  line strips into explicit sample planes, preserving signed per-draw
+  rebasing, selected index/instance spans, and whole-batch publication.
+  The triangle-only and nonindexed packet contracts are unchanged.
+
 - Three opt-in thread affinity services agree with the fixed one-
   processor topology. Checked GROUP_AFFINITY records and full-width
   affinity masks accept only group zero/mask one, support an optional
