@@ -310,6 +310,8 @@ class AudioDevice:
         self.voices = {}
         self.rendered = 0
         self.capture = bytearray()
+        self.device_volume = VOLUME_UNITY
+        self.device_volume_ramp = None
 
     def _take_handle(self) -> int:
         for handle in range(1, MAX_VOICES + 1):
@@ -328,6 +330,29 @@ class AudioDevice:
     def release_voice(self, handle: int) -> bool:
         self.sync()
         return self.voices.pop(handle, None) is not None
+
+    def set_device_volume(self, volume: int) -> bool:
+        """Set the independent post-sum, pre-saturation output gain."""
+        return self.set_device_volume_ramp(volume, 0)
+
+    def set_device_volume_ramp(self, target: int, frames: int) -> bool:
+        """Ramp the device gain on the output clock, without changing voices."""
+        if (type(target) is not int or type(frames) is not int
+                or not 0 <= frames <= MAX_VOLUME_RAMP_FRAMES):
+            return False
+        self.sync()
+        target = min(VOLUME_UNITY, target & 0xFFFFFFFF)
+        if frames == 0 or self.device_volume == target:
+            self.device_volume = target
+            self.device_volume_ramp = None
+        else:
+            self.device_volume_ramp = (self.device_volume, target, frames, 0)
+        return True
+
+    def get_device_volume(self) -> int:
+        """Observe the gain for the next output frame."""
+        self.sync()
+        return self.device_volume
 
     def set_volume(self, handle: int, volume: int) -> bool:
         """Set a voice volume in 1/65536 units, clamped to ``0..1``."""
@@ -720,6 +745,18 @@ class AudioDevice:
         voice.position += frames
         voice.phase = phase
 
+    def _advance_device_volume(self, frames: int) -> None:
+        if self.device_volume_ramp is None:
+            return
+        start, target, duration, elapsed = self.device_volume_ramp
+        elapsed += frames
+        if elapsed >= duration:
+            self.device_volume = target
+            self.device_volume_ramp = None
+        else:
+            self.device_volume = self._ramp_gain(start, target, duration, elapsed)
+            self.device_volume_ramp = (start, target, duration, elapsed)
+
     def _mix_frame(self) -> None:
         left = 0
         right = 0
@@ -731,6 +768,12 @@ class AudioDevice:
                 left += routed_left
                 right += routed_right
             self._advance(voice, 1)
+        # Sum the routed voices first, then attenuate the unclipped mix.
+        # Unity is exactly the legacy mixer, including its rounding.
+        if self.device_volume != VOLUME_UNITY:
+            left = _scale(left, self.device_volume)
+            right = _scale(right, self.device_volume)
+        self._advance_device_volume(1)
         self.capture += (_saturate(left).to_bytes(2, "little", signed=True)
                          + _saturate(right).to_bytes(2, "little", signed=True))
         overflow = len(self.capture) - MAX_CAPTURE_FRAMES * BYTES_PER_FRAME
@@ -753,6 +796,7 @@ class AudioDevice:
         if skipped:
             for voice in self.voices.values():
                 self._advance(voice, skipped)
+            self._advance_device_volume(skipped)
             self.rendered += skipped
             due -= skipped
         for _ in range(due):
@@ -842,6 +886,7 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "SubmitS32Buffer", "QueueS32Buffer", "SubmitMonoS32Buffer", "QueueMonoS32Buffer",
                  "SubmitF32Buffer", "QueueF32Buffer", "SubmitMonoF32Buffer", "QueueMonoF32Buffer",
                  "SubmitF64Buffer", "QueueF64Buffer", "SubmitMonoF64Buffer", "QueueMonoF64Buffer",
+                 "SetDeviceVolume", "SetDeviceVolumeRamp", "GetDeviceVolume",
                  "SetVoiceVolume", "SetVoiceVolumeRamp", "SetVoiceChannelVolumes",
                  "SetVoiceChannelVolumeRamp", "SetVoiceOutputMatrix", "GetVoiceOutputMatrix",
                  "SetVoiceOutputMatrixRamp",
@@ -912,6 +957,15 @@ def audio_services(device: AudioDevice, memory):
             return int(pcm is not None and device.queue(
                 handle, pcm, frames, channels=channels, sample_bytes=sample_bytes, float32=float32, float64=float64))
         return service
+
+    def set_device_volume(volume=0, *_rest):
+        return int(device.set_device_volume(volume))
+
+    def set_device_volume_ramp(target=0, frames=0, *_rest):
+        return int(device.set_device_volume_ramp(target, frames & 0xFFFFFFFF))
+
+    def get_device_volume(*_rest):
+        return device.get_device_volume()
 
     def set_voice_volume(handle=0, volume=0, *_rest):
         return 1 if device.set_volume(handle, volume) else 0
@@ -1088,6 +1142,9 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "QueueF64Buffer"): queue_pcm(CHANNELS, 8, float64=True),
         ("audio.dll", "SubmitMonoF64Buffer"): submit_pcm(1, 8, float64=True),
         ("audio.dll", "QueueMonoF64Buffer"): queue_pcm(1, 8, float64=True),
+        ("audio.dll", "SetDeviceVolume"): set_device_volume,
+        ("audio.dll", "SetDeviceVolumeRamp"): set_device_volume_ramp,
+        ("audio.dll", "GetDeviceVolume"): get_device_volume,
         ("audio.dll", "SetVoiceVolume"): set_voice_volume,
         ("audio.dll", "SetVoiceVolumeRamp"): set_voice_volume_ramp,
         ("audio.dll", "SetVoiceChannelVolumes"): set_voice_channel_volumes,

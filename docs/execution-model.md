@@ -4264,6 +4264,25 @@ allocation-family ownership, not a separately enumerable process heap.
   observes the current coefficients. Invalid pointer, handle, size,
   coefficient or duration fails before synchronization; valid
   requests snapshot the complete input and return one.
+- `SetDeviceVolume(target)`, `SetDeviceVolumeRamp(target, frames)`,
+  and `GetDeviceVolume()` control the independent device-wide output
+  gain (initially 65536). The low DWORD gain is clamped to 0..65536;
+  ramp duration is the low DWORD in 0..480,000 output frames. Invalid
+  duration returns zero before synchronizing. A valid setter returns
+  one; the query synchronizes and returns the gain of the next frame.
+  After each voice has been routed and rounded, the mixer sums the
+  still-unclipped contributions, multiplies both sums by the device
+  gain and divides by 65536 with signed nearest rounding, ties away
+  from zero. Only then does it saturate to s16, so attenuation can
+  prevent clipping rather than merely reduce clipped samples. Unity
+  leaves the earlier mixing path unchanged. The ramp uses the same
+  endpoint interpolation as a voice gain, advances with the output
+  clock even with no active voices, and jumps directly over omitted
+  capture frames. Retargeting starts from the reached gain; a zero
+  duration or immediate setter cancels the ramp. No voice state,
+  source consumption or completions depend on device gain, and it
+  survives voice release/reuse. These are synthetic imports, not
+  control over the host audio endpoint.
 - `SetVoiceVolumeRamp(handle, target, frames)` schedules one linear
   master-gain transition over 0..480,000 output frames (up to ten seconds).
   Target and duration use the low DWORD; the target is clamped as for
