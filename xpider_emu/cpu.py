@@ -28,7 +28,7 @@ packed pack/unpack and word multiplies, per-lane shifts, logical operations,
 and packed integer add/subtract/compares, scalar and packed single/double
 arithmetic and comparisons, and integer/float conversions. The 0F 38 and
 0F 3A maps add PSHUFB, PTEST, PABS, PMOVSX/PMOVZX, SSE4.1 min/max, PMULDQ,
-PMULLD, PCMPEQQ/PCMPGTQ, PACKUSDW, PEXTR/PINSR, PALIGNR, ROUND*, the
+PMULLD, PHMINPOSUW, PCMPEQQ/PCMPGTQ, PACKUSDW, PEXTR/PINSR, PALIGNR, ROUND*, the
 immediate and variable blends, PCLMULQDQ, MOVBE and CRC32. Non-temporal
 MOVNTPS/MOVNTPD/MOVNTDQ stores are accepted with alignment checks. Rounding
 is fixed to round-to-nearest-even and MXCSR exceptions are not modeled. x87
@@ -45,7 +45,7 @@ packed MADD/MSUB/NMADD/NMSUB and the packed ADDSUB/SUBADD lane variants use
 exact single-rounding arithmetic. AVX2 adds VSIB gathers (VPGATHER*,
 VGATHER*) and the VPMASKMOVD/Q and VMASKMOVPS/PD masked moves. VEX also
 covers the bitwise AND/ANDN/OR/XOR families, VMOVD/VMOVQ, VPHADD/VPHSUB,
-VPMADDUBSW, VPSIGN, VPMULHRSW and the is4-masked VPBLENDVB/VBLENDVPS/
+VPMADDUBSW, VPSIGN, VPMULHRSW, VPHMINPOSUW and the is4-masked VPBLENDVB/VBLENDVPS/
 VBLENDVPD. Only the explicitly aligned moves and the non-temporal stores
 check alignment; other SSE/AVX memory operands may be unaligned.
 The scalar BMI1 subset (ANDN, BEXTR, BLSI/BLSMSK/BLSR) and BMI2 subset
@@ -1226,6 +1226,11 @@ class CPU:
                 result = self._xmm_lane_combine(destination, source, 32, "mul")
             self.xmm[f"xmm{reg}"] = result
             return
+        if opcode == 0x41:
+            _, reg, rm = self._modrm(rex)
+            source = self._read_xmm_operand(rm, aligned=False)
+            self.xmm[f"xmm{reg}"] = self._xmm_minposuw(source)
+            return
         if 0x38 <= opcode <= 0x3F:
             bits, signed = {0x38: (8, True), 0x39: (32, True),
                             0x3A: (16, False), 0x3B: (32, False),
@@ -1239,6 +1244,13 @@ class CPU:
             return
         raise UnsupportedInstruction(
             f"unsupported opcode 66 0f 38 {opcode:02x} at {start:#x}")
+
+    @staticmethod
+    def _xmm_minposuw(source: int) -> int:
+        """Reduce eight unsigned words, retaining the first minimum's index."""
+        lanes = [(source >> (16 * i)) & 0xFFFF for i in range(8)]
+        minimum = min(lanes)
+        return minimum | (lanes.index(minimum) << 16)
 
     @staticmethod
     def _xmm_horizontal(target: int, source: int, bits: int,
@@ -2599,6 +2611,13 @@ class CPU:
                 _, reg, rm = self._modrm(rex)
                 source = self._read_vex_operand(rm, bits, aligned=False)
                 self._write_vector(reg, self._packed_abs(source, lane_bits, bits), bits)
+                return
+            if opcode == 0x41:
+                if bits != 128 or vvvv != 0:
+                    raise UnsupportedInstruction(f"reserved VPHMINPOSUW encoding at {start:#x}")
+                _, reg, rm = self._modrm(rex)
+                source = self._read_vex_operand(rm, 128, aligned=False)
+                self._write_vector(reg, self._xmm_minposuw(source), 128)
                 return
             if opcode in PACKED_WIDEN_SIZES:
                 if vvvv != 0:

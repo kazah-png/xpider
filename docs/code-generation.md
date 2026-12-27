@@ -718,6 +718,13 @@ are legacy register/memory ALU records, not emitted VEX operations;
 the Python JIT and direct native core also execute their 128/256-bit
 VEX counterparts.
 
+Kind 175 adds legacy PHMINPOSUW, a flag-neutral full-XMM
+source reduction with the checked register/memory ALU records.
+It writes the minimum unsigned word and first matching position,
+zeroes the rest of the XMM result, and leaves upper YMM unchanged.
+The VEX.128 form has decoded Python JIT/direct native execution but
+still crosses the emitted-block boundary.
+
 Legacy PTEST uses separate register and memory IR operations (70/71),
 rather than a kind in the flag-neutral packed ALU range. Its native
 helper checks an aligned m128 or reads an XMM register, then replaces

@@ -642,6 +642,10 @@ def _decode_vex(window, address):
             return None
         return length + 1, _vex_delegate(window[0], address,
                                          next_rip + 1), False
+    if map_id == 2 and prefix == 1 and opcode == 0x41:
+        if bits != 128 or vvvv != 0:
+            return None
+        return length, _sse_minposuw(reg, operand, next_rip, vex=True), False
     if map_id == 2 and prefix == 1 and opcode in PACKED_WIDEN_SIZES:
         if vvvv != 0:
             return None
@@ -715,7 +719,7 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
         return length, _nop, False
     if mandatory == 0x66 and second == 0x38:
         if length >= len(window) or window[length] not in (*range(12), 0x17, 0x1C, 0x1D, 0x1E,
-                                                      *PACKED_WIDEN_SIZES, 0x28, 0x29, 0x2B, 0x37, *range(0x38, 0x41)):
+                                                      *PACKED_WIDEN_SIZES, 0x28, 0x29, 0x2B, 0x37, *range(0x38, 0x42)):
             return None
         third = window[length]
         decoded = _decode_modrm(window, length + 1, rex)
@@ -730,6 +734,8 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
             kind = {0x28: ("muldq", 32), 0x29: ("eq", 64),
                     0x2B: ("pack_u", 32), 0x37: ("gt", 64)}[third]
             return length, _sse_lanewise(kind, reg, operand, address + length), False
+        if third == 0x41:
+            return length, _sse_minposuw(reg, operand, address + length), False
         if 0x38 <= third <= 0x40:
             kind = (("min_s", 8), ("min_s", 32), ("min_u", 16), ("min_u", 32),
                     ("max_s", 8), ("max_s", 32), ("max_u", 16), ("max_u", 32),
@@ -1944,6 +1950,19 @@ def _decode_sse(window, address, length, rex, width, mandatory, second):
     if store:
         return length, _sse_store(reg, operand, scalar, aligned, next_rip), False
     return length, _sse_load(reg, operand, scalar, aligned, next_rip), False
+
+
+def _sse_minposuw(reg, operand, next_rip, *, vex=False):
+    def handler(cpu):
+        cpu.rip = next_rip
+        source = _vector_read(cpu, operand, next_rip, False)
+        result = cpu._xmm_minposuw(source)
+        if vex:
+            cpu._write_vector(reg, result, 128)
+        else:
+            cpu.xmm[f"xmm{reg}"] = result
+        return False
+    return handler
 
 
 def _sse_ptest(reg, operand, next_rip):

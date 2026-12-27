@@ -1335,6 +1335,7 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
                third == 0x29 ? (int)XPIDER_VEC_EQ64 :
                third == 0x37 ? (int)XPIDER_VEC_GT64 :
                third == 0x2B ? (int)XPIDER_VEC_PACKUSDW :
+               third == 0x41 ? (int)XPIDER_VEC_MINPOSUW :
                packed_widen_kind(third) >= 0 ? packed_widen_kind(third) :
                horizontal_kind(third);
         if (kind < 0) return -1;
@@ -1597,6 +1598,19 @@ static void pshufb_lane(uint64_t source_low, uint64_t source_high,
 
 static uint64_t abs_lanes(uint64_t value, unsigned lane_bits);
 
+static uint64_t minposuw(const uint64_t source[2]) {
+    uint64_t minimum = source[0] & 0xffffu;
+    unsigned lane, position = 0;
+    for (lane = 1; lane < 8; lane++) {
+        uint64_t value = (source[lane / 4] >> (16 * (lane % 4))) & 0xffffu;
+        if (value < minimum) {
+            minimum = value;
+            position = lane;
+        }
+    }
+    return minimum | ((uint64_t)position << 16);
+}
+
 static void xmm_apply_lanes(xpider_cpu *cpu, unsigned reg, unsigned kind,
                             uint64_t low, uint64_t high) {
     unsigned bits, half_index, shift;
@@ -1625,6 +1639,10 @@ static void xmm_apply_lanes(xpider_cpu *cpu, unsigned reg, unsigned kind,
         return;
     }
     switch (kind) {
+        case XPIDER_VEC_MINPOSUW:
+            cpu->xmm[reg][0] = minposuw(source);
+            cpu->xmm[reg][1] = 0;
+            return;
         case XPIDER_VEC_SIGN8:
         case XPIDER_VEC_SIGN16:
         case XPIDER_VEC_SIGN32:
@@ -4212,6 +4230,15 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
         set_flag(cpu, XPIDER_FLAG_PF, 0);
         set_flag(cpu, XPIDER_FLAG_SF, 0);
         set_flag(cpu, XPIDER_FLAG_OF, 0);
+        return 1;
+    }
+    if (vex.map == 2 && vex.pp == 1 && opcode == 0x41) {
+        if (vex.bits != 128 || vex.vvvv != 0) return -1;
+        if (!decode_modrm(cpu, vex.rex, &reg, &op)) return 0;
+        if (!read_vec_operand(cpu, &op, 128, 0, cpu->rip, source)) return 0;
+        result[0] = minposuw(source);
+        result[1] = 0;
+        write_vec(cpu, reg, 128, result);
         return 1;
     }
     if (vex.map == 2 && vex.pp == 1

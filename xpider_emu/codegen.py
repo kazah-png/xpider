@@ -143,7 +143,9 @@ XMM_SSE41_KINDS.update({0x28: 138, 0x29: 139, 0x37: 140, 0x2B: 141})
 # 160..171 leave the memory-mode bit (4) and reserved 142..159 clear.
 XMM_WIDEN_KINDS = {base + i: 160 + group * 6 + i
                    for group, base in enumerate((0x20, 0x30)) for i in range(6)}
-XMM_MAP38_KINDS = {**XMM_SSSE3_KINDS, **XMM_SSE41_KINDS, **XMM_WIDEN_KINDS}
+XMM_MINPOSUW = 175
+XMM_MAP38_KINDS = {**XMM_SSSE3_KINDS, **XMM_SSE41_KINDS, **XMM_WIDEN_KINDS,
+                   0x41: XMM_MINPOSUW}
 XMM_CVTPD2PS, XMM_CVTPS2PD = 173, 174
 
 # The source width of a widening load, as it travels in the address word.

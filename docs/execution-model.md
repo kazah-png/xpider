@@ -320,6 +320,15 @@ ones, W is ignored, and VEX.128 clears the upper YMM half while
 VEX.256 fills it from subsequent low-source lanes. These VEX
 forms execute directly in the native core and Python JIT. See
 [Intel SDM, PMOVSX and PMOVZX](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+PHMINPOSUW (`66 0F 38 41 /r`) and its VEX.128 counterpart
+reduce all eight unsigned source words, choosing the lowest lane index
+when minima tie. The result occupies the lowest word and bits 16–18;
+the other XMM bits are zero. Legacy execution preserves the high YMM
+half while VEX clears it. Both preserve flags and require a complete
+m128 source (the existing relaxed data-alignment policy applies).
+VEX.L must be zero and encoded VEX.vvvv must be all ones; W is ignored.
+See [Intel SDM, PHMINPOSUW](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+
 This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
 
 ## AVX / VEX arithmetic

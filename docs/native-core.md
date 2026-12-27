@@ -164,6 +164,13 @@ share one checked packed ALU path; a full source read occurs before
 the XMM result is published, and legacy high YMM and flags remain
 unchanged.
 
+PHMINPOSUW and VPHMINPOSUW share one native unsigned minimum
+and position reduction, with strict first-tie selection and complete
+source snapshots. The legacy form runs in emitted blocks as a packed
+ALU kind; the VEX.128 form runs in the direct native core with its
+usual upper-half clearing and reserved-field validation. Neither
+changes flags.
+
 All twelve legacy PMOVSX/PMOVZX forms and both VEX widths now
 share one unsigned bit-level widening helper. Legacy m16/m32/m64 and
 VEX m16/m32/m64/m128 sources read exactly the bytes required by the

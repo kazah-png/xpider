@@ -142,7 +142,7 @@ class PrecisionTests(unittest.TestCase):
         for kind in (codegen.XMM_CVTPD2PS, codegen.XMM_CVTPS2PD):
             raw = codegen.xmm_alu(kind, 9, src=15)
             mem = codegen.xmm_alu(kind, 9, base=0)
-            for bad in ((*raw[:4], 172<<16), (*raw[:4], 175<<16),
+            for bad in ((*raw[:4], 172<<16), (*raw[:4], 176<<16),
                         (*raw[:4], 256<<16), (raw[0], 16, *raw[2:]),
                         (raw[0], raw[1], 16, *raw[3:]),
                         (raw[0]|codegen.WIDTH_32, *raw[1:]),

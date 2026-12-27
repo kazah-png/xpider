@@ -241,6 +241,7 @@ XPIDER_API int xpider_xmm_move(xpider_cpu *cpu, uint64_t operand,
 #define XPIDER_VEC_WIDEN_LAST 171u
 #define XPIDER_VEC_CVTPD2PS 173u
 #define XPIDER_VEC_CVTPS2PD 174u
+#define XPIDER_VEC_MINPOSUW 175u
 #define XPIDER_VEC_MEMORY 16u
 #define XPIDER_VEC_VALID(kind) ((kind) <= XPIDER_VEC_EQ16 || \
     ((kind) >= XPIDER_VEC_GT8 && (kind) <= XPIDER_VEC_LAST) || \
@@ -248,7 +249,8 @@ XPIDER_API int xpider_xmm_move(xpider_cpu *cpu, uint64_t operand,
     ((kind) >= XPIDER_VEC_HORIZONTAL_FIRST && (kind) <= XPIDER_VEC_MULHRSW) || \
     ((kind) >= XPIDER_VEC_SSE41_FIRST && (kind) <= XPIDER_VEC_SSE41_LAST) || \
     ((kind) >= XPIDER_VEC_WIDEN_FIRST && (kind) <= XPIDER_VEC_WIDEN_LAST) || \
-    (kind) == XPIDER_VEC_CVTPD2PS || (kind) == XPIDER_VEC_CVTPS2PD)
+    (kind) == XPIDER_VEC_CVTPD2PS || (kind) == XPIDER_VEC_CVTPS2PD || \
+    (kind) == XPIDER_VEC_MINPOSUW)
 XPIDER_API int xpider_xmm_alu(xpider_cpu *cpu, uint64_t operand,
                               unsigned reg, uint64_t mode);
 /* PTEST is flag-changing and reads an aligned m128 or an XMM register. */
