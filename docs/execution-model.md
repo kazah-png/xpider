@@ -416,20 +416,23 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   MULX retains the high half (both inputs are captured before either
   write). RORX rotates by an imm8 and requires encoded VEX.vvvv=1111b.
   Invalid BMI2 prefix forms are rejected before reading guest data.
-  The seven flag-neutral forms execute with decoded operands in the
-  Python JIT and directly in the portable native core, at both scalar
-  widths; emitted blocks continue to fall back for these VEX forms.
+  All thirteen forms (the six flag-changing and seven flag-neutral
+  operations) execute with decoded operands in the Python JIT and
+  directly in the portable native core, at both scalar widths.
+  Unsupported BLS group extensions and lengths are rejected before
+  reading the data operand. Emitted blocks continue to fall back for
+  these VEX forms.
   Memory forms read exactly m32/m64, including unaligned and
   RIP-relative inputs, with the RORX immediate included in next RIP.
-  No host BMI2 instructions are required and no CPUID bits are added.
+  No host BMI1/BMI2 instructions are required and no CPUID bits are added.
 - ANDN clears CF and OF and sets ZF/SF from the result. BEXTR clears CF and OF
   and sets ZF from the result. BLSI sets CF when the source is non-zero,
   whereas BLSR and BLSMSK set CF when the source is zero; all three clear OF
   and set ZF/SF from the result, except BLSMSK which always clears ZF. BZHI
   clears OF, sets ZF/SF from the result and sets CF when the index is at or
   above the operand width.
-- Flags the manuals leave undefined (PF and AF for the BMI1 group, and SF for
-  BEXTR) are preserved instead of being invented. SHLX, SARX, SHRX, PEXT,
+- Flags the manuals leave undefined (PF and AF for these flag-changing forms,
+  and SF for BEXTR) are preserved instead of being invented. SHLX, SARX, SHRX, PEXT,
   PDEP, MULX and RORX leave every modeled flag unchanged.
 - Shift counts come from the low five or six bits of vvvv, or from the low
   five or six bits of the RORX imm8, matching the operand size.

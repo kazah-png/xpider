@@ -103,6 +103,11 @@ VEX_IMMEDIATE_SHIFTS = {
 }
 
 
+# Scalar VEX.0F38 pp=0 flag-changing forms. F3 uses an opcode extension.
+BMI_FLAG_FORMS = {0xF2: "andn", 0xF5: "bzhi", 0xF7: "bextr"}
+BMI_FLAG_GROUP = {1: "blsr", 2: "blsmsk", 3: "blsi"}
+
+
 # Flag-neutral general-purpose BMI2 forms (map, pp, opcode).
 BMI2_NEUTRAL_FORMS = {
     (2, 1, 0xF7): "shlx", (2, 2, 0xF7): "sarx", (2, 3, 0xF7): "shrx",
@@ -1951,6 +1956,38 @@ class CPU:
             total = cls._fp_operation(0x58, total, value, 32)
         return (masked & 0xFFFFFFFF) | ((total & 0xFFFFFFFF) << 32)
 
+    def _bmi_flags(self, kind, dest, other, rm, width):
+        """Read the complete scalar operand, then publish result and defined flags."""
+        mask = (1 << width) - 1
+        source = self._read_operand(rm, width)
+        control = self._read_reg(other, width)
+        carry = False
+        if kind == "andn":
+            result = ~control & source
+        elif kind == "bextr":
+            begin, length = control & 0xFF, (control >> 8) & 0xFF
+            result = (source >> begin) & ((1 << length) - 1) if begin < width else 0
+        elif kind == "bzhi":
+            count = control & 0xFF
+            carry = count >= width
+            result = source if carry else source & ((1 << count) - 1)
+        elif kind == "blsr":
+            result = source & (source - 1)
+            carry = source == 0
+        elif kind == "blsmsk":
+            result = source ^ (source - 1)
+            carry = source == 0
+        else:  # blsi
+            result = source & -source
+            carry = source != 0
+        result &= mask
+        self._write_reg(dest, result, width)
+        self.flags["cf"], self.flags["of"] = carry, False
+        self.flags["zf"] = result == 0  # BLSMSK is never zero.
+        # Undefined flags retain their old values in the deterministic model.
+        if kind != "bextr":
+            self.flags["sf"] = bool(result & (1 << (width - 1)))
+
     def _bmi2_neutral(self, kind, reg, vvvv, rm, width, immediate=0):
         """Execute checked scalar BMI2 operands without touching flags."""
         mask = (1 << width) - 1
@@ -2467,84 +2504,21 @@ class CPU:
                           & ~((1 << target_bits) - 1)) | converted
                 self._write_vector(reg, merged, 128)
                 return
-        if map_id == 2 and prefix == 0:
-            # Flag-changing BMI1 and BMI2: ANDN, BEXTR, BLSI/BLSMSK/BLSR
-            # and BZHI. These only exist
-            # in the VEX.L=0 scalar encoding with the implicit 66/F2/F3
-            # prefix field cleared.
-            if opcode in (0xF2, 0xF3, 0xF5, 0xF7):
-                if bits != 128:
+        if map_id == 2 and prefix == 0 and (opcode in BMI_FLAG_FORMS or opcode == 0xF3):
+            if bits != 128:
+                raise UnsupportedInstruction(f"BMI instruction requires VEX.L=0 at {start:#x}")
+            width = 64 if rex & 8 else 32
+            extension, reg, rm = self._modrm(rex)
+            if opcode == 0xF3:
+                kind = BMI_FLAG_GROUP.get(extension)
+                if kind is None:
                     raise UnsupportedInstruction(
-                        f"BMI instruction requires VEX.L=0 at {start:#x}")
-                width = 64 if rex & 8 else 32
-                mask = (1 << width) - 1
-                sign = 1 << (width - 1)
-                if opcode == 0xF2:
-                    # ANDN: dest = ~vvvv & r/m.
-                    _, reg, rm = self._modrm(rex)
-                    source = self._read_operand(rm, width)
-                    result = (~self._read_reg(vvvv, width)) & source & mask
-                    self._write_reg(reg, result, width)
-                    self.flags["cf"] = self.flags["of"] = False
-                    self.flags["zf"] = result == 0
-                    self.flags["sf"] = bool(result & sign)
-                    return
-                if opcode == 0xF7:
-                    # BEXTR: start in control[7:0], length in control[15:8].
-                    _, reg, rm = self._modrm(rex)
-                    control = self._read_reg(vvvv, width)
-                    source = self._read_operand(rm, width)
-                    begin = control & 0xFF
-                    length = (control >> 8) & 0xFF
-                    result = 0
-                    if begin < width and length:
-                        result = (source >> begin) & ((1 << length) - 1) & mask
-                    self._write_reg(reg, result, width)
-                    self.flags["cf"] = self.flags["of"] = False
-                    self.flags["zf"] = result == 0
-                    return
-                if opcode == 0xF3:
-                    # BLS* write their NDD result to vvvv and use ModRM.reg as
-                    # the opcode extension (1 = BLSR, 2 = BLSMSK, 3 = BLSI).
-                    extension, _, rm = self._modrm(rex)
-                    if extension not in (1, 2, 3):
-                        raise UnsupportedInstruction(
-                            f"unsupported BLS extension /{extension} at {start:#x}")
-                    source = self._read_operand(rm, width)
-                    if extension == 1:
-                        result = (source - 1) & source
-                        zero = result == 0
-                    elif extension == 2:
-                        result = source ^ ((source - 1) & mask)
-                        # BLSMSK defines ZF as cleared, which matches the
-                        # non-zero result it always produces.
-                        zero = False
-                    else:
-                        result = source & (-source & mask)
-                        zero = result == 0
-                    self._write_reg(vvvv, result, width)
-                    # BLSI reports a non-zero source in CF; BLSR and BLSMSK
-                    # report a zero source instead.
-                    self.flags["cf"] = source != 0 if extension == 3 else source == 0
-                    self.flags["of"] = False
-                    self.flags["zf"] = zero
-                    self.flags["sf"] = bool(result & sign)
-                    return
-                # BZHI: bit index in vvvv, source in r/m.
-                _, reg, rm = self._modrm(rex)
-                index = self._read_reg(vvvv, width) & 0xFF
-                source = self._read_operand(rm, width)
-                if index >= width:
-                    result = source
-                    self.flags["cf"] = True
-                else:
-                    result = source & ((1 << index) - 1)
-                    self.flags["cf"] = False
-                self._write_reg(reg, result, width)
-                self.flags["of"] = False
-                self.flags["zf"] = result == 0
-                self.flags["sf"] = bool(result & sign)
-                return
+                        f"unsupported BLS extension /{extension} at {start:#x}")
+                reg = vvvv
+            else:
+                kind = BMI_FLAG_FORMS[opcode]
+            self._bmi_flags(kind, reg, vvvv, rm, width)
+            return
         bmi2 = BMI2_NEUTRAL_FORMS.get((map_id, prefix, opcode))
         if bmi2 is not None:
             if bits != 128 or (bmi2 == "rorx" and vvvv != 0):

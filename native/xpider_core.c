@@ -4057,6 +4057,53 @@ static int run_vex_lane_form(xpider_cpu *cpu, struct vex_prefix *vex,
     return -2;                              /* not one of ours */
 }
 
+/* Flag-changing scalar BMI1/BMI2. A complete operand read precedes
+ * all register and flag writes; undefined flags preserve the model's
+ * prior value. Mask construction never shifts by the operand width. */
+static int run_bmi_flags(xpider_cpu *cpu, struct vex_prefix *vex,
+                         uint8_t opcode) {
+    struct operand op;
+    unsigned width = (vex->rex & 8) ? 64 : 32;
+    uint64_t mask = width_mask(width), source, control, result;
+    unsigned begin, length, extension;
+    int reg, carry = 0;
+    if (vex->map != 2 || vex->pp != 0 ||
+        (opcode != 0xF2 && opcode != 0xF3 && opcode != 0xF5 && opcode != 0xF7))
+        return -2;
+    if (vex->bits != 128) return -1;
+    if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+    extension = (unsigned)reg & 7;
+    if (opcode == 0xF3 && (extension < 1 || extension > 3)) return -1;
+    if (!read_operand(cpu, &op, width, cpu->rip, &source)) return 0;
+    control = cpu->regs[vex->vvvv] & mask;
+    if (opcode == 0xF2) {
+        result = ~control & source;
+    } else if (opcode == 0xF7) {
+        begin = (unsigned)control & 0xFF;
+        length = ((unsigned)control >> 8) & 0xFF;
+        result = begin < width ? source >> begin : 0;
+        if (length < width) result &= ((UINT64_C(1) << length) - 1);
+    } else if (opcode == 0xF5) {
+        begin = (unsigned)control & 0xFF;
+        carry = begin >= width;
+        result = carry ? source : source & ((UINT64_C(1) << begin) - 1);
+    } else {
+        reg = (int)vex->vvvv;
+        if (extension == 1) result = source & (source - 1);
+        else if (extension == 2) result = source ^ (source - 1);
+        else result = source & (UINT64_C(0) - source);
+        carry = extension == 3 ? source != 0 : source == 0;
+    }
+    result &= mask;
+    write_reg(cpu, reg, result, width);
+    set_flag(cpu, XPIDER_FLAG_CF, carry);
+    set_flag(cpu, XPIDER_FLAG_OF, 0);
+    set_flag(cpu, XPIDER_FLAG_ZF, result == 0);
+    if (opcode != 0xF7)
+        set_flag(cpu, XPIDER_FLAG_SF, (result & (UINT64_C(1) << (width-1))) != 0);
+    return 1;
+}
+
 /* Flag-neutral VEX-encoded general-purpose BMI2. The complete scalar
  * input is read before publishing either destination, independent of host
  * BMI2 support. Invalid prefix fields are rejected before any data access. */
@@ -4123,7 +4170,9 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
     if (!decode_vex(cpu, first, &vex)) return 0;
     if (!fetch8(cpu, &opcode)) return 0;
     {
-        int handled = run_bmi2_neutral(cpu, &vex, opcode);
+        int handled = run_bmi_flags(cpu, &vex, opcode);
+        if (handled != -2) return handled;
+        handled = run_bmi2_neutral(cpu, &vex, opcode);
         if (handled != -2) return handled;
     }
     words = vex.bits / 64;

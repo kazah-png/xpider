@@ -19,7 +19,7 @@ device registers a write hook on guest memory and drops any cached block whose
 bytes were overwritten.
 """
 
-from .cpu import (BMI2_NEUTRAL_FORMS, DivideError, PACKED_COUNT_SHIFTS, PACKED_WIDEN_SIZES, REGISTERS,
+from .cpu import (BMI2_NEUTRAL_FORMS, BMI_FLAG_FORMS, BMI_FLAG_GROUP, DivideError, PACKED_COUNT_SHIFTS, PACKED_WIDEN_SIZES, REGISTERS,
                   VEX_IMMEDIATE_SHIFTS, VEX_VARIABLE_SHIFTS)
 from .memory import MemoryFault
 
@@ -613,6 +613,15 @@ def _decode_vex(window, address):
         return None
     length, reg, operand = decoded
     next_rip = address + length
+    if map_id == 2 and prefix == 0 and (opcode in BMI_FLAG_FORMS or opcode == 0xF3):
+        if bits != 128:
+            return None
+        kind = BMI_FLAG_GROUP.get(reg & 7) if opcode == 0xF3 else BMI_FLAG_FORMS[opcode]
+        if kind is None:
+            return None
+        dest = vvvv if opcode == 0xF3 else reg
+        return length, _bmi_flags(kind, dest, vvvv, operand, 64 if rex & 8 else 32,
+                                  next_rip), False
     bmi2 = BMI2_NEUTRAL_FORMS.get((map_id, prefix, opcode))
     if bmi2 is not None:
         if bits != 128 or (bmi2 == "rorx" and vvvv != 0):
@@ -2103,6 +2112,15 @@ def _vex_delegate(prefix_byte, start, next_rip):
             cpu.rip = _s
             raise
         cpu.rip = _n
+        return False
+    return handler
+
+
+def _bmi_flags(kind, dest, other, operand, width, next_rip):
+    """Compile scalar flag-changing operands, not a byte decoder."""
+    def handler(cpu, _k=kind, _d=dest, _v=other, _o=operand, _w=width, _n=next_rip):
+        cpu.rip = _n
+        cpu._bmi_flags(_k, _d, _v, _guest_operand(cpu, _o, _n), _w)
         return False
     return handler
 
