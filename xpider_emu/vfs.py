@@ -81,6 +81,8 @@ ERROR_INVALID_ADDRESS = 487
 ERROR_FILE_INVALID = 1006
 ERROR_MAPPED_ALIGNMENT = 1132
 PAGE_READONLY = 2
+PAGE_WRITECOPY = 8
+FILE_MAP_COPY = 1
 FILE_MAP_READ = 4
 MAX_MAPPINGS = 32
 MAX_VIEWS = 32
@@ -597,8 +599,16 @@ class VirtualFiles:
         self._mappings[mapping] = (data, size or len(data))
         return mapping, 0
 
-    def map_view(self, memory, handle: int, offset: int, size: int) -> tuple[int, int]:
-        """Copy an exact read-only slice into a bounded synthetic guest view."""
+    def map_view(self, memory, handle: int, offset: int, size: int,
+                 *, access: int = FILE_MAP_READ) -> tuple[int, int]:
+        """Copy an exact slice into a bounded read-only or private writable view.
+
+        File contents and the mapping object remain immutable. FILE_MAP_COPY
+        is modeled by an eager private copy of the complete selected span,
+        not native page-fault-driven copy-on-write or writable file backing.
+        """
+        if type(access) is not int or access not in (FILE_MAP_READ, FILE_MAP_COPY):
+            return 0, ERROR_ACCESS_DENIED
         entry = self._mappings.get(handle)
         if entry is None:
             return 0, ERROR_INVALID_HANDLE
@@ -630,7 +640,8 @@ class VirtualFiles:
         if candidate + size > end:
             return 0, ERROR_NOT_ENOUGH_MEMORY
         try:
-            token = memory.map(candidate, size, "r", data[offset:offset+size])
+            token = memory.map(candidate, size, "rw" if access == FILE_MAP_COPY else "r",
+                               data[offset:offset+size])
         except MemoryError:
             return 0, ERROR_NOT_ENOUGH_MEMORY
         except ValueError:
@@ -979,17 +990,15 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         return 1 if table.find_close(handle) else fail(ERROR_INVALID_HANDLE)
 
     def create_file_mapping(handle, security, protection, high, low, name):
-        if security or name or protection & 0xFFFFFFFF != PAGE_READONLY:
+        if security or name or protection & 0xFFFFFFFF not in (PAGE_READONLY, PAGE_WRITECOPY):
             return fail(ERROR_INVALID_PARAMETER)
         size = ((high & 0xFFFFFFFF) << 32) | (low & 0xFFFFFFFF)
         mapping, error = table.create_mapping(handle, size)
         return fail(error) if error else mapping
 
     def map_view_of_file(handle, access, high, low, size):
-        if access & 0xFFFFFFFF != FILE_MAP_READ:
-            return fail(ERROR_ACCESS_DENIED)
         offset = ((high & 0xFFFFFFFF) << 32) | (low & 0xFFFFFFFF)
-        address, error = table.map_view(memory, handle, offset, size)
+        address, error = table.map_view(memory, handle, offset, size, access=access & 0xFFFFFFFF)
         return fail(error) if error else address
 
     def unmap_view_of_file(address=0, *_rest):

@@ -104,6 +104,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- PAGE_WRITECOPY and FILE_MAP_COPY virtual file views. Each copy is
+  independently writable, eagerly allocated under existing quotas and
+  discarded on unmap. The original data and read-only views remain
+  immutable; no shared writable mapping or host writeback.
+
 - Nonindexed indirect instancing (command 100) reads a four-DWORD
   argument record for all six ordinary vertex modes. Clipping can
   generate the count directly, including zero-work suppression

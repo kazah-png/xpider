@@ -1639,7 +1639,7 @@ allocation-family ownership, not a separately enumerable process heap.
   requires FILE_READ_ATTRIBUTES or GENERIC_READ. CloseHandle releases
   the handle; FindClose accepts only search handles.
   [`DuplicateHandle`](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-duplicatehandle)
-  accepts a live regular file, virtual directory or read-only mapping
+  accepts a live regular file, virtual directory or immutable backing mapping
   handle, with both process arguments exactly the synthetic
   GetCurrentProcess pseudo-handle (all 64 bits set). It reads all
   seven ABI arguments, checks a writable eight-byte output before
@@ -1877,20 +1877,27 @@ allocation-family ownership, not a separately enumerable process heap.
   FindClose. FindClose, not CloseHandle, releases them; ordinary file
   operations reject search handles. No host paths or metadata are read.
 - [`CreateFileMappingW`](https://learn.microsoft.com/windows/win32/api/memoryapi/nf-memoryapi-createfilemappingw)
-  accepts a readable virtual file handle, PAGE_READONLY, null security
+  accepts a readable virtual file handle, PAGE_READONLY (2) or PAGE_WRITECOPY (8), null security
   and name pointers, and a high/low DWORD maximum size (zero means the
   whole file). It consumes both extra Win64 stack arguments. A
   nonzero maximum must fit within the immutable file; empty files fail.
   [`MapViewOfFile`](https://learn.microsoft.com/windows/win32/api/memoryapi/nf-memoryapi-mapviewoffile)
-  accepts only FILE_MAP_READ, a 64 KiB-aligned unsigned file offset
+  accepts FILE_MAP_READ (4) or FILE_MAP_COPY (1), a 64 KiB-aligned unsigned file offset
   (two DWORDs), and a fifth stack argument containing the 64-bit byte
   length; zero extends to the mapping's end. The whole requested span
   must fit within the mapping. The first available aligned address in a
   separate synthetic 64 MiB arena is chosen, avoiding other guest
-  mappings. Each view is an exact immutable guest memory snapshot,
-  readable but neither writable nor executable. There is no page
-  rounding, host mapping, named/shared memory, writeback or paging-file
-  backing. Up to 32 mapping handles and 32 views may be live, subject
+  mappings. Both supported creation protections describe the same
+  immutable backing object. Each FILE_MAP_READ view is an exact
+  read-only guest memory snapshot. FILE_MAP_COPY creates an independent
+  exact writable copy of the selected bytes, eagerly charged in full
+  against the guest memory quotas. Writes are private to that one view;
+  simultaneously mapped siblings, the mapping object, original file
+  and subsequent views retain their original bytes. Unmap discards the
+  copy. Both view kinds are non-executable. No native page-fault-driven
+  copy-on-write, page rounding, host mapping, named/shared writable
+  memory, writeback or paging-file backing is modeled. Up to 32 mapping
+  handles and 32 views may be live, subject
   to the existing guest memory quotas. Closing the source file does
   not invalidate its mapping; closing the mapping does not invalidate
   any existing view. [`UnmapViewOfFile`](https://learn.microsoft.com/windows/win32/api/memoryapi/nf-memoryapi-unmapviewoffile)
