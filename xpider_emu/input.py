@@ -59,7 +59,8 @@ XINPUT_CAPABILITIES = struct.pack("<BBHHBB6H", 1, 1, 0, XINPUT_BUTTON_MASK,
 XINPUT_MODULES = ("xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll")
 XINPUT_SYMBOLS = ("XInputGetState", "XInputSetState", "XInputGetCapabilities")
 XINPUT_EXTENDED_MODULES = XINPUT_MODULES[:2]
-XINPUT_EXTENDED_SYMBOLS = ("XInputEnable", "XInputGetKeystroke")
+XINPUT_EXTENDED_SYMBOLS = ("XInputEnable", "XInputGetKeystroke", "XInputGetBatteryInformation")
+XINPUT_BATTERY_BYTES = 2
 XINPUT_ANY = 0xFF
 XINPUT_KEYSTROKE_BYTES = 8
 MAX_XINPUT_KEYSTROKES = 256
@@ -364,6 +365,14 @@ class InputDevice:
         if not self._valid_index(index) or self.state(index) is None:
             return None
         return XINPUT_CAPABILITIES
+
+    def xinput_battery_information(self, index: int, dev_type: int) -> bytes | None:
+        """Return fixed wired-controller or absent-headset metadata."""
+        if dev_type not in (0, 1) or not self._valid_index(index) or self.state(index) is None:
+            return None
+        # BATTERY_TYPE_WIRED / BATTERY_TYPE_DISCONNECTED. Neither device
+        # has a valid battery charge reading; use a deterministic zero byte.
+        return bytes((1 if dev_type == 0 else 0, 0))
 
     def _record_xinput_transition(self, index, previous, current):
         if previous == current:
@@ -819,6 +828,21 @@ def input_services(device: InputDevice, memory):
             return ERROR_INVALID_PARAMETER
         return 0
 
+    def xinput_get_battery_information(index=0, dev_type=0, pointer=0, *_rest):
+        if (type(index) is not int or not device._valid_index(index & 0xFFFFFFFF)
+                or type(dev_type) is not int or (dev_type & 0xFF) not in (0, 1)
+                or type(pointer) is not int or pointer <= 0 or memory is None):
+            return ERROR_INVALID_PARAMETER
+        try:
+            memory.check_write(pointer, XINPUT_BATTERY_BYTES)
+            record = device.xinput_battery_information(index & 0xFFFFFFFF, dev_type & 0xFF)
+            if record is None:
+                return ERROR_DEVICE_NOT_CONNECTED
+            memory.write(pointer, record)
+        except MemoryFault:
+            return ERROR_INVALID_PARAMETER
+        return 0
+
     def get_controller_count(*_args):
         return device.count()
 
@@ -1003,6 +1027,8 @@ def input_services(device: InputDevice, memory):
            for module in XINPUT_MODULES},
         **{(module, "XInputEnable"): xinput_enable for module in XINPUT_EXTENDED_MODULES},
         **{(module, "XInputGetKeystroke"): xinput_get_keystroke for module in XINPUT_EXTENDED_MODULES},
+        **{(module, "XInputGetBatteryInformation"): xinput_get_battery_information
+           for module in XINPUT_EXTENDED_MODULES},
         ("input.dll", "GetControllerPacket"): get_controller_packet,
         ("input.dll", "GetControllerFilteredPacket"):
             lambda *args: get_controller_packet(*args, filtered=True),
@@ -1040,5 +1066,6 @@ def input_service_placeholders():
                for module in XINPUT_MODULES for name in XINPUT_SYMBOLS},
             **{(module, "XInputEnable"): (lambda *_args: 0)
                for module in XINPUT_EXTENDED_MODULES},
-            **{(module, "XInputGetKeystroke"): (lambda *_args: ERROR_DEVICE_NOT_CONNECTED)
-               for module in XINPUT_EXTENDED_MODULES}}
+            **{(module, name): (lambda *_args: ERROR_DEVICE_NOT_CONNECTED)
+               for module in XINPUT_EXTENDED_MODULES
+               for name in XINPUT_EXTENDED_SYMBOLS if name != "XInputEnable"}}

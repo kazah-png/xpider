@@ -4641,6 +4641,18 @@ allocation-family ownership, not a separately enumerable process heap.
   before pressing the new one; changes within one region do not repeat.
   Optional calibration affects neither the thresholds nor the key FIFO.
   Timed repeats, real HID codes and native timing are excluded.
+- Named [XInputGetBatteryInformation](https://learn.microsoft.com/windows/win32/api/xinput/nf-xinput-xinputgetbatteryinformation)
+  is available only through the 1.3 and 1.4 DLL aliases. The slot is
+  a DWORD (0–3), and devType is a BYTE (0 gamepad, 1 headset).
+  Before synchronizing the timeline the callback checks both arguments
+  and the complete two-byte writable [XINPUT_BATTERY_INFORMATION](https://learn.microsoft.com/windows/win32/api/xinput/ns-xinput-xinput_battery_information)
+  record. A connected slot reports type 1 (wired) for its synthetic
+  gamepad or type 0 (disconnected) for its absent headset. In both
+  records the level byte is deterministically zero, not a valid charge
+  reading. Success is 0, disconnected controller 1167 and invalid
+  arguments 87. Failures leave output untouched. This metadata is
+  independent of enable, calibration and motor state; no battery
+  hardware, physical headset, FIFO consumption or last-error change.
 
 
 - `GetControllerPacket(index, pointer)` writes a coherent 40-byte
