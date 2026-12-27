@@ -45,12 +45,26 @@ def clip_triangle_uv_rgba(vertices):
     return _clip(records, depth=True)
 
 
-def _clip(vertices, *, depth):
+def clip_triangle_guarded_xyz(vertices, minimum_w):
+    """Clip signed XYZ/W first against an explicit positive-W guard.
+
+    The guard is in the input's fixed-point units. It is not a hardware
+    near-plane descriptor or a projection of the singular W=0 plane.
+    """
+    if type(minimum_w) is not int or not 1 <= minimum_w <= 0x7FFFFFFF:
+        raise ValueError("invalid positive W guard")
+    return _clip(vertices, depth=True, minimum_w=minimum_w)
+
+
+def _clip(vertices, *, depth, minimum_w=None):
     poly = [tuple(Fraction(v) for v in point) for point in vertices]
     planes = [lambda p: p[-1] + p[0], lambda p: p[-1] - p[0],
               lambda p: p[-1] + p[1], lambda p: p[-1] - p[1]]
     if depth:
         planes.extend((lambda p: p[2], lambda p: p[-1] - p[2]))
+    if minimum_w is not None:
+        # No perspective division occurs while behind or on W=0.
+        planes.insert(0, lambda p: p[-1] - minimum_w)
     for distance in planes:
         if not poly:
             break
@@ -81,6 +95,12 @@ def screen_triangle_list(vertices, x, y, width, height):
 def screen_depth_triangle_list(vertices, x, y, width, height):
     """Emit integer XY and normalized D32 after exact six-plane clipping."""
     return _screen_fan(clip_triangle_xyz(vertices), x, y, width, height, depth=True)
+
+
+def screen_guarded_triangle_list(vertices, x, y, width, height, minimum_w):
+    """Emit XY/D32 after the W guard and all six homogeneous clip planes."""
+    return _screen_fan(clip_triangle_guarded_xyz(vertices, minimum_w),
+                       x, y, width, height, depth=True)
 
 
 def screen_color_triangle_list(vertices, x, y, width, height):

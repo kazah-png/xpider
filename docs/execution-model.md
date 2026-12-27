@@ -2184,7 +2184,9 @@ allocation-family ownership, not a separately enumerable process heap.
   `103` CLIP_PROJECT_TEXTURE_TRIANGLES(source offset, destination offset, input vertex count,
   output vertex capacity, count offset, viewport x, viewport y, width, height),
   `104` CLIP_PROJECT_TINTED_TRIANGLES(source offset, destination offset, input vertex count,
-  output vertex capacity, count offset, viewport x, viewport y, width, height)
+  output vertex capacity, count offset, viewport x, viewport y, width, height),
+  `105` CLIP_PROJECT_GUARDED_TRIANGLES(source offset, destination offset, input vertex count,
+  output vertex capacity, count offset, viewport x, viewport y, width, height, minimum W, color)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -3754,6 +3756,28 @@ allocation-family ownership, not a separately enumerable process heap.
   overlap, capacity and state-isolation rules apply with 28-byte strides.
   No texture access or sampling occurs until draw time; this adds no
   native vertex shader, nonpositive-W clipping or new hardware state.
+
+- `CLIP_PROJECT_GUARDED_TRIANGLES` accepts four **signed** 32-bit
+  homogeneous coordinates in packed `<iiii` records. The packet supplies
+  a strictly positive minimum W in the same fixed-point units
+  (1 through 0x7fffffff), and one packed RGBA8 color. Before the
+  usual four lateral and two depth planes, it clips against the explicit
+  inclusive halfspace W >= minimum W. All seven intersections use exact
+  rational arithmetic. Zero/negative input W is permitted: geometry
+  behind the guard may be discarded, and no division is attempted
+  before every surviving point has strictly positive W. The threshold
+  is an explicit synthetic guard, not a hardware near-plane register
+  or a projection of the singular W=0 plane. Output uses the same
+  integer XY/D32/constant RGBA layout as packet 101, with up to eight
+  fan triangles per source triangle before integer collapse. Fully
+  clipped or projected-degenerate geometry succeeds with count zero,
+  including when all input W is nonpositive. Invalid threshold/record
+  spans, insufficient capacity or overlapping count and vertex outputs
+  reject the packet before publication. Source/output strides are
+  16 bytes; input may overlap either output. No change to prior unsigned
+  positive-W packets or draw state. This new guarded stage supports
+  mixed-sign W for flat-colored geometry only; varying-attribute
+  packets still require strictly positive input W.
 
 - `DRAW_VERTICES_INDIRECT` executes a bounded consecutive vertex batch
   with translated instances. A complete four-DWORD aligned argument
