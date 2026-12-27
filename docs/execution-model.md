@@ -4472,8 +4472,21 @@ allocation-family ownership, not a separately enumerable process heap.
   Failure leaves the output untouched, and neither success nor failure
   changes the thread's last error. Queries do not drain any FIFO.
   All three import names (and repeated IAT entries) share the same
-  virtual device and packet numbers. This implements only the named
-  state reader, not the full XInput API, XInput ordinals, native
+  virtual device and packet numbers.
+- The same three DLL names also accept the named
+  [XInputSetState](https://learn.microsoft.com/windows/win32/api/xinput/nf-xinput-xinputsetstate)
+  import. Its input record is exactly two little-endian WORD motor
+  levels (left, right), as in XINPUT_VIBRATION. The complete readable
+  four-byte span and low-DWORD slot 0–3 are checked before the timeline
+  advances. The record is snapshotted without writing it, including
+  when read-only or unaligned. The call returns 0 for a connected slot,
+  1167 for a disconnected slot and 87 for invalid arguments. It shares
+  the existing virtual motor state and transition capture/FIFO with
+  SetControllerVibration; disconnect resets both levels, duplicates
+  produce no extra transition, and motor writes do not themselves
+  advance input packet revisions (due scripted changes still apply).
+  No return path changes last error. These two named entry
+  points do not constitute a full XInput API, ordinal support, native
   controller drivers or hardware enumeration.
 
 - `GetControllerPacket(index, pointer)` writes a coherent 40-byte

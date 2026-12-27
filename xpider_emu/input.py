@@ -52,7 +52,7 @@ BUTTON_BITS = {
 XINPUT_BUTTON_MASK = sum(BUTTON_BITS.values())
 XINPUT_STATE_BYTES = 16
 XINPUT_MODULES = ("xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll")
-XINPUT_SYMBOLS = ("XInputGetState",)
+XINPUT_SYMBOLS = ("XInputGetState", "XInputSetState")
 ERROR_INVALID_PARAMETER = 87
 ERROR_DEVICE_NOT_CONNECTED = 1167
 TRIGGER_MAX = 0xFF
@@ -663,6 +663,18 @@ def input_services(device: InputDevice, memory):
             return ERROR_INVALID_PARAMETER
         return 0
 
+    def xinput_set_state(index=0, pointer=0, *_rest):
+        if (type(index) is not int or not device._valid_index(index & 0xFFFFFFFF)
+                or type(pointer) is not int or pointer <= 0 or memory is None):
+            return ERROR_INVALID_PARAMETER
+        try:
+            # Snapshot both WORDs before synchronizing the device timeline.
+            left, right = struct.unpack("<HH", memory.read(pointer, 4))
+        except MemoryFault:
+            return ERROR_INVALID_PARAMETER
+        return (0 if device.set_vibration(index & 0xFFFFFFFF, left, right)
+                else ERROR_DEVICE_NOT_CONNECTED)
+
     def get_controller_count(*_args):
         return device.count()
 
@@ -842,6 +854,7 @@ def input_services(device: InputDevice, memory):
 
     return {
         **{(module, "XInputGetState"): xinput_get_state for module in XINPUT_MODULES},
+        **{(module, "XInputSetState"): xinput_set_state for module in XINPUT_MODULES},
         ("input.dll", "GetControllerPacket"): get_controller_packet,
         ("input.dll", "GetControllerFilteredPacket"):
             lambda *args: get_controller_packet(*args, filtered=True),
