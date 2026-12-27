@@ -646,6 +646,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                                              set_last_error=last_error_setter).items():
             for address in module_addresses.get(key[1], ()):
                 cpu.replace_service(address, callback)
+    file_table = VirtualFiles(files, tree=file_tree) if files is not None else None
     if win32_memory:
         heap = GuestHeap(memory)
         cpu.heap = heap
@@ -658,14 +659,14 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                     cpu.replace_service(address, callback)
         for key, callback in memory_services(heap, set_last_error=last_error_setter,
                                                process_heap=cpu.process_heaps,
-                                               local_memory=cpu.local_memory).items():
+                                               local_memory=cpu.local_memory,
+                                               file_table=file_table).items():
             for address in memory_addresses.get(key[1], ()):
                 cpu.replace_service(address, callback)
     file_close = None
-    file_table = None
-    if files is not None:
-        table = VirtualFiles(files, tree=file_tree)
-        cpu.files = file_table = table
+    if file_table is not None:
+        table = file_table
+        cpu.files = table
         file_callbacks = file_services(table, memory, set_last_error=last_error_setter,
                                        current_directory_record=(PROCESS_PARAMS_BASE + 0x38,
                                                                  PROCESS_DIRECTORY_ADDRESS) if file_tree else None)

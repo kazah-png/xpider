@@ -25,6 +25,7 @@ MEM_DECOMMIT = 0x4000
 MEM_RELEASE = 0x8000
 MEM_FREE = 0x10000
 MEM_PRIVATE = 0x20000
+MEM_MAPPED = 0x40000
 PAGE_READONLY = 2
 PAGE_READWRITE = 4
 DATA_PERMISSIONS = {PAGE_READONLY: "r", PAGE_READWRITE: "rw"}
@@ -221,7 +222,7 @@ class GuestHeap:
         return None
 
 
-def memory_services(heap: GuestHeap, *, set_last_error=None, process_heap=None, local_memory=None):
+def memory_services(heap: GuestHeap, *, set_last_error=None, process_heap=None, local_memory=None, file_table=None):
     """Return the ``(dll, symbol)`` mapping for the synthetic allocation API."""
     def fail():
         if set_last_error is not None:
@@ -260,6 +261,18 @@ def memory_services(heap: GuestHeap, *, set_last_error=None, process_heap=None, 
 
     def virtual_query(address=0, output=0, length=0, *_rest):
         record = heap.query(address)
+        if record is None and file_table is not None:
+            view = file_table.query_view(heap.memory, address)
+            if view is not None:
+                base, size, initial = view
+                page = address & -QUERY_PAGE_SIZE
+                protect = DATA_PROTECT.get(heap.memory.permissions_at(base))
+                if protect is not None:
+                    # Report only the bytes the synthetic view actually owns,
+                    # not padding up to the next hardware page boundary.
+                    record = QUERY_RECORD.pack(page, base, DATA_PROTECT[initial],
+                                               base + size - page, MEM_COMMIT,
+                                               protect, MEM_MAPPED)
         if (record is not None and type(length) is int
                 and QUERY_RECORD.size <= length < 1 << 64
                 and type(output) is int and output > 0):

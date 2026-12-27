@@ -191,7 +191,7 @@ class VirtualFiles:
         self._searches: dict[int, deque[bytes]] = {}
         self._next_handle = FILE_HANDLE_BASE
         self._mappings: dict[int, tuple[bytes, int]] = {}
-        self._views: dict[int, tuple[object, int, object]] = {}
+        self._views: dict[int, tuple[object, int, object, int]] = {}
 
     def _allocate_handle(self) -> int:
         # Files, mappings and searches share one non-recycling namespace, but have
@@ -658,14 +658,25 @@ class VirtualFiles:
             return 0, ERROR_NOT_ENOUGH_MEMORY
         except ValueError:
             return 0, ERROR_INVALID_PARAMETER
-        self._views[candidate] = (memory, size, token)
+        self._views[candidate] = (memory, size, token, access)
         return candidate, 0
+
+    def query_view(self, memory, address: int) -> tuple[int, int, str] | None:
+        """Describe only a live owned view and its original access mode."""
+        if type(address) is not int or not VIEW_BASE <= address < VIEW_BASE + VIEW_SIZE:
+            return None
+        for base, (owner, size, token, access) in self._views.items():
+            if base <= address < base + size:
+                if owner is not memory or not memory.owns_mapping(base, size, token):
+                    return None
+                return base, size, "rw" if access == FILE_MAP_COPY else "r"
+        return None
 
     def unmap_view(self, memory, address: int) -> bool:
         view = self._views.get(address)
         if view is None or view[0] is not memory:
             return False
-        _, size, token = view
+        _, size, token, _ = view
         try:
             memory.unmap(address, size, token=token)
         except ValueError:

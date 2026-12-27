@@ -1403,8 +1403,9 @@ return slot is zero. Unknown process handles fail with error 6.
   A reservation does not become available to another allocation merely
   because it is decommitted. A foreign mapping or stale allocation token
   is never overwritten, read via the allocator or released by it.
-- `VirtualQuery` under the same flag is restricted to the fixed heap
-  arena. It rounds the address down to a synthetic 4 KiB page (allocation
+- `VirtualQuery` under the same flag describes the fixed heap arena
+  and, when explicit virtual files are also enabled, owned file views.
+  Within the heap it rounds the address down to a synthetic 4 KiB page (allocation
   rounding remains 64 KiB). The 48-byte x64
   [memory information record](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-memory_basic_information)
   uses the queried page as BaseAddress and the remaining byte extent of
@@ -1423,8 +1424,27 @@ return slot is zero. Unknown process handles fail with error 6.
   page is never described as free; free runs stop before the next
   external mapping. Replaced/stale allocation tokens fail queries and
   release without altering the replacement. This is a bounded guest
-  model, not a query of PE, stack, file views, other processes, host
-  mappings or physical memory.
+  model, not a query of PE, stack, other processes, host mappings or
+  physical memory.
+- With both memory and explicit virtual files enabled, the same
+  [VirtualQuery](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualquery)
+  record describes a live owned read-only or private-copy file view.
+  The original aligned view base is AllocationBase, BaseAddress is
+  the queried 4 KiB page, and RegionSize is the remaining exact byte
+  extent from that page (including a possibly partial final page).
+  The address must itself be inside the actual view; padding and
+  unmapped gaps never claim a region. Each view is distinct even when
+  adjacent or derived from the same backing. State is MEM_COMMIT and
+  Type is MEM_MAPPED, even after private writes. AllocationProtect and
+  Protect describe the modeled read-only or eager read/write memory
+  (PAGE_READONLY or PAGE_READWRITE, not native page-fault WRITECOPY).
+  Original allocation access and current data protection are reported
+  separately. Closing file or mapping handles does not affect a live
+  view; unmapping or replacing the owned token invalidates its query.
+  The same checked output size, permissions and error contract apply.
+  Nothing here makes an arbitrary mapping queryable, supports native
+  page rounding of the view, or extends VirtualProtect/VirtualFree to
+  file views.
 - The heap is ordinary non-executable guest data; neither allocation nor
   data protection requests grant execute permission. The runtime never
   exposes host memory beyond the guest mappings themselves.
@@ -1443,7 +1463,8 @@ structure. The separate 16 MiB read/write arena starts at 0x7FF902000000;
 it permits up to 512 simultaneous blocks and 4 MiB per block. It uses
 first-fit independent mappings with 16-byte address alignment and
 rounding, without claiming external mappings. VirtualFree and VirtualQuery
-remain restricted to the separate virtual reservation arena.
+do not describe or manage these process-heap blocks; VirtualQuery can
+also describe explicitly supplied file views as documented above.
 
 - HeapAlloc accepts flags zero or HEAP_ZERO_MEMORY (8), and a size from zero
   to the per-block limit. A zero-byte request still maps a minimum aligned
