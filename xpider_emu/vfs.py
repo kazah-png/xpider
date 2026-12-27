@@ -1178,12 +1178,13 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             return fail(ERROR_INVALID_PARAMETER)
         return units - 1
 
-    def volume_root_error(pointer):
+    def volume_root_error(pointer, *, wide=True):
         # The drive letter is descriptive metadata for the explicit tree,
         # not access to a host drive or to paths above C:\\Xpider.
         if not pointer:
             return 0
-        name = _read_utf16(memory, pointer, CURRENT_DIRECTORY_UNITS)
+        name = (_read_utf16(memory, pointer, CURRENT_DIRECTORY_UNITS) if wide
+                else _read_ascii_path(memory, pointer))
         if name is None:
             return ERROR_INVALID_PARAMETER
         name = name.replace("/", "\\").casefold()
@@ -1195,9 +1196,9 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
     def get_logical_drives(*_rest):
         return 1 << (ord(VIRTUAL_VOLUME_ROOT[0])-ord("A"))
 
-    def get_logical_drive_strings(capacity=0, output=0, *_rest):
-        data = (VIRTUAL_VOLUME_ROOT+"\0\0").encode("utf-16-le")
-        units = len(data)//2
+    def get_logical_drive_strings(capacity=0, output=0, *_rest, wide=True):
+        data = (VIRTUAL_VOLUME_ROOT+"\0\0").encode("utf-16-le" if wide else "ascii")
+        units = len(data)//(2 if wide else 1)
         if (capacity & 0xFFFFFFFF) < units:
             return units
         if not output:
@@ -1208,22 +1209,22 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             return fail(ERROR_INVALID_PARAMETER)
         return units-1
 
-    def get_drive_type(root_pointer=0, *_rest):
-        error = volume_root_error(root_pointer)
+    def get_drive_type(root_pointer=0, *_rest, wide=True):
+        error = volume_root_error(root_pointer, wide=wide)
         if error == ERROR_INVALID_PARAMETER:
             return fail(error, DRIVE_UNKNOWN)
         return DRIVE_NO_ROOT_DIR if error else DRIVE_FIXED
 
     def write_volume_information(label, label_units, serial, component, flags,
-                                 filesystem, filesystem_units):
+                                 filesystem, filesystem_units, *, wide=True):
         records = []
         for pointer, capacity, text in (
                 (label, label_units, VIRTUAL_VOLUME_LABEL),
                 (filesystem, filesystem_units, VIRTUAL_FILESYSTEM_NAME)):
             if not pointer:
                 continue
-            data = (text+"\0").encode("utf-16-le")
-            if (capacity & 0xFFFFFFFF) < len(data)//2:
+            data = (text+"\0").encode("utf-16-le" if wide else "ascii")
+            if (capacity & 0xFFFFFFFF) < len(data)//(2 if wide else 1):
                 return fail(ERROR_INSUFFICIENT_BUFFER)
             records.append((pointer, data))
         for pointer, value in (
@@ -1244,12 +1245,12 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         return 1
 
     def get_volume_information(root, label, label_units, serial, component, flags,
-                               filesystem, filesystem_units):
+                               filesystem, filesystem_units, *, wide=True):
         # Read the complete root first so the caller may reuse its buffer
         # for a result. All actual output spans are checked as a group.
-        error = volume_root_error(root)
+        error = volume_root_error(root, wide=wide)
         return fail(error) if error else write_volume_information(
-            label, label_units, serial, component, flags, filesystem, filesystem_units)
+            label, label_units, serial, component, flags, filesystem, filesystem_units, wide=wide)
 
     def get_volume_information_by_handle(handle, label, label_units, serial, component, flags,
                                          filesystem, filesystem_units):
@@ -1362,6 +1363,9 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             ("kernel32.dll", "GetLogicalDriveStringsW"): get_logical_drive_strings,
             ("kernel32.dll", "GetDriveTypeW"): get_drive_type,
             ("kernel32.dll", "GetVolumeInformationW"): get_volume_information,
+            ("kernel32.dll", "GetLogicalDriveStringsA"): partial(get_logical_drive_strings, wide=False),
+            ("kernel32.dll", "GetDriveTypeA"): partial(get_drive_type, wide=False),
+            ("kernel32.dll", "GetVolumeInformationA"): partial(get_volume_information, wide=False),
             ("kernel32.dll", "GetVolumeInformationByHandleW"): get_volume_information_by_handle,
             ("kernel32.dll", "GetDiskFreeSpaceExW"): get_disk_free_space_ex,
             ("kernel32.dll", "GetDiskFreeSpaceExA"): partial(get_disk_free_space_ex, wide=False),
@@ -1374,6 +1378,7 @@ FILE_TREE_SYMBOLS = ("GetCurrentDirectoryW", "SetCurrentDirectoryW", "GetFullPat
                      "GetFullPathNameA", "GetFinalPathNameByHandleA",
                      "GetLogicalDrives", "GetLogicalDriveStringsW",
                      "GetDriveTypeW", "GetVolumeInformationW", "GetVolumeInformationByHandleW",
+                     "GetLogicalDriveStringsA", "GetDriveTypeA", "GetVolumeInformationA",
                      "GetDiskFreeSpaceExW", "GetDiskFreeSpaceExA")
 FILE_SYMBOLS = ("CreateFileW", "CreateFileA", "ReadFile", "SetFilePointer", "SetFilePointerEx",
                 "GetFileSize", "GetFileSizeEx", "GetFileType", "GetFileAttributesW",

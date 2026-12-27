@@ -675,7 +675,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                 continue  # shared object-table routing installed below
             if key[1] in ("CreateFileW", "CreateFileA"):
                 callback = StackArgumentService(callback, 3)
-            elif key[1] in ("GetVolumeInformationW", "GetVolumeInformationByHandleW"):
+            elif key[1] in ("GetVolumeInformationW", "GetVolumeInformationA",
+                            "GetVolumeInformationByHandleW"):
                 callback = StackArgumentService(callback, 4)
             elif key[1] in ("CreateFileMappingW", "MapViewOfFileEx"):
                 callback = StackArgumentService(callback, 2)

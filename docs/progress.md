@@ -6583,6 +6583,26 @@ CPU 38% and recompiler 98% remain unchanged: this fills one packed
 arithmetic family without completing the broader SIMD or emitted
 block coverage. Exact weighted development remains 53.52%.
 
+### Narrow virtual-volume discovery review
+
+The explicit immutable tree now binds GetLogicalDriveStringsA,
+GetDriveTypeA and GetVolumeInformationA to the same single virtual
+volume as their W counterparts. The drive multi-string and label/FS
+name are written as five, seven and ten ASCII bytes respectively;
+DWORD identity fields and the eight-argument ABI are unchanged.
+The bounded ASCII root is read before writing any checked output
+and invalid inputs or overlapping/short spans cannot publish partial
+metadata. No host code page, volume, file or directory is exposed.
+
+Six [regressions](../tests/test_vfs_volume_ansi.py) compare 2,048
+seeded root spellings with the W callbacks, exercise all optional
+fields and invalid high bytes, exact capacities and address-space
+ends, cursor/identity independence, repeated IAT entries and every
+execution selection. Storage remains 5% and kernel/services 46%:
+these are additional entry points for the existing descriptive
+volume, not expanded storage functionality. Exact weighted
+development remains 53.52%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

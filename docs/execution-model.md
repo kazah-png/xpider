@@ -1977,7 +1977,7 @@ allocation-family ownership, not a separately enumerable process heap.
   model and return ERROR_NO_MORE_FILES. The unnamed stream describes
   existing bytes, not a new path spelling; alternate named streams,
   physical allocation and compression are absent.
-- In explicit tree mode only, five volume-discovery imports describe
+- In explicit tree mode only, eight volume-discovery imports describe
   the one synthetic C: drive: [GetLogicalDrives](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getlogicaldrives)
   returns mask 4 and [GetLogicalDriveStringsW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getlogicaldrivestringsw)
   writes five WCHARs (`C:\` followed by two NULs), returning four on
@@ -1987,8 +1987,12 @@ allocation-family ownership, not a separately enumerable process heap.
   `C:\` or the explicit extended DOS volume-root alias, with slash
   normalization. It returns DRIVE_FIXED (3) for that descriptive
   drive, DRIVE_NO_ROOT_DIR (1) for other roots, or DRIVE_UNKNOWN (0)
-  for an unreadable/malformed string. No directory above the explicit
-  `C:\Xpider` tree becomes accessible.
+  for an unreadable/malformed string. GetLogicalDriveStringsA writes
+  the same five-unit multi-string as five ASCII bytes rather than ten
+  UTF-16 bytes. GetDriveTypeA accepts the same root aliases through
+  the existing 260-byte ASCII-only path reader, not a host code page.
+  Non-ASCII or unterminated input fails with DRIVE_UNKNOWN and error 87.
+  No directory above the explicit `C:\Xpider` tree becomes accessible.
 - [GetVolumeInformationW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getvolumeinformationw)
   accepts that same volume root; the
   [by-handle variant](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getvolumeinformationbyhandlew)
@@ -2009,7 +2013,12 @@ allocation-family ownership, not a separately enumerable process heap.
   ERROR_INSUFFICIENT_BUFFER (122), unknown roots with 3, invalid
   pointers/overlaps with 87 and wrong/closed handles with 6; success
   preserves last error. Queries allocate no handles and change neither
-  byte nor directory cursors. No physical capacity is implied.
+  byte nor directory cursors. GetVolumeInformationA shares the
+  root and eight-argument validation, DWORD fields and error behavior;
+  its two strings occupy seven and ten ASCII bytes, including NULs.
+  Root input can alias an output because it is snapshotted first.
+  There is no narrow by-handle variant; the defined W entry is retained.
+  No physical capacity is implied.
 - Tree-only [GetDiskFreeSpaceExW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdiskfreespaceexw)
   and its A alias report the fixed logical capacity of the supplied
   immutable volume. The directory can be null (current synthetic

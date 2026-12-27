@@ -6,6 +6,14 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Bind three narrow volume-discovery imports in the explicit virtual
+  tree: GetLogicalDriveStringsA, GetDriveTypeA and GetVolumeInformationA.
+  Reuse the W volume identity and checked eight-argument writer;
+  ASCII multi-strings and labels use byte capacities, with exact
+  spans and no host code page or host drive discovery. Six regressions
+  exercise optional outputs, 2,048 root aliases, malformed narrow
+  inputs, span/alias failures and repeated authored PE imports.
+
 - Support MPSADBW and both VMPSADBW widths in the interpreter, decoded
   Python JIT and direct native core. The immediate selects separate
   fixed and sliding four-byte blocks in each lane. Full-span reads
