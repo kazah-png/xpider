@@ -104,6 +104,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Dual thread/module opt-in Toolhelp snapshots can include the one
+  synthetic main PE, including a relocated image. ANSI/W Module32First
+  and Module32Next share an independent cursor and checked fixed-size
+  records, without host modules or cross-process enumeration.
+
 - The interpreter, Python JIT and direct native core now handle all
   eight uniform-count VPSRLW/D/Q, VPSRAW/D and VPSLLW/D/Q forms.
   Both data widths consume an exact XMM or m128 count source, with

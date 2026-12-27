@@ -1021,6 +1021,22 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   CloseHandle releases the snapshot via its own handle namespace;
   snapshots are not waitable or duplicable. There is no inheritance,
   host access or cross-process enumeration.
+- With both `--win32-threads` and `--win32-module`, snapshots also
+  accept flag 8 (SNAPMODULE), alone or combined with 2 and/or 4.
+  A module-bearing snapshot requires low-DWORD PID zero or the synthetic
+  process ID; other PIDs fail with 87. Process/thread-only behavior is
+  unchanged. The snapshot captures the one mapped synthetic PE's actual
+  base and declared image extent, including relocation, with no additional
+  DLLs or host modules. [Module32First/Next](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/nf-tlhelp32-module32first)
+  and their W forms write exact 568-byte ANSI or 1080-byte UTF-16
+  [x64 MODULEENTRY32 records](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/ns-tlhelp32-moduleentry32)
+  (base and HMODULE both the image base, DWORD image size, PID, obsolete
+  module ID 1, descriptive use counts 0xffff, fixed zero-padded basename
+  and path at their respective offsets). The shared ANSI/W module cursor
+  is separate from process/thread traversal. The same checked dwSize,
+  complete record write, failure/last-error and close conventions apply.
+  There is no 32-bit module snapshot, heap inventory, inheritance or
+  cross-process enumeration.
 - With both `--win32-threads` and `--win32-memory`,
   [`SetThreadDescription`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-setthreaddescription)
   and [`GetThreadDescription`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreaddescription)

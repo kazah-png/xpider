@@ -199,7 +199,7 @@ def resolve_services(experimental_kernelx: bool, win32_tls: bool,
         services.update(win32_fls_services())
     if win32_threads:
         services.update(thread_services())
-        services.update(toolhelp_services())
+        services.update(toolhelp_services(include_module=win32_module))
     if win32_threads and win32_memory:
         services.update(thread_description_services())
     if win32_sync:
