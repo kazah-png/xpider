@@ -1986,6 +1986,19 @@ allocation-family ownership, not a separately enumerable process heap.
   Up to 32 searches may be live, including exhausted searches until
   FindClose. FindClose, not CloseHandle, releases them; ordinary file
   operations reject search handles. No host paths or metadata are read.
+- `FindFirstFileA` and `FindNextFileA` share the same search
+  table, case-folded canonical names, ordering, and cursor. Narrow input
+  is restricted to ASCII with a 260-byte bound including NUL. The exact
+  320-byte Win64 [WIN32_FIND_DATAA](https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ns-minwinbase-win32_find_dataa)
+  layout includes the fixed 44-byte header, 260-byte name, 14-byte
+  alternate name and two zero alignment bytes. Canonical Unicode names
+  that cannot be represented in ASCII return error 1113, without
+  allocating a first-search handle or advancing an existing cursor;
+  the caller can retrieve that pending entry using FindNextFileW.
+  Invalid or short output spans return 87 without consuming a match.
+  No native code-page conversion, substitution or host enumeration is
+  performed. All names retain the earlier canonicalization rules.
+
 - [`CreateFileMappingW`](https://learn.microsoft.com/windows/win32/api/memoryapi/nf-memoryapi-createfilemappingw)
   accepts a readable virtual file handle, PAGE_READONLY (2) or PAGE_WRITECOPY (8), null security
   and name pointers, and a high/low DWORD maximum size (zero means the

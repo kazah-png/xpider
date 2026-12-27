@@ -69,6 +69,7 @@ EXTENDED_DOS_PREFIX = "\\\\?\\"
 CURRENT_DIRECTORY_UNITS = 260
 FIND_NAME_UNITS = 260
 FIND_DATA_SIZE = 592
+FIND_DATA_ANSI_SIZE = 320
 ERROR_FILE_NOT_FOUND = 2
 ERROR_PATH_NOT_FOUND = 3
 ERROR_TOO_MANY_OPEN_FILES = 4
@@ -81,6 +82,7 @@ ERROR_MORE_DATA = 234
 ERROR_DIRECTORY = 267
 ERROR_INVALID_ADDRESS = 487
 ERROR_FILE_INVALID = 1006
+ERROR_NO_UNICODE_TRANSLATION = 1113
 ERROR_MAPPED_ALIGNMENT = 1132
 PAGE_READONLY = 2
 PAGE_WRITECOPY = 8
@@ -98,6 +100,14 @@ def _attribute_record(size: int, attributes: int = FILE_ATTRIBUTE_READONLY) -> b
     return struct.pack("<IQQQII", attributes,
                        FILETIME_EPOCH, FILETIME_EPOCH, FILETIME_EPOCH,
                        size >> 32, size & 0xFFFFFFFF)
+
+
+def _narrow_find_record(record: bytes) -> bytes:
+    """Project a canonical Unicode record into the explicit ASCII subset."""
+    name = record[44:564].decode("utf-16-le").rstrip("\0").encode("ascii")
+    # CHAR[260] filename, CHAR[14] alternate filename and two bytes of
+    # tail alignment. Keep the existing immutable 44-byte header.
+    return record[:44] + struct.pack("<260s16x", name)
 
 
 def normalize_name(name: str) -> str:
@@ -395,7 +405,7 @@ class VirtualFiles:
         handle, record, _ = self.find_first_checked(pattern)
         return handle, record
 
-    def find_first_checked(self, pattern: str) -> tuple[int, bytes | None, int]:
+    def find_first_checked(self, pattern: str, *, wide=True) -> tuple[int, bytes | None, int]:
         if self._tree:
             try:
                 full = self._resolve_tree_path(pattern, search=True)
@@ -437,10 +447,18 @@ class VirtualFiles:
             matches.append(record)
         if not matches:
             return INVALID_HANDLE, None, ERROR_FILE_NOT_FOUND
+        # A conversion failure cannot allocate a search or consume its
+        # first result. Remaining records stay in the shared Unicode format.
+        first = matches[0]
+        if not wide:
+            try:
+                first = _narrow_find_record(first)
+            except UnicodeEncodeError:
+                return INVALID_HANDLE, None, ERROR_NO_UNICODE_TRANSLATION
         handle = self._allocate_handle()
         if handle == INVALID_HANDLE:
             return handle, None, ERROR_NOT_ENOUGH_MEMORY
-        first = matches.popleft()
+        matches.popleft()
         self._searches[handle] = matches
         return handle, first, 0
 
@@ -448,13 +466,20 @@ class VirtualFiles:
         record, _ = self.find_next_checked(handle)
         return record
 
-    def find_next_checked(self, handle: int) -> tuple[bytes | None, int]:
+    def find_next_checked(self, handle: int, *, wide=True) -> tuple[bytes | None, int]:
         matches = self._searches.get(handle)
         if matches is None:
             return None, ERROR_INVALID_HANDLE
         if not matches:
             return None, ERROR_NO_MORE_FILES
-        return matches.popleft(), 0
+        record = matches[0]
+        if not wide:
+            try:
+                record = _narrow_find_record(record)
+            except UnicodeEncodeError:
+                return None, ERROR_NO_UNICODE_TRANSLATION
+        matches.popleft()
+        return record, 0
 
     def find_close(self, handle: int) -> int:
         return int(self._searches.pop(handle, None) is not None)
@@ -1024,32 +1049,32 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             return fail(error) if error else 1
         return write_file_information(handle, output, info_class, capacity)
 
-    def writable_find_record(output):
+    def writable_find_record(output, *, wide):
         if not output:
             return False
         try:
-            memory.check_write(output, FIND_DATA_SIZE)
+            memory.check_write(output, FIND_DATA_SIZE if wide else FIND_DATA_ANSI_SIZE)
         except MemoryFault:
             return False
         return True
 
-    def find_first_file(pattern_pointer=0, output=0, *_rest):
-        if not pattern_pointer or not writable_find_record(output):
+    def find_first_file(pattern_pointer=0, output=0, *_rest, wide=True):
+        if not pattern_pointer or not writable_find_record(output, wide=wide):
             return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
-        pattern = _read_utf16(memory, pattern_pointer)
+        pattern = (_read_utf16 if wide else _read_ascii_path)(memory, pattern_pointer)
         if pattern is None:
             return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
-        handle, record, error = table.find_first_checked(pattern)
+        handle, record, error = table.find_first_checked(pattern, wide=wide)
         if error:
             return fail(error, INVALID_HANDLE)
         memory.write(output, record)
         return handle
 
-    def find_next_file(handle=0, output=0, *_rest):
+    def find_next_file(handle=0, output=0, *_rest, wide=True):
         # Check the whole record before consuming a match.
-        if not writable_find_record(output):
+        if not writable_find_record(output, wide=wide):
             return fail(ERROR_INVALID_PARAMETER)
-        record, error = table.find_next_checked(handle)
+        record, error = table.find_next_checked(handle, wide=wide)
         if error:
             return fail(error)
         memory.write(output, record)
@@ -1293,6 +1318,8 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         ("kernel32.dll", "GetFileInformationByHandleEx"): get_file_information_ex,
         ("kernel32.dll", "FindFirstFileW"): find_first_file,
         ("kernel32.dll", "FindNextFileW"): find_next_file,
+        ("kernel32.dll", "FindFirstFileA"): partial(find_first_file, wide=False),
+        ("kernel32.dll", "FindNextFileA"): partial(find_next_file, wide=False),
         ("kernel32.dll", "FindClose"): find_close,
         ("kernel32.dll", "CreateFileMappingW"): create_file_mapping,
         ("kernel32.dll", "MapViewOfFile"): map_view_of_file,
@@ -1327,6 +1354,7 @@ FILE_SYMBOLS = ("CreateFileW", "CreateFileA", "ReadFile", "SetFilePointer", "Set
                 "GetFileSize", "GetFileSizeEx", "GetFileType", "GetFileAttributesW",
                 "GetFileAttributesA", "GetFileAttributesExW", "GetFileAttributesExA", "GetFileTime", "GetFileInformationByHandle",
                 "GetFileInformationByHandleEx", "FindFirstFileW", "FindNextFileW",
+                "FindFirstFileA", "FindNextFileA",
                 "FindClose", "CreateFileMappingW", "MapViewOfFile", "MapViewOfFileEx",
                 "UnmapViewOfFile", "CloseHandle", "DuplicateHandle")
 
