@@ -29,11 +29,15 @@ MODULE_TOOLHELP_SYMBOLS = ("Module32First", "Module32Next", "Module32FirstW", "M
 @dataclass
 class Snapshot:
     flags: int
-    thread_ids: tuple[int, ...]
+    threads: tuple[tuple[int, int], ...]
     module: tuple[int, int] | None = None
     module_cursor: int = -1
     thread_cursor: int = -1
     process_cursor: int = -1
+
+    @property
+    def thread_ids(self):
+        return tuple(tid for tid, _ in self.threads)
 
 
 class ToolhelpTable:
@@ -72,17 +76,17 @@ class ToolhelpTable:
         # other threads are captured at the cooperative switch boundary.
         # A suspended/blocked thread is still alive, even if its handle closed.
         scheduler = self.scheduler
-        ids = tuple(i+MAIN_THREAD_ID for i, t in enumerate(scheduler.threads)
+        threads = tuple((i+MAIN_THREAD_ID, t.base_priority) for i, t in enumerate(scheduler.threads)
                     if not (scheduler.cpu.halted if i == scheduler.index else t.halted))
         handle = self._next_handle
         self._next_handle += 1
-        self._snapshots[handle] = Snapshot(flags, ids, self.module if flags & SNAP_MODULE else None)
+        self._snapshots[handle] = Snapshot(flags, threads, self.module if flags & SNAP_MODULE else None)
         return handle, 0
 
     @staticmethod
-    def thread_record(thread_id):
+    def thread_record(thread_id, base_priority):
         return struct.pack("<IIIIiiI", THREAD_ENTRY_SIZE, 0, thread_id,
-                           SYNTHETIC_PROCESS_ID, BASE_PRIORITY, 0, 0)
+                           SYNTHETIC_PROCESS_ID, base_priority, 0, 0)
 
     @staticmethod
     def process_record(thread_count, wide):
@@ -118,7 +122,7 @@ class ToolhelpTable:
         flag = SNAP_MODULE if module else SNAP_THREAD if thread else SNAP_PROCESS
         cursor = (snapshot.module_cursor if module else snapshot.thread_cursor if thread
                   else snapshot.process_cursor)
-        length = len(snapshot.thread_ids) if thread else 1
+        length = len(snapshot.threads) if thread else 1
         index = 0 if first else cursor+1
         # Next requires a preceding successful First. A missing category
         # and a completed enumeration both share the documented error.
@@ -134,8 +138,8 @@ class ToolhelpTable:
                 return ERROR_INVALID_PARAMETER
             memory.check_write(pointer, size)
             record = (self.module_record(snapshot.module, wide) if module else
-                      self.thread_record(snapshot.thread_ids[index]) if thread else
-                      self.process_record(len(snapshot.thread_ids), wide))
+                      self.thread_record(*snapshot.threads[index]) if thread else
+                      self.process_record(len(snapshot.threads), wide))
             memory.write(pointer, record)
         except MemoryFault:
             return ERROR_INVALID_PARAMETER

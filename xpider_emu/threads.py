@@ -2,7 +2,7 @@
 
 The runtime has one interpreter and no preemption inside an instruction. A
 thread runs for a fixed quantum of instructions and then the scheduler swaps
-its register state for the next runnable thread. There is no priority or
+its register state for the next runnable thread. Priority metadata does not change the quantum or runnable order. There is no
 real parallelism: two threads never execute
 at the same instant, but shared memory interleaves deterministically.
 """
@@ -33,6 +33,10 @@ RESUME_FAILED = 0xFFFFFFFF
 LAST_ERROR_OFFSET = 0x68  # DWORD in the synthetic TEB
 ERROR_INVALID_HANDLE = 6
 ERROR_INVALID_PARAMETER = 87
+# The process stays in the synthetic normal priority class. These values
+# describe guest threads; the scheduler never uses them to choose a thread.
+THREAD_PRIORITIES = {-15: 1, -2: 6, -1: 7, 0: 8, 1: 9, 2: 10, 15: 15}
+THREAD_PRIORITY_ERROR_RETURN = 0x7FFFFFFF
 # A fixed epoch, not the host wall clock. FILETIME counts 100 ns units.
 FILETIME_EPOCH = 116444736000000000  # 1970-01-01 UTC
 FILETIME_PER_TICK = 10
@@ -41,7 +45,7 @@ THREAD_SYMBOLS = frozenset(("CreateThread", "GetCurrentThread", "GetCurrentThrea
                             "GetThreadId", "GetExitCodeThread", "GetThreadTimes", "ExitThread", "CloseHandle",
                             "GetLastError", "SetLastError", "GetCurrentProcess",
                             "GetCurrentProcessId", "GetProcessId", "GetProcessIdOfThread", "GetProcessTimes",
-                            "SuspendThread", "ResumeThread"))
+                            "SuspendThread", "ResumeThread", "GetThreadPriority", "SetThreadPriority"))
 
 
 class ThreadExit(Exception):
@@ -72,7 +76,12 @@ class ThreadState:
         self.creation_tick = 0
         self.exit_tick: int | None = None
         self.execution_ticks = 0
+        self.priority = 0  # normal relative priority, not inherited from the creator
         self.description = b""  # guest WCHAR units, independently assigned
+
+    @property
+    def base_priority(self) -> int:
+        return THREAD_PRIORITIES[self.priority]
 
     @property
     def runnable(self) -> bool:
@@ -415,6 +424,29 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
             thread.suspend_count -= 1
         return previous
 
+    def get_thread_priority(handle, *_args):
+        index = thread_index(handle)
+        if index is None:
+            set_last_error(ERROR_INVALID_HANDLE)
+            return THREAD_PRIORITY_ERROR_RETURN
+        # The signed Win32 int result is carried in the low DWORD.
+        return scheduler.threads[index].priority & 0xFFFFFFFF
+
+    def set_thread_priority(handle, priority, *_args):
+        index = thread_index(handle)
+        if index is None or (scheduler.cpu.halted if index == scheduler.index
+                             else scheduler.threads[index].halted):
+            set_last_error(ERROR_INVALID_HANDLE)
+            return 0
+        priority &= 0xFFFFFFFF
+        if priority & 0x80000000:
+            priority -= 1 << 32
+        if priority not in THREAD_PRIORITIES:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        scheduler.threads[index].priority = priority
+        return 1
+
     def get_exit_code(handle, pointer, *_args):
         index = thread_index(handle)
         if index is None:
@@ -493,6 +525,8 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
         "ResumeThread": resume_thread,
         "GetExitCodeThread": get_exit_code,
         "GetThreadTimes": get_thread_times,
+        "GetThreadPriority": get_thread_priority,
+        "SetThreadPriority": set_thread_priority,
         "ExitThread": exit_thread,
         "GetLastError": get_last_error,
         "SetLastError": set_last_error,

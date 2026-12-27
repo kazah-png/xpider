@@ -998,19 +998,39 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   A returned code equal to 259 is still a valid termination result: use
   a wait to distinguish it from a running thread. Handle duplication,
   thread access rights and per-thread detach callbacks remain unimplemented.
+- With `--win32-threads`,
+  [GetThreadPriority](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadpriority)
+  and [SetThreadPriority](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-setthreadpriority)
+  expose per-thread relative-priority metadata for the fixed normal
+  process class. Every new thread starts at zero independently of its
+  creator. The setter consumes a signed low DWORD and accepts only
+  -15, -2, -1, 0, 1, 2 and 15, with respective descriptive base priorities
+  1, 6, 7, 8, 9, 10 and 15. The getter returns the relative priority in
+  the low DWORD. Current-thread and issued unclosed worker handles
+  are accepted, including blocked and suspended workers; an exited
+  worker retains queryable metadata but cannot be changed. Invalid
+  handles fail with error 6, unsupported priority values (including
+  background mode) with 87. The getter's failure sentinel is
+  0x7fffffff; the setter returns zero on failure and one on success.
+  Successful calls preserve last error. Changes affect neither runnable
+  state, virtual clocks, quantum nor round-robin order. No native
+  priority, dynamic boost, background mode or process class change is
+  implemented.
 - With `--win32-threads`, the first bounded
   [CreateToolhelp32Snapshot](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/nf-tlhelp32-createtoolhelp32snapshot)
   subset accepts the low-DWORD flags 2 (process), 4 (thread) or 6
   (both); the PID argument is ignored for these categories. A snapshot
   contains only the one synthetic guest process and its live cooperative
-  thread IDs in creation order, including blocked and suspended threads
-  and those whose ordinary thread handles have been closed. Already
-  halted threads are excluded. The immutable inventory is independent
-  of later creation, exit or handle close. There are at most 16 live
-  snapshots, with nonrecycled numeric handles in [0x11000,0x20000).
+  thread IDs and descriptive base priorities in creation order, including
+  blocked and suspended threads and those whose ordinary thread handles
+  have been closed. Already halted threads are excluded. The immutable
+  inventory is independent of later creation, priority changes, exit or
+  handle close. There are at most 16 live snapshots, with nonrecycled
+  numeric handles in [0x11000,0x20000).
   [Thread32First/Next](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/ns-tlhelp32-threadentry32)
   return an exact 28-byte THREADENTRY32: size, ID and owner PID,
-  descriptive base priority 8, zero obsolete fields and priority delta.
+  captured descriptive thread base priority, zero obsolete fields
+  and priority delta.
   [Process32First/Next](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/ns-tlhelp32-processentry32)
   and their W forms write exact 304-byte ANSI or 568-byte UTF-16
   x64 records respectively. The sole process has the existing synthetic
