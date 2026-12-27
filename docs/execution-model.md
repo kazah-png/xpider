@@ -1698,6 +1698,24 @@ allocation-family ownership, not a separately enumerable process heap.
   the actual output string and optional pointer record must be writable
   and disjoint before either is changed. Invalid input or output reports
   87 and returns zero. Nothing reads, resolves or changes the host path.
+- The tree-only A counterparts GetCurrentDirectoryA,
+  SetCurrentDirectoryA, GetFullPathNameA and GetFinalPathNameByHandleA
+  share the same directory and handle identities. Narrow input is
+  strict ASCII, at most 260 bytes including NUL. The three output
+  queries return exact byte counts (excluding NUL on success,
+  including NUL on short-capacity queries), and an ASCII full-path
+  file-part pointer uses the byte offset into the narrow string.
+  A non-ASCII canonical result fails with 1113 without returning
+  a substituted path or writing any output, even for a size query.
+  Setting an ASCII relative path under a Unicode directory is
+  permitted if it resolves to an existing virtual directory;
+  the process's actual CurrentDirectory.DosPath remains UTF-16.
+  The same lexical limits, disjoint checked writes, last-error
+  rules and immutable handle-based final paths apply; the latter
+  may be longer than the narrow input limit. No native code pages,
+  short-name substitution or host directory state are modeled.
+  See [GetFullPathNameA](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfullpathnamea)
+  and [GetFinalPathNameByHandleA](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfinalpathnamebyhandlea).
 - [`kernel32!CreateFileW`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)
   resolves a guest path to its base name (full canonical relative path
   in tree mode) and reads all seven Win64

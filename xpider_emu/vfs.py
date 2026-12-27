@@ -1102,9 +1102,13 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
     def unmap_view_of_file(address=0, *_rest):
         return 1 if table.unmap_view(memory, address) else fail(ERROR_INVALID_ADDRESS)
 
-    def get_current_directory(capacity=0, output=0, *_rest):
-        data = table.current_directory.encode("utf-16-le") + bytes(2)
-        units = len(data) // 2
+    def get_current_directory(capacity=0, output=0, *_rest, wide=True):
+        try:
+            data = (table.current_directory.encode("utf-16-le") + bytes(2) if wide
+                    else table.current_directory.encode("ascii") + bytes(1))
+        except UnicodeEncodeError:
+            return fail(ERROR_NO_UNICODE_TRANSLATION)
+        units = len(data) // (2 if wide else 1)
         if (capacity & 0xFFFFFFFF) < units:
             return units
         if not output:
@@ -1115,19 +1119,28 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             return fail(ERROR_INVALID_PARAMETER)
         return units - 1
 
-    def get_full_path_name(pointer=0, capacity=0, output=0, file_part=0, *_rest):
+    def get_full_path_name(pointer=0, capacity=0, output=0, file_part=0, *_rest, wide=True):
         if not pointer:
             return fail(ERROR_INVALID_PARAMETER)
         # Snapshot the input before publishing either output, which may
         # deliberately reuse the input buffer.
-        name = _read_utf16(memory, pointer, CURRENT_DIRECTORY_UNITS)
+        name = (_read_utf16(memory, pointer, CURRENT_DIRECTORY_UNITS) if wide
+                else _read_ascii_path(memory, pointer))
         if name is None:
             return fail(ERROR_INVALID_PARAMETER)
         try:
             data, leaf_offset = table.full_path(name)
         except ValueError:
             return fail(ERROR_INVALID_PARAMETER)
-        units = len(data) // 2
+        if not wide:
+            try:
+                data = data.decode("utf-16-le").encode("ascii")
+            except UnicodeEncodeError:
+                return fail(ERROR_NO_UNICODE_TRANSLATION)
+            # Exact ASCII conversion means every WCHAR is now one byte.
+            if leaf_offset is not None:
+                leaf_offset //= 2
+        units = len(data) // (2 if wide else 1)
         if (capacity & 0xFFFFFFFF) < units:
             return units
         if not output or (file_part and output < file_part + 8
@@ -1145,11 +1158,16 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             memory.write(file_part, struct.pack("<Q", value))
         return units - 1
 
-    def get_final_path_name(handle=0, output=0, capacity=0, flags=0, *_rest):
+    def get_final_path_name(handle=0, output=0, capacity=0, flags=0, *_rest, wide=True):
         data, error = table.final_path(handle, flags & 0xFFFFFFFF)
         if error:
             return fail(error)
-        units = len(data) // 2
+        if not wide:
+            try:
+                data = data.decode("utf-16-le").encode("ascii")
+            except UnicodeEncodeError:
+                return fail(ERROR_NO_UNICODE_TRANSLATION)
+        units = len(data) // (2 if wide else 1)
         if (capacity & 0xFFFFFFFF) < units:
             return units
         if not output:
@@ -1288,10 +1306,11 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         memory.write(record, (len(data)-2).to_bytes(2, "little"))
         return True
 
-    def set_current_directory(pointer=0, *_rest):
+    def set_current_directory(pointer=0, *_rest, wide=True):
         if not pointer:
             return fail(ERROR_INVALID_PARAMETER)
-        name = _read_utf16(memory, pointer, CURRENT_DIRECTORY_UNITS)
+        name = (_read_utf16(memory, pointer, CURRENT_DIRECTORY_UNITS) if wide
+                else _read_ascii_path(memory, pointer))
         if name is None:
             return fail(ERROR_INVALID_PARAMETER)
         error = table.change_directory(name, publish=publish_current_directory)
@@ -1335,6 +1354,10 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             ("kernel32.dll", "SetCurrentDirectoryW"): set_current_directory,
             ("kernel32.dll", "GetFullPathNameW"): get_full_path_name,
             ("kernel32.dll", "GetFinalPathNameByHandleW"): get_final_path_name,
+            ("kernel32.dll", "GetCurrentDirectoryA"): partial(get_current_directory, wide=False),
+            ("kernel32.dll", "SetCurrentDirectoryA"): partial(set_current_directory, wide=False),
+            ("kernel32.dll", "GetFullPathNameA"): partial(get_full_path_name, wide=False),
+            ("kernel32.dll", "GetFinalPathNameByHandleA"): partial(get_final_path_name, wide=False),
             ("kernel32.dll", "GetLogicalDrives"): get_logical_drives,
             ("kernel32.dll", "GetLogicalDriveStringsW"): get_logical_drive_strings,
             ("kernel32.dll", "GetDriveTypeW"): get_drive_type,
@@ -1347,7 +1370,9 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
 
 
 FILE_TREE_SYMBOLS = ("GetCurrentDirectoryW", "SetCurrentDirectoryW", "GetFullPathNameW",
-                     "GetFinalPathNameByHandleW", "GetLogicalDrives", "GetLogicalDriveStringsW",
+                     "GetFinalPathNameByHandleW", "GetCurrentDirectoryA", "SetCurrentDirectoryA",
+                     "GetFullPathNameA", "GetFinalPathNameByHandleA",
+                     "GetLogicalDrives", "GetLogicalDriveStringsW",
                      "GetDriveTypeW", "GetVolumeInformationW", "GetVolumeInformationByHandleW",
                      "GetDiskFreeSpaceExW", "GetDiskFreeSpaceExA")
 FILE_SYMBOLS = ("CreateFileW", "CreateFileA", "ReadFile", "SetFilePointer", "SetFilePointerEx",
