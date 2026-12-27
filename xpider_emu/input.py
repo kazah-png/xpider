@@ -69,6 +69,14 @@ _XINPUT_KEYS = ((0x1000, 0x5800), (0x2000, 0x5801), (0x4000, 0x5802),
                 (0x0001, 0x5810), (0x0002, 0x5811), (0x0004, 0x5812),
                 (0x0008, 0x5813), (0x0010, 0x5814), (0x0020, 0x5815),
                 (0x0040, 0x5816), (0x0080, 0x5817))
+# Synthetic axis classification uses the public XInput threshold magnitudes.
+# One direction per stick, not radial native device quantization.
+_XINPUT_STICK_DIRECTIONS = {
+    (0, 1): 0, (0, -1): 1, (1, 0): 2, (-1, 0): 3,
+    (-1, 1): 4, (1, 1): 5, (1, -1): 6, (-1, -1): 7,
+}
+
+
 ERROR_EMPTY = 4306
 ERROR_INVALID_PARAMETER = 87
 ERROR_DEVICE_NOT_CONNECTED = 1167
@@ -79,6 +87,24 @@ CALIBRATION_BYTES = 24
 _DEFAULT_CALIBRATION = ((0, TRIGGER_MAX),) * 2 + ((0, -STICK_MIN),) * 4
 _AXES = ("lt", "rt", "lx", "ly", "rx", "ry")
 _CHANGE_KEYS = frozenset(("buttons", "connected", *_AXES))
+
+
+def _xinput_keys(visible):
+    if visible is None:
+        return set()
+    buttons, lt, rt, lx, ly, rx, ry = visible
+    keys = {key for bit, key in _XINPUT_KEYS if buttons & bit}
+    if lt > 30:
+        keys.add(0x5806)
+    if rt > 30:
+        keys.add(0x5807)
+    for x, y, threshold, base in ((lx, ly, 7849, 0x5820), (rx, ry, 8689, 0x5830)):
+        horizontal = int(x > threshold) - int(x < -threshold)
+        vertical = int(y > threshold) - int(y < -threshold)
+        direction = _XINPUT_STICK_DIRECTIONS.get((horizontal, vertical))
+        if direction is not None:
+            keys.add(base + direction)
+    return keys
 
 
 @dataclass
@@ -351,19 +377,18 @@ class InputDevice:
             return
         if not self._xinput_enabled:
             return
-        before = previous[0] if previous is not None else 0
-        after = current[0]
+        before = _xinput_keys(previous)
+        after = _xinput_keys(current)
         # Releases before presses; within each set use ascending VK_PAD.
-        for changed, flags in ((before & ~after, 2), (after & ~before, 1)):
-            for bit, key in _XINPUT_KEYS:
-                if changed & bit:
-                    if len(self._xinput_keystrokes) == MAX_XINPUT_KEYSTROKES:
-                        self.xinput_keystrokes_dropped = min(
-                            _MAX_U64, self.xinput_keystrokes_dropped + 1)
-                    self._xinput_keystrokes.append((index, struct.pack("<HHHBB", key, 0, flags, index, 0)))
+        for changed, flags in ((before - after, 2), (after - before, 1)):
+            for key in sorted(changed):
+                if len(self._xinput_keystrokes) == MAX_XINPUT_KEYSTROKES:
+                    self.xinput_keystrokes_dropped = min(
+                        _MAX_U64, self.xinput_keystrokes_dropped + 1)
+                self._xinput_keystrokes.append((index, struct.pack("<HHHBB", key, 0, flags, index, 0)))
 
     def read_xinput_keystroke(self, index, consumer) -> int:
-        """Deliver one oldest matching digital edge after the sink succeeds."""
+        """Deliver one oldest matching virtual key edge after the sink succeeds."""
         if index != XINPUT_ANY and not self._valid_index(index):
             return ERROR_INVALID_PARAMETER
         self.sync()

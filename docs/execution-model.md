@@ -4611,8 +4611,8 @@ allocation-family ownership, not a separately enumerable process heap.
   status remain available. No native focus integration, physical vibration,
   HID driver, ordinal imports or full XInput support is claimed.
 - Named [XInputGetKeystroke](https://learn.microsoft.com/windows/win32/api/xinput/nf-xinput-xinputgetkeystroke)
-  is likewise limited to 1.3 and 1.4. This first subset reports the
-  fourteen digital button press and release transitions via the public
+  is likewise limited to 1.3 and 1.4. The subset reports digital
+  button, trigger and discrete stick-direction transitions via the public
   [eight-byte record](https://learn.microsoft.com/windows/win32/api/xinput/ns-xinput-xinput_keystroke)
   (WORD virtual key, zero WORD Unicode, WORD flags 1/2, BYTE user,
   zero HID byte). Public VK_PAD values follow the
@@ -4629,9 +4629,18 @@ allocation-family ownership, not a separately enumerable process heap.
   queues (including wildcard with no connected slots) 4306.
   All failures preserve output and thread last error. Disconnect drops
   that slot's unread records; disable clears pending keystrokes and
-  suppresses further ones until reenable reports current held buttons
-  as fresh presses. The raw synthetic FIFOs remain independent. Axes,
-  triggers, repeated keys, real HID codes and native timing are excluded.
+  suppresses further ones until reenable reports current active keys
+  as fresh presses. The raw synthetic FIFOs remain independent.
+  The two trigger keys are active above raw byte value 30. Each stick
+  contributes at most one cardinal or diagonal key, classified by
+  independently comparing signed X/Y against its symmetric raw threshold
+  (left 7849, right 8689); exact threshold values are neutral and
+  positive Y is up. These are deterministic synthetic per-axis regions
+  using SDK threshold magnitudes, not a claim about native radial or
+  device-specific behavior. Direction changes release the previous key
+  before pressing the new one; changes within one region do not repeat.
+  Optional calibration affects neither the thresholds nor the key FIFO.
+  Timed repeats, real HID codes and native timing are excluded.
 
 
 - `GetControllerPacket(index, pointer)` writes a coherent 40-byte

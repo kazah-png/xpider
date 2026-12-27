@@ -46,7 +46,7 @@ class XInputKeystrokeTests(unittest.TestCase):
         return result,data[1:9]
 
     def test_all_digital_keys_order_and_exact_record(self):
-        self.device.apply(0,{"buttons":0xffffffff,"lt":255,"lx":32767})
+        self.device.apply(0,{"buttons":0xffffffff,"lt":30,"lx":7849})
         for key in sorted(CODES.values()):
             self.assertEqual(self.read(HIGH|0),(0,record(0,key,1)))
         self.assertEqual(self.read(ANY),(4306,b"!"*8))
@@ -128,7 +128,7 @@ class XInputKeystrokeTests(unittest.TestCase):
                 connected[i]=bool(rng.randrange(2));self.device.connect(i,connected[i])
                 if not connected[i]:queue=[e for e in queue if e[0]!=i]
             else:
-                masks[i]=rng.getrandbits(32);self.device.apply(i,{"buttons":masks[i],"lt":rng.randrange(256)})
+                masks[i]=rng.getrandbits(32);self.device.apply(i,{"buttons":masks[i],"lt":rng.randrange(31)})
             if enabled:
                 for j in range(4):
                     if connected[j]:

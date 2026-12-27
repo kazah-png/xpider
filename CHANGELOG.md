@@ -104,6 +104,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- XInputGetKeystroke now includes the two raw trigger threshold keys
+  and all eight cardinal/diagonal directions per stick using fixed
+  synthetic per-axis regions. Releases precede new presses; movement
+  within a region, optional calibration and repeated polls emit none.
+
 - Named XInputGetKeystroke on 1.3/1.4 exposes digital button edges
   as eight-byte records with independent bounded FIFO, exact slot
   or wildcard selection and checked dequeue. Disconnect and disable
