@@ -642,6 +642,10 @@ def _decode_vex(window, address):
             return None
         return length + 1, _vex_delegate(window[0], address,
                                          next_rip + 1), False
+    if map_id == 2 and prefix == 1 and opcode == 0x13:
+        if vvvv != 0 or rex & 8:
+            return None
+        return length, _vex_half_to_single(reg, operand, bits, next_rip), False
     if map_id == 2 and prefix == 1 and opcode == 0x2A:
         if vvvv != 0 or operand[0] == "reg":
             return None
@@ -2216,6 +2220,14 @@ def _vex_move(register, operand, bits, aligned, load, next_rip):
             cpu._write_vector(_r, cpu._read_vex_operand(guest, _b, _a), _b)
         else:
             cpu._write_vex_operand(guest, cpu._read_vector(_r, _b), _b, _a)
+        return False
+    return handler
+
+
+def _vex_half_to_single(reg, operand, bits, next_rip):
+    def handler(cpu):
+        cpu.rip = next_rip
+        cpu._vex_half_to_single(reg, _guest_operand(cpu, operand, next_rip), bits)
         return False
     return handler
 

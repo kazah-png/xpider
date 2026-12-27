@@ -417,7 +417,22 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
 - AVX2 masked moves (VPMASKMOVD/Q, VMASKMOVPS/PD) and VSIB gathers
   (VPGATHERDD/DQ/QD/QQ, VGATHERDPS/DPD/QPS/QPD) access only active lanes and
   clear their gather masks as elements are loaded.
-- CPUID does not advertise AVX, AVX2, BMI1 or BMI2.
+- [VCVTPH2PS](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2c-manual.pdf)
+  adds the F16C binary16-to-binary32 widening direction in VEX.128
+  (four lanes, XMM or exact m64) and VEX.256 (eight lanes, XMM
+  or exact m128). Both use the low source words; VEX.W=0 and
+  encoded VEX.vvvv=1111 are required. Finite half values,
+  including subnormals and signed zero, convert exactly; signed
+  infinities are retained and NaN sign/payload bits are preserved
+  with the quiet bit set. Neither host FP mode nor scalar flags
+  change. Source snapshots precede destination writes; split or
+  short mappings fail without partial publication. VEX.128 clears
+  upper YMM and VEX.256 replaces it. The Python JIT decodes both
+  forms, the direct native core handles them, and the emitted
+  block engine delegates these VEX instructions. No reverse
+  single-to-half conversion, MXCSR exception handling or EVEX
+  form is added.
+- CPUID does not advertise AVX, AVX2, F16C, BMI1 or BMI2.
 
 ## BMI1 and BMI2 scalar forms
 

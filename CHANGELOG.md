@@ -104,6 +104,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- VCVTPH2PS widens all binary16 patterns exactly through VEX.128
+  and VEX.256 with m64/m128 sources, preserving signed zero,
+  subnormals and quieted NaN payloads. The Python JIT and direct
+  native core handle both widths, with checked aliasing and no
+  partial output on a memory fault.
+
 - Seven additional fixed-topology Win32 queries expose legacy processor
   relationships, process group affinity and single-node NUMA identities.
   Checked byte and element lengths, exact x64 records and absent-node

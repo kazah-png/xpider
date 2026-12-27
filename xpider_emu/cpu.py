@@ -45,7 +45,8 @@ packed MADD/MSUB/NMADD/NMSUB and the packed ADDSUB/SUBADD lane variants use
 exact single-rounding arithmetic. AVX2 adds VSIB gathers (VPGATHER*,
 VGATHER*) and the VPMASKMOVD/Q and VMASKMOVPS/PD masked moves. VEX also
 covers the bitwise AND/ANDN/OR/XOR families, VMOVD/VMOVQ, VPHADD/VPHSUB,
-VPMADDUBSW, VPSIGN, VPMULHRSW, VPHMINPOSUW, VMOVNTDQA and the is4-masked VPBLENDVB/VBLENDVPS/
+VPMADDUBSW, VPSIGN, VPMULHRSW, VPHMINPOSUW, VMOVNTDQA, exact VCVTPH2PS
+binary16 widening and the is4-masked VPBLENDVB/VBLENDVPS/
 VBLENDVPD. Explicitly aligned moves and non-temporal loads/stores
 check alignment; other SSE/AVX memory operands may be unaligned.
 The scalar BMI1 subset (ANDN, BEXTR, BLSI/BLSMSK/BLSR) and BMI2 subset
@@ -889,6 +890,28 @@ class CPU:
             return (((source >> 32) & 0x80000000) | 0x7F800000
                     | 0x400000 | mantissa)
         return CPU._fp_to_bits(CPU._fp_from_bits(source, 64), 32)
+
+    @staticmethod
+    def _half_to_single(source: int) -> int:
+        """Expand one IEEE binary16 lane exactly, quieting NaN payloads."""
+        sign = (source & 0x8000) << 16
+        exponent = (source >> 10) & 31
+        fraction = source & 1023
+        if exponent == 31:
+            return sign | 0x7F800000 | (fraction << 13) | (0x400000 if fraction else 0)
+        if exponent:
+            return sign | ((exponent + 112) << 23) | (fraction << 13)
+        if not fraction:
+            return sign
+        # Every nonzero binary16 subnormal normalizes exactly in binary32.
+        top = fraction.bit_length() - 1
+        return sign | ((top + 103) << 23) | ((fraction ^ (1 << top)) << (23 - top))
+
+    def _vex_half_to_single(self, reg: int, operand, bits: int) -> None:
+        source = self._read_sized_xmm_source(operand, bits // 16, aligned=False)
+        result = sum(self._half_to_single((source >> (16 * lane)) & 0xFFFF) << (32 * lane)
+                     for lane in range(bits // 32))
+        self._write_vector(reg, result, bits)
 
     def _convert_fp_precision(self, operand: tuple[str, int], reg: int,
                               source_width: int, target_width: int) -> None:
@@ -2551,6 +2574,13 @@ class CPU:
         if map_id == 2 and opcode in (0xF5, 0xF6) and prefix in (1, 2, 3):
             raise UnsupportedInstruction(f"reserved BMI2 prefix at {start:#x}")
         if map_id == 2 and prefix == 1:
+            if opcode == 0x13:
+                # VCVTPH2PS consumes m64/m128 or the low XMM lanes.
+                if vvvv != 0 or rex & 8:
+                    raise UnsupportedInstruction(f"reserved VCVTPH2PS encoding at {start:#x}")
+                _, reg, rm = self._modrm(rex)
+                self._vex_half_to_single(reg, rm, bits)
+                return
             if opcode == 0x00:
                 # VPSHUFB shuffles bytes within each 128-bit lane.
                 _, reg, rm = self._modrm(rex)

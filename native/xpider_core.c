@@ -2215,6 +2215,24 @@ static uint64_t fp_precision_bits(uint64_t source, unsigned from_width,
     return fp_to_bits(fp_from_bits(source, 64), 32);
 }
 
+/* Exact binary16-to-binary32 expansion, independent of host FP mode. */
+static uint32_t half_to_single(uint32_t source) {
+    uint32_t sign = (source & 0x8000u) << 16;
+    uint32_t exponent = (source >> 10) & 31u;
+    uint32_t fraction = source & 1023u;
+    if (exponent == 31u)
+        return sign | 0x7F800000u | (fraction << 13) | (fraction ? 0x400000u : 0u);
+    if (exponent)
+        return sign | ((exponent + 112u) << 23) | (fraction << 13);
+    if (!fraction) return sign;
+    exponent = 113u;
+    while (!(fraction & 1024u)) {
+        fraction <<= 1;
+        exponent--;
+    }
+    return sign | (exponent << 23) | ((fraction & 1023u) << 13);
+}
+
 /* Truncating float-to-integer conversion; out of range and NaN give the
  * indefinite value, as the interpreter does. */
 static uint64_t fp_to_int_bits(uint64_t bits, unsigned fp_width,
@@ -4236,6 +4254,28 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
         set_flag(cpu, XPIDER_FLAG_PF, 0);
         set_flag(cpu, XPIDER_FLAG_SF, 0);
         set_flag(cpu, XPIDER_FLAG_OF, 0);
+        return 1;
+    }
+    if (vex.map == 2 && vex.pp == 1 && opcode == 0x13) {
+        /* VCVTPH2PS takes half the destination width, never a YMM source.
+         * Require the entire memory span before publishing either half. */
+        unsigned source_bits = vex.bits / 2;
+        if (vex.vvvv != 0 || (vex.rex & 8)) return -1;
+        if (!decode_modrm(cpu, vex.rex, &reg, &op)) return 0;
+        if (op.kind != OP_REG) {
+            uint64_t address = address_of(cpu, &op, cpu->rip);
+            if (find_segment(cpu, address, source_bits / 8, XPIDER_PERM_READ) == NULL) {
+                raise_fault(cpu, XPIDER_FAULT_READ, address);
+                return 0;
+            }
+        }
+        if (!read_vec_operand(cpu, &op, source_bits, 0, cpu->rip, source)) return 0;
+        for (index = 0; index < 4; index++) result[index] = 0;
+        for (index = 0; index < vex.bits / 32; index++) {
+            uint32_t part = (uint32_t)(source[index / 4] >> (16 * (index % 4))) & 0xFFFFu;
+            result[index / 2] |= (uint64_t)half_to_single(part) << (32 * (index % 2));
+        }
+        write_vec(cpu, reg, vex.bits, result);
         return 1;
     }
     if (vex.map == 2 && vex.pp == 1 && opcode == 0x2A) {

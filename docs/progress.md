@@ -6484,6 +6484,30 @@ selection. Kernel and OS services remain 46%: the guest has more
 ways to query the same topology, not a new hardware or scheduling
 stage. Exact weighted development remains 53.40%.
 
+### F16C half-precision widening review
+
+VCVTPH2PS introduces exact binary16-to-binary32 expansion in
+both VEX widths. Four or eight low XMM half values are read
+from a register or complete m64/m128 span before destination
+publication; sign, signed zero, subnormal normalization, infinities
+and quieted NaN payloads are explicit integer conversions rather
+than host rounding-mode effects. Scalar flags remain unchanged
+and upper YMM follows the destination width.
+
+Six [regressions](../tests/test_f16c_widen.py) compare every one
+of the 65,536 half patterns at each width with a separate
+binary16 decoder (twice per engine, register and memory forms),
+including extended registers and destination aliases. GNU F16C
+hardware independently agrees for both widths when available.
+RIP/SIB, exact unaligned spans, split/short/execute-only memory
+and reserved prefix rejection are covered. Python JIT and direct
+native execution use the new path; emitted blocks delegate VEX.
+
+CPU remains 37% and recompiler 98%: this adds the widening
+direction, not full F16C conversion or new emitted-block coverage.
+The reverse direction and MXCSR remain unimplemented; CPUID is
+unchanged. Exact weighted development remains 53.40%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:
