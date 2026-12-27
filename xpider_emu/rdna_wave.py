@@ -1396,7 +1396,10 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
             continue
         if kind.startswith("scalar64-"):
             sources = (src0,) if kind == "scalar64-unary" else (src0, src1)
-            scc = execute_scalar64(kind, op, dst, sources, scalar_registers, literal, scc)
+            try:
+                scc = execute_scalar64(kind, op, dst, sources, scalar_registers, literal, scc)
+            except ScalarProgramError as exc:
+                raise WaveProgramError(str(exc)) from exc
             continue
         if kind == "scalar-unary":
             value = scalar_source(src0, literal)
@@ -1408,7 +1411,10 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
             if kind == "scalar-compare":
                 scc = compare_scalar(op, a, b)
             else:
-                scalar_registers[dst], scc = binary_scalar(op, a, b, scc)
+                try:
+                    scalar_registers[dst], scc = binary_scalar(op, a, b, scc)
+                except ScalarProgramError as exc:
+                    raise WaveProgramError(str(exc)) from exc
             continue
         if kind == "read-first-lane":
             # READFIRSTLANE ignores the mask for the access itself. When EXEC

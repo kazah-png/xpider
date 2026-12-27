@@ -104,6 +104,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Public scalar BFE_U32/I32 and BFE_U64/I64 extract complete
+  in-source fields with checked selector bounds, sign extension
+  and nonzero SCC. BFM_B64 accepts two dword selectors, truncates
+  the mask to a qword and preserves SCC. Both scalar dispatches
+  share the implementation, including empty EXEC execution.
+
 - Packet 116 draws indirect indexed points, lines and restart-aware
   line strips into explicit sample planes, preserving signed per-draw
   rebasing, selected index/instance spans, and whole-batch publication.

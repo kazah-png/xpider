@@ -2395,6 +2395,23 @@ allocation-family ownership, not a separately enumerable process heap.
   writing the destination; no additional special-register destination
   or literal rule is introduced. Encodings match the public RDNA 2
   SOP2 table and [LLVM's GFX10 assembly fixtures](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/test/MC/AMDGPU/gfx10_asm_sop.s).
+  S_BFE_U32/I32 and S_BFE_U64/I64 extract a contiguous field:
+  the second dword's low five or six bits select the offset and
+  bits 22:16 select the width. This bounded subset accepts width
+  zero (zero result) and any complete in-source field, including
+  full-width and cross-dword qword fields; a width beyond the
+  remaining source bits fails the dispatch without output.
+  Other selector bits are ignored. Signed forms extend from the
+  extracted sign bit; unsigned forms zero-extend. All four set
+  SCC from the complete result. S_BFM_B64 takes two ordinary
+  dword operands (low six bits of width and offset), truncates
+  its shifted mask to the qword destination and preserves SCC.
+  Qword BFE uses an ordinary even source pair and dword selector;
+  BFM uses no source pair. The dword sources in these qword
+  forms may use an ordinary SGPR, integer inline constant or
+  one following literal. Both source words and any aliased
+  selectors are read before publication. No qword literal,
+  special-register pair or new EXEC/VCC side effect is added.
   The dword SOP1 subset also includes `S_CMOV_B32`, `S_NOT_B32`,
   `S_WQM_B32`, `S_BREV_B32`, `S_BCNT0_I32_B32`, `S_BCNT1_I32_B32`,
   `S_FF0_I32_B32`, `S_FF1_I32_B32`, `S_FLBIT_I32_B32` and `S_FLBIT_I32`.
@@ -2453,9 +2470,9 @@ allocation-family ownership, not a separately enumerable process heap.
   `S_MOV_B32` writes an SGPR or EXEC_LO from an SGPR, EXEC_LO, VCC_LO,
   inline integer or literal. The 32 SGPRs start zero; scalar operations
   continue with empty EXEC. The wave executes the standalone scalar
-  subset's thirty-four SOP2 arithmetic/bitwise/select operations and twelve
+  subset's thirty-six SOP2 arithmetic/bitwise/select operations and twelve
   signed/unsigned SOPC predicates against the same SGPR file, plus
-  ten dword SOP1 forms and the twenty-seven qword scalar forms above
+  ten dword SOP1 forms and the thirty qword scalar forms above
   with ordinary even SGPR pairs for qword operands.
   SCC has the same carry, borrow, signed-overflow, selection and
   nonzero-result rules as the scalar dispatch. SOPC sets it to the

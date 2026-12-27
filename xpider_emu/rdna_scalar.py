@@ -48,7 +48,12 @@ S_LSHL_B32 = 30
 S_LSHR_B32 = 32
 S_ASHR_I32 = 34
 S_BFM_B32 = 36
+S_BFM_B64 = 37
 S_MUL_I32 = 38
+S_BFE_U32 = 39
+S_BFE_I32 = 40
+S_BFE_U64 = 41
+S_BFE_I64 = 42
 S_ABSDIFF_I32 = 44
 S_LSHL_ADD_U32 = frozenset(range(46, 50))
 S_PACK_LL_B32_B16 = 50
@@ -97,7 +102,7 @@ EXTREMA = {
 }
 BINARY_OPS = frozenset((S_ADD_U32, S_SUB_U32, S_ADD_I32, S_SUB_I32,
                         S_ADDC_U32, S_SUBB_U32, S_CSELECT_B32,
-                        S_MUL_I32, S_ABSDIFF_I32, S_BFM_B32,
+                        S_MUL_I32, S_ABSDIFF_I32, S_BFM_B32, S_BFE_U32, S_BFE_I32,
                         *S_LSHL_ADD_U32, *PACK_HALFWORDS,
                         S_MUL_HI_U32, S_MUL_HI_I32, *EXTREMA, *BITWISE))
 
@@ -107,6 +112,22 @@ def compare_scalar(op: int, a: int, b: int) -> int:
     if op < len(COMPARE):
         a, b = _signed32(a), _signed32(b)
     return int(COMPARE[op % len(COMPARE)](a, b))
+
+
+def _extract_field(a: int, b: int, bits: int, signed: bool) -> int:
+    """Extract a complete in-word field using the public SOP2 selectors."""
+    offset, width = b & (bits - 1), (b >> 16) & 127
+    # The seven-bit width can encode a field beyond the source. Keep
+    # the supported subset explicit rather than assume overflow behavior
+    # from the ISA guide's shift/mask shorthand.
+    if width > bits - offset:
+        raise ScalarProgramError("scalar bitfield exceeds source width")
+    if not width:
+        return 0
+    field = (a >> offset) & ((1 << width) - 1)
+    if signed and field & (1 << (width - 1)):
+        field -= 1 << width
+    return field & ((1 << bits) - 1)
 
 
 def binary_scalar(op: int, a: int, b: int, scc: int) -> tuple[int, int]:
@@ -124,6 +145,9 @@ def binary_scalar(op: int, a: int, b: int, scc: int) -> tuple[int, int]:
         # Both selectors use only their low five bits. Truncate the
         # shifted mask to a dword; the operation does not change SCC.
         return (((1 << (a & 31)) - 1) << (b & 31)) & MASK32, scc
+    if op in (S_BFE_U32, S_BFE_I32):
+        result = _extract_field(a, b, 32, op == S_BFE_I32)
+        return result, int(result != 0)
     if op in S_LSHL_ADD_U32:
         # SCC describes overflow of the full shifted sum, not just
         # carry out of an already truncated shifted source.
@@ -222,7 +246,8 @@ SOP2_LOGIC_64 = {
     29: lambda a, b: ~(a ^ b),
 }
 SOP2_SHIFT_64 = frozenset((31, 33, 35))
-SOP2_64 = frozenset((11, *SOP2_LOGIC_64, *SOP2_SHIFT_64))
+SOP2_EXTRACT_64 = frozenset((S_BFE_U64, S_BFE_I64))
+SOP2_64 = frozenset((11, S_BFM_B64, *SOP2_LOGIC_64, *SOP2_SHIFT_64, *SOP2_EXTRACT_64))
 SOPC_64 = frozenset((14, 15, 18, 19))
 
 
@@ -260,15 +285,25 @@ def decode_scalar64(word):
         if op not in SOP2_64:
             return None
         kind, sources = "scalar64-binary", (src0, src1)
-        pairs = (src0, dst) if op in SOP2_SHIFT_64 else (src0, src1, dst)
+        if op == S_BFM_B64:
+            pairs = (dst,)
+        elif op in SOP2_SHIFT_64 or op in SOP2_EXTRACT_64:
+            pairs = (src0, dst)
+        else:
+            pairs = (src0, src1, dst)
     else:
         return None
     if not all(_pair_selector(src) for src in pairs):
         raise ScalarProgramError("unsupported scalar register pair")
-    counted = ((kind == "scalar64-binary" and op in SOP2_SHIFT_64)
-               or (kind == "scalar64-compare" and op in (14, 15)))
-    if counted and not (src1 < SGPR_COUNT or 128 <= src1 <= 208 or src1 == LITERAL):
-        raise ScalarProgramError("unsupported scalar qword count source")
+    dwords = ()
+    if kind == "scalar64-binary" and op == S_BFM_B64:
+        dwords = (src0, src1)
+    elif ((kind == "scalar64-binary" and (op in SOP2_SHIFT_64 or op in SOP2_EXTRACT_64))
+          or (kind == "scalar64-compare" and op in (14, 15))):
+        dwords = (src1,)
+    if (not all(src < SGPR_COUNT or 128 <= src <= 208 or src == LITERAL
+                for src in dwords) or dwords.count(LITERAL) > 1):
+        raise ScalarProgramError("unsupported scalar qword dword operand")
     return kind, op, dst, sources
 
 
@@ -280,6 +315,13 @@ def execute_scalar64(kind, op, dst, sources, registers, literal, scc):
     """
     def qword(index):
         return registers[index] | (registers[index + 1] << 32)
+
+    if kind == "scalar64-binary" and op == S_BFM_B64:
+        # Both selectors are ordinary dwords, not register pairs.
+        width, offset = (_source(src, registers, literal) & 63 for src in sources)
+        result = (((1 << width) - 1) << offset) & MASK64
+        registers[dst:dst+2] = (result & MASK32, result >> 32)
+        return scc
 
     a = qword(sources[0])
     if kind == "scalar64-unary":
@@ -306,6 +348,9 @@ def execute_scalar64(kind, op, dst, sources, registers, literal, scc):
                 result = a >> count
             else:
                 result = ((a ^ (1 << 63)) - (1 << 63)) >> count
+        elif op in SOP2_EXTRACT_64:
+            result = _extract_field(a, _source(sources[1], registers, literal),
+                                    64, op == S_BFE_I64)
         else:
             result = SOP2_LOGIC_64[op](a, qword(sources[1]))
         result &= MASK64
