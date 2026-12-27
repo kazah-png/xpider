@@ -2180,6 +2180,8 @@ allocation-family ownership, not a separately enumerable process heap.
   `101` CLIP_PROJECT_DEPTH_TRIANGLES(source offset, destination offset, input vertex count,
   output vertex capacity, count offset, viewport x, viewport y, width, height, color),
   `102` CLIP_PROJECT_COLOR_TRIANGLES(source offset, destination offset, input vertex count,
+  output vertex capacity, count offset, viewport x, viewport y, width, height),
+  `103` CLIP_PROJECT_TEXTURE_TRIANGLES(source offset, destination offset, input vertex count,
   output vertex capacity, count offset, viewport x, viewport y, width, height)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
@@ -3707,6 +3709,32 @@ allocation-family ownership, not a separately enumerable process heap.
   This adds a bounded varying attribute preparation stage, not
   perspective-correct color/texture interpolation, vertex shaders,
   subpixel geometry or hardware rasterization.
+
+- `CLIP_PROJECT_TEXTURE_TRIANGLES` takes 24-byte `<iiiIii`
+  XYZ/W/UV records (signed XYZ and 1/256-texel UV, unsigned positive W).
+  Same six planes and exact rational intersection order as packet 101.
+  Unlike the screen-affine color of packet 102, UV is interpolated
+  linearly in homogeneous edge space; after division this agrees with
+  perspective interpolation of U/W, V/W and 1/W in the original divided
+  triangle. The output uses the existing 24-byte `<iiIiiI` XY/D32/UV/W
+  record, with signed UV rounded half toward positive infinity once
+  after clipping. XY and depth use their existing quantization.
+  For each surviving integer fan triangle, the three exact positive
+  rational W values are scaled by a common denominator then divided
+  by their integer gcd. Only their ratios matter for the draw shader:
+  this minimal positive integer triple preserves them exactly.
+  If a reduced weight is greater than 0xffffffff, the whole packet
+  fails before publishing either vertices or count, rather than
+  approximating perspective. Dropped or fully clipped triangles do
+  not need representable weights. Each fan triangle can have its own
+  common scale; this is not the original absolute W value and must
+  not be interpreted as a replacement clip-space position. The
+  previously declared complete-span, input-snapshot, count disjointness,
+  capacity, zero-W and unused-byte rules apply with 24-byte strides.
+  No texture access or raster state changes occur until a later
+  draw. This is a bounded perspective-UV preparation stage with
+  explicit integer output quantization, not textured tint clipping,
+  nonpositive-W clipping or a hardware vertex pipeline.
 
 - `DRAW_VERTICES_INDIRECT` executes a bounded consecutive vertex batch
   with translated instances. A complete four-DWORD aligned argument

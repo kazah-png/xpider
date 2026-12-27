@@ -12,7 +12,7 @@ import struct
 
 from .memory import MemoryFault
 from .gpu_clip import (screen_triangle_list, screen_depth_triangle_list,
-                       screen_color_triangle_list)
+                       screen_color_triangle_list, screen_texture_triangle_list)
 from .rdna_scalar import MAX_PROGRAM_WORDS, ScalarProgramError, execute_scalar
 from .rdna_wave import (MAX_GLOBAL_BYTES, MAX_GRID_GROUPS, MAX_GROUP_WAVES,
                         WAVE_LANES, WaveProgramError,
@@ -139,6 +139,7 @@ CMD_CLIP_PROJECT_TRIANGLES = 99
 CMD_DRAW_VERTICES_INDIRECT = 100
 CMD_CLIP_PROJECT_DEPTH_TRIANGLES = 101
 CMD_CLIP_PROJECT_COLOR_TRIANGLES = 102
+CMD_CLIP_PROJECT_TEXTURE_TRIANGLES = 103
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -2129,8 +2130,17 @@ class GpuDevice:
                                             x_word, y_word, width, height, color=None,
                                             varying=True)
 
+    def clip_project_texture_triangles(self, source: int, dest: int, count: int, capacity: int,
+                                       count_offset: int, x_word: int, y_word: int,
+                                       width: int, height: int) -> bool:
+        """Clip XYZ/positive-W/UV to integer XY/D32/UV and relative W."""
+        return self._clip_project_triangles(source, dest, count, capacity, count_offset,
+                                            x_word, y_word, width, height, color=None,
+                                            texture=True)
+
     def _clip_project_triangles(self, source, dest, count, capacity, count_offset,
-                                x_word, y_word, width, height, *, color, varying=False):
+                                x_word, y_word, width, height, *, color, varying=False,
+                                texture=False):
         if (not all(type(v) is int for v in
                     (source, dest, count, capacity, count_offset, x_word, y_word, width, height))
                 or not all(3 <= n <= MAX_VERTICES and n % 3 == 0 for n in (count, capacity))
@@ -2141,9 +2151,10 @@ class GpuDevice:
         y = y_word - (1 << 32) if y_word & (1 << 31) else y_word
         if x + width > 0x7FFFFFFF or y + height > 0x7FFFFFFF:
             return False
-        with_depth = color is not None or varying
-        input_layout = "<iiiII" if varying else "<iiiI" if with_depth else "<iiI"
-        output_stride = 16 if with_depth else 8
+        with_depth = color is not None or varying or texture
+        input_layout = ("<iiiIii" if texture else "<iiiII" if varying else
+                        "<iiiI" if with_depth else "<iiI")
+        output_stride = 24 if texture else 16 if with_depth else 8
         source_size = count * struct.calcsize(input_layout)
         dest_size = capacity * output_stride
         if not all(offset % 4 == 0 and FRAMEBUFFER_BYTES <= offset <= VRAM_SIZE - size
@@ -2159,14 +2170,17 @@ class GpuDevice:
             if any(p[3 if with_depth else 2] == 0 for p in vertices):
                 return False
             output = bytearray()
-            project = (screen_color_triangle_list if varying else
+            project = (screen_texture_triangle_list if texture else
+                       screen_color_triangle_list if varying else
                        screen_depth_triangle_list if with_depth else screen_triangle_list)
             for at in range(0, count, 3):
                 points = project(vertices[at:at+3], x, y, width, height)
-                if len(output) + len(points) * output_stride > dest_size:
+                if points is None or len(output) + len(points) * output_stride > dest_size:
                     return False
                 for point in points:
-                    if varying:
+                    if texture:
+                        output.extend(struct.pack("<iiIiiI", *point))
+                    elif varying:
                         output.extend(struct.pack("<iiII", *point))
                     elif with_depth:
                         output.extend(struct.pack("<iiII", *point, color))
@@ -3117,6 +3131,7 @@ class GpuDevice:
         CMD_CLIP_PROJECT_TRIANGLES: (10, "clip_project_triangles", True),
         CMD_CLIP_PROJECT_DEPTH_TRIANGLES: (11, "clip_project_depth_triangles", True),
         CMD_CLIP_PROJECT_COLOR_TRIANGLES: (10, "clip_project_color_triangles", True),
+        CMD_CLIP_PROJECT_TEXTURE_TRIANGLES: (10, "clip_project_texture_triangles", True),
         CMD_SET_TEXTURE: (4, "set_texture", True),
         CMD_DRAW_TEXTURED_QUAD: (5, "draw_textured_quad", True),
         CMD_SET_BLEND: (2, "set_blend", True),

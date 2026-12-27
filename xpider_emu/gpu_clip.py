@@ -1,6 +1,7 @@
 """Exact positive-W clip-space triangle preparation for the synthetic GPU."""
 
 from fractions import Fraction
+from math import gcd, lcm
 
 
 def clip_triangle_xy(vertices):
@@ -29,6 +30,12 @@ def clip_triangle_rgba(vertices):
                              for shift in (0, 8, 16, 24)), w)
                 for x, y, z, w, rgba in vertices]
     return _clip(weighted, depth=True)
+
+
+def clip_triangle_uv(vertices):
+    """Clip XYZ/W/UV, interpolating signed UV in homogeneous edge space."""
+    return _clip([(x, y, z, u, v, w) for x, y, z, w, u, v in vertices],
+                 depth=True)
 
 
 def _clip(vertices, *, depth):
@@ -75,7 +82,31 @@ def screen_color_triangle_list(vertices, x, y, width, height):
                        depth=True, color=True)
 
 
-def _screen_fan(polygon, x, y, width, height, *, depth, color=False):
+def screen_texture_triangle_list(vertices, x, y, width, height):
+    """Emit XY/D32/UV and exact relative W in the existing u32 layout.
+
+    Each surviving fan triangle gets a common scaling of its rational
+    homogeneous weights. Perspective interpolation is invariant under that
+    scaling. Reduce the three integers before checking their representability.
+    Return None instead of silently rounding an unrepresentable weight ratio.
+    """
+    fan = _screen_fan(clip_triangle_uv(vertices), x, y, width, height,
+                      depth=True, texture=True)
+    result = []
+    for at in range(0, len(fan), 3):
+        triangle = fan[at:at+3]
+        weights = [p[-1] for p in triangle]
+        denominator = lcm(*(w.denominator for w in weights))
+        integers = [w.numerator * (denominator // w.denominator) for w in weights]
+        divisor = gcd(*integers)
+        reduced = [n // divisor for n in integers]
+        if any(not 0 < w <= 0xFFFFFFFF for w in reduced):
+            return None
+        result.extend((*p[:-1], w) for p, w in zip(triangle, reduced))
+    return result
+
+
+def _screen_fan(polygon, x, y, width, height, *, depth, color=False, texture=False):
     normalized = [(p[0] / p[-1], p[1] / p[-1]) for p in polygon]
     area = sum(a[0] * b[1] - a[1] * b[0]
                for a, b in zip(normalized, normalized[1:] + normalized[:1]))
@@ -97,6 +128,10 @@ def _screen_fan(polygon, x, y, width, height, *, depth, color=False):
             # the existing RGBA8 screen record. No intermediate byte rounding.
             rgba = sum(((2 * p[3+i] + w) // (2*w)) << (8*i) for i in range(4))
             point += (rgba,)
+        if texture:
+            # UV is rounded only when emitting signed 1/256-texel units;
+            # keep W rational until each surviving triangle is known.
+            point += ((2*p[3]+1)//2, (2*p[4]+1)//2, w)
         # When rounding collapses neighbouring XYs, retain the first vertex
         # and all its attributes, not a second point with an undefined edge.
         if not points or point[:2] != points[-1][:2]:
