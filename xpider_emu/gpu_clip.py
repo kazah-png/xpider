@@ -61,11 +61,15 @@ def clip_triangle_guarded_xyz(vertices, minimum_w):
 
 def clip_line_guarded_xyz(vertices, minimum_w):
     """Clip an ordered homogeneous segment without ever dividing by W."""
+    return _clip_line(vertices, minimum_w)
+
+
+def _clip_line(vertices, minimum_w):
     _check_guard(minimum_w)
     a, b = [tuple(Fraction(v) for v in point) for point in vertices]
 
     def distances(p):
-        x, y, z, w = p
+        x, y, z, w = p[:4]
         return (w - minimum_w, w + x, w - x, w + y, w - y, z, w - z)
 
     lo, hi = Fraction(0), Fraction(1)
@@ -83,13 +87,34 @@ def clip_line_guarded_xyz(vertices, minimum_w):
 
 def screen_guarded_line_list(vertices, x, y, width, height, minimum_w):
     """Project the retained pair once; discard segments collapsed in XY."""
-    points = []
-    for px, py, pz, w in clip_line_guarded_xyz(vertices, minimum_w):
-        points.append((x + ((w + px) * width + w) // (2*w),
-                       y + ((w - py) * height + w) // (2*w),
-                       (2*pz*0xFFFFFFFF + w) // (2*w)))
+    points = [_project_line_point(p, x, y, width, height)
+              for p in clip_line_guarded_xyz(vertices, minimum_w)]
     return points if len(points) == 2 and points[0][:2] != points[1][:2] else []
 
+
+def _project_line_point(p, x, y, width, height):
+    px, py, pz, w = p[:4]
+    return (x + ((w + px) * width + w) // (2*w),
+            y + ((w - py) * height + w) // (2*w),
+            (2*pz*0xFFFFFFFF + w) // (2*w))
+
+
+def screen_guarded_texture_line_list(vertices, x, y, width, height, minimum_w, *, tint=False):
+    """Emit UV and optional perspective tint with exact relative endpoint W."""
+    if tint:
+        vertices = [(*p[:6], *(p[6] >> shift & 255 for shift in (0, 8, 16, 24)))
+                    for p in vertices]
+    segment = _clip_line(vertices, minimum_w)
+    points = []
+    for p in segment:
+        point = (*_project_line_point(p, x, y, width, height),
+                 (2*p[4]+1)//2, (2*p[5]+1)//2)
+        if tint:
+            point += (sum(((2*p[6+i]+1)//2) << (8*i) for i in range(4)),)
+        points.append((*point, p[3]))
+    if len(points) != 2 or points[0][:2] == points[1][:2]:
+        return []
+    return _encode_texture_primitives(points, tint=tint, group=2)
 
 
 def _check_guard(minimum_w):
@@ -160,21 +185,21 @@ def screen_texture_triangle_list(vertices, x, y, width, height, *, minimum_w=Non
     """
     fan = _screen_fan(clip_triangle_uv(vertices, minimum_w=minimum_w),
                       x, y, width, height, depth=True, texture=True)
-    return _encode_texture_fan(fan, tint=False)
+    return _encode_texture_primitives(fan, tint=False)
 
 
 def screen_tinted_triangle_list(vertices, x, y, width, height, *, minimum_w=None):
     """Emit the existing perspective-textured XY/D32/UV/W/RGBA record."""
     fan = _screen_fan(clip_triangle_uv_rgba(vertices, minimum_w=minimum_w),
                       x, y, width, height, depth=True, texture=True, tint=True)
-    return _encode_texture_fan(fan, tint=True)
+    return _encode_texture_primitives(fan, tint=True)
 
 
-def _encode_texture_fan(fan, *, tint):
+def _encode_texture_primitives(points, *, tint, group=3):
     result = []
-    for at in range(0, len(fan), 3):
-        triangle = fan[at:at+3]
-        weights = [p[-1] for p in triangle]
+    for at in range(0, len(points), group):
+        primitive = points[at:at+group]
+        weights = [p[-1] for p in primitive]
         denominator = lcm(*(w.denominator for w in weights))
         integers = [w.numerator * (denominator // w.denominator) for w in weights]
         divisor = gcd(*integers)
@@ -182,9 +207,9 @@ def _encode_texture_fan(fan, *, tint):
         if any(not 0 < w <= 0xFFFFFFFF for w in reduced):
             return None
         if tint:
-            result.extend((*p[:5], w, p[5]) for p, w in zip(triangle, reduced))
+            result.extend((*p[:5], w, p[5]) for p, w in zip(primitive, reduced))
         else:
-            result.extend((*p[:-1], w) for p, w in zip(triangle, reduced))
+            result.extend((*p[:-1], w) for p, w in zip(primitive, reduced))
     return result
 
 

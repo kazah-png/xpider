@@ -2208,7 +2208,11 @@ allocation-family ownership, not a separately enumerable process heap.
   `108` DRAW_MULTISAMPLE_VERTICES_INDIRECT(colour offset, depth offset, sample count,
   vertex offset, instance offset, argument offset, mode),
   `109` CLIP_PROJECT_GUARDED_LINES(source offset, destination offset, input vertex count,
-  output vertex capacity, count offset, viewport x, viewport y, width, height, minimum W, color)
+  output vertex capacity, count offset, viewport x, viewport y, width, height, minimum W, color),
+  `110` CLIP_PROJECT_GUARDED_TEXTURE_LINES(source offset, destination offset, input vertex count,
+  output vertex capacity, count offset, viewport x, viewport y, width, height, minimum W),
+  `111` CLIP_PROJECT_GUARDED_TINTED_LINES(source offset, destination offset, input vertex count,
+  output vertex capacity, count offset, viewport x, viewport y, width, height, minimum W)
   and `0xFFFFFFFF` END.
 - Packet 109 prepares an ordered line list rather than a triangle fan. Its
   signed little-endian XYZ/W input and flat XY/D32/RGBA output each use
@@ -2221,6 +2225,16 @@ allocation-family ownership, not a separately enumerable process heap.
   both publish only after every pair fits. It does not change topology or
   raster state; the count can feed ordinary indirect mode 1 with line-list
   topology selected explicitly. No hardware line clipping is implied.
+- Packets 110 and 111 retain the same checked pairs and positive guard,
+  but interpolate signed UV and (111) four unpacked RGBA8 channels in the
+  original homogeneous segment parameter. Inputs use the 24/28-byte
+  signed XYZ/W/UV(/RGBA) layouts of 106/107; outputs use the existing
+  24/28-byte screen XY/D32/UV/relative-W(/RGBA) layouts. Quantize the
+  attributes once at output, retaining the exact endpoint W ratio as two
+  reduced positive DWORDs. A surviving unrepresentable ratio fails the
+  whole packet; discarded pairs need no encoding. Each pair can use its
+  own common W scale. Select line-list topology and ordinary indirect
+  mode 2 or 3 explicitly; texture and raster state remain unchanged.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
   It reads at most 64 little-endian words in VRAM and starts with `s0` to

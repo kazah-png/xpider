@@ -14,7 +14,7 @@ from .memory import MemoryFault
 from .gpu_clip import (screen_triangle_list, screen_depth_triangle_list,
                        screen_color_triangle_list, screen_texture_triangle_list,
                        screen_tinted_triangle_list, screen_guarded_triangle_list,
-                       screen_guarded_line_list)
+                       screen_guarded_line_list, screen_guarded_texture_line_list)
 from .rdna_scalar import MAX_PROGRAM_WORDS, ScalarProgramError, execute_scalar
 from .rdna_wave import (MAX_GLOBAL_BYTES, MAX_GRID_GROUPS, MAX_GROUP_WAVES,
                         WAVE_LANES, WaveProgramError,
@@ -148,6 +148,8 @@ CMD_CLIP_PROJECT_GUARDED_TEXTURE_TRIANGLES = 106
 CMD_CLIP_PROJECT_GUARDED_TINTED_TRIANGLES = 107
 CMD_DRAW_MULTISAMPLE_VERTICES_INDIRECT = 108
 CMD_CLIP_PROJECT_GUARDED_LINES = 109
+CMD_CLIP_PROJECT_GUARDED_TEXTURE_LINES = 110
+CMD_CLIP_PROJECT_GUARDED_TINTED_LINES = 111
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -2205,6 +2207,29 @@ class GpuDevice:
                                             x_word, y_word, width, height, color=color,
                                             minimum_w=minimum_w, lines=True)
 
+    def clip_project_guarded_texture_lines(self, source: int, dest: int, count: int,
+                                          capacity: int, count_offset: int, x_word: int,
+                                          y_word: int, width: int, height: int,
+                                          minimum_w: int) -> bool:
+        """Clip signed XYZ/W/UV pairs and preserve exact relative W."""
+        if type(minimum_w) is not int or not 1 <= minimum_w <= 0x7FFFFFFF:
+            return False
+        return self._clip_project_primitives(source, dest, count, capacity, count_offset,
+                                            x_word, y_word, width, height, color=None,
+                                            texture=True, minimum_w=minimum_w, lines=True)
+
+    def clip_project_guarded_tinted_lines(self, source: int, dest: int, count: int,
+                                         capacity: int, count_offset: int, x_word: int,
+                                         y_word: int, width: int, height: int,
+                                         minimum_w: int) -> bool:
+        """Clip signed XYZ/W/UV and perspective RGBA pairs."""
+        if type(minimum_w) is not int or not 1 <= minimum_w <= 0x7FFFFFFF:
+            return False
+        return self._clip_project_primitives(source, dest, count, capacity, count_offset,
+                                            x_word, y_word, width, height, color=None,
+                                            texture=True, tint=True, minimum_w=minimum_w,
+                                            lines=True)
+
     def _clip_project_primitives(self, source, dest, count, capacity, count_offset,
                                 x_word, y_word, width, height, *, color, varying=False,
                                 texture=False, tint=False, minimum_w=None, lines=False):
@@ -2247,8 +2272,12 @@ class GpuDevice:
                        screen_depth_triangle_list if with_depth else screen_triangle_list)
             for at in range(0, count, group):
                 if lines:
-                    points = screen_guarded_line_list(vertices[at:at+2], x, y, width,
-                                                      height, minimum_w)
+                    if texture:
+                        points = screen_guarded_texture_line_list(
+                            vertices[at:at+2], x, y, width, height, minimum_w, tint=tint)
+                    else:
+                        points = screen_guarded_line_list(vertices[at:at+2], x, y, width,
+                                                          height, minimum_w)
                 elif minimum_w is not None:
                     if texture:
                         points = project(vertices[at:at+3], x, y, width, height,
@@ -3263,6 +3292,8 @@ class GpuDevice:
         CMD_CLIP_PROJECT_GUARDED_TEXTURE_TRIANGLES: (11, "clip_project_guarded_texture_triangles", True),
         CMD_CLIP_PROJECT_GUARDED_TINTED_TRIANGLES: (11, "clip_project_guarded_tinted_triangles", True),
         CMD_CLIP_PROJECT_GUARDED_LINES: (12, "clip_project_guarded_lines", True),
+        CMD_CLIP_PROJECT_GUARDED_TEXTURE_LINES: (11, "clip_project_guarded_texture_lines", True),
+        CMD_CLIP_PROJECT_GUARDED_TINTED_LINES: (11, "clip_project_guarded_tinted_lines", True),
         CMD_SET_TEXTURE: (4, "set_texture", True),
         CMD_DRAW_TEXTURED_QUAD: (5, "draw_textured_quad", True),
         CMD_SET_BLEND: (2, "set_blend", True),

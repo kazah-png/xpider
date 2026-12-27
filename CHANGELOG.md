@@ -104,6 +104,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Guarded homogeneous textured and tinted lines (commands 110/111)
+  interpolate UV and optional RGBA before division, preserving the
+  exact reduced endpoint W ratio and checked whole-batch publication.
+
 - Ordered homogeneous line clipping (command 109) uses an exact
   segment interval through the positive W guard and all six clip
   planes, then emits flat XY/D32/RGBA pairs with one rounding.
