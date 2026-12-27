@@ -4661,6 +4661,24 @@ allocation-family ownership, not a separately enumerable process heap.
 - The capture buffer keeps the latest two seconds of mixed frames. Frames older
   than that are counted but not produced, so a large jump in guest time does
   not require mixing one frame per elapsed sample.
+- `GetDeviceCaptureRange(pointer, size)` synchronizes and writes
+  exactly two little-endian QWORDs (size low DWORD must be 16):
+  the inclusive absolute first retained frame and exclusive
+  rendered-end frame. Empty capture is (0,0). Absolute positions
+  do not wrap with the older DWORD FramesRendered import.
+  `ReadDeviceCapture(first, frames, pointer)` takes an absolute
+  QWORD start and low DWORD count of 1..96,000 frames. It writes
+  exactly count*4 bytes of the interleaved stereo s16 mixed
+  capture, including silence, using the existing output gain and
+  saturation. Both return one on success, zero on failure.
+  Invalid/overflowing arguments and incomplete writable spans are
+  rejected before synchronization; an expired or future interval
+  after synchronization fails without writing. The full requested
+  interval must be retained, never silently truncated, and repeated
+  reads do not consume frames or completion records. The query
+  does not reserve the range: time advancing between calls can
+  expire the old prefix. No host recording or playback is accessed.
+
 - `--audio-wav out.wav` writes the capture as 16-bit PCM WAV with the project's
   own writer in `xpider_emu/wav.py`. There is no codec other than PCM, no
   band-limited resampling, no effects, no device enumeration and no hardware.

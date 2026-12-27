@@ -47,6 +47,7 @@ LOOP_INFINITE = 0xFFFFFFFF
 MAX_COMPLETIONS = 256
 COMPLETION_LAYOUT = struct.Struct("<4Q")
 COMPLETION_STATS_LAYOUT = struct.Struct("<IIQ")
+CAPTURE_RANGE_LAYOUT = struct.Struct("<QQ")
 
 
 class VoiceState(NamedTuple):
@@ -865,6 +866,23 @@ class AudioDevice:
         self.sync()
         return self.rendered
 
+    def capture_range(self) -> tuple[int, int]:
+        """Synchronize and describe the half-open absolute retained frame range."""
+        self.sync()
+        return self.rendered - len(self.capture) // BYTES_PER_FRAME, self.rendered
+
+    def read_capture(self, first: int, frames: int) -> bytes | None:
+        """Snapshot a complete retained frame interval, without consuming it."""
+        if (type(first) is not int or type(frames) is not int
+                or not 1 <= frames <= MAX_CAPTURE_FRAMES
+                or not 0 <= first <= COUNTER_MAX - frames):
+            return None
+        begin, end = self.capture_range()
+        if first < begin or first + frames > end:
+            return None
+        offset = (first - begin) * BYTES_PER_FRAME
+        return bytes(self.capture[offset:offset + frames * BYTES_PER_FRAME])
+
     def capture_pcm(self) -> bytes:
         """Return the captured frames as interleaved little-endian s16."""
         return bytes(self.capture)
@@ -887,6 +905,7 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "SubmitF32Buffer", "QueueF32Buffer", "SubmitMonoF32Buffer", "QueueMonoF32Buffer",
                  "SubmitF64Buffer", "QueueF64Buffer", "SubmitMonoF64Buffer", "QueueMonoF64Buffer",
                  "SetDeviceVolume", "SetDeviceVolumeRamp", "GetDeviceVolume",
+                 "GetDeviceCaptureRange", "ReadDeviceCapture",
                  "SetVoiceVolume", "SetVoiceVolumeRamp", "SetVoiceChannelVolumes",
                  "SetVoiceChannelVolumeRamp", "SetVoiceOutputMatrix", "GetVoiceOutputMatrix",
                  "SetVoiceOutputMatrixRamp",
@@ -966,6 +985,39 @@ def audio_services(device: AudioDevice, memory):
 
     def get_device_volume(*_rest):
         return device.get_device_volume()
+
+    def get_device_capture_range(pointer=0, size=0, *_rest):
+        if (memory is None or type(pointer) is not int or pointer <= 0
+                or type(size) is not int or not 0 <= size <= COUNTER_MAX
+                or (size & 0xFFFFFFFF) != CAPTURE_RANGE_LAYOUT.size):
+            return 0
+        try:
+            memory.check_write(pointer, CAPTURE_RANGE_LAYOUT.size)
+            begin, end = device.capture_range()
+            if end > COUNTER_MAX:
+                return 0
+            memory.write(pointer, CAPTURE_RANGE_LAYOUT.pack(begin, end))
+        except MemoryFault:
+            return 0
+        return 1
+
+    def read_device_capture(first=0, frames=0, pointer=0, *_rest):
+        if (memory is None or type(pointer) is not int or pointer <= 0
+                or type(first) is not int or type(frames) is not int
+                or not 0 <= frames <= COUNTER_MAX):
+            return 0
+        frames &= 0xFFFFFFFF
+        if not 1 <= frames <= MAX_CAPTURE_FRAMES or not 0 <= first <= COUNTER_MAX - frames:
+            return 0
+        try:
+            memory.check_write(pointer, frames * BYTES_PER_FRAME)
+            data = device.read_capture(first, frames)
+            if data is None:
+                return 0
+            memory.write(pointer, data)
+        except MemoryFault:
+            return 0
+        return 1
 
     def set_voice_volume(handle=0, volume=0, *_rest):
         return 1 if device.set_volume(handle, volume) else 0
@@ -1145,6 +1197,8 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "SetDeviceVolume"): set_device_volume,
         ("audio.dll", "SetDeviceVolumeRamp"): set_device_volume_ramp,
         ("audio.dll", "GetDeviceVolume"): get_device_volume,
+        ("audio.dll", "GetDeviceCaptureRange"): get_device_capture_range,
+        ("audio.dll", "ReadDeviceCapture"): read_device_capture,
         ("audio.dll", "SetVoiceVolume"): set_voice_volume,
         ("audio.dll", "SetVoiceVolumeRamp"): set_voice_volume_ramp,
         ("audio.dll", "SetVoiceChannelVolumes"): set_voice_channel_volumes,
