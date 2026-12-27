@@ -2178,7 +2178,9 @@ allocation-family ownership, not a separately enumerable process heap.
   output vertex capacity, count offset, viewport x, viewport y, width, height),
   `100` DRAW_VERTICES_INDIRECT(vertex offset, instance offset, argument offset, mode, color),
   `101` CLIP_PROJECT_DEPTH_TRIANGLES(source offset, destination offset, input vertex count,
-  output vertex capacity, count offset, viewport x, viewport y, width, height, color)
+  output vertex capacity, count offset, viewport x, viewport y, width, height, color),
+  `102` CLIP_PROJECT_COLOR_TRIANGLES(source offset, destination offset, input vertex count,
+  output vertex capacity, count offset, viewport x, viewport y, width, height)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -3683,6 +3685,28 @@ allocation-family ownership, not a separately enumerable process heap.
   This is an explicit six-plane, positive-W subset (not clipping W<=0,
   varying color/texture interpolation, subpixel geometry or a native
   graphics pipeline). The earlier XY-only packet is unchanged.
+
+- `CLIP_PROJECT_COLOR_TRIANGLES` uses packed 20-byte `<iiiII`
+  XYZ/W/RGBA8 input records with the same six inclusive planes and
+  strictly positive unsigned W. It adds explicitly **screen-affine**
+  (noperspective) vertex color to the same integer XY/D32/RGBA output.
+  Each color component C is carried as the exact rational quantity
+  C·W through homogeneous intersections. At a crossing with parameter t,
+  interpolating this quantity and dividing by the new W gives the
+  affine interpolation at the divided point, not the homogeneous
+  parameter applied directly to C. Each component is rounded half-up
+  to a byte only when emitting the screen record; depth and integer
+  XY use the previous projection rules. The subsequent ordinary
+  affine rasterizer interpolates those byte vertices, so quantization
+  at geometry output is intentionally visible. Adjacent projected XY
+  collapse retains the first full attribute record, and zero-area
+  or reversed integer fan fragments are omitted. Source size uses
+  20-byte records, destination capacity 16-byte records, and the same
+  separate checked count, complete span, alias snapshot and all-or-nothing
+  publication as packets 99 and 101. Neither packet is changed.
+  This adds a bounded varying attribute preparation stage, not
+  perspective-correct color/texture interpolation, vertex shaders,
+  subpixel geometry or hardware rasterization.
 
 - `DRAW_VERTICES_INDIRECT` executes a bounded consecutive vertex batch
   with translated instances. A complete four-DWORD aligned argument
