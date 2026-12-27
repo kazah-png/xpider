@@ -58,6 +58,8 @@ XINPUT_CAPABILITIES = struct.pack("<BBHHBB6H", 1, 1, 0, XINPUT_BUTTON_MASK,
                                   0xFF, 0xFF, *(0xFFFF,) * 6)
 XINPUT_MODULES = ("xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll")
 XINPUT_SYMBOLS = ("XInputGetState", "XInputSetState", "XInputGetCapabilities")
+XINPUT_EXTENDED_MODULES = XINPUT_MODULES[:2]
+XINPUT_EXTENDED_SYMBOLS = ("XInputEnable",)
 ERROR_INVALID_PARAMETER = 87
 ERROR_DEVICE_NOT_CONNECTED = 1167
 TRIGGER_MAX = 0xFF
@@ -197,6 +199,8 @@ class InputDevice:
         self.events = list(script or ())
         self.position = 0
         self._vibration = [(0, 0) for _ in range(MAX_CONTROLLERS)]
+        self._motor_requests = [(0, 0) for _ in range(MAX_CONTROLLERS)]
+        self._xinput_enabled = True
         self._vibration_events = deque(maxlen=MAX_VIBRATION_EVENTS)
         self.vibration_dropped = 0
         self._unread_vibration_events = deque(maxlen=MAX_VIBRATION_EVENTS)
@@ -217,7 +221,8 @@ class InputDevice:
     def _set_connection(self, index: int, connected: bool, tick: int) -> None:
         self.connected[index] = connected
         if not connected:
-            # Inputs remain latched, but a disconnected motor must stop.
+            # Inputs remain latched, but output requests do not survive disconnect.
+            self._motor_requests[index] = (0, 0)
             self._set_motor_state(index, 0, 0, tick)
 
     def connect(self, index: int, connected: bool = True) -> bool:
@@ -298,11 +303,12 @@ class InputDevice:
                 state.right_trigger & 0xFF, state.left_x, state.left_y,
                 state.right_x, state.right_y)
 
-    @staticmethod
-    def _xinput_visible(raw):
+    def _xinput_visible(self, raw):
         # The XInput projection hides reserved and nonstandard button bits.
         if raw is None:
             return None
+        if not self._xinput_enabled:
+            return (0,) * 7
         return (raw[0] & XINPUT_BUTTON_MASK, *raw[1:])
 
     def xinput_state(self, index: int) -> bytes | None:
@@ -321,10 +327,30 @@ class InputDevice:
             return None
         return XINPUT_CAPABILITIES
 
+    def _record_xinput_transition(self, index, previous, current):
+        if previous != current:
+            self._xinput_revision[index] = (self._xinput_revision[index] + 1) & 0xFFFFFFFF
+
+    def xinput_enable(self, enabled: bool) -> None:
+        """Gate the named XInput projection and shared virtual motor output."""
+        tick = int(self.now())
+        self._sync_to(tick)
+        if self._xinput_enabled == enabled:
+            return
+        previous = [self._xinput_visible(self._visible_packet_state(i))
+                    for i in range(MAX_CONTROLLERS)]
+        self._xinput_enabled = enabled
+        for index in range(MAX_CONTROLLERS):
+            self._record_xinput_transition(index, previous[index],
+                                           self._xinput_visible(self._visible_packet_state(index)))
+            if self.connected[index]:
+                left, right = self._motor_requests[index] if enabled else (0, 0)
+                self._set_motor_state(index, left, right, tick)
+
     def _record_packet(self, index: int, previous, tick: int) -> None:
         current = self._visible_packet_state(index)
-        if self._xinput_visible(previous) != self._xinput_visible(current):
-            self._xinput_revision[index] = (self._xinput_revision[index] + 1) & 0xFFFFFFFF
+        self._record_xinput_transition(index, self._xinput_visible(previous),
+                                       self._xinput_visible(current))
         if previous != current:
             self._packet_revision[index] = (self._packet_revision[index] + 1) & _MAX_U64
             self._packet_tick[index] = tick & _MAX_U64
@@ -527,7 +553,9 @@ class InputDevice:
         self._sync_to(tick)
         if not self.connected[index]:
             return False
-        self._set_motor_state(index, left, right, tick)
+        self._motor_requests[index] = (left, right)
+        if self._xinput_enabled:
+            self._set_motor_state(index, left, right, tick)
         return True
 
     def vibration(self, index: int) -> tuple[int, int] | None:
@@ -685,6 +713,12 @@ def input_services(device: InputDevice, memory):
             return ERROR_INVALID_PARAMETER
         return (0 if device.set_vibration(index & 0xFFFFFFFF, left, right)
                 else ERROR_DEVICE_NOT_CONNECTED)
+
+    def xinput_enable(enabled=0, *_rest):
+        # BOOL is a low DWORD. The real API is void; the guest callback
+        # convention returns zero without changing the last-error record.
+        device.xinput_enable(bool(enabled & 0xFFFFFFFF))
+        return 0
 
     def xinput_get_capabilities(index=0, flags=0, pointer=0, *_rest):
         if (type(index) is not int or not device._valid_index(index & 0xFFFFFFFF)
@@ -883,6 +917,7 @@ def input_services(device: InputDevice, memory):
         **{(module, "XInputSetState"): xinput_set_state for module in XINPUT_MODULES},
         **{(module, "XInputGetCapabilities"): xinput_get_capabilities
            for module in XINPUT_MODULES},
+        **{(module, "XInputEnable"): xinput_enable for module in XINPUT_EXTENDED_MODULES},
         ("input.dll", "GetControllerPacket"): get_controller_packet,
         ("input.dll", "GetControllerFilteredPacket"):
             lambda *args: get_controller_packet(*args, filtered=True),
@@ -917,4 +952,6 @@ def input_service_placeholders():
     """Return placeholder callbacks so preflight can resolve the imports."""
     return {**{("input.dll", name): (lambda *_args: 0) for name in INPUT_SYMBOLS},
             **{(module, name): (lambda *_args: ERROR_DEVICE_NOT_CONNECTED)
-               for module in XINPUT_MODULES for name in XINPUT_SYMBOLS}}
+               for module in XINPUT_MODULES for name in XINPUT_SYMBOLS},
+            **{(module, name): (lambda *_args: 0)
+               for module in XINPUT_EXTENDED_MODULES for name in XINPUT_EXTENDED_SYMBOLS}}

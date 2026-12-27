@@ -4594,9 +4594,22 @@ allocation-family ownership, not a separately enumerable process heap.
   number and current motor levels. The query returns 0 on success,
   1167 for disconnected slots and 87 for invalid arguments.
   Failure leaves the output untouched, and the query neither drains
-  queues nor changes last error. These three named entry points do
-  not constitute a full XInput API, ordinal support, native controller
-  drivers or hardware enumeration.
+  queues nor changes last error.
+- Named [XInputEnable](https://learn.microsoft.com/windows/win32/api/xinput/nf-xinput-xinputenable)
+  is supported only through 1.3 and 1.4, not the [reduced 9.1.0 API](https://learn.microsoft.com/windows/win32/xinput/xinput-versions).
+  The shared virtual device begins enabled; its low-DWORD BOOL argument
+  gates the named state projection for all aliases and the shared virtual
+  motor output. Disabling synchronizes the script first, then neutralizes
+  connected XInput states and stops effective motors in slot order. While
+  disabled, both named and synthetic virtual motor setters retain only
+  the latest requested levels, without producing output transitions.
+  Reenabling exposes current raw inputs and restores the latest connected
+  slot requests, including zero; disconnect clears pending requests.
+  Repeated enable calls are idempotent and only actual visible XInput
+  changes increment its independent DWORD number. Raw/calibrated packets
+  and button queues continue independently; capabilities and connection
+  status remain available. No native focus integration, physical vibration,
+  HID driver, ordinal imports or full XInput support is claimed.
 
 - `GetControllerPacket(index, pointer)` writes a coherent 40-byte
   raw snapshot: little-endian u64 revision, u64 last-change guest tick,

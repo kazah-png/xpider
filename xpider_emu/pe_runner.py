@@ -14,7 +14,8 @@ from .heap import (MEMORY_SYMBOLS, GuestHeap, memory_service_placeholders,
                    memory_services)
 from .handle_services import duplicate_handle_service
 from .host_services import HostServiceCPU, StackArgumentService
-from .input import (INPUT_SYMBOLS, XINPUT_MODULES, XINPUT_SYMBOLS, InputDevice,
+from .input import (INPUT_SYMBOLS, XINPUT_MODULES, XINPUT_SYMBOLS,
+                    XINPUT_EXTENDED_MODULES, XINPUT_EXTENDED_SYMBOLS, InputDevice,
                     input_services, input_service_placeholders)
 from .jit import BlockJit
 from .memory import Memory
@@ -416,7 +417,9 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                     and symbol.name in AUDIO_SYMBOLS):
                 audio_addresses[symbol.name] = address
             if ((module.name.casefold() == "input.dll" and symbol.name in INPUT_SYMBOLS)
-                    or (module.name.casefold() in XINPUT_MODULES and symbol.name in XINPUT_SYMBOLS)):
+                    or (module.name.casefold() in XINPUT_MODULES and symbol.name in XINPUT_SYMBOLS)
+                    or (module.name.casefold() in XINPUT_EXTENDED_MODULES
+                        and symbol.name in XINPUT_EXTENDED_SYMBOLS)):
                 input_addresses.setdefault(key, []).append(address)
             if (module.name.casefold() == "kernel32.dll"
                     and symbol.name in FILE_SYMBOLS + FILE_TREE_SYMBOLS):

@@ -104,6 +104,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Named XInputEnable for 1.3/1.4 gates all shared synthetic XInput
+  projections and motor output. Disabled reads remain neutral while
+  raw packets continue; the latest connected motor request resumes
+  on enabling, and disconnect discards it. No hardware side effects.
+
 - Guarded homogeneous textured and tinted lines (commands 110/111)
   interpolate UV and optional RGBA before division, preserving the
   exact reduced endpoint W ratio and checked whole-batch publication.

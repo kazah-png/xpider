@@ -226,9 +226,10 @@ class InputDeviceTests(unittest.TestCase):
     def test_placeholders_cover_every_symbol(self):
         placeholders = input_service_placeholders()
         self.assertEqual(set(placeholders), {("input.dll", name) for name in INPUT_SYMBOLS}
-                         | {(module, name) for module in XINPUT_MODULES for name in XINPUT_SYMBOLS})
-        for (dll, _), callback in placeholders.items():
-            self.assertEqual(callback(), 0 if dll == "input.dll" else 1167)
+                         | {(module, name) for module in XINPUT_MODULES for name in XINPUT_SYMBOLS}
+                         | {("xinput1_4.dll", "XInputEnable"), ("xinput1_3.dll", "XInputEnable")})
+        for (dll, name), callback in placeholders.items():
+            self.assertEqual(callback(), 0 if dll == "input.dll" or name == "XInputEnable" else 1167)
 
 
 class InputGuestTests(unittest.TestCase):
