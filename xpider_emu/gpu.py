@@ -145,6 +145,7 @@ CMD_CLIP_PROJECT_TINTED_TRIANGLES = 104
 CMD_CLIP_PROJECT_GUARDED_TRIANGLES = 105
 CMD_CLIP_PROJECT_GUARDED_TEXTURE_TRIANGLES = 106
 CMD_CLIP_PROJECT_GUARDED_TINTED_TRIANGLES = 107
+CMD_DRAW_MULTISAMPLE_VERTICES_INDIRECT = 108
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -1124,7 +1125,8 @@ class GpuDevice:
     def draw_multisample_shaded_instanced(self, offset: int, depth_offset: int,
                                           samples: int, vertex_offset: int,
                                           index_offset: int, index_count: int,
-                                          instance_offset: int, instance_count: int) -> bool:
+                                          instance_offset: int, instance_count: int,
+                                          *, first_vertex=None) -> bool:
         """Draw translated affine RGBA/depth triangles without a bound texture."""
         if (self.primitive_topology not in (TOPOLOGY_TRIANGLES, TOPOLOGY_STRIP, TOPOLOGY_FAN)
                 or type(instance_count) is not int or not 1 <= instance_count <= MAX_INSTANCES
@@ -1137,7 +1139,9 @@ class GpuDevice:
         instances = self._instance_translations(index_count, instance_offset, instance_count)
         if instances is None:
             return False
-        geometry = self._indexed_geometry(vertex_offset, index_offset, index_count, 16)
+        geometry = (self._indexed_geometry(vertex_offset, index_offset, index_count, 16)
+                    if first_vertex is None else
+                    self._vertex_geometry(vertex_offset, first_vertex, index_count, 16))
         if geometry is None:
             return False
         raw_vertices, primitives = geometry
@@ -1156,8 +1160,8 @@ class GpuDevice:
                                                    samples: int, vertex_offset: int,
                                                    index_offset: int, index_count: int,
                                                    instance_offset: int, instance_count: int,
-                                                   shaded: int) -> bool:
-        """Draw translated indexed instances with explicit per-instance texture layers."""
+                                                   shaded: int, *, first_vertex=None) -> bool:
+        """Draw translated instances with explicit per-instance texture layers."""
         if (self.primitive_topology not in (TOPOLOGY_TRIANGLES, TOPOLOGY_STRIP, TOPOLOGY_FAN)
                 or type(instance_count) is not int or not 1 <= instance_count <= MAX_INSTANCES
                 or type(index_count) is not int
@@ -1175,7 +1179,9 @@ class GpuDevice:
                    for layer in {item[2] for item in instances}):
             return False
         stride = TEXTURED_SHADED_VERTEX_BYTES if shaded else TEXTURED_VERTEX_BYTES
-        geometry = self._indexed_geometry(vertex_offset, index_offset, index_count, stride)
+        geometry = (self._indexed_geometry(vertex_offset, index_offset, index_count, stride)
+                    if first_vertex is None else
+                    self._vertex_geometry(vertex_offset, first_vertex, index_count, stride))
         if geometry is None:
             return False
         raw_vertices, primitives = geometry
@@ -2492,6 +2498,23 @@ class GpuDevice:
                                            argument_offset, draws[mode],
                                            layered=mode >= 4, budget=MAX_INDICES)
 
+    def _vertex_indirect_arguments(self, vertex_offset, instance_offset,
+                                   argument_offset, budget):
+        """Read a complete four-DWORD record before any geometry access."""
+        if (not all(type(v) is int and 0 <= v < VRAM_SIZE
+                    for v in (vertex_offset, instance_offset))
+                or type(argument_offset) is not int or argument_offset % 4
+                or not 0 <= argument_offset <= VRAM_SIZE - 16):
+            return None
+        try:
+            raw = self.memory.read(VRAM_BASE + argument_offset, 16)
+        except MemoryFault:
+            return None
+        count, instances, first, first_instance = struct.unpack("<4I", raw)
+        if count > min(MAX_VERTICES, budget) or instances > MAX_INSTANCES or count * instances > budget:
+            return None
+        return count, instances, first, first_instance
+
     def draw_vertices_indirect(self, vertex_offset: int, instance_offset: int,
                                argument_offset: int, mode: int, color: int) -> bool:
         """Draw one memory-sourced nonindexed, translated instance batch.
@@ -2501,19 +2524,13 @@ class GpuDevice:
         instance records are consumed, and a zero count suppresses the draw.
         """
         if (type(mode) is not int or not 0 <= mode <= 5
-                or type(color) is not int or not 0 <= color <= DEPTH_MAX
-                or not all(type(v) is int and 0 <= v < VRAM_SIZE
-                           for v in (vertex_offset, instance_offset))
-                or type(argument_offset) is not int or argument_offset % 4
-                or not 0 <= argument_offset <= VRAM_SIZE - 16):
+                or type(color) is not int or not 0 <= color <= DEPTH_MAX):
             return False
-        try:
-            raw = self.memory.read(VRAM_BASE + argument_offset, 16)
-        except MemoryFault:
+        args = self._vertex_indirect_arguments(vertex_offset, instance_offset,
+                                               argument_offset, MAX_INDICES)
+        if args is None:
             return False
-        count, instances, first, first_instance = struct.unpack("<4I", raw)
-        if count > MAX_VERTICES or instances > MAX_INSTANCES or count * instances > MAX_INDICES:
-            return False
+        count, instances, first, first_instance = args
         if not count or not instances:
             return True
         record_size = LAYERED_INSTANCE_BYTES if mode >= 4 else INSTANCE_BYTES
@@ -2564,6 +2581,36 @@ class GpuDevice:
         return self._draw_indexed_indirect(vertex_offset, index_offset, instance_offset,
                                            argument_offset, draw, layered=mode >= 4,
                                            budget=MAX_MULTISAMPLE_INDICES)
+
+    def draw_multisample_vertices_indirect(self, offset: int, depth_offset: int,
+                                            samples: int, vertex_offset: int,
+                                            instance_offset: int, argument_offset: int,
+                                            mode: int) -> bool:
+        """Draw consecutive indirect triangles into explicit sample planes."""
+        if (type(mode) is not int or mode not in (1, 4, 5)
+                or self.primitive_topology not in (TOPOLOGY_TRIANGLES, TOPOLOGY_STRIP, TOPOLOGY_FAN)
+                or type(vertex_offset) is not int or vertex_offset % 4
+                or not self._valid_sample_span(offset, samples)
+                or not self._valid_sample_depth_span(depth_offset, samples)
+                or (offset < depth_offset + samples * DEPTH_STENCIL_READBACK_BYTES
+                    and depth_offset < offset + samples * FRAMEBUFFER_BYTES)):
+            return False
+        args = self._vertex_indirect_arguments(vertex_offset, instance_offset,
+                                               argument_offset, MAX_MULTISAMPLE_INDICES)
+        if args is None:
+            return False
+        count, instances, first, first_instance = args
+        if not count or not instances:
+            return True
+        record_size = LAYERED_INSTANCE_BYTES if mode >= 4 else INSTANCE_BYTES
+        instance_offset += first_instance * record_size
+        if mode == 1:
+            return self.draw_multisample_shaded_instanced(
+                offset, depth_offset, samples, vertex_offset, 0, count, instance_offset,
+                instances, first_vertex=first)
+        return self.draw_multisample_textured_array_instanced(
+            offset, depth_offset, samples, vertex_offset, 0, count, instance_offset,
+            instances, int(mode == 5), first_vertex=first)
 
     def _draw_solid_geometry(self, vertices, primitives, color: int) -> None:
         for primitive in primitives:
@@ -3273,6 +3320,7 @@ class GpuDevice:
         CMD_DRAW_INDEXED_INDIRECT: (7, "draw_indexed_indirect", True),
         CMD_DRAW_VERTICES_INDIRECT: (6, "draw_vertices_indirect", True),
         CMD_DRAW_MULTISAMPLE_INDEXED_INDIRECT: (9, "draw_multisample_indexed_indirect", True),
+        CMD_DRAW_MULTISAMPLE_VERTICES_INDIRECT: (8, "draw_multisample_vertices_indirect", True),
         CMD_DRAW_TEXTURED_INSTANCED: (6, "draw_textured_instanced", True),
         CMD_DRAW_VERTICES: (5, "draw_vertices", True),
         CMD_DRAW_TEXTURED_VERTICES: (4, "draw_textured_vertices", True),

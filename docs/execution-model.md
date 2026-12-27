@@ -2204,7 +2204,9 @@ allocation-family ownership, not a separately enumerable process heap.
   `106` CLIP_PROJECT_GUARDED_TEXTURE_TRIANGLES(source offset, destination offset, input vertex count,
   output vertex capacity, count offset, viewport x, viewport y, width, height, minimum W),
   `107` CLIP_PROJECT_GUARDED_TINTED_TRIANGLES(source offset, destination offset, input vertex count,
-  output vertex capacity, count offset, viewport x, viewport y, width, height, minimum W)
+  output vertex capacity, count offset, viewport x, viewport y, width, height, minimum W),
+  `108` DRAW_MULTISAMPLE_VERTICES_INDIRECT(colour offset, depth offset, sample count,
+  vertex offset, instance offset, argument offset, mode)
   and `0xFFFFFFFF` END.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
@@ -3855,6 +3857,28 @@ allocation-family ownership, not a separately enumerable process heap.
   into the first argument DWORD (solid mode for XY, affine mode for XY/D32/RGBA): a fully clipped list then suppresses its
   draw without guest CPU readback. This is a synthetic packet only,
   not a D3D driver or hardware indirect command signature.
+
+- `DRAW_MULTISAMPLE_VERTICES_INDIRECT` uses that same aligned
+  four-DWORD argument record to draw directly into the explicit
+  colour and D32/S8 sample planes. Modes 1, 4 and 5 use the same
+  affine, layered-textured and layered-modulated layouts as packet
+  85; only triangle lists, strips and fans are accepted. The
+  selected consecutive vertex range starts a fresh primitive
+  sequence, ignoring index width, base vertex and restart cuts.
+  The sample count, aligned vertex base and complete non-overlapping
+  sample spans are checked structurally before reading the arguments;
+  either zero count suppresses all other memory accesses. Positive
+  counts are limited to 256 total vertex invocations across at most
+  64 instances; selected vertices may start anywhere in the
+  4096-record range. Only the complete selected vertex and instance
+  spans are read, and selected texture layers, W and translations
+  are validated before staging colour/depth output. Arguments and
+  geometry may alias either sample attachment; all inputs are
+  snapshotted before the existing staged batch publishes either
+  plane. A clip/project packet's result count can populate the
+  first DWORD directly, with no intermediate index buffer.
+  The ordinary target and attachment contents are unaffected.
+  No new hardware multisample or indirect-command format is implied.
 
 - `SET_DEPTH_RANGE(minimum, maximum)` independently maps incoming
   normalized vertex depth into a viewport D32 interval. The two words
