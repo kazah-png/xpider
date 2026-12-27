@@ -423,7 +423,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                 input_addresses.setdefault(key, []).append(address)
             if (module.name.casefold() == "kernel32.dll"
                     and symbol.name in FILE_SYMBOLS + FILE_TREE_SYMBOLS):
-                file_addresses[symbol.name] = address
+                file_addresses.setdefault(symbol.name, []).append(address)
             if (module.name.casefold() == "kernel32.dll"
                     and symbol.name in MEMORY_SYMBOLS):
                 memory_addresses.setdefault(symbol.name, []).append(address)
@@ -677,7 +677,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         for key, callback in file_callbacks.items():
             if key[1] == "DuplicateHandle":
                 continue  # shared object-table routing installed below
-            if key[1] == "CreateFileW":
+            if key[1] in ("CreateFileW", "CreateFileA"):
                 callback = StackArgumentService(callback, 3)
             elif key[1] in ("GetVolumeInformationW", "GetVolumeInformationByHandleW"):
                 callback = StackArgumentService(callback, 4)
@@ -685,8 +685,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                 callback = StackArgumentService(callback, 2)
             elif key[1] in ("ReadFile", "MapViewOfFile"):
                 callback = StackArgumentService(callback, 1)
-            address = file_addresses.get(key[1])
-            if address is not None:
+            for address in file_addresses.get(key[1], ()):
                 cpu.replace_service(address, callback)
     if duplicate_addresses and (win32_sync or file_table is not None):
         def duplicate_object(handle):

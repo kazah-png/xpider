@@ -1771,6 +1771,21 @@ allocation-family ownership, not a separately enumerable process heap.
   UTC for creation, access and modification; no host metadata). Missing
   names, invalid pointers and unsupported information levels fail without
   changing the output, allocating handles or moving any cursor.
+- Named [CreateFileA](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilea),
+  [GetFileAttributesA](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfileattributesa)
+  and [GetFileAttributesExA](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfileattributesexa)
+  use the identical read-only virtual lookup, access flags, file and
+  directory handles, canonical identities and metadata as the W calls.
+  This narrow ABI accepts only a NUL-terminated ASCII byte path of at
+  most 260 bytes including the terminator. It reads no bytes beyond
+  the first NUL and rejects non-ASCII, unterminated or inaccessible
+  input with 87 rather than guessing a native ANSI/OEM code page.
+  All seven arguments of CreateFileA are consumed, including the
+  three stack arguments. GetFileAttributesExA returns the same
+  36-byte record and snapshots its name before writing an overlapping
+  output. Repeated named imports bind the same live virtual file table,
+  and invalid requests do not allocate handles, write records or
+  move existing cursors. No host paths or host code-page translation.
 - [`GetFileTime`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfiletime)
   accepts a readable virtual file handle or a directory handle opened with
   attribute access and three optional eight-byte

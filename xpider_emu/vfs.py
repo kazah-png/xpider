@@ -11,6 +11,7 @@ from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
+from functools import partial
 
 from .handle_services import DUPLICATE_SAME_ACCESS, duplicate_handle_service
 from .memory import MemoryFault
@@ -21,6 +22,7 @@ MAX_FILES = 32
 MAX_FILE_BYTES = 16 * 1024 * 1024
 MAX_TOTAL_BYTES = 64 * 1024 * 1024
 MAX_PATH_CODE_UNITS = 32767
+MAX_ANSI_PATH_BYTES = 260
 INVALID_HANDLE = 0xFFFFFFFFFFFFFFFF
 MAX_FILE_POSITION = (1 << 63) - 1
 FILE_HANDLE_BASE = 0x20000
@@ -739,6 +741,24 @@ def _read_utf16(memory, address: int, limit: int = MAX_PATH_CODE_UNITS) -> str |
         return None
 
 
+def _read_ascii_path(memory, address: int) -> str | None:
+    """Bounded ASCII-only subset of the Win32 narrow path ABI."""
+    if type(address) is not int or address <= 0:
+        return None
+    raw = bytearray()
+    for offset in range(MAX_ANSI_PATH_BYTES):
+        try:
+            byte = memory.read(address + offset, 1)[0]
+        except MemoryFault:
+            return None
+        if not byte:
+            return raw.decode("ascii")
+        if byte > 127:
+            return None
+        raw.append(byte)
+    return None
+
+
 def file_services(table: VirtualFiles, memory, *, set_last_error=None,
                   current_directory_record=None):
     """Return virtual file services, with optional per-thread error reporting."""
@@ -746,7 +766,7 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         if set_last_error is not None:
             set_last_error(code)
         return result
-    def create_file(name_pointer, access, share, security, disposition, flags, template):
+    def create_file(name_pointer, access, share, security, disposition, flags, template, *, wide=True):
         # Only synchronous, existing-file read access and explicitly
         # requested virtual-directory metadata/listing are modelled.
         # DWORD arguments live in the low half of their ABI slots.
@@ -765,7 +785,7 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
                 or (backup and not table._tree)
                 or base_flags not in (0, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY)):
             return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
-        name = _read_utf16(memory, name_pointer)
+        name = (_read_utf16 if wide else _read_ascii_path)(memory, name_pointer)
         if name is None:
             return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
         info, error = table.named_information(name)
@@ -879,10 +899,10 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             return fail(ERROR_INVALID_PARAMETER)
         return 1
 
-    def named_information(name_pointer):
+    def named_information(name_pointer, *, wide):
         if not name_pointer:
             return None, ERROR_INVALID_PARAMETER
-        name = _read_utf16(memory, name_pointer)
+        name = (_read_utf16 if wide else _read_ascii_path)(memory, name_pointer)
         if name is None:
             return None, ERROR_INVALID_PARAMETER
         return table.named_information(name)
@@ -891,14 +911,14 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         error = table.handle_error(handle)
         return fail(error) if error else FILE_TYPE_DISK
 
-    def get_file_attributes(name_pointer=0, *_rest):
-        info, error = named_information(name_pointer)
+    def get_file_attributes(name_pointer=0, *_rest, wide=True):
+        info, error = named_information(name_pointer, wide=wide)
         return fail(error, INVALID_FILE_ATTRIBUTES) if error else info[0]
 
-    def get_file_attributes_ex(name_pointer=0, level=0, output=0, *_rest):
+    def get_file_attributes_ex(name_pointer=0, level=0, output=0, *_rest, wide=True):
         if level & 0xFFFFFFFF or not output:
             return fail(ERROR_INVALID_PARAMETER)
-        info, error = named_information(name_pointer)
+        info, error = named_information(name_pointer, wide=wide)
         if error:
             return fail(error)
         attributes, size = info
@@ -1204,6 +1224,7 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
 
     callbacks = {
         ("kernel32.dll", "CreateFileW"): create_file,
+        ("kernel32.dll", "CreateFileA"): partial(create_file, wide=False),
         ("kernel32.dll", "ReadFile"): read_file,
         ("kernel32.dll", "SetFilePointer"): set_file_pointer,
         ("kernel32.dll", "SetFilePointerEx"): set_file_pointer_ex,
@@ -1212,6 +1233,8 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         ("kernel32.dll", "GetFileType"): get_file_type,
         ("kernel32.dll", "GetFileAttributesW"): get_file_attributes,
         ("kernel32.dll", "GetFileAttributesExW"): get_file_attributes_ex,
+        ("kernel32.dll", "GetFileAttributesA"): partial(get_file_attributes, wide=False),
+        ("kernel32.dll", "GetFileAttributesExA"): partial(get_file_attributes_ex, wide=False),
         ("kernel32.dll", "GetFileTime"): get_file_time,
         ("kernel32.dll", "GetFileInformationByHandle"): get_file_information,
         ("kernel32.dll", "GetFileInformationByHandleEx"): get_file_information_ex,
@@ -1244,9 +1267,9 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
 FILE_TREE_SYMBOLS = ("GetCurrentDirectoryW", "SetCurrentDirectoryW", "GetFullPathNameW",
                      "GetFinalPathNameByHandleW", "GetLogicalDrives", "GetLogicalDriveStringsW",
                      "GetDriveTypeW", "GetVolumeInformationW", "GetVolumeInformationByHandleW")
-FILE_SYMBOLS = ("CreateFileW", "ReadFile", "SetFilePointer", "SetFilePointerEx",
+FILE_SYMBOLS = ("CreateFileW", "CreateFileA", "ReadFile", "SetFilePointer", "SetFilePointerEx",
                 "GetFileSize", "GetFileSizeEx", "GetFileType", "GetFileAttributesW",
-                "GetFileAttributesExW", "GetFileTime", "GetFileInformationByHandle",
+                "GetFileAttributesA", "GetFileAttributesExW", "GetFileAttributesExA", "GetFileTime", "GetFileInformationByHandle",
                 "GetFileInformationByHandleEx", "FindFirstFileW", "FindNextFileW",
                 "FindClose", "CreateFileMappingW", "MapViewOfFile", "MapViewOfFileEx",
                 "UnmapViewOfFile", "CloseHandle", "DuplicateHandle")
