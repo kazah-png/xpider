@@ -2212,6 +2212,12 @@ allocation-family ownership, not a separately enumerable process heap.
   `110` CLIP_PROJECT_GUARDED_TEXTURE_LINES(source offset, destination offset, input vertex count,
   output vertex capacity, count offset, viewport x, viewport y, width, height, minimum W),
   `111` CLIP_PROJECT_GUARDED_TINTED_LINES(source offset, destination offset, input vertex count,
+  output vertex capacity, count offset, viewport x, viewport y, width, height, minimum W),
+  `112` CLIP_PROJECT_GUARDED_POINTS(source offset, destination offset, input vertex count,
+  output vertex capacity, count offset, viewport x, viewport y, width, height, minimum W, color),
+  `113` CLIP_PROJECT_GUARDED_TEXTURE_POINTS(source offset, destination offset, input vertex count,
+  output vertex capacity, count offset, viewport x, viewport y, width, height, minimum W),
+  `114` CLIP_PROJECT_GUARDED_TINTED_POINTS(source offset, destination offset, input vertex count,
   output vertex capacity, count offset, viewport x, viewport y, width, height, minimum W)
   and `0xFFFFFFFF` END.
 - Packet 109 prepares an ordered line list rather than a triangle fan. Its
@@ -2235,6 +2241,21 @@ allocation-family ownership, not a separately enumerable process heap.
   whole packet; discarded pairs need no encoding. Each pair can use its
   own common W scale. Select line-list topology and ordinary indirect
   mode 2 or 3 explicitly; texture and raster state remain unchanged.
+- Packets 112–114 independently filter signed XYZ/W points with the
+  same seven inclusive homogeneous planes and explicitly positive W
+  guard. Unlike lines and triangles, a point outside any plane is
+  discarded without generating an intersection. Retained points are
+  projected once to XY and D32 in input order; coincident points are
+  not deduplicated. Inputs and outputs use the matching 16/24/28-byte
+  layouts of 109–111, except the textured variants retain the exact
+  original positive W, signed UV and optional RGBA, since no relative
+  weight or interpolation is needed for one vertex. Counts and
+  capacities are any integer from 1 through 4096. Checked source
+  snapshots, full destination capacity and independent count output,
+  overlap constraints and late capacity rollback use the existing
+  geometry preparation contract. The count can feed ordinary indirect
+  modes 1/2/3 with point-list topology selected explicitly. The commands
+  do not change raster state or claim hardware clipper behavior.
 - `RUN_SCALAR` is a synthetic dispatch for a narrow slice of the
   [public RDNA 2 scalar ISA](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf).
   It reads at most 64 little-endian words in VRAM and starts with `s0` to

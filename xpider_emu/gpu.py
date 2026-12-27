@@ -14,7 +14,8 @@ from .memory import MemoryFault
 from .gpu_clip import (screen_triangle_list, screen_depth_triangle_list,
                        screen_color_triangle_list, screen_texture_triangle_list,
                        screen_tinted_triangle_list, screen_guarded_triangle_list,
-                       screen_guarded_line_list, screen_guarded_texture_line_list)
+                       screen_guarded_line_list, screen_guarded_texture_line_list,
+                       screen_guarded_point)
 from .rdna_scalar import MAX_PROGRAM_WORDS, ScalarProgramError, execute_scalar
 from .rdna_wave import (MAX_GLOBAL_BYTES, MAX_GRID_GROUPS, MAX_GROUP_WAVES,
                         WAVE_LANES, WaveProgramError,
@@ -150,6 +151,9 @@ CMD_DRAW_MULTISAMPLE_VERTICES_INDIRECT = 108
 CMD_CLIP_PROJECT_GUARDED_LINES = 109
 CMD_CLIP_PROJECT_GUARDED_TEXTURE_LINES = 110
 CMD_CLIP_PROJECT_GUARDED_TINTED_LINES = 111
+CMD_CLIP_PROJECT_GUARDED_POINTS = 112
+CMD_CLIP_PROJECT_GUARDED_TEXTURE_POINTS = 113
+CMD_CLIP_PROJECT_GUARDED_TINTED_POINTS = 114
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -2230,10 +2234,45 @@ class GpuDevice:
                                             texture=True, tint=True, minimum_w=minimum_w,
                                             lines=True)
 
+    def clip_project_guarded_points(self, source: int, dest: int, count: int, capacity: int,
+                                    count_offset: int, x_word: int, y_word: int,
+                                    width: int, height: int, minimum_w: int,
+                                    color: int) -> bool:
+        """Filter signed homogeneous points and emit flat XY/D32/RGBA."""
+        if (type(minimum_w) is not int or not 1 <= minimum_w <= 0x7FFFFFFF
+                or type(color) is not int or not 0 <= color <= DEPTH_MAX):
+            return False
+        return self._clip_project_primitives(source, dest, count, capacity, count_offset,
+                                            x_word, y_word, width, height, color=color,
+                                            minimum_w=minimum_w, point_list=True)
+
+    def clip_project_guarded_texture_points(self, source: int, dest: int, count: int,
+                                           capacity: int, count_offset: int, x_word: int,
+                                           y_word: int, width: int, height: int,
+                                           minimum_w: int) -> bool:
+        """Filter textured homogeneous points, preserving UV and original W."""
+        if type(minimum_w) is not int or not 1 <= minimum_w <= 0x7FFFFFFF:
+            return False
+        return self._clip_project_primitives(source, dest, count, capacity, count_offset,
+                                            x_word, y_word, width, height, color=None,
+                                            texture=True, minimum_w=minimum_w, point_list=True)
+
+    def clip_project_guarded_tinted_points(self, source: int, dest: int, count: int,
+                                          capacity: int, count_offset: int, x_word: int,
+                                          y_word: int, width: int, height: int,
+                                          minimum_w: int) -> bool:
+        """Filter textured homogeneous points, retaining optional RGBA tint."""
+        if type(minimum_w) is not int or not 1 <= minimum_w <= 0x7FFFFFFF:
+            return False
+        return self._clip_project_primitives(source, dest, count, capacity, count_offset,
+                                            x_word, y_word, width, height, color=None,
+                                            texture=True, tint=True, minimum_w=minimum_w,
+                                            point_list=True)
+
     def _clip_project_primitives(self, source, dest, count, capacity, count_offset,
                                 x_word, y_word, width, height, *, color, varying=False,
-                                texture=False, tint=False, minimum_w=None, lines=False):
-        group = 2 if lines else 3
+                                texture=False, tint=False, minimum_w=None, lines=False, point_list=False):
+        group = 1 if point_list else 2 if lines else 3
         if (not all(type(v) is int for v in
                     (source, dest, count, capacity, count_offset, x_word, y_word, width, height))
                 or not all(group <= n <= MAX_VERTICES and n % group == 0 for n in (count, capacity))
@@ -2271,7 +2310,10 @@ class GpuDevice:
                        screen_color_triangle_list if varying else
                        screen_depth_triangle_list if with_depth else screen_triangle_list)
             for at in range(0, count, group):
-                if lines:
+                if point_list:
+                    points = screen_guarded_point(vertices[at], x, y, width, height,
+                                                  minimum_w, texture=texture, tint=tint)
+                elif lines:
                     if texture:
                         points = screen_guarded_texture_line_list(
                             vertices[at:at+2], x, y, width, height, minimum_w, tint=tint)
@@ -3294,6 +3336,9 @@ class GpuDevice:
         CMD_CLIP_PROJECT_GUARDED_LINES: (12, "clip_project_guarded_lines", True),
         CMD_CLIP_PROJECT_GUARDED_TEXTURE_LINES: (11, "clip_project_guarded_texture_lines", True),
         CMD_CLIP_PROJECT_GUARDED_TINTED_LINES: (11, "clip_project_guarded_tinted_lines", True),
+        CMD_CLIP_PROJECT_GUARDED_POINTS: (12, "clip_project_guarded_points", True),
+        CMD_CLIP_PROJECT_GUARDED_TEXTURE_POINTS: (11, "clip_project_guarded_texture_points", True),
+        CMD_CLIP_PROJECT_GUARDED_TINTED_POINTS: (11, "clip_project_guarded_tinted_points", True),
         CMD_SET_TEXTURE: (4, "set_texture", True),
         CMD_DRAW_TEXTURED_QUAD: (5, "draw_textured_quad", True),
         CMD_SET_BLEND: (2, "set_blend", True),

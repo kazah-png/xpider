@@ -87,12 +87,12 @@ def _clip_line(vertices, minimum_w):
 
 def screen_guarded_line_list(vertices, x, y, width, height, minimum_w):
     """Project the retained pair once; discard segments collapsed in XY."""
-    points = [_project_line_point(p, x, y, width, height)
+    points = [_project_xyz(p, x, y, width, height)
               for p in clip_line_guarded_xyz(vertices, minimum_w)]
     return points if len(points) == 2 and points[0][:2] != points[1][:2] else []
 
 
-def _project_line_point(p, x, y, width, height):
+def _project_xyz(p, x, y, width, height):
     px, py, pz, w = p[:4]
     return (x + ((w + px) * width + w) // (2*w),
             y + ((w - py) * height + w) // (2*w),
@@ -107,7 +107,7 @@ def screen_guarded_texture_line_list(vertices, x, y, width, height, minimum_w, *
     segment = _clip_line(vertices, minimum_w)
     points = []
     for p in segment:
-        point = (*_project_line_point(p, x, y, width, height),
+        point = (*_project_xyz(p, x, y, width, height),
                  (2*p[4]+1)//2, (2*p[5]+1)//2)
         if tint:
             point += (sum(((2*p[6+i]+1)//2) << (8*i) for i in range(4)),)
@@ -115,6 +115,22 @@ def screen_guarded_texture_line_list(vertices, x, y, width, height, minimum_w, *
     if len(points) != 2 or points[0][:2] == points[1][:2]:
         return []
     return _encode_texture_primitives(points, tint=tint, group=2)
+
+
+def screen_guarded_point(point, x, y, width, height, minimum_w, *, texture=False, tint=False):
+    """Filter one signed homogeneous point, preserving all retained attributes."""
+    _check_guard(minimum_w)
+    px, py, pz, w = point[:4]
+    if not (w >= minimum_w and -w <= px <= w and -w <= py <= w and 0 <= pz <= w):
+        return []
+    projected = _project_xyz(point, x, y, width, height)
+    if texture:
+        # A point has no edge interpolation or relative-weight restriction.
+        # Its original positive W, UV and optional RGBA are exact.
+        projected += (*point[4:6], w)
+        if tint:
+            projected += (point[6],)
+    return [projected]
 
 
 def _check_guard(minimum_w):
