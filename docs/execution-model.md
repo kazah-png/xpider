@@ -1171,6 +1171,12 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   DLL names, aliases from unrelated directories, extension inference,
   real loader or host process is consulted. Missing names return 0/126,
   invalid strings 0/87.
+  [GetModuleHandleA](https://learn.microsoft.com/windows/win32/api/libloaderapi/nf-libloaderapi-getmodulehandlea)
+  exposes the same identity using a bounded single-byte name (260 bytes
+  including NUL). Matching uses ASCII case-insensitive comparison
+  of the fixed names; non-ASCII bytes do not match, and no host code
+  page or locale is used. It reads through the actual one-byte NUL,
+  not a WCHAR, and shares the same missing-name and invalid-span rules.
 - [GetModuleHandleExW](https://learn.microsoft.com/windows/win32/api/libloaderapi/nf-libloaderapi-getmodulehandleexw)
   accepts only UNCHANGED_REFCOUNT (2) or UNCHANGED_REFCOUNT|FROM_ADDRESS (6)
   in the low DWORD. The latter resolves addresses inside the declared
@@ -1179,6 +1185,9 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   0 for failure; a valid output receives zero on failure. Invalid
   flags or output 87, missing module/address 126. Name input is read
   before publishing the result, including when it overlaps the output.
+  [GetModuleHandleExA](https://learn.microsoft.com/windows/win32/api/libloaderapi/nf-libloaderapi-getmodulehandleexa)
+  uses the same flags and checked handle output, but reads its optional
+  name as single-byte text; FROM_ADDRESS is identical in A and W.
   PIN and reference-counting forms are not implemented.
 - [GetModuleFileNameW](https://learn.microsoft.com/windows/win32/api/libloaderapi/nf-libloaderapi-getmodulefilenamew)
   accepts zero or that same image-base handle. The capacity uses the
@@ -1189,6 +1198,11 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   returns 0/122 without writing. Only the exact output span is checked
   and no suffix is changed. Invalid output returns 0/87, unknown
   handles 0/126. Successful untruncated queries preserve last error.
+  [GetModuleFileNameA](https://learn.microsoft.com/windows/win32/api/libloaderapi/nf-libloaderapi-getmodulefilenamea)
+  gives the exact fixed ASCII path with capacity in bytes including NUL.
+  Its short-buffer return/last-error convention matches the W form but
+  it writes only the selected single-byte prefix and terminator. The
+  name and path agree with the corresponding ANSI Toolhelp module record.
   A nonzero image base is required by this opt-in service.
   These are synthetic data queries only: no DLL loading, symbol resolution,
   reference counting, unloading or host paths are provided.

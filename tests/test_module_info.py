@@ -122,8 +122,11 @@ class ModuleInfoTests(unittest.TestCase):
         self.assertEqual(empty["kernel32.dll",HANDLE](0),BASE)
 
 
-def guest(*, thread_services=True):
-    names=(HANDLE,EXT,FILENAME)+(("SetLastError","GetLastError") if thread_services else ())
+def guest(*, thread_services=True, ansi=False):
+    suffix = "A" if ansi else "W"
+    handle, ext, filename = ("GetModuleHandle"+suffix, "GetModuleHandleEx"+suffix,
+                             "GetModuleFileName"+suffix)
+    names=(handle,ext,filename)+(("SetLastError","GetLastError") if thread_services else ())
     iat={name:0x20d0+i*8 for i,name in enumerate(names)}
     code=bytearray.fromhex("48 83 ec 28")
     def emit(s): code.extend(bytes.fromhex(s))
@@ -132,20 +135,20 @@ def guest(*, thread_services=True):
     def call(name): rel("ff 15",iat[name])
     if thread_services:
         emit("b9 2a 00 00 00"); call("SetLastError")
-    emit("31 c9"); call(HANDLE); rel("48 89 05",0x3100)
-    rel("48 8d 0d",0x2280); call(HANDLE); rel("48 89 05",0x3108)
+    emit("31 c9"); call(handle); rel("48 89 05",0x3100)
+    rel("48 8d 0d",0x2280); call(handle); rel("48 89 05",0x3108)
     emit("b9 06 00 00 00"); rel("48 8d 15",0x1000); rel("4c 8d 05",0x3110)
-    call(EXT); rel("89 05",0x3118)
+    call(ext); rel("89 05",0x3118)
     rel("48 8b 0d",0x3110); rel("48 8d 15",0x3000); emit("41 b8 40 00 00 00")
-    call(FILENAME); rel("89 05",0x311c)
+    call(filename); rel("89 05",0x311c)
     if thread_services:
         call("GetLastError"); rel("89 05",0x3120)
     emit("31 c9"); rel("48 8d 15",0x3080); emit("41 b8 04 00 00 00")
-    call(FILENAME); rel("89 05",0x3124)
+    call(filename); rel("89 05",0x3124)
     if thread_services:
         call("GetLastError"); rel("89 05",0x3128)
     emit("b9 02 00 00 00"); rel("48 8d 15",0x22a0); rel("4c 8d 05",0x3110)
-    call(EXT); rel("89 05",0x312c)
+    call(ext); rel("89 05",0x312c)
     if thread_services:
         call("GetLastError"); rel("89 05",0x3130)
     emit("48 83 c4 28 31 c0 c3")
@@ -160,7 +163,7 @@ def guest(*, thread_services=True):
         record=b"\0\0"+name.encode("ascii")+b"\0"
         at=0x400+rva-0x2000; data[at:at+len(record)]=record
     for rva,value in ((0x2280,"FIXTURE.EXE"),(0x22a0,"kernel32.dll")):
-        raw=wide(value); at=0x400+rva-0x2000; data[at:at+len(raw)]=raw
+        raw=value.encode("ascii")+bytes(1) if ansi else wide(value); at=0x400+rva-0x2000; data[at:at+len(raw)]=raw
     # Unused DIR64 field with a real relocation allows running the same
     # RIP-relative import fixture at a different image base.
     struct.pack_into("<II",data,0x98+112+5*8,0x2500,12)
