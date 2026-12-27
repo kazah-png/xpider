@@ -59,7 +59,17 @@ XINPUT_CAPABILITIES = struct.pack("<BBHHBB6H", 1, 1, 0, XINPUT_BUTTON_MASK,
 XINPUT_MODULES = ("xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll")
 XINPUT_SYMBOLS = ("XInputGetState", "XInputSetState", "XInputGetCapabilities")
 XINPUT_EXTENDED_MODULES = XINPUT_MODULES[:2]
-XINPUT_EXTENDED_SYMBOLS = ("XInputEnable",)
+XINPUT_EXTENDED_SYMBOLS = ("XInputEnable", "XInputGetKeystroke")
+XINPUT_ANY = 0xFF
+XINPUT_KEYSTROKE_BYTES = 8
+MAX_XINPUT_KEYSTROKES = 256
+# Public VK_PAD_* values in virtual-key order, for the fourteen digital buttons.
+_XINPUT_KEYS = ((0x1000, 0x5800), (0x2000, 0x5801), (0x4000, 0x5802),
+                (0x8000, 0x5803), (0x0200, 0x5804), (0x0100, 0x5805),
+                (0x0001, 0x5810), (0x0002, 0x5811), (0x0004, 0x5812),
+                (0x0008, 0x5813), (0x0010, 0x5814), (0x0020, 0x5815),
+                (0x0040, 0x5816), (0x0080, 0x5817))
+ERROR_EMPTY = 4306
 ERROR_INVALID_PARAMETER = 87
 ERROR_DEVICE_NOT_CONNECTED = 1167
 TRIGGER_MAX = 0xFF
@@ -201,6 +211,8 @@ class InputDevice:
         self._vibration = [(0, 0) for _ in range(MAX_CONTROLLERS)]
         self._motor_requests = [(0, 0) for _ in range(MAX_CONTROLLERS)]
         self._xinput_enabled = True
+        self._xinput_keystrokes = deque(maxlen=MAX_XINPUT_KEYSTROKES)
+        self.xinput_keystrokes_dropped = 0
         self._vibration_events = deque(maxlen=MAX_VIBRATION_EVENTS)
         self.vibration_dropped = 0
         self._unread_vibration_events = deque(maxlen=MAX_VIBRATION_EVENTS)
@@ -328,8 +340,41 @@ class InputDevice:
         return XINPUT_CAPABILITIES
 
     def _record_xinput_transition(self, index, previous, current):
-        if previous != current:
-            self._xinput_revision[index] = (self._xinput_revision[index] + 1) & 0xFFFFFFFF
+        if previous == current:
+            return
+        self._xinput_revision[index] = (self._xinput_revision[index] + 1) & 0xFFFFFFFF
+        if current is None:
+            # Remove only this disconnected slot's unread records.
+            self._xinput_keystrokes = deque(
+                (event for event in self._xinput_keystrokes if event[0] != index),
+                maxlen=MAX_XINPUT_KEYSTROKES)
+            return
+        if not self._xinput_enabled:
+            return
+        before = previous[0] if previous is not None else 0
+        after = current[0]
+        # Releases before presses; within each set use ascending VK_PAD.
+        for changed, flags in ((before & ~after, 2), (after & ~before, 1)):
+            for bit, key in _XINPUT_KEYS:
+                if changed & bit:
+                    if len(self._xinput_keystrokes) == MAX_XINPUT_KEYSTROKES:
+                        self.xinput_keystrokes_dropped = min(
+                            _MAX_U64, self.xinput_keystrokes_dropped + 1)
+                    self._xinput_keystrokes.append((index, struct.pack("<HHHBB", key, 0, flags, index, 0)))
+
+    def read_xinput_keystroke(self, index, consumer) -> int:
+        """Deliver one oldest matching digital edge after the sink succeeds."""
+        if index != XINPUT_ANY and not self._valid_index(index):
+            return ERROR_INVALID_PARAMETER
+        self.sync()
+        if index != XINPUT_ANY and not self.connected[index]:
+            return ERROR_DEVICE_NOT_CONNECTED
+        for position, (slot, record) in enumerate(self._xinput_keystrokes):
+            if index == XINPUT_ANY or slot == index:
+                consumer(record)
+                del self._xinput_keystrokes[position]
+                return 0
+        return ERROR_EMPTY
 
     def xinput_enable(self, enabled: bool) -> None:
         """Gate the named XInput projection and shared virtual motor output."""
@@ -340,6 +385,8 @@ class InputDevice:
         previous = [self._xinput_visible(self._visible_packet_state(i))
                     for i in range(MAX_CONTROLLERS)]
         self._xinput_enabled = enabled
+        if not enabled:
+            self._xinput_keystrokes.clear()
         for index in range(MAX_CONTROLLERS):
             self._record_xinput_transition(index, previous[index],
                                            self._xinput_visible(self._visible_packet_state(index)))
@@ -720,6 +767,18 @@ def input_services(device: InputDevice, memory):
         device.xinput_enable(bool(enabled & 0xFFFFFFFF))
         return 0
 
+    def xinput_get_keystroke(index=0, reserved=0, pointer=0, *_rest):
+        if (type(index) is not int or (index & 0xFFFFFFFF) not in (*range(MAX_CONTROLLERS), XINPUT_ANY)
+                or type(reserved) is not int or reserved & 0xFFFFFFFF
+                or type(pointer) is not int or pointer <= 0 or memory is None):
+            return ERROR_INVALID_PARAMETER
+        try:
+            memory.check_write(pointer, XINPUT_KEYSTROKE_BYTES)
+            return device.read_xinput_keystroke(index & 0xFFFFFFFF,
+                                               lambda record: memory.write(pointer, record))
+        except MemoryFault:
+            return ERROR_INVALID_PARAMETER
+
     def xinput_get_capabilities(index=0, flags=0, pointer=0, *_rest):
         if (type(index) is not int or not device._valid_index(index & 0xFFFFFFFF)
                 or type(flags) is not int or (flags & 0xFFFFFFFF) not in (0, XINPUT_FLAG_GAMEPAD)
@@ -918,6 +977,7 @@ def input_services(device: InputDevice, memory):
         **{(module, "XInputGetCapabilities"): xinput_get_capabilities
            for module in XINPUT_MODULES},
         **{(module, "XInputEnable"): xinput_enable for module in XINPUT_EXTENDED_MODULES},
+        **{(module, "XInputGetKeystroke"): xinput_get_keystroke for module in XINPUT_EXTENDED_MODULES},
         ("input.dll", "GetControllerPacket"): get_controller_packet,
         ("input.dll", "GetControllerFilteredPacket"):
             lambda *args: get_controller_packet(*args, filtered=True),
@@ -953,5 +1013,7 @@ def input_service_placeholders():
     return {**{("input.dll", name): (lambda *_args: 0) for name in INPUT_SYMBOLS},
             **{(module, name): (lambda *_args: ERROR_DEVICE_NOT_CONNECTED)
                for module in XINPUT_MODULES for name in XINPUT_SYMBOLS},
-            **{(module, name): (lambda *_args: 0)
-               for module in XINPUT_EXTENDED_MODULES for name in XINPUT_EXTENDED_SYMBOLS}}
+            **{(module, "XInputEnable"): (lambda *_args: 0)
+               for module in XINPUT_EXTENDED_MODULES},
+            **{(module, "XInputGetKeystroke"): (lambda *_args: ERROR_DEVICE_NOT_CONNECTED)
+               for module in XINPUT_EXTENDED_MODULES}}

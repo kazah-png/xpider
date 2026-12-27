@@ -104,6 +104,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Named XInputGetKeystroke on 1.3/1.4 exposes digital button edges
+  as eight-byte records with independent bounded FIFO, exact slot
+  or wildcard selection and checked dequeue. Disconnect and disable
+  discard stale edges; no physical input, analog events or repeats.
+
 - Named XInputEnable for 1.3/1.4 gates all shared synthetic XInput
   projections and motor output. Disabled reads remain neutral while
   raw packets continue; the latest connected motor request resumes

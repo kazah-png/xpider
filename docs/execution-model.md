@@ -4610,6 +4610,29 @@ allocation-family ownership, not a separately enumerable process heap.
   and button queues continue independently; capabilities and connection
   status remain available. No native focus integration, physical vibration,
   HID driver, ordinal imports or full XInput support is claimed.
+- Named [XInputGetKeystroke](https://learn.microsoft.com/windows/win32/api/xinput/nf-xinput-xinputgetkeystroke)
+  is likewise limited to 1.3 and 1.4. This first subset reports the
+  fourteen digital button press and release transitions via the public
+  [eight-byte record](https://learn.microsoft.com/windows/win32/api/xinput/ns-xinput-xinput_keystroke)
+  (WORD virtual key, zero WORD Unicode, WORD flags 1/2, BYTE user,
+  zero HID byte). Public VK_PAD values follow the
+  [SDK header](https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/um/Xinput.h).
+  A shared 256-record FIFO orders by actual timeline application;
+  within one change releases precede presses in ascending virtual-key
+  order. Oldest records are dropped on overflow, with a saturating host
+  loss count. A specific slot consumes its oldest record without
+  disturbing intervening records from other slots; low DWORD 0xff
+  consumes the oldest available from any slot. A complete writable
+  eight-byte span and reserved low DWORD zero are required before
+  synchronization; success consumes only after writing. Invalid
+  arguments return 87, disconnected specific slots 1167, and empty
+  queues (including wildcard with no connected slots) 4306.
+  All failures preserve output and thread last error. Disconnect drops
+  that slot's unread records; disable clears pending keystrokes and
+  suppresses further ones until reenable reports current held buttons
+  as fresh presses. The raw synthetic FIFOs remain independent. Axes,
+  triggers, repeated keys, real HID codes and native timing are excluded.
+
 
 - `GetControllerPacket(index, pointer)` writes a coherent 40-byte
   raw snapshot: little-endian u64 revision, u64 last-change guest tick,

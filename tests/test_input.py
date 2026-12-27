@@ -227,7 +227,8 @@ class InputDeviceTests(unittest.TestCase):
         placeholders = input_service_placeholders()
         self.assertEqual(set(placeholders), {("input.dll", name) for name in INPUT_SYMBOLS}
                          | {(module, name) for module in XINPUT_MODULES for name in XINPUT_SYMBOLS}
-                         | {("xinput1_4.dll", "XInputEnable"), ("xinput1_3.dll", "XInputEnable")})
+                         | {(module, name) for module in ("xinput1_4.dll", "xinput1_3.dll")
+                            for name in ("XInputEnable", "XInputGetKeystroke")})
         for (dll, name), callback in placeholders.items():
             self.assertEqual(callback(), 0 if dll == "input.dll" or name == "XInputEnable" else 1167)
 
