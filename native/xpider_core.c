@@ -1326,6 +1326,12 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
                 op.kind == OP_REG ? (uint64_t)op.reg : address_of(cpu, &op, cpu->rip),
                 (unsigned)reg, op.kind != OP_REG);
         }
+        if (third == 0x2A) {
+            if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+            if (op.kind == OP_REG) return -1;
+            return xpider_xmm_move(cpu, address_of(cpu, &op, cpu->rip),
+                                   (unsigned)reg, XPIDER_XMM_LOAD | XPIDER_XMM_ALIGNED);
+        }
         kind = third == 0x00 ? (int)XPIDER_VEC_PSHUFB :
                third == 0x04 ? (int)XPIDER_VEC_PMADDUBSW :
                third >= 0x1C && third <= 0x1E ? (int)(XPIDER_VEC_ABS8 + third - 0x1C) :
@@ -4230,6 +4236,22 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
         set_flag(cpu, XPIDER_FLAG_PF, 0);
         set_flag(cpu, XPIDER_FLAG_SF, 0);
         set_flag(cpu, XPIDER_FLAG_OF, 0);
+        return 1;
+    }
+    if (vex.map == 2 && vex.pp == 1 && opcode == 0x2A) {
+        uint64_t address;
+        if (vex.vvvv != 0) return -1;
+        if (!decode_modrm(cpu, vex.rex, &reg, &op)) return 0;
+        if (op.kind == OP_REG) return -1;
+        address = address_of(cpu, &op, cpu->rip);
+        /* Like aligned legacy loads, require one complete readable guest
+         * span; never consume a partial vector or model a cache hint. */
+        if (find_segment(cpu, address, vex.bits / 8, XPIDER_PERM_READ) == NULL) {
+            raise_fault(cpu, XPIDER_FAULT_READ, address);
+            return 0;
+        }
+        if (!read_vec_operand(cpu, &op, vex.bits, 1, cpu->rip, source)) return 0;
+        write_vec(cpu, reg, vex.bits, source);
         return 1;
     }
     if (vex.map == 2 && vex.pp == 1 && opcode == 0x41) {

@@ -718,6 +718,11 @@ are legacy register/memory ALU records, not emitted VEX operations;
 the Python JIT and direct native core also execute their 128/256-bit
 VEX counterparts.
 
+Legacy MOVNTDQA reuses the aligned XMM_LOAD memory IR record;
+the bytecode decoder rejects register forms instead of emitting a move
+record for them. The VEX forms are decoded by the Python JIT and direct
+native core and retain the existing emitted-block fallback boundary.
+
 Kind 175 adds legacy PHMINPOSUW, a flag-neutral full-XMM
 source reduction with the checked register/memory ALU records.
 It writes the minimum unsigned word and first matching position,

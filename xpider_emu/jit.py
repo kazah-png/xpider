@@ -642,6 +642,10 @@ def _decode_vex(window, address):
             return None
         return length + 1, _vex_delegate(window[0], address,
                                          next_rip + 1), False
+    if map_id == 2 and prefix == 1 and opcode == 0x2A:
+        if vvvv != 0 or operand[0] == "reg":
+            return None
+        return length, _vex_move(reg, operand, bits, True, True, next_rip), False
     if map_id == 2 and prefix == 1 and opcode == 0x41:
         if bits != 128 or vvvv != 0:
             return None
@@ -719,13 +723,17 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
         return length, _nop, False
     if mandatory == 0x66 and second == 0x38:
         if length >= len(window) or window[length] not in (*range(12), 0x17, 0x1C, 0x1D, 0x1E,
-                                                      *PACKED_WIDEN_SIZES, 0x28, 0x29, 0x2B, 0x37, *range(0x38, 0x42)):
+                                                      *PACKED_WIDEN_SIZES, 0x28, 0x29, 0x2A, 0x2B, 0x37, *range(0x38, 0x42)):
             return None
         third = window[length]
         decoded = _decode_modrm(window, length + 1, rex)
         if decoded is None:
             return None
         length, reg, operand = decoded
+        if third == 0x2A:
+            if operand[0] == "reg":
+                return None
+            return length, _sse_load(reg, operand, 0, True, address + length), False
         if third == 0x17:
             return length, _sse_ptest(reg, operand, address + length), False
         if third in PACKED_WIDEN_SIZES:

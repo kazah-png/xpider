@@ -298,6 +298,11 @@ def _decode_one(reader):
                 if operand.is_register:
                     return codegen.xmm_ptest(field, src=operand.register)
                 return codegen.xmm_ptest(field, **_address_fields(operand, reader))
+            if third == 0x2A:
+                operand, field = _modrm(reader, rex)
+                if operand.is_register:
+                    raise DecoderError("MOVNTDQA requires memory")
+                return codegen.xmm_memory(field, aligned=True, **_address_fields(operand, reader))
             kind = codegen.XMM_MAP38_KINDS.get(third)
             if kind is None:
                 raise DecoderError("unsupported 66 0F 38 operation")

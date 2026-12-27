@@ -171,6 +171,13 @@ ALU kind; the VEX.128 form runs in the direct native core with its
 usual upper-half clearing and reserved-field validation. Neither
 changes flags.
 
+MOVNTDQA uses the existing checked aligned XMM memory-load helper
+in direct native and emitted legacy blocks. VMOVNTDQA in both VEX
+widths checks the whole readable span before the existing aligned
+vector fetch, so adjacent disjoint mappings are not mistaken for
+a single operand. Both reject register sources; the VEX path also
+checks reserved vvvv before data access. Cache behavior is not modeled.
+
 All twelve legacy PMOVSX/PMOVZX forms and both VEX widths now
 share one unsigned bit-level widening helper. Legacy m16/m32/m64 and
 VEX m16/m32/m64/m128 sources read exactly the bytes required by the

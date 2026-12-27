@@ -30,7 +30,7 @@ arithmetic and comparisons, and integer/float conversions. The 0F 38 and
 0F 3A maps add PSHUFB, PTEST, PABS, PMOVSX/PMOVZX, SSE4.1 min/max, PMULDQ,
 PMULLD, PHMINPOSUW, PCMPEQQ/PCMPGTQ, PACKUSDW, PEXTR/PINSR, PALIGNR, ROUND*, the
 immediate and variable blends, PCLMULQDQ, MOVBE and CRC32. Non-temporal
-MOVNTPS/MOVNTPD/MOVNTDQ stores are accepted with alignment checks. Rounding
+MOVNTPS/MOVNTPD/MOVNTDQ stores and MOVNTDQA loads are accepted with alignment checks. Rounding
 is fixed to round-to-nearest-even and MXCSR exceptions are not modeled. x87
 is absent.
 VEX-encoded AVX forms of the supported instructions are available for 128-
@@ -45,8 +45,8 @@ packed MADD/MSUB/NMADD/NMSUB and the packed ADDSUB/SUBADD lane variants use
 exact single-rounding arithmetic. AVX2 adds VSIB gathers (VPGATHER*,
 VGATHER*) and the VPMASKMOVD/Q and VMASKMOVPS/PD masked moves. VEX also
 covers the bitwise AND/ANDN/OR/XOR families, VMOVD/VMOVQ, VPHADD/VPHSUB,
-VPMADDUBSW, VPSIGN, VPMULHRSW, VPHMINPOSUW and the is4-masked VPBLENDVB/VBLENDVPS/
-VBLENDVPD. Only the explicitly aligned moves and the non-temporal stores
+VPMADDUBSW, VPSIGN, VPMULHRSW, VPHMINPOSUW, VMOVNTDQA and the is4-masked VPBLENDVB/VBLENDVPS/
+VBLENDVPD. Explicitly aligned moves and non-temporal loads/stores
 check alignment; other SSE/AVX memory operands may be unaligned.
 The scalar BMI1 subset (ANDN, BEXTR, BLSI/BLSMSK/BLSR) and BMI2 subset
 (BZHI, SHLX/SARX/SHRX, PEXT/PDEP, MULX, RORX) are decoded from their VEX 0F 38/3A
@@ -1209,6 +1209,14 @@ class CPU:
             source = self._read_sized_xmm_source(rm, size, aligned=False)
             self.xmm[f"xmm{reg}"] = self._packed_widen(
                 source, source_bits, target_bits, opcode < 0x30)
+            return
+        if opcode == 0x2A:
+            # MOVNTDQA is a memory-only, aligned load. The cache hint has
+            # no effect in the synthetic memory model.
+            _, reg, rm = self._modrm(rex)
+            if rm[0] == "reg":
+                raise UnsupportedInstruction(f"MOVNTDQA requires memory at {start:#x}")
+            self.xmm[f"xmm{reg}"] = self._read_xmm_operand(rm, aligned=True)
             return
         if opcode in (0x28, 0x29, 0x2B, 0x37, 0x40):
             _, reg, rm = self._modrm(rex)
@@ -2628,6 +2636,14 @@ class CPU:
                 source = self._read_sized_xmm_source(rm, size, aligned=False)
                 result = self._packed_widen(source, source_bits, target_bits, opcode < 0x30, bits)
                 self._write_vector(reg, result, bits)
+                return
+            if opcode == 0x2A:
+                if vvvv != 0:
+                    raise UnsupportedInstruction(f"reserved VMOVNTDQA VEX.vvvv at {start:#x}")
+                _, reg, rm = self._modrm(rex)
+                if rm[0] == "reg":
+                    raise UnsupportedInstruction(f"VMOVNTDQA requires memory at {start:#x}")
+                self._write_vector(reg, self._read_vex_operand(rm, bits, aligned=True), bits)
                 return
             if opcode == 0x28:
                 # VPMULDQ multiplies signed dwords 0, 2, 4 and 6.
