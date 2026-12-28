@@ -39,6 +39,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Admit finite per-buffer loop plans to the synthetic PCM FIFO through
+  checked mono/stereo descriptors and observe current/pending plans in
+  a fixed non-consuming snapshot. Promotion, lookahead and bulk cursor
+  traversal include every pending loop without walking individual wraps.
+  Six regressions compare independent frame ledgers, filters, long
+  clock advances, cancellation, exact spans and repeated guest imports.
+
 - Add the three VOP3A full-width integer low/high product forms and
   eight mixed three-source integer shift/add/OR/AND and halfword
   multiply-add forms. Use complete scalar/vector source snapshots,

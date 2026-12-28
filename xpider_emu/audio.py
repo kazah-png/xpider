@@ -55,6 +55,10 @@ CAPTURE_RANGE_LAYOUT = struct.Struct("<QQ")
 QUEUE_HEADER_LAYOUT = struct.Struct("<4I")
 QUEUE_BUFFER_LAYOUT = struct.Struct("<QII")
 VOICE_QUEUE_BYTES = QUEUE_HEADER_LAYOUT.size + (1 + MAX_PENDING_BUFFERS) * QUEUE_BUFFER_LAYOUT.size
+LOOP_ADMISSION_LAYOUT = struct.Struct("<Q4I")  # tag, start, end, repeats, reserved
+LOOP_PLAN_HEADER = struct.Struct("<II")
+LOOP_PLAN_RECORD = struct.Struct("<Q4I")
+VOICE_LOOP_PLAN_BYTES = LOOP_PLAN_HEADER.size + (1 + MAX_PENDING_BUFFERS) * LOOP_PLAN_RECORD.size
 SOURCE_HEADER_LAYOUT = struct.Struct("<II")
 SOURCE_BUFFER_LAYOUT = struct.Struct("<Q6I")
 VOICE_SOURCE_BYTES = SOURCE_HEADER_LAYOUT.size + (1 + MAX_PENDING_BUFFERS) * SOURCE_BUFFER_LAYOUT.size
@@ -105,6 +109,17 @@ class SourceBufferInfo(NamedTuple):
 class VoiceSourceFormats(NamedTuple):
     current: SourceBufferInfo | None
     pending: tuple[SourceBufferInfo, ...]
+
+
+class LoopBufferInfo(NamedTuple):
+    tag: int
+    frames: int
+    loop: tuple[int, int, int] | None
+
+
+class VoiceLoopPlan(NamedTuple):
+    current: LoopBufferInfo | None
+    pending: tuple[LoopBufferInfo, ...]
 
 
 class AutomationRamp(NamedTuple):
@@ -178,12 +193,15 @@ class AudioVoice:
         self.completion_dropped = 0
 
     def start(self, pcm: bytes, frames: int, loop: bool = False, *, tag: int = 0,
-              source_format: SourceFormat) -> None:
+              source_format: SourceFormat, loop_region=None) -> None:
         self.pcm, self.frames, self.loop = pcm, frames, loop
         self.tag = tag
         self.source_format = source_format
         self.loop_start, self.loop_end = 0, frames
         self.loop_remaining = None if loop else 0
+        if loop_region is not None:
+            self.loop_start, self.loop_end, self.loop_remaining = loop_region
+            self.loop = True
         self.position = 0
         self.phase = 0
         self.active = True
@@ -293,17 +311,22 @@ def _stereo_pcm(pcm: bytes, frames: int, channels: int,
                     for offset in range(0, len(pcm), 2))
 
 
+def _project_loop(position: int, start: int, end: int, repeats) -> tuple[int, int]:
+    if repeats == 0 or position < end:
+        return position, 0
+    length = end - start
+    wraps = 1 + (position - end) // length
+    if repeats is not None:
+        wraps = min(wraps, repeats)
+    return position - wraps * length, wraps
+
+
 def _loop_position(position: int, voice: AudioVoice) -> tuple[int, int]:
     # The cursor always starts below loop_end while wrapping is enabled.
-    # Limit the number of wraps, not the source position after the last
-    # wrap: that final traversal may continue into the buffer's tail.
-    if not voice.loop or position < voice.loop_end:
+    # Limit the number of wraps, not the source position after the last.
+    if not voice.loop:
         return position, 0
-    length = voice.loop_end - voice.loop_start
-    wraps = 1 + (position - voice.loop_end) // length
-    if voice.loop_remaining is not None:
-        wraps = min(wraps, voice.loop_remaining)
-    return position - wraps * length, wraps
+    return _project_loop(position, voice.loop_start, voice.loop_end, voice.loop_remaining)
 
 
 def _source_frame(voice: AudioVoice, delta: int = 0) -> tuple[int, int]:
@@ -315,9 +338,11 @@ def _source_frame(voice: AudioVoice, delta: int = 0) -> tuple[int, int]:
     if position >= frames:
         # Only the selected lookahead crosses a buffer; a one-frame buffer
         # can be followed by another one-frame buffer.
-        for following, length, _tag, _format in voice.pending:
+        for following, length, _tag, _format, region in voice.pending:
             position -= frames
             pcm, frames = following, length
+            if region is not None:
+                position, _ = _project_loop(position, *region)
             if position < frames:
                 break
         position = min(position, frames - 1)  # Hold the last one-shot endpoint.
@@ -658,11 +683,19 @@ class AudioDevice:
         return True
 
     def _admit(self, handle, pcm, frames, *, channels, sample_bytes, tag,
-               float32=False, float64=False, planar=False, append=False, loop=False):
+               float32=False, float64=False, planar=False, append=False, loop=False, loop_region=None):
         """Normalize before syncing, carrying one immutable original format."""
         voice = self._completion_voice(handle)
         if voice is None or type(tag) is not int or not 0 <= tag <= COUNTER_MAX:
             return False
+        if loop_region is not None:
+            if (not append or loop or type(frames) is not int
+                    or type(loop_region) is not tuple or len(loop_region) != 3
+                    or any(type(v) is not int for v in loop_region)):
+                return False
+            start, end, repeats = loop_region
+            if not (0 <= start < end <= frames and 1 <= repeats < LOOP_INFINITE):
+                return False
         stereo = _stereo_pcm(pcm, frames, channels, sample_bytes, float32=float32, float64=float64)
         if stereo is None:
             return False
@@ -675,11 +708,12 @@ class AudioDevice:
                     or len(voice.pending) >= MAX_PENDING_BUFFERS):
                 return False
             if voice.active:
-                voice.pending.append((stereo, frames, tag, source_format))
+                voice.pending.append((stereo, frames, tag, source_format, loop_region))
                 return True
         else:
             voice.pending.clear()
-        voice.start(stereo, frames, bool(loop), tag=tag, source_format=source_format)
+        voice.start(stereo, frames, bool(loop), tag=tag, source_format=source_format,
+                    loop_region=loop_region)
         return True
 
     def submit(self, handle: int, pcm: bytes, frames: int, loop: bool = False,
@@ -691,10 +725,11 @@ class AudioDevice:
 
     def queue(self, handle: int, pcm: bytes, frames: int,
               *, channels: int = CHANNELS, sample_bytes: int = 2, tag: int = 0,
-              float32: bool = False, float64: bool = False) -> bool:
-        """Append normalized PCM, starting immediately if idle."""
+              float32: bool = False, float64: bool = False,
+              loop_region: tuple[int, int, int] | None = None) -> bool:
+        """Append normalized PCM and an optional immutable finite loop plan."""
         return self._admit(handle, pcm, frames, channels=channels, sample_bytes=sample_bytes,
-                           tag=tag, float32=float32, float64=float64, append=True)
+                           tag=tag, float32=float32, float64=float64, append=True, loop_region=loop_region)
 
     def submit_planar(self, handle: int, planes: tuple[bytes, ...], frames: int,
                       loop: bool = False, *, tag: int = 0) -> bool:
@@ -834,13 +869,15 @@ class AudioDevice:
         initial_phase = voice.phase
         frames, phase = divmod(initial_phase + _rate_units(rate, ramp, delayed, output_frames),
                                SAMPLE_RATE)
-        remaining = voice.frames - voice.position
-        if voice.loop:
-            if voice.loop_remaining is not None:
-                # The remaining traversal includes every future wrap and
-                # the ordinary suffix. Count it without iterating the wraps.
+        # Each iteration either consumes the remaining source advance
+        # inside one buffer or retires one buffer. Finite loops are counted
+        # arithmetically, including those promoted from the pending FIFO.
+        crossed = 0
+        while True:
+            remaining = voice.frames - voice.position
+            if voice.loop and voice.loop_remaining is not None:
                 remaining += voice.loop_remaining * (voice.loop_end - voice.loop_start)
-            if voice.loop_remaining is None or frames < remaining:
+            if (voice.loop and voice.loop_remaining is None) or frames < remaining:
                 position, wraps = _loop_position(voice.position + frames, voice)
                 if voice.loop_remaining is not None:
                     voice.loop_remaining -= wraps
@@ -849,15 +886,8 @@ class AudioDevice:
                 voice.phase = phase
                 voice.position = position
                 return
-            # This advance finishes the entire finite-loop buffer. The
-            # remaining length includes repeated consumption, so the existing
-            # completion path also finds the correct output-frame boundary.
             voice.loop_remaining = 0
             voice.loop = False
-        # Both mixed frames and jumps across the capture window use this path.
-        # Each iteration finishes a buffer, so work is bounded by the queue.
-        crossed = 0
-        while frames >= remaining:
             frames -= remaining
             crossed += remaining
             voice.consumed_frames = min(COUNTER_MAX, voice.consumed_frames + remaining)
@@ -891,12 +921,8 @@ class AudioDevice:
                 voice.source_format = None
                 voice.phase = 0
                 return
-            pcm, length, tag, source_format = voice.pending.popleft()
-            voice.start(pcm, length, tag=tag, source_format=source_format)
-            remaining = voice.frames
-        voice.consumed_frames = min(COUNTER_MAX, voice.consumed_frames + frames)
-        voice.position += frames
-        voice.phase = phase
+            pcm, length, tag, source_format, region = voice.pending.popleft()
+            voice.start(pcm, length, tag=tag, source_format=source_format, loop_region=region)
 
     def _advance_device_volume(self, frames: int) -> None:
         if self.device_volume_ramp is None:
@@ -988,7 +1014,7 @@ class AudioDevice:
                  LOOP_INFINITE if voice.loop_remaining is None else voice.loop_remaining)
                 if voice.active and voice.loop else None)
         return VoiceQueueState(current,
-                               tuple((tag, frames) for _, frames, tag, _format in voice.pending), loop)
+                               tuple((tag, frames) for _, frames, tag, _format, _region in voice.pending), loop)
 
     def voice_source_formats(self, handle: int) -> VoiceSourceFormats | None:
         """Describe admitted formats of live buffers, not normalized mixer storage."""
@@ -999,8 +1025,22 @@ class AudioDevice:
         current = (SourceBufferInfo(voice.tag, voice.frames, voice.source_format)
                    if voice.active else None)
         pending = tuple(SourceBufferInfo(tag, frames, source_format)
-                        for _, frames, tag, source_format in voice.pending)
+                        for _, frames, tag, source_format, _region in voice.pending)
         return VoiceSourceFormats(current, pending)
+
+    def voice_loop_plan(self, handle: int) -> VoiceLoopPlan | None:
+        """Observe each live loop plan without consuming completion records."""
+        voice = self._completion_voice(handle)
+        if voice is None:
+            return None
+        self.sync()
+        loop = ((voice.loop_start, voice.loop_end,
+                 LOOP_INFINITE if voice.loop_remaining is None else voice.loop_remaining)
+                if voice.active and voice.loop else None)
+        current = LoopBufferInfo(voice.tag, voice.frames, loop) if voice.active else None
+        pending = tuple(LoopBufferInfo(tag, frames, region)
+                        for _, frames, tag, _, region in voice.pending)
+        return VoiceLoopPlan(current, pending)
 
     def voice_automation_state(self, handle: int) -> VoiceAutomationState | None:
         """Take one coherent snapshot of the four independent voice ramps."""
@@ -1094,6 +1134,7 @@ _PLANAR_FORMATS = (("Planar", CHANNELS), ("PlanarSurround51", SURROUND_51),
 
 AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "QueueBuffer", "SubmitMonoBuffer", "QueueMonoBuffer",
+                 "QueueLoopedBuffer", "QueueMonoLoopedBuffer", "GetVoiceLoopPlan",
                  "SubmitU8Buffer", "QueueU8Buffer", "SubmitMonoU8Buffer", "QueueMonoU8Buffer",
                  "SubmitS24Buffer", "QueueS24Buffer", "SubmitMonoS24Buffer", "QueueMonoS24Buffer",
                  "SubmitS32Buffer", "QueueS32Buffer", "SubmitMonoS32Buffer", "QueueMonoS32Buffer",
@@ -1141,6 +1182,25 @@ def audio_services(device: AudioDevice, memory):
     def queue_buffer(handle=0, address=0, frames=0, *_rest):
         pcm = read_pcm(address, frames)
         return int(pcm is not None and device.queue(handle, pcm, frames))
+
+    def queue_looped_pcm(channels):
+        def service(handle=0, address=0, frames=0, descriptor=0, *_rest):
+            if (memory is None or device._completion_voice(handle) is None
+                    or type(address) is not int or address <= 0
+                    or type(descriptor) is not int or descriptor <= 0
+                    or type(frames) is not int or not 1 <= frames <= MAX_BUFFER_FRAMES):
+                return 0
+            try:
+                tag, start, end, repeats, reserved = LOOP_ADMISSION_LAYOUT.unpack(
+                    memory.read(descriptor, LOOP_ADMISSION_LAYOUT.size))
+            except MemoryFault:
+                return 0
+            if reserved or not 0 <= start < end <= frames or not 1 <= repeats < LOOP_INFINITE:
+                return 0
+            pcm = read_pcm(address, frames, channels)
+            return int(pcm is not None and device.queue(
+                handle, pcm, frames, channels=channels, tag=tag, loop_region=(start, end, repeats)))
+        return service
 
     def tagged_pcm(action, channels, sample_bytes, floating):
         def service(handle=0, address=0, frames=0, tag=0, *_rest):
@@ -1406,6 +1466,25 @@ def audio_services(device: AudioDevice, memory):
         memory.write(pointer, data)
         return 1
 
+    def get_voice_loop_plan(handle=0, pointer=0, size=0, *_rest):
+        if (memory is None or device._completion_voice(handle) is None
+                or type(pointer) is not int or pointer <= 0
+                or type(size) is not int or not 0 <= size <= COUNTER_MAX
+                or (size & 0xFFFFFFFF) != VOICE_LOOP_PLAN_BYTES):
+            return 0
+        try:
+            memory.check_write(pointer, VOICE_LOOP_PLAN_BYTES)
+        except MemoryFault:
+            return 0
+        state = device.voice_loop_plan(handle)
+        data = bytearray(LOOP_PLAN_HEADER.pack(int(state.current is not None), len(state.pending)))
+        for item in (state.current, *state.pending):
+            data.extend(bytes(LOOP_PLAN_RECORD.size) if item is None else
+                        LOOP_PLAN_RECORD.pack(item.tag, item.frames, *(item.loop or (0, 0, 0))))
+        data.extend(bytes((MAX_PENDING_BUFFERS - len(state.pending)) * LOOP_PLAN_RECORD.size))
+        memory.write(pointer, data)
+        return 1
+
     def read_voice_completion(handle=0, pointer=0, *_rest):
         if device._completion_voice(handle) is None or not pointer or memory is None:
             return 0
@@ -1463,6 +1542,9 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "ReleaseVoice"): release_voice,
         ("audio.dll", "SubmitBuffer"): submit_buffer,
         ("audio.dll", "QueueBuffer"): queue_buffer,
+        ("audio.dll", "QueueLoopedBuffer"): queue_looped_pcm(CHANNELS),
+        ("audio.dll", "QueueMonoLoopedBuffer"): queue_looped_pcm(1),
+        ("audio.dll", "GetVoiceLoopPlan"): get_voice_loop_plan,
         ("audio.dll", "FlushVoiceQueue"): flush_voice_queue,
         ("audio.dll", "StopVoice"): stop_voice,
         ("audio.dll", "SetVoicePosition"): set_voice_position,

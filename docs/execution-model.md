@@ -5455,6 +5455,30 @@ without exposing or enumerating another real Windows heap.
   invalid interval returns 0 without rendering; a finite loop that runs out
   of wraps during synchronization also rejects the change. Success returns 1.
   Replacement resets the region.
+- `QueueLoopedBuffer(handle, address, frames, descriptor)` and
+  `QueueMonoLoopedBuffer` admit signed-16 stereo/mono PCM with an
+  independent finite loop plan. The exact 24-byte descriptor
+  (`<Q4I`) is tag, inclusive source start, exclusive source end,
+  future wrap count and reserved zero. Require 0 <= start < end <=
+  frames and 1 <= count < 0xffffffff. The checked descriptor and
+  complete PCM are captured before synchronization; no caller-owned
+  pointer is retained. The plan follows that buffer when promoted
+  (or starts immediately when idle); the intro and tail play once.
+  The existing FIFO bound and unbounded-current rejection remain.
+  Finite wrap arithmetic and lookahead apply across multiple pending
+  loops, preserving fractional phase and completion boundaries.
+  Current-loop controls affect only the current buffer.
+- `GetVoiceLoopPlan(handle, output, size)` requires the exact
+  low-DWORD size 128. It checks the complete writable span and
+  handle before a single synchronization. The 8-byte header
+  (`<II`) contains current presence and pending count, followed
+  by five 24-byte `<Q4I` records in current-then-FIFO order:
+  tag, source frames, loop start, loop end, future wraps.
+  A non-looping live record has zero start/end/wraps, an unbounded
+  active loop uses 0xffffffff, and absent records are all zero.
+  This neither changes playback nor consumes completion records.
+  The older queue and source-format snapshot layouts are unchanged.
+
 - `GetVoiceQueueState(handle, output, size)` synchronizes once and
   returns a non-consuming, fixed 96-byte metadata snapshot. The low
   DWORD of size must be 96. The complete writable range and voice handle
