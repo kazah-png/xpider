@@ -742,6 +742,7 @@ class _Instruction(NamedTuple):
     next_pc: int
     src2: int = 0
     sdst: int = 0
+    op_sel: int = 0
 
 
 def _valid_global_address(addr: int, saddr: int) -> bool:
@@ -892,7 +893,8 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
         if word & VOP3A_MASK == VOP3A_ENCODING:
             op, dst = (word >> 16) & 0x3FF, word & 0xFF
             # Integer and selected FP32 operations use unmodified VOP3.
-            # Never ignore ABS, OP_SEL, CLAMP, OMOD or NEG.
+            # Only FMA_F16 currently accepts OP_SEL; reject other modifiers.
+            op_sel = (word >> 11) & 15 if op == V_FMA_F16 else 0
             half_convert = op in VOP3_HALF_CONVERSIONS
             half_cmpx = op - CMPX_OPCODE_OFFSET in COMPARE_F16
             compare = op in COMPARE_OPS or half_cmpx
@@ -908,7 +910,8 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             if ((op not in TERNARY_U32 and op not in FLOAT_TERNARY and op not in HALF_TERNARY
                  and op not in VOP3_BINARY and not half_convert and not compare and not select and not dual
                  and not shift64)
-                    or not valid_dest or word & (0x8000 if dual else 0xFF00)
+                    or not valid_dest or word & (0x8000 if dual else
+                                                0x8700 if op == V_FMA_F16 else 0xFF00)
                     or (dual and not (sdst < SGPR_COUNT or sdst == VCC_LO))):
                 raise WaveProgramError("unsupported VOP3 operation, destination or modifier")
             if index == len(words):
@@ -939,6 +942,13 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                         or VGPR_SELECTOR_BASE <= src < VGPR_SELECTOR_BASE + VGPR_COUNT)
                    for src in selectors):
                 raise WaveProgramError("unsupported VOP3A source")
+            # High-half selection is bounded to ordinary register sources.
+            # Do not silently reinterpret typed constants, masks or literals.
+            if op == V_FMA_F16 and any(
+                    op_sel & (1 << side) and not (
+                        src < SGPR_COUNT or VGPR_SELECTOR_BASE <= src < VGPR_SELECTOR_BASE + VGPR_COUNT)
+                    for side, src in enumerate(selectors)):
+                raise WaveProgramError("unsupported high-half FMA source")
             # Inline constants use no scalar read slot. At most two distinct
             # scalar register/mask/literal values can feed one instruction.
             scalar_values = {src for src in selectors
@@ -959,7 +969,7 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             decoded_op = (VOP3_HALF_CONVERSIONS[op] if half_convert
                           else VOP3_BINARY[op] if binary else op)
             result[pc] = _Instruction(kind, decoded_op,
-                                      dst, src0, src1, literal, index, src2, sdst)
+                                      dst, src0, src1, literal, index, src2, sdst, op_sel)
             continue
         branch = word & SOPP_MASK
         if branch in BRANCH_OPS:
@@ -1289,7 +1299,7 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
 
     for _ in range(MAX_PROGRAM_STEPS):
         pc = index
-        kind, op, dst, src0, src1, literal, index, src2, sdst = instructions[pc]
+        kind, op, dst, src0, src1, literal, index, src2, sdst, op_sel = instructions[pc]
         if kind == "end":
             return registers[0]
         if kind == "barrier":
@@ -1716,10 +1726,14 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
                 if src2 in FLOAT_INLINE:
                     third = (single_to_half(FLOAT_INLINE[src2], 0),) * WAVE_LANES
                 if op == V_FMA_F16:
-                    # For unmodified V_FMA_F16 the hardware instruction
-                    # specifies a low-half write, preserving the old high
-                    # half. Other half operations retain their existing policy.
-                    values = tuple((old & 0xffff0000) | _fma_f16(a, b, c)
+                    # OP_SEL chooses each register half independently; only
+                    # the selected destination half is replaced. Snapshot all
+                    # words before the common EXEC-masked publication below.
+                    shift0, shift1, shift2, shiftd = (
+                        16 if op_sel & (1 << i) else 0 for i in range(4))
+                    keep = MASK32 ^ (0xffff << shiftd)
+                    values = tuple((old & keep) |
+                                   (_fma_f16(a >> shift0, b >> shift1, c >> shift2) << shiftd)
                                    for old, a, b, c in zip(registers[dst], left, right, third))
                 else:
                     values = tuple(_half_ternary(op, a, b, c)

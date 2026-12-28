@@ -135,7 +135,7 @@ class HalfFmaTests(unittest.TestCase):
         self.assertEqual(words(*instruction(5,257,258,259)),
                          bytes((5,0,0x4b,0xd7,1,5,14,4)))
         first,second=instruction()
-        for bit in range(8,16):
+        for bit in (8,9,10,15):
             with self.assertRaises(WaveProgramError):execute_wave32(words(first|1<<bit,second,END))
         for bit in range(27,32):
             with self.assertRaises(WaveProgramError):execute_wave32(words(first,second|1<<bit,END))
