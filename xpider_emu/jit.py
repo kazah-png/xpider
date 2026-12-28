@@ -642,6 +642,11 @@ def _decode_vex(window, address):
         return length + 1, _sse_string_compare(opcode, reg, operand, window[length],
                                                64 if rex & 8 else 32, next_rip + 1,
                                                vex=True), False
+    if map_id == 3 and prefix == 1 and opcode in (0x40, 0x41):
+        if (opcode == 0x41 and bits != 128) or length >= len(window):
+            return None
+        return length + 1, _sse_dot(reg, vvvv, operand, bits, 32 if opcode == 0x40 else 64,
+                                    window[length], next_rip + 1, vex=True), False
     if map_id == 3 and prefix == 1 and opcode == 0x42:
         if length >= len(window):
             return None
@@ -742,7 +747,7 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
             return None
         return length, _nop, False
     if mandatory == 0x66 and second == 0x3A:
-        if length >= len(window) or window[length] not in (0x0C, 0x0D, 0x0E, 0x0F, 0x42, 0x60, 0x61, 0x62, 0x63):
+        if length >= len(window) or window[length] not in (0x0C, 0x0D, 0x0E, 0x0F, 0x40, 0x41, 0x42, 0x60, 0x61, 0x62, 0x63):
             return None
         third = window[length]
         decoded = _decode_modrm(window, length + 1, rex)
@@ -758,6 +763,9 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
         if third == 0x0F:
             return length + 1, _sse_alignr(reg, operand, window[length],
                                            address + length + 1), False
+        if third in (0x40, 0x41):
+            return length + 1, _sse_dot(reg, reg, operand, 128, 32 if third == 0x40 else 64,
+                                        window[length], address + length + 1), False
         if third != 0x42:
             bits = {0x0C: 32, 0x0D: 64, 0x0E: 16}[third]
             return length + 1, _sse_blend(reg, operand, bits, window[length],
@@ -2035,6 +2043,24 @@ def _sse_string_compare(opcode, reg, operand, immediate, width, next_rip, *, vex
         cpu.rip = next_rip
         cpu._packed_string_compare(opcode, reg, _guest_operand(cpu, operand, next_rip),
                                     immediate, width, vex=vex)
+        return False
+
+    return handler
+
+
+def _sse_dot(reg, first, operand, bits, lane_bits, immediate, next_rip, *, vex=False):
+    def handler(cpu):
+        cpu.rip = next_rip
+        source = cpu._read_vex_operand(_guest_operand(cpu, operand, next_rip),
+                                       bits, aligned=False)
+        left = cpu._read_vector(first, bits)
+        result = cpu._lane128_binary(
+            lambda a, b: cpu._xmm_dot_product(a, b, immediate, lane_bits),
+            left, source, bits)
+        if vex:
+            cpu._write_vector(reg, result, bits)
+        else:
+            cpu.xmm[f"xmm{reg}"] = result
         return False
 
     return handler

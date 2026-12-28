@@ -1190,6 +1190,8 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
 static int run_conversion(xpider_cpu *cpu, unsigned rex,
                           unsigned mandatory, unsigned second);
 static int run_mpsad(xpider_cpu *cpu, unsigned rex, unsigned bits, int first);
+static int run_dot(xpider_cpu *cpu, unsigned rex, unsigned bits, int first,
+                   unsigned lane_bits);
 static int run_pcmpstr(xpider_cpu *cpu, unsigned rex, unsigned opcode, int vex);
 
 /* The 0F escape: MOVZX/MOVSX, IMUL, SETcc, CMOVcc and the multi-byte NOP. */
@@ -1341,6 +1343,8 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
         }
         if (third >= 0x60 && third <= 0x63)
             return run_pcmpstr(cpu, rex, third, 0);
+        if (third == 0x40 || third == 0x41)
+            return run_dot(cpu, rex, 128, -1, third == 0x40 ? 32 : 64);
         if (third != 0x42) return -1;
         return run_mpsad(cpu, rex, 128, -1);
     }
@@ -2884,6 +2888,51 @@ static int read_vec_operand(xpider_cpu *cpu, const struct operand *op,
     return 1;
 }
 
+/* DPPS/DPPD: read full operands even for a zero mask. One dot per
+ * 128-bit half, fixed pairwise association, independently broadcast. */
+static int run_dot(xpider_cpu *cpu, unsigned rex, unsigned bits, int first,
+                   unsigned lane_bits) {
+    struct operand op;
+    uint64_t left[4], source[4], result[4] = {0, 0, 0, 0};
+    uint64_t mask = width_mask(lane_bits);
+    unsigned lanes = 128 / lane_bits;
+    uint8_t immediate;
+    int reg;
+    if (!decode_modrm(cpu, rex, &reg, &op) || !fetch8(cpu, &immediate)) return 0;
+    if (op.kind != OP_REG) {
+        uint64_t address = address_of(cpu, &op, cpu->rip);
+        if (find_segment(cpu, address, bits / 8, XPIDER_PERM_READ) == NULL) {
+            raise_fault(cpu, XPIDER_FAULT_READ, address);
+            return 0;
+        }
+    }
+    if (!read_vec_operand(cpu, &op, bits, 0, cpu->rip, source)) return 0;
+    read_vec(cpu, first < 0 ? reg : first, bits, left);
+    for (unsigned base = 0; base < bits / 64; base += 2) {
+        uint64_t product[4] = {0, 0, 0, 0};
+        for (unsigned i = 0; i < lanes; i++) {
+            unsigned word = base + (lane_bits * i) / 64;
+            unsigned shift = (lane_bits * i) % 64;
+            if (immediate & (1u << (4 + i)))
+                product[i] = fp_operation(0x59, (left[word] >> shift) & mask,
+                                          (source[word] >> shift) & mask, lane_bits);
+        }
+        uint64_t sum = fp_operation(0x58, product[0], product[1], lane_bits);
+        if (lanes == 4) {
+            uint64_t high = fp_operation(0x58, product[2], product[3], lane_bits);
+            sum = fp_operation(0x58, sum, high, lane_bits);
+        }
+        for (unsigned i = 0; i < lanes; i++)
+            if (immediate & (1u << i))
+                result[base + (lane_bits * i) / 64] |= sum << ((lane_bits * i) % 64);
+    }
+    if (first < 0) {
+        cpu->xmm[reg][0] = result[0];
+        cpu->xmm[reg][1] = result[1];
+    } else write_vec(cpu, reg, bits, result);
+    return 1;
+}
+
 /* first < 0 is the destructive legacy form, which preserves upper YMM.
  * Both sources are complete snapshots before any destination write. */
 static int run_mpsad(xpider_cpu *cpu, unsigned rex, unsigned bits, int first) {
@@ -3672,35 +3721,10 @@ static int run_vex_fp_ops4(xpider_cpu *cpu, struct vex_prefix *vex,
     uint64_t left[4], source[4], result[4];
     unsigned index, lane;
     int reg;
-    if (vex->map == 3 && vex->pp == 1 && opcode == 0x40) {
-        /* VDPPS: multiply the lanes selected by imm8[7:4] and sum them. */
-        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
-        if (!fetch_n(cpu, 1, &immediate)) return 0;
-        next_rip = cpu->rip;
-        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
-            return 0;
-        read_vec(cpu, (int)vex->vvvv, vex->bits, left);
-        for (index = 0; index < vex->bits / 64; index += 2) {
-            uint64_t products[4];
-            uint64_t masked = 0, total = 0;
-            for (lane = 0; lane < 4; lane++) {
-                uint64_t a = (left[index + lane / 2] >> (32 * (lane % 2)))
-                             & 0xFFFFFFFFu;
-                uint64_t b = (source[index + lane / 2] >> (32 * (lane % 2)))
-                             & 0xFFFFFFFFu;
-                products[lane] = ((immediate >> (4 + lane)) & 1)
-                                 ? fp_operation(0x59, a, b, 32) : 0;
-            }
-            for (lane = 0; lane < 4; lane++) {
-                if ((immediate >> lane) & 1)
-                    masked = fp_operation(0x58, masked, products[lane], 32);
-                total = fp_operation(0x58, total, products[lane], 32);
-            }
-            result[index] = masked;
-            result[index + 1] = total;
-        }
-        write_vec(cpu, reg, vex->bits, result);
-        return 1;
+    if (vex->map == 3 && vex->pp == 1 && (opcode == 0x40 || opcode == 0x41)) {
+        if (opcode == 0x41 && vex->bits != 128) return -1;
+        return run_dot(cpu, vex->rex, vex->bits, (int)vex->vvvv,
+                       opcode == 0x40 ? 32 : 64);
     }
     if (vex->map == 1 && vex->pp == 0 && opcode == 0x53) {
         /* VRCPPS: exact 1/x, documented as not the hardware approximation. */

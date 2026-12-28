@@ -7008,6 +7008,27 @@ these accessors extend the existing deterministic clock rather than
 introducing a new source or scheduler. Exact weighted development
 remains 54.39%.
 
+### SSE4.1 and AVX dot-product review
+
+The previous VDPPS path produced a mask-dependent partial sum
+rather than the specified broadcast. DPPS, DPPD and VDPPD now
+join corrected VDPPS.128/.256 in one value-level family with
+independent multiply/broadcast selectors, separately rounded
+products and pairwise addition, and independent 128-bit halves.
+Both direct engines decode the forms; emitted blocks can still
+delegate to the native implementation.
+
+Six [regressions](../tests/test_dot_product.py) exercise every
+immediate, 542 directed/seeded finite groups per precision, all four
+CPU selections, register aliases, complete memory reads even with
+a zero mask, RIP-relative addressing, selected/masked NaNs and
+reserved encodings. An independently rounded numerical oracle
+matches 11,970 GNU x86-64 hardware results. CPU remains 39% and
+recompiler 98%: this corrects and extends an existing packed
+floating-point family without new architectural state, configurable
+MXCSR behavior or complete AVX support. Exact weighted development
+remains 54.39%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

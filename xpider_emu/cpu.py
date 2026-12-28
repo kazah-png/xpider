@@ -1429,6 +1429,13 @@ class CPU:
             immediate = self._fetch(1)
             self._packed_string_compare(opcode, reg, rm, immediate, 64 if rex & 8 else 32)
             return
+        if opcode in (0x40, 0x41):
+            _, reg, rm = self._modrm(rex)
+            immediate = self._fetch(1)
+            source = self._read_xmm_operand(rm, aligned=False)
+            self.xmm[f"xmm{reg}"] = self._xmm_dot_product(
+                self.xmm[f"xmm{reg}"], source, immediate, 32 if opcode == 0x40 else 64)
+            return
         if opcode == 0x42:
             _, reg, rm = self._modrm(rex)
             immediate = self._fetch(1)
@@ -2063,24 +2070,24 @@ class CPU:
 
     @classmethod
     def _xmm_dot_product(cls, target: int, source: int,
-                         immediate: int) -> int:
-        """DPPS: multiply the lanes selected by imm8[7:4] and sum them."""
-        products = []
-        for lane in range(4):
-            if (immediate >> (4 + lane)) & 1:
-                left = (target >> (32 * lane)) & 0xFFFFFFFF
-                right = (source >> (32 * lane)) & 0xFFFFFFFF
-                products.append(cls._fp_operation(0x59, left, right, 32))
-            else:
-                products.append(0)
-        masked = 0
-        for lane in range(4):
-            if (immediate >> lane) & 1:
-                masked = cls._fp_operation(0x58, masked, products[lane], 32)
-        total = 0
-        for value in products:
-            total = cls._fp_operation(0x58, total, value, 32)
-        return (masked & 0xFFFFFFFF) | ((total & 0xFFFFFFFF) << 32)
+                         immediate: int, lane_bits: int) -> int:
+        """DPPS/DPPD: independently select products and broadcast the sum."""
+        mask = (1 << lane_bits) - 1
+        lanes = 128 // lane_bits
+        products = [
+            cls._fp_operation(0x59, (target >> (lane_bits * i)) & mask,
+                              (source >> (lane_bits * i)) & mask, lane_bits)
+            if immediate & (1 << (4 + i)) else 0
+            for i in range(lanes)
+        ]
+        # Round each multiplication and each pairwise addition. Do not
+        # introduce a leading +0, which would erase some negative zeros.
+        total = cls._fp_operation(0x58, products[0], products[1], lane_bits)
+        if lanes == 4:
+            second = cls._fp_operation(0x58, products[2], products[3], lane_bits)
+            total = cls._fp_operation(0x58, total, second, lane_bits)
+        return sum(total << (lane_bits * i) for i in range(lanes)
+                   if immediate & (1 << i))
 
     def _bmi_flags(self, kind, dest, other, rm, width):
         """Read the complete scalar operand, then publish result and defined flags."""
@@ -3030,14 +3037,16 @@ class CPU:
             self._packed_string_compare(opcode, reg, rm, immediate, 64 if rex & 8 else 32,
                                         vex=True)
             return
-        if map_id == 3 and prefix == 1 and opcode == 0x40:
-            # VDPPS computes a dot product selected by the imm8 mask.
+        if map_id == 3 and prefix == 1 and opcode in (0x40, 0x41):
+            if opcode == 0x41 and bits != 128:
+                raise UnsupportedInstruction(f"reserved VDPPD encoding at {start:#x}")
             _, reg, rm = self._modrm(rex)
             immediate = self._fetch(1)
             source = self._read_vex_operand(rm, bits, aligned=False)
             left = self._read_vector(vvvv, bits)
             result = self._lane128_binary(
-                lambda dest, src: self._xmm_dot_product(dest, src, immediate),
+                lambda dest, src: self._xmm_dot_product(
+                    dest, src, immediate, 32 if opcode == 0x40 else 64),
                 left, source, bits)
             self._write_vector(reg, result, bits)
             return

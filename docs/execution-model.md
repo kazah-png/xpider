@@ -329,6 +329,30 @@ m128 source (the existing relaxed data-alignment policy applies).
 VEX.L must be zero and encoded VEX.vvvv must be all ones; W is ignored.
 See [Intel SDM, PHMINPOSUW](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 
+SSE4.1 DPPS/DPPD (`66 0F 3A 40/41 /r ib`) and their
+VEX.128 forms share the value-level dot-product implementation;
+VDPPS also supports VEX.256. VDPPD with L=1 is reserved. The
+upper immediate bits independently select four single-precision
+or two double-precision products (disabled products are +0).
+Each product is rounded before adding adjacent pairs; DPPS then
+adds the two pair sums. The low immediate bits independently
+broadcast the **same** final sum to selected destination lanes,
+with +0 in the others. DPPD ignores bits 2–3 and 6–7; VDPPS.256
+uses the same immediate for both independent 128-bit halves.
+Legacy writes preserve the upper YMM half; VEX.128 zeros it.
+All forms read complete operands even with a zero mask, snapshot
+aliased registers and compute RIP-relative addresses after imm8.
+Memory uses the existing relaxed synthetic vector alignment rule.
+The previous VDPPS implementation incorrectly treated output mask
+bits as product selectors for a partial sum and did not broadcast
+the result; that behavior is removed. Finite operations use the
+existing nearest-even value-level arithmetic with gradual underflow;
+selected NaNs follow the existing deterministic first-NaN/quieting
+policy, not a promise of hardware-dependent horizontal NaN payload
+selection. MXCSR rounding modes, status and exceptions remain
+outside this subset. Integer flags are unchanged.
+[Public instruction reference](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2a-manual.pdf).
+
 The six legacy SSE4.1 blend forms now execute directly in all four
 execution selections. BLENDPS/BLENDPD/PBLENDW
 (`66 0F 3A 0C/0D/0E /r ib`) use the low four, two or eight

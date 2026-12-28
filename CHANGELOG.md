@@ -6,6 +6,15 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add legacy DPPS/DPPD and VEX.128 VDPPD, and correct the existing
+  VDPPS.128/.256 product/broadcast masks and pairwise rounded sum.
+  Decode all five forms directly in the Python JIT and native core;
+  preserve legacy upper YMM, zero VEX.128 upper YMM, and preflight
+  complete memory operands. Six regressions compare all 256 masks,
+  directed and seeded finite results, selected/masked NaNs, invalid
+  spans and 11,970 GNU host hardware results.
+
+
 - Query elapsed 100 ns interrupt time via all four named methods in
   the deterministic working-state clock, and compare complete FILETIME
   records as unsigned values with a Win64 LONG result. Six regressions
