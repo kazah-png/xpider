@@ -86,6 +86,11 @@ PACKED_COUNT_SHIFTS = {
 }
 
 
+# Scalar and 128-bit memory-tuple broadcasts on the VEX.66.0F38 map.
+VEX_BROADCAST_WIDTHS = {0x18: 32, 0x19: 64, 0x1A: 128,
+                        0x78: 8, 0x79: 16, 0x58: 32, 0x59: 64, 0x5A: 128}
+
+
 # AVX2 lane-specific counts: VEX.W selects dword/qword, but the
 # arithmetic qword form exists only with EVEX, not VEX.
 VEX_VARIABLE_SHIFTS = {
@@ -1908,6 +1913,14 @@ class CPU:
                 f"unaligned {bits}-bit vector operand at {address:#x}")
         self.memory.write(address, value.to_bytes(bits // 8, "little"))
 
+    def _vex_broadcast(self, reg, operand, bits, lane_bits):
+        """Replicate the exact low scalar or complete 128-bit memory tuple."""
+        value = self._read_vex_scalar(operand, lane_bits)
+        result = 0
+        for shift in range(0, bits, lane_bits):
+            result |= value << shift
+        self._write_vector(reg, result, bits)
+
     def _vex_masked_move(self, reg, first, operand, bits, lane_bits, store):
         """Use only the active lane spans of a memory-only masked move."""
         address = self._operand_address(operand)
@@ -2901,41 +2914,17 @@ class CPU:
                                                 total_bits=bits)
                 self._write_vector(reg, result, bits)
                 return
-            if opcode in (0x18, 0x19, 0x1A):
-                # VBROADCASTSS/SD/F128 replicate one scalar or 128-bit value.
+            if opcode in VEX_BROADCAST_WIDTHS:
+                if (vvvv != 0 or rex & 8
+                        or (opcode in (0x19, 0x1A, 0x5A) and bits != 256)):
+                    raise UnsupportedInstruction(f"reserved VEX broadcast encoding at {start:#x}")
                 _, reg, rm = self._modrm(rex)
-                if opcode == 0x18:
-                    value = self._read_vex_scalar(rm, 32)
-                    lane_bits = 32
-                elif opcode == 0x19:
-                    if bits != 256:
-                        raise UnsupportedInstruction(
-                            f"VBROADCASTSD requires 256 bits at {start:#x}")
-                    value = self._read_vex_scalar(rm, 64)
-                    lane_bits = 64
-                else:
-                    if bits != 256 or rm[0] == "reg":
-                        raise UnsupportedInstruction(
-                            f"VBROADCASTF128 requires memory at {start:#x}")
-                    value = int.from_bytes(
-                        self.memory.read(self._operand_address(rm), 16), "little")
-                    lane_bits = 128
-                result = 0
-                for shift in range(0, bits, lane_bits):
-                    result |= value << shift
-                self._write_vector(reg, result, bits)
+                lane_bits = VEX_BROADCAST_WIDTHS[opcode]
+                if lane_bits == 128 and rm[0] == "reg":
+                    raise UnsupportedInstruction(f"tuple broadcast requires memory at {start:#x}")
+                self._vex_broadcast(reg, rm, bits, lane_bits)
                 return
         if map_id == 2 and prefix == 1:
-            if opcode in (0x78, 0x79, 0x58, 0x59):
-                # VPBROADCASTB/W/D/Q replicate one scalar lane.
-                lane_bits = {0x78: 8, 0x79: 16, 0x58: 32, 0x59: 64}[opcode]
-                _, reg, rm = self._modrm(rex)
-                value = self._read_vex_scalar(rm, lane_bits)
-                result = 0
-                for shift in range(0, bits, lane_bits):
-                    result |= value << shift
-                self._write_vector(reg, result, bits)
-                return
             if opcode in (0x45, 0x46, 0x47):
                 shift = VEX_VARIABLE_SHIFTS.get((opcode, bool(rex & 8)))
                 if shift is None:

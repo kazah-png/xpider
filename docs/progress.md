@@ -7704,6 +7704,25 @@ four CPU selections. This is a diagnostic interface for an existing
 allocator, not a new allocation or scheduling stage. Kernel remains
 47%; exact weighted development remains 55.75%.
 
+### Exact AVX/AVX2 broadcast family review
+
+The previously partial broadcast implementation now includes
+VBROADCASTI128 and all thirteen VBROADCASTSS/SD/F128 and
+VPBROADCASTB/W/D/Q, VBROADCASTI128 widths in decoded Python JIT
+and direct native execution. Scalar operations capture the exact
+low lane and tuple operations require a complete m128 source;
+all reject reserved W/vvvv fields and inappropriate vector widths
+or tuple register sources. Both aliasing and floating special values
+use raw bits, without conversion or flag changes. Six
+[regressions](../tests/test_vex_broadcast.py) cover all low-byte
+values, additional seeded vectors, aliases, exact unaligned RIP/SIB
+memory spans, split/short/execute-only mappings and reserved encodings.
+The same guest bytes for 7,680 register/memory cases were executed
+on GNU x86-64 AVX2 hardware; targeted UBSan passed. This completes
+another bounded vector-layout family and corrects backend coverage,
+but does not add a new architectural stage or full AVX exception
+support. CPU stays 40%; exact weighted development stays 55.75%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

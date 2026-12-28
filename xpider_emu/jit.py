@@ -20,7 +20,7 @@ bytes were overwritten.
 """
 
 from .cpu import (BMI2_NEUTRAL_FORMS, BMI_FLAG_FORMS, BMI_FLAG_GROUP, DivideError, PACKED_COUNT_SHIFTS, PACKED_WIDEN_SIZES, REGISTERS,
-                  VEX_IMMEDIATE_SHIFTS, VEX_VARIABLE_SHIFTS)
+                  VEX_BROADCAST_WIDTHS, VEX_IMMEDIATE_SHIFTS, VEX_VARIABLE_SHIFTS)
 from .memory import MemoryFault
 
 
@@ -691,6 +691,12 @@ def _decode_vex(window, address):
             return None
         return length + 1, _vex_delegate(window[0], address,
                                          next_rip + 1), False
+    if map_id == 2 and prefix == 1 and opcode in VEX_BROADCAST_WIDTHS:
+        lane_bits = VEX_BROADCAST_WIDTHS[opcode]
+        if (vvvv != 0 or rex & 8 or (opcode in (0x19, 0x1A, 0x5A) and bits != 256)
+                or (lane_bits == 128 and operand[0] == "reg")):
+            return None
+        return length, _vex_broadcast(reg, operand, bits, lane_bits, next_rip), False
     if map_id == 2 and prefix == 1 and opcode in (0x8C, 0x8E, 0x2C, 0x2D, 0x2E, 0x2F):
         integer = opcode in (0x8C, 0x8E)
         if operand[0] == "reg" or (not integer and rex & 8):
@@ -2103,6 +2109,15 @@ def _sse_string_compare(opcode, reg, operand, immediate, width, next_rip, *, vex
         cpu.rip = next_rip
         cpu._packed_string_compare(opcode, reg, _guest_operand(cpu, operand, next_rip),
                                     immediate, width, vex=vex)
+        return False
+
+    return handler
+
+
+def _vex_broadcast(reg, operand, bits, lane_bits, next_rip):
+    def handler(cpu):
+        cpu.rip = next_rip
+        cpu._vex_broadcast(reg, _guest_operand(cpu, operand, next_rip), bits, lane_bits)
         return False
 
     return handler

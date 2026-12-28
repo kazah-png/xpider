@@ -523,7 +523,19 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   and the scalar conversions copy their upper bits from the vvvv source.
 - VZEROUPPER clears every upper half; VZEROALL clears the complete YMM
   registers.
-- An AVX2 subset adds VPBROADCASTB/W/D/Q, VPERMD/VPERMPS, VPSLLVD/VPSRLVD/
+- [VBROADCASTSS/SD/F128 and VPBROADCASTB/W/D/Q, VBROADCASTI128](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
+  replicate the low raw scalar (byte, word, dword or qword) from the
+  XMM register or an exact m8/m16/m32/m64 source, or a full 16-byte
+  memory tuple into both 128-bit halves. All thirteen VEX forms require
+  W=0 and encoded vvvv=1111b. SD and the two 128-bit tuple forms
+  require L=1; F128/I128 are memory-only. The AVX2 register-source
+  SS/SD forms are accepted. Sources are captured before retirement,
+  including aliases and special floating bit patterns (no conversion),
+  and both narrow and tuple reads require a single complete readable
+  mapping (unaligned accepted). VEX.128 clears the high YMM half;
+  flags are unchanged. Decoded Python JIT and direct native execution
+  cover every form; emitted blocks use the existing VEX path.
+- The AVX2 subset also adds VPERMD/VPERMPS, VPSLLVD/VPSRLVD/
   VPSRAVD, VPBLENDD, VPERM2I128 and VINSERTI128/VEXTRACTI128.
   [VPERM2F128/VPERM2I128](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
   select each 128-bit destination half separately from the four source

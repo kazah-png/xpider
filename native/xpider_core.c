@@ -4238,13 +4238,36 @@ static int run_vex_layout(xpider_cpu *cpu, struct vex_prefix *vex,
     uint64_t source[4], result[4];
     unsigned index;
     int reg, kind = packed_widen_kind(opcode);
-    if (vex->map == 2 && vex->pp == 1 && opcode == 0x18) {
-        /* VBROADCASTSS replicates one dword across the register. */
+    if (vex->map == 2 && vex->pp == 1 &&
+            (opcode == 0x18 || opcode == 0x19 || opcode == 0x1A ||
+             opcode == 0x78 || opcode == 0x79 || opcode == 0x58 ||
+             opcode == 0x59 || opcode == 0x5A)) {
+        unsigned lane_bits = opcode == 0x78 ? 8u : opcode == 0x79 ? 16u :
+                             (opcode == 0x18 || opcode == 0x58) ? 32u :
+                             (opcode == 0x19 || opcode == 0x59) ? 64u : 128u;
+        uint64_t word = 0;
+        if (vex->vvvv != 0 || (vex->rex & 8) ||
+                ((opcode == 0x19 || lane_bits == 128) && vex->bits != 256)) return -1;
         if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
         next_rip = cpu->rip;
-        if (!read_vec_scalar(cpu, &op, 32, next_rip, &immediate)) return 0;
-        for (index = 0; index < 4; index++)
-            result[index] = immediate | (immediate << 32);
+        if (lane_bits == 128) {
+            uint64_t address;
+            if (op.kind == OP_REG) return -1;
+            address = address_of(cpu, &op, next_rip);
+            if (find_segment(cpu, address, 16, XPIDER_PERM_READ) == NULL) {
+                raise_fault(cpu, XPIDER_FAULT_READ, address);
+                return 0;
+            }
+            if (!load_n(cpu, address, 8, &result[0]) ||
+                    !load_n(cpu, address + 8, 8, &result[1])) return 0;
+            result[2] = result[0];
+            result[3] = result[1];
+        } else {
+            if (!read_vec_scalar(cpu, &op, lane_bits, next_rip, &immediate)) return 0;
+            for (index = 0; index < 64; index += lane_bits)
+                word |= immediate << index;
+            for (index = 0; index < 4; index++) result[index] = word;
+        }
         write_vec(cpu, reg, vex->bits, result);
         return 1;
     }

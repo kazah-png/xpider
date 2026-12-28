@@ -6,6 +6,13 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Route all thirteen scalar and 128-bit tuple AVX/AVX2 broadcasts
+  through decoded JIT and direct native execution, including the
+  missing VBROADCASTI128. Check exact operand widths before retirement,
+  reject reserved W/vvvv and tuple register/width encodings, and
+  preserve raw floating bits and aliases. Six regressions compare
+  the same instruction bytes with hardware.
+
 - Make all sixteen AVX/AVX2 masked memory move forms use only selected
   element spans. Native qword and store forms now share the checked
   path with floating and dword loads; the Python JIT decodes them all.
