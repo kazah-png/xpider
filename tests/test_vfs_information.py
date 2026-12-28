@@ -117,7 +117,7 @@ class FileInformationTests(unittest.TestCase):
             self.assertEqual(self.call(LEGACY, self.handle, pointer), 0)
             self.assertEqual(self.errors[-1], 87)
         for cls in range(30):
-            if cls not in (0, 1, 7, 8, 9, 18):
+            if cls not in (0, 1, 7, 8, 9, 16, 17, 18):
                 self.assertEqual(self.call(EXTENDED, self.handle, cls, OUT, 104), 0)
                 self.assertEqual(self.errors[-1], 87)
         for cls in (0, 1, 9, 18):

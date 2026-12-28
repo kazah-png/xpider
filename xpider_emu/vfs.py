@@ -48,6 +48,12 @@ FILE_ID_BOTH_DIRECTORY_INFO = 10
 FILE_ID_BOTH_DIRECTORY_RESTART_INFO = 11
 FILE_FULL_DIRECTORY_INFO = 14
 FILE_FULL_DIRECTORY_RESTART_INFO = 15
+FILE_STORAGE_INFO = 16
+FILE_ALIGNMENT_INFO = 17
+VIRTUAL_SECTOR_BYTES = 512
+STORAGE_INFO_FLAGS_ALIGNED_DEVICE = 1
+STORAGE_INFO_FLAGS_PARTITION_ALIGNED_ON_DEVICE = 2
+FILE_BYTE_ALIGNMENT = 0
 FILE_FULL_DIRECTORY_HEADER = struct.Struct("<II6QIII")
 # FILE_ID_BOTH_DIR_INFO tail after the 68-byte full prefix: zero
 # ShortNameLength, alignment byte, 12 WCHAR short name, two alignment
@@ -620,6 +626,16 @@ class VirtualFiles:
             if not entry.read_attributes:
                 return None, ERROR_ACCESS_DENIED
             return bytes(4), 0
+        if info_class == FILE_STORAGE_INFO:
+            # One descriptive, aligned virtual geometry. It does not
+            # allocate clusters, authorize writes or inspect a host disk.
+            return struct.pack("<7I", *([VIRTUAL_SECTOR_BYTES] * 4),
+                               STORAGE_INFO_FLAGS_ALIGNED_DEVICE |
+                               STORAGE_INFO_FLAGS_PARTITION_ALIGNED_ON_DEVICE,
+                               0, 0), 0
+        if info_class == FILE_ALIGNMENT_INFO:
+            # The existing synchronous virtual byte reads accept unaligned buffers.
+            return struct.pack("<I", FILE_BYTE_ALIGNMENT), 0
         if info_class == FILE_ID_INFO:
             return struct.pack("<Q", VIRTUAL_VOLUME_SERIAL) + index.to_bytes(16, "little"), 0
         return None, ERROR_INVALID_PARAMETER
@@ -1068,6 +1084,27 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             return fail(ERROR_INVALID_PARAMETER)
         return 1
 
+    def get_compressed_file_size(name_pointer=0, high_pointer=0, *_rest, wide=True):
+        # Resolve and snapshot the name before writing an overlapping
+        # high DWORD. The immutable store has no sparse or compressed extents.
+        if type(name_pointer) is not int or not 0 < name_pointer < 1 << 64:
+            return fail(ERROR_INVALID_PARAMETER, 0xFFFFFFFF)
+        info, error = named_information(name_pointer, wide=wide)
+        if error:
+            return fail(error, 0xFFFFFFFF)
+        attributes, size = info
+        if attributes == FILE_ATTRIBUTE_DIRECTORY:
+            return fail(ERROR_ACCESS_DENIED, 0xFFFFFFFF)
+        if type(high_pointer) is not int or not 0 <= high_pointer < 1 << 64:
+            return fail(ERROR_INVALID_PARAMETER, 0xFFFFFFFF)
+        if high_pointer:
+            try:
+                memory.write(high_pointer, (size >> 32).to_bytes(4, "little"))
+            except MemoryFault:
+                return fail(ERROR_INVALID_PARAMETER, 0xFFFFFFFF)
+        # MAX_FILE_BYTES is below the ambiguous INVALID_FILE_SIZE sentinel.
+        return size & 0xFFFFFFFF
+
     def get_file_time(handle=0, creation=0, access=0, modified=0, *_rest):
         error = table.handle_error(handle, require_attributes=True)
         if error:
@@ -1453,6 +1490,8 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         ("kernel32.dll", "GetFileAttributesExW"): get_file_attributes_ex,
         ("kernel32.dll", "GetFileAttributesA"): partial(get_file_attributes, wide=False),
         ("kernel32.dll", "GetFileAttributesExA"): partial(get_file_attributes_ex, wide=False),
+        ("kernel32.dll", "GetCompressedFileSizeW"): get_compressed_file_size,
+        ("kernel32.dll", "GetCompressedFileSizeA"): partial(get_compressed_file_size, wide=False),
         ("kernel32.dll", "GetFileTime"): get_file_time,
         ("kernel32.dll", "GetFileInformationByHandle"): get_file_information,
         ("kernel32.dll", "GetFileInformationByHandleEx"): get_file_information_ex,
@@ -1505,7 +1544,8 @@ FILE_TREE_SYMBOLS = ("GetCurrentDirectoryW", "SetCurrentDirectoryW", "GetFullPat
                      "GetDiskFreeSpaceExW", "GetDiskFreeSpaceExA")
 FILE_SYMBOLS = ("CreateFileW", "CreateFileA", "ReadFile", "SetFilePointer", "SetFilePointerEx",
                 "GetFileSize", "GetFileSizeEx", "GetFileType", "GetFileAttributesW",
-                "GetFileAttributesA", "GetFileAttributesExW", "GetFileAttributesExA", "GetFileTime", "GetFileInformationByHandle",
+                "GetFileAttributesA", "GetFileAttributesExW", "GetFileAttributesExA",
+                "GetCompressedFileSizeW", "GetCompressedFileSizeA", "GetFileTime", "GetFileInformationByHandle",
                 "GetFileInformationByHandleEx", "FindFirstFileW", "FindNextFileW",
                 "FindFirstFileA", "FindNextFileA",
                 "FindClose", "CreateFileMappingW", "MapViewOfFile", "MapViewOfFileEx",

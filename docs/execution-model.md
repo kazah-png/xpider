@@ -2219,7 +2219,7 @@ without exposing or enumerating another real Windows heap.
   the bytes are identical. These IDs are scoped to this guest table,
   not permanent or host disk identities. Link count is 1.
 - [`GetFileInformationByHandleEx`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getfileinformationbyhandleex)
-  supports five read-only fixed record classes, using their Win64
+  supports seven read-only fixed record classes, using their Win64
   layouts: FileBasicInfo (0, 40 bytes: four fixed timestamps including
   change time, file/directory attributes and zero padding), FileStandardInfo
   (1, 24 bytes: allocation and EOF lengths both equal the supplied
@@ -2230,6 +2230,13 @@ without exposing or enumerating another real Windows heap.
   zero unit, chunk, cluster shifts and reserved bytes; zero extent
   for directories), FileAttributeTagInfo (9, eight bytes: attributes
   and zero reparse tag),
+  [FileStorageInfo](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_storage_info)
+  (16, 28 bytes: seven DWORDs, the four descriptive logical/
+  physical/effective sector sizes are each 512, flags 3 for aligned
+  device and partition, both alignment offsets zero), and
+  [FileAlignmentInfo](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_alignment_info)
+  (17, four bytes: FILE_BYTE_ALIGNMENT zero, consistent with the
+  existing unaligned synchronous byte reads), plus
   FileIdInfo (18, 24 bytes: 64-bit volume serial
   and a 128-bit little-endian representation of the same file index).
   The class and buffer size use their low DWORDs. The declared size
@@ -2240,6 +2247,19 @@ without exposing or enumerating another real Windows heap.
   0 on failure; success preserves optional last error. Neither changes
   a cursor, allocates a handle nor reads host metadata. Allocation length
   is a property of the byte-backed synthetic file, not a disk layout.
+  Sector geometry is descriptive and fixed for the one synthetic
+  volume in both flat and tree modes, not a physical device query,
+  block allocator, atomic-write promise or uncached-I/O support.
+- [GetCompressedFileSizeW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getcompressedfilesizew)
+  and its ASCII A alias return the same uncompressed logical byte
+  extent as GetFileSize and FileCompressionInfo, without allocating
+  a handle. The optional high DWORD is zero for this bounded store.
+  All failure routes return 0xffffffff, with no high-DWORD write:
+  malformed name/output 87, missing file/parent 2/3, directory 5.
+  Name resolution completes before writing an overlapping output.
+  Both modes preserve file contents, open positions, handle IDs
+  and success last error, with no host lookup, disk clusters,
+  compression, links or sparse-file allocation.
 - [FileStreamInfo](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_stream_info)
   (7) returns a single 38-byte record for each regular file in flat
   or tree mode, including metadata-only and empty files. The 24-byte
