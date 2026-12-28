@@ -25,6 +25,15 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add opt-in synthetic held-key timing to the shared XInput keystroke
+  FIFO. Checked delay/period configuration is independent of button
+  and packet revisions; repeat flags, per-key deadlines, disconnect
+  and enable transitions, bounded arithmetic catch-up and saturating
+  loss accounting preserve deterministic order. Six regressions compare
+  exact boundaries, seeded event histories, huge clock jumps and
+  authored PE imports. No host input or native timing is involved.
+
+
 - Accept the integer VOP3P CLAMP modifier on signed/unsigned packed
   multiply-add, add and subtract. Saturate each exact widened result
   once before truncation, keeping unclamped wrap behavior, independent

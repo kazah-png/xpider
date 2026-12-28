@@ -5583,7 +5583,7 @@ without exposing or enumerating another real Windows heap.
   is likewise limited to 1.3 and 1.4. The subset reports digital
   button, trigger and discrete stick-direction transitions via the public
   [eight-byte record](https://learn.microsoft.com/windows/win32/api/xinput/ns-xinput-xinput_keystroke)
-  (WORD virtual key, zero WORD Unicode, WORD flags 1/2, BYTE user,
+  (WORD virtual key, zero WORD Unicode, WORD flags 1/2 or opt-in 5, BYTE user,
   zero HID byte). Public VK_PAD values follow the
   [SDK header](https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/um/Xinput.h).
   A shared 256-record FIFO orders by actual timeline application;
@@ -5607,9 +5607,32 @@ without exposing or enumerating another real Windows heap.
   positive Y is up. These are deterministic synthetic per-axis regions
   using SDK threshold magnitudes, not a claim about native radial or
   device-specific behavior. Direction changes release the previous key
-  before pressing the new one; changes within one region do not repeat.
-  Optional calibration affects neither the thresholds nor the key FIFO.
-  Timed repeats, real HID codes and native timing are excluded.
+  before pressing the new one; changes within one region do not create
+  new edges or restart the held-key timer. Optional calibration affects
+  neither the thresholds nor the key FIFO.
+- The synthetic `input.dll!SetXInputKeyRepeat(delay, period)` opt-in
+  accepts two low DWORD virtual microsecond durations, each 1..10,000,000,
+  or zero/zero to disable repeat generation (the default). Returns 1
+  on success and 0 for invalid values without advancing the timeline.
+  `GetXInputKeyRepeat(output)` writes the exact two DWORD configuration
+  without synchronization; a bad output returns 0. Changing a valid
+  configuration first processes due events with the previous policy,
+  then restarts timers for currently visible held keys without creating
+  any new edge; setting the same policy does not restart them. Each
+  subsequent held key gets its first repeat at press tick + delay and
+  further repeats at period intervals. Repeats use public KEYDOWN|REPEAT
+  flags (5) with zero Unicode/HID. The scripted transitions at a tick
+  precede repeats at that same tick; simultaneous repeats order by
+  slot and ascending virtual key. A direct update takes effect after
+  synchronization to its current tick. Release/disable/disconnect
+  cancel pending timers; reenable/reconnect treat visible keys as newly
+  pressed. No already-due repeat is replayed if the virtual clock moves
+  backward. The FIFO retains only its newest 256 events and counts
+  all dropped events using arithmetic catch-up, without walking a huge
+  time jump. Repeats do not change raw or calibrated packet, button or
+  named XInput state revisions. This is purely a synthetic timing
+  policy, not native timing, real HID input, host hooks or physical
+  controller interaction.
 - Named [XInputGetBatteryInformation](https://learn.microsoft.com/windows/win32/api/xinput/nf-xinput-xinputgetbatteryinformation)
   is available only through the 1.3 and 1.4 DLL aliases. The slot is
   a DWORD (0–3), and devType is a BYTE (0 gamepad, 1 headset).

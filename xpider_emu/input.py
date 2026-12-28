@@ -67,6 +67,7 @@ XINPUT_BATTERY_BYTES = 2
 XINPUT_ANY = 0xFF
 XINPUT_KEYSTROKE_BYTES = 8
 MAX_XINPUT_KEYSTROKES = 256
+MAX_XINPUT_REPEAT_TICKS = 10_000_000
 # Public VK_PAD_* values in virtual-key order, for the fourteen digital buttons.
 _XINPUT_KEYS = ((0x1000, 0x5800), (0x2000, 0x5801), (0x4000, 0x5802),
                 (0x8000, 0x5803), (0x0200, 0x5804), (0x0100, 0x5805),
@@ -243,6 +244,8 @@ class InputDevice:
         self._xinput_enabled = True
         self._xinput_keystrokes = deque(maxlen=MAX_XINPUT_KEYSTROKES)
         self.xinput_keystrokes_dropped = 0
+        self._xinput_repeat = (0, 0)
+        self._xinput_repeat_due: dict[tuple[int, int], int] = {}
         self._vibration_events = deque(maxlen=MAX_VIBRATION_EVENTS)
         self.vibration_dropped = 0
         self._unread_vibration_events = deque(maxlen=MAX_VIBRATION_EVENTS)
@@ -377,15 +380,70 @@ class InputDevice:
         # has a valid battery charge reading; use a deterministic zero byte.
         return bytes((1 if dev_type == 0 else 0, 0))
 
-    def _record_xinput_transition(self, index, previous, current):
+    def _append_xinput_key(self, index, key, flags):
+        if len(self._xinput_keystrokes) == MAX_XINPUT_KEYSTROKES:
+            self.xinput_keystrokes_dropped = min(_MAX_U64, self.xinput_keystrokes_dropped + 1)
+        self._xinput_keystrokes.append((index, struct.pack("<HHHBB", key, 0, flags, index, 0)))
+
+    def configure_xinput_repeat(self, delay: int, period: int) -> bool:
+        """Opt into synthetic held-key repeats; zero/zero disables them."""
+        if (type(delay) is not int or type(period) is not int
+                or ((delay, period) != (0, 0) and
+                    not (1 <= delay <= MAX_XINPUT_REPEAT_TICKS
+                         and 1 <= period <= MAX_XINPUT_REPEAT_TICKS))):
+            return False
+        tick = int(self.now())
+        self._sync_to(tick)
+        if self._xinput_repeat == (delay, period):
+            return True
+        self._xinput_repeat = (delay, period)
+        self._xinput_repeat_due.clear()
+        if delay and self._xinput_enabled:
+            for index in range(MAX_CONTROLLERS):
+                for key in _xinput_keys(self._xinput_visible(self._visible_packet_state(index))):
+                    self._xinput_repeat_due[index, key] = tick + delay
+        return True
+
+    def xinput_repeat_config(self) -> tuple[int, int]:
+        return self._xinput_repeat
+
+    def _record_xinput_repeats(self, tick: int) -> None:
+        # Count all owed repeats without stepping through an arbitrarily
+        # large clock jump. Only the newest FIFO-capacity events per key
+        # can survive globally. Merge those suffixes in timestamp order.
+        period = self._xinput_repeat[1]
+        if not period or not self._xinput_repeat_due:
+            return
+        tail = []
+        total = 0
+        for (index, key), due in self._xinput_repeat_due.items():
+            if due > tick:
+                continue
+            count = 1 + (tick - due) // period
+            total += count
+            self._xinput_repeat_due[index, key] = due + count * period
+            tail.extend((due + i * period, index, key)
+                        for i in range(max(0, count - MAX_XINPUT_KEYSTROKES), count))
+        if not total:
+            return
+        self.xinput_keystrokes_dropped = min(
+            _MAX_U64, self.xinput_keystrokes_dropped +
+            max(0, len(self._xinput_keystrokes) + total - MAX_XINPUT_KEYSTROKES))
+        if total >= MAX_XINPUT_KEYSTROKES:
+            self._xinput_keystrokes.clear()
+        for _, index, key in sorted(tail)[-MAX_XINPUT_KEYSTROKES:]:
+            self._xinput_keystrokes.append((index, struct.pack("<HHHBB", key, 0, 5, index, 0)))
+
+    def _record_xinput_transition(self, index, previous, current, tick):
         if previous == current:
             return
         self._xinput_revision[index] = (self._xinput_revision[index] + 1) & 0xFFFFFFFF
         if current is None:
-            # Remove only this disconnected slot's unread records.
+            # Remove only this disconnected slot's unread records and timers.
             self._xinput_keystrokes = deque(
                 (event for event in self._xinput_keystrokes if event[0] != index),
                 maxlen=MAX_XINPUT_KEYSTROKES)
+            self._xinput_repeat_due = {k: v for k, v in self._xinput_repeat_due.items() if k[0] != index}
             return
         if not self._xinput_enabled:
             return
@@ -394,10 +452,11 @@ class InputDevice:
         # Releases before presses; within each set use ascending VK_PAD.
         for changed, flags in ((before - after, 2), (after - before, 1)):
             for key in sorted(changed):
-                if len(self._xinput_keystrokes) == MAX_XINPUT_KEYSTROKES:
-                    self.xinput_keystrokes_dropped = min(
-                        _MAX_U64, self.xinput_keystrokes_dropped + 1)
-                self._xinput_keystrokes.append((index, struct.pack("<HHHBB", key, 0, flags, index, 0)))
+                self._append_xinput_key(index, key, flags)
+                if flags == 2:
+                    self._xinput_repeat_due.pop((index, key), None)
+                elif self._xinput_repeat[0]:
+                    self._xinput_repeat_due[index, key] = tick + self._xinput_repeat[0]
 
     def read_xinput_keystroke(self, index, consumer) -> int:
         """Deliver one oldest matching virtual key edge after the sink succeeds."""
@@ -424,9 +483,10 @@ class InputDevice:
         self._xinput_enabled = enabled
         if not enabled:
             self._xinput_keystrokes.clear()
+            self._xinput_repeat_due.clear()
         for index in range(MAX_CONTROLLERS):
             self._record_xinput_transition(index, previous[index],
-                                           self._xinput_visible(self._visible_packet_state(index)))
+                                           self._xinput_visible(self._visible_packet_state(index)), tick)
             if self.connected[index]:
                 left, right = self._motor_requests[index] if enabled else (0, 0)
                 self._set_motor_state(index, left, right, tick)
@@ -434,7 +494,7 @@ class InputDevice:
     def _record_packet(self, index: int, previous, tick: int) -> None:
         current = self._visible_packet_state(index)
         self._record_xinput_transition(index, self._xinput_visible(previous),
-                                       self._xinput_visible(current))
+                                       self._xinput_visible(current), tick)
         if previous != current:
             self._packet_revision[index] = (self._packet_revision[index] + 1) & _MAX_U64
             self._packet_tick[index] = tick & _MAX_U64
@@ -609,10 +669,14 @@ class InputDevice:
         applied = 0
         while self.position < len(self.events) and self.events[self.position][0] <= now:
             tick, index, changes = self.events[self.position]
+            # Every scripted change at a tick precedes its same-tick
+            # repeats; earlier repeats precede this transition.
+            self._record_xinput_repeats(tick - 1)
             if 0 <= index < MAX_CONTROLLERS:
                 self._apply(index, changes, tick)
             self.position += 1
             applied += 1
+        self._record_xinput_repeats(now)
         return applied
 
     def _set_motor_state(self, index: int, left: int, right: int, tick: int) -> None:
@@ -767,7 +831,8 @@ INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
                  "ReadControllerPacketEvent", "GetControllerPacketEventStats",
                  "ReadControllerPacketEvents", "ReadControllerButtonEvents",
                  "GetControllerFilteredPacket", "ReadControllerFilteredPacketEvent",
-                 "ReadControllerFilteredPacketEvents", "GetControllerFilteredPacketEventStats")
+                 "ReadControllerFilteredPacketEvents", "GetControllerFilteredPacketEventStats",
+                 "SetXInputKeyRepeat", "GetXInputKeyRepeat")
 
 
 def input_services(device: InputDevice, memory):
@@ -815,6 +880,20 @@ def input_services(device: InputDevice, memory):
                                                lambda record: memory.write(pointer, record))
         except MemoryFault:
             return ERROR_INVALID_PARAMETER
+
+    def set_xinput_key_repeat(delay=0, period=0, *_rest):
+        if type(delay) is not int or type(period) is not int:
+            return 0
+        return int(device.configure_xinput_repeat(delay & 0xFFFFFFFF, period & 0xFFFFFFFF))
+
+    def get_xinput_key_repeat(pointer=0, *_rest):
+        if type(pointer) is not int or pointer <= 0 or memory is None:
+            return 0
+        try:
+            memory.write(pointer, struct.pack("<II", *device.xinput_repeat_config()))
+        except MemoryFault:
+            return 0
+        return 1
 
     def xinput_get_capabilities(index=0, flags=0, pointer=0, *_rest):
         if (type(index) is not int or not device._valid_index(index & 0xFFFFFFFF)
@@ -1083,6 +1162,8 @@ def input_services(device: InputDevice, memory):
            for module in XINPUT_EXTENDED_MODULES},
         XINPUT_AUDIO_KEYS[0]: xinput_get_audio_device_ids,
         **{key: xinput_get_dsound_audio_device_guids for key in XINPUT_AUDIO_KEYS[1:]},
+        ("input.dll", "SetXInputKeyRepeat"): set_xinput_key_repeat,
+        ("input.dll", "GetXInputKeyRepeat"): get_xinput_key_repeat,
         ("input.dll", "GetControllerPacket"): get_controller_packet,
         ("input.dll", "GetControllerFilteredPacket"):
             lambda *args: get_controller_packet(*args, filtered=True),
