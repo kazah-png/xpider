@@ -1,4 +1,4 @@
-"""Bounded RDNA 2 integer and FP32 operations on one synthetic 32-lane wave.
+"""Bounded RDNA 2 integer, FP32 and FP16 conversion operations on one synthetic 32-lane wave.
 
 Every lane starts active. The synthetic ABI supplies the lane ID in v0 and
 returns v0 on termination. EXEC controls vector writes independently of VCC;
@@ -16,6 +16,7 @@ import operator
 import struct
 from typing import NamedTuple
 
+from .fp16 import half_to_single, single_to_half
 from .rdna_scalar import (BINARY_OPS, SOPC_32, LITERAL, MASK32, MAX_PROGRAM_STEPS,
                           MAX_PROGRAM_WORDS, S_BRANCH, S_CBRANCH_SCC0,
                           S_CBRANCH_SCC1, S_ENDPGM, SGPR_COUNT, SOP1_ENCODING,
@@ -179,6 +180,9 @@ V_CVT_F32_I32 = 5
 V_CVT_F32_U32 = 6
 V_CVT_U32_F32 = 7
 V_CVT_I32_F32 = 8
+V_CVT_F16_F32 = 10
+V_CVT_F32_F16 = 11
+VOP3_HALF_CONVERSIONS = {384 + op: op for op in (V_CVT_F16_F32, V_CVT_F32_F16)}
 V_CVT_F32_UBYTE0 = 17
 V_CVT_F32_UBYTE1 = 18
 V_CVT_F32_UBYTE2 = 19
@@ -211,6 +215,7 @@ V_XOR_B32 = 29
 V_ADD_NC_U32 = 37
 V_SUB_NC_U32 = 38
 V_SUBREV_NC_U32 = 39
+V_CVT_PKRTZ_F16_F32 = 47
 CMPX_OPCODE_OFFSET = 16
 VCC_LO = 106
 EXEC_LO = 126
@@ -440,11 +445,29 @@ FLOAT_ROUND = {
 }
 
 
+def _wave_half_to_single(bits: int) -> int:
+    bits &= 0xffff
+    if bits & 0x7c00 == 0x7c00 and bits & 0x3ff:
+        return 0x7fc00000
+    return half_to_single(bits)
+
+
+def _wave_single_to_half(bits: int, mode=0) -> int:
+    # Preserve the wave model's canonical quiet NaN policy, independent
+    # of the CPU's payload-preserving F16C conversion. The ordinary
+    # nonpacked operation zeroes the unused high half in this model.
+    if bits & 0x7f800000 == 0x7f800000 and bits & 0x7fffff:
+        return 0x7e00
+    return single_to_half(bits, mode)
+
+
 CONVERSIONS = {
     V_CVT_F32_I32: lambda a: _float_bits(float(_signed32(a))),
     V_CVT_F32_U32: lambda a: _float_bits(float(a)),
     V_CVT_U32_F32: lambda a: _float_to_int(a, 0, MASK32),
     V_CVT_I32_F32: lambda a: _float_to_int(a, -(1 << 31), (1 << 31) - 1),
+    V_CVT_F16_F32: _wave_single_to_half,
+    V_CVT_F32_F16: _wave_half_to_single,
     V_CVT_F32_UBYTE0: lambda a: _float_bits(float(a & 0xFF)),
     V_CVT_F32_UBYTE1: lambda a: _float_bits(float((a >> 8) & 0xFF)),
     V_CVT_F32_UBYTE2: lambda a: _float_bits(float((a >> 16) & 0xFF)),
@@ -497,6 +520,8 @@ BINARY_U32 = {
     V_ADD_NC_U32: operator.add,
     V_SUB_NC_U32: operator.sub,
     V_SUBREV_NC_U32: lambda a, b: b - a,
+    V_CVT_PKRTZ_F16_F32: lambda a, b: (_wave_single_to_half(a, 3) |
+                                      (_wave_single_to_half(b, 3) << 16)),
 }
 VOP2_OPS = frozenset((V_CNDMASK_B32, *BINARY_U32, *FLOAT_BINARY, *FLOAT_SELECTION))
 # gfx1030 promotes these VOP2 opcodes by 256 in VOP3A. CNDMASK
@@ -506,6 +531,7 @@ VOP3_BINARY = {256 + op: op for op in (
     V_MIN_I32, V_MAX_I32, V_MIN_U32, V_MAX_U32,
     V_LSHRREV_B32, V_ASHRREV_I32, V_LSHLREV_B32,
     V_AND_B32, V_OR_B32, V_XOR_B32, V_ADD_NC_U32, V_SUB_NC_U32, V_SUBREV_NC_U32,
+    V_CVT_PKRTZ_F16_F32,
 )}
 
 
@@ -730,6 +756,7 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             op, dst = (word >> 16) & 0x3FF, word & 0xFF
             # Integer and selected FP32 operations use unmodified VOP3.
             # Never ignore ABS, OP_SEL, CLAMP, OMOD or NEG.
+            half_convert = op in VOP3_HALF_CONVERSIONS
             compare = op in COMPARE_OPS
             select = op == V_CNDMASK_E64
             carry = op in CARRY_OPS
@@ -740,7 +767,7 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             valid_dest = (dst < SGPR_COUNT or dst == VCC_LO) if compare else (
                 dst + (2 if mad64 or shift64 else 1) <= VGPR_COUNT)
             if ((op not in TERNARY_U32 and op not in FLOAT_TERNARY
-                 and op not in VOP3_BINARY and not compare and not select and not dual
+                 and op not in VOP3_BINARY and not half_convert and not compare and not select and not dual
                  and not shift64)
                     or not valid_dest or word & (0x8000 if dual else 0xFF00)
                     or (dual and not (sdst < SGPR_COUNT or sdst == VCC_LO))):
@@ -754,6 +781,8 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             src0, src1, src2 = ((operands >> shift) & 0x1FF for shift in (0, 9, 18))
             binary = op in VOP3_BINARY
             two_sources = binary or compare or shift64 or (carry and op not in CARRY_INPUT_OPS)
+            if half_convert and (src1 or src2):
+                raise WaveProgramError("nonzero unused VOP3 conversion source")
             if two_sources and src2:
                 raise WaveProgramError("nonzero unused VOP3 source")
             if (select or op in CARRY_INPUT_OPS) and not (src2 < SGPR_COUNT or src2 == VCC_LO):
@@ -764,7 +793,8 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                 # The bounded widening MAD accepts a complete consecutive
                 # vector accumulator pair only, not a scalar or literal qword.
                 raise WaveProgramError("unsupported VOP3 accumulator pair")
-            selectors = (src0, src1) if two_sources else (src0, src1, src2)
+            selectors = ((src0,) if half_convert else (src0, src1) if two_sources
+                         else (src0, src1, src2))
             if any(not (src < SGPR_COUNT or src in (EXEC_LO, VCC_LO, LITERAL)
                         or 128 <= src <= 208 or src in FLOAT_INLINE
                         or VGPR_SELECTOR_BASE <= src < VGPR_SELECTOR_BASE + VGPR_COUNT)
@@ -785,8 +815,11 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             kind = ("compare-e64" if compare else "select-e64" if select
                     else "carry-e64" if carry else "mad64" if mad64
                     else "shift64" if shift64
+                    else "convert" if half_convert
                     else "binary-e64" if binary else "ternary")
-            result[pc] = _Instruction(kind, VOP3_BINARY[op] if binary else op,
+            decoded_op = (VOP3_HALF_CONVERSIONS[op] if half_convert
+                          else VOP3_BINARY[op] if binary else op)
+            result[pc] = _Instruction(kind, decoded_op,
                                       dst, src0, src1, literal, index, src2, sdst)
             continue
         branch = word & SOPP_MASK
@@ -1519,6 +1552,10 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
         if kind == "move":
             values = left
         elif kind == "convert":
+            if op == V_CVT_F32_F16 and src0 in FLOAT_INLINE:
+                # The same inline selectors carry a value in the input
+                # precision. For half input, do not truncate FP32 bits.
+                left = (single_to_half(FLOAT_INLINE[src0], 0),) * WAVE_LANES
             values = tuple(CONVERSIONS[op](a) for a in left)
         elif kind == "float-round":
             values = tuple(_round_float(a, FLOAT_ROUND[op]) for a in left)

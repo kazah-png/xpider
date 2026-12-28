@@ -2892,13 +2892,33 @@ allocation-family ownership, not a separately enumerable process heap.
   tests include a PE generating a float-scaled RGBA gradient. Hardware
   rounding-mode controls, FP exception flags and NaN payloads are not
   implemented.
+  The first FP16 value-level operations implement public
+  [VOP1 opcodes 10/11](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=146)
+  and [VOP2 opcode 47](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=143):
+  `V_CVT_F16_F32`, `V_CVT_F32_F16` and
+  `V_CVT_PKRTZ_F16_F32`. The unmodified e32 and VOP3A forms
+  are supported (VOP3 opcodes 394/395/303). Widening reads the low
+  binary16 bits and expands exactly, including denormals; float
+  inline constants use their input precision. Narrowing rounds once
+  nearest-even with gradual underflow and signed infinity on overflow;
+  its unused upper half is zero in this synthetic model. Packed
+  narrowing independently rounds both FP32 sources toward zero,
+  placing the first in the low half and second in the high half,
+  with finite overflow to the signed maximum finite value. In both
+  directions signed zero and infinities are preserved; NaNs become
+  canonical quiet NaN (0x7e00 or 0x7fc00000). EXEC controls publication
+  and VCC/SCC are not changed. The e64 decoder rejects all modifiers
+  and nonzero unused sources; SDWA/DPP, hardware MODE/exception state,
+  FP16 arithmetic, packed math and FP64 remain outside this subset.
+  The six ordinary encodings match the LLVM 19.1.7 GFX10 assembly
+  fixtures (`gfx10_asm_vop1.s` and `gfx10_asm_vop2.s`).
   The VOPC opcode selects the comparison outcomes: less, equal, greater
   (and unordered for FP32). Signed I32 compares the interpreted signed
   values, not the raw dwords. FP32 equality includes either signed zero,
   and NaN selects only the unordered outcome, so e.g. ordered inequality
   and not-equal differ on NaN. Both always-false and always-true predicates
-  still honor EXEC. FP16/FP64 and class tests remain unsupported. A
-  synthetic PE selects two colors using a fractional-coordinate threshold.
+  still honor EXEC. FP16/FP64 comparisons and class tests remain
+  unsupported. A synthetic PE selects two colors using a fractional-coordinate threshold.
   In this synthetic ABI `v0` starts with each lane's index and `v1` through
   `v31` start at zero. Successful completion writes all 32 final `v0`
   values to a separate aligned 128-byte VRAM span, lowest lane first.
