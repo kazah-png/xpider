@@ -27,6 +27,14 @@ MASK64 = (1 << 64) - 1
 FILETIME_PER_MILLISECOND = 10_000
 MILLISECONDS_PER_DAY = 86_400_000
 GREGORIAN_CYCLE_DAYS = 146_097
+TIME_ZONE_ID_INVALID = MASK32
+
+# A fixed synthetic UTC zone, with no daylight transitions, registry or
+# host-dependent localization. The key name in the dynamic record is
+# deliberately empty; there is no guest registry backing it.
+UTC_ZONE = struct.pack("<i64s16xi64s16xi", 0, "UTC".encode("utf-16le"),
+                       0, b"", 0)
+UTC_DYNAMIC_ZONE = UTC_ZONE + bytes(256) + b"\x01" + bytes(3)
 
 
 def _systemtime(filetime: int) -> bytes:
@@ -130,6 +138,36 @@ def clock_services(cpu, scheduler=None, memory=None, *, set_last_error=None):
     def systemtime_to_filetime(source=0, output=0, *_args):
         return convert(source, output, 16, lambda raw: _filetime(raw).to_bytes(8, "little"))
 
+    def convert_local_filetime(source=0, output=0, *_args):
+        # The public API requires distinct input and output records.
+        if source == output:
+            return invalid_conversion()
+
+        def transform(raw):
+            if int.from_bytes(raw, "little") >= 1 << 63:
+                raise ValueError("FILETIME outside conversion domain")
+            return raw  # UTC is also the fixed local zone.
+
+        return convert(source, output, 8, transform)
+
+    def write_zone(pointer, data):
+        if memory is None or type(pointer) is not int or pointer <= 0:
+            invalid_conversion()
+            return TIME_ZONE_ID_INVALID
+        try:
+            memory.check_write(pointer, len(data))
+            memory.write(pointer, data)
+        except (MemoryFault, ValueError):
+            invalid_conversion()
+            return TIME_ZONE_ID_INVALID
+        return 0  # TIME_ZONE_ID_UNKNOWN: no daylight transitions.
+
+    def get_time_zone_information(pointer=0, *_args):
+        return write_zone(pointer, UTC_ZONE)
+
+    def get_dynamic_time_zone_information(pointer=0, *_args):
+        return write_zone(pointer, UTC_DYNAMIC_ZONE)
+
     def switch_to_thread(*_args):
         return int(scheduler is not None and scheduler.request_yield())
 
@@ -163,6 +201,11 @@ def clock_services(cpu, scheduler=None, memory=None, *, set_last_error=None):
         ("kernel32.dll", "GetSystemTimeAsFileTime"): get_system_time_as_filetime,
         ("kernel32.dll", "GetSystemTimePreciseAsFileTime"): get_system_time_as_filetime,
         ("kernel32.dll", "GetSystemTime"): get_system_time,
+        ("kernel32.dll", "GetLocalTime"): get_system_time,
+        ("kernel32.dll", "FileTimeToLocalFileTime"): convert_local_filetime,
+        ("kernel32.dll", "LocalFileTimeToFileTime"): convert_local_filetime,
+        ("kernel32.dll", "GetTimeZoneInformation"): get_time_zone_information,
+        ("kernel32.dll", "GetDynamicTimeZoneInformation"): get_dynamic_time_zone_information,
         ("kernel32.dll", "FileTimeToSystemTime"): filetime_to_systemtime,
         ("kernel32.dll", "SystemTimeToFileTime"): systemtime_to_filetime,
         ("kernel32.dll", "Sleep"): sleep,
@@ -174,7 +217,9 @@ CLOCK_SYMBOLS = ("GetTickCount", "GetTickCount64",
                  "QueryPerformanceCounter", "QueryPerformanceFrequency", "Sleep",
                  "SwitchToThread", "GetSystemTimeAsFileTime",
                  "GetSystemTimePreciseAsFileTime", "GetSystemTime",
-                 "FileTimeToSystemTime", "SystemTimeToFileTime")
+                 "FileTimeToSystemTime", "SystemTimeToFileTime",
+                 "GetLocalTime", "FileTimeToLocalFileTime", "LocalFileTimeToFileTime",
+                 "GetTimeZoneInformation", "GetDynamicTimeZoneInformation")
 
 
 def clock_service_placeholders():

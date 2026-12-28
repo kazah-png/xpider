@@ -1467,7 +1467,7 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   All three functions write the complete checked guest span and have
   void semantics (the service ABI returns zero); null or invalid output
   is a terminal synthetic diagnostic, not a partial write or BOOL
-  result. Neither timezone, clock adjustment nor physical RTC is modeled.
+  result. No configurable timezone, clock adjustment or physical RTC is modeled.
 - [`FileTimeToSystemTime`](https://learn.microsoft.com/windows/win32/api/timezoneapi/nf-timezoneapi-filetimetosystemtime)
   and [`SystemTimeToFileTime`](https://learn.microsoft.com/windows/win32/api/timezoneapi/nf-timezoneapi-systemtimetofiletime)
   convert explicit guest records without consulting or advancing the
@@ -1483,6 +1483,26 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   with output unchanged and synthetic last error 87 when thread
   services are enabled. Success preserves last error. These are UTC
   conversions, not time-zone rules, leap seconds or host clock access.
+- [`GetLocalTime`](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getlocaltime)
+  uses the same calendar snapshot as GetSystemTime: the synthetic local
+  zone is permanently UTC. [`FileTimeToLocalFileTime`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-filetimetolocalfiletime)
+  and [`LocalFileTimeToFileTime`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-localfiletimetofiletime)
+  copy the exact eight-byte timestamp below 2^63, including all 100 ns
+  units, after checking input/output. Identical pointers are rejected;
+  distinct overlapping records are snapshotted. Invalid calls return
+  zero and error 87 without writing; success returns one and preserves
+  last error.
+- [`GetTimeZoneInformation`](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/nf-timezoneapi-gettimezoneinformation)
+  returns TIME_ZONE_ID_UNKNOWN (zero) with a 172-byte
+  [TIME_ZONE_INFORMATION](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/ns-timezoneapi-time_zone_information)
+  record: zero biases and transition dates, UTF-16 standard name UTC
+  and an empty daylight name. [`GetDynamicTimeZoneInformation`](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/nf-timezoneapi-getdynamictimezoneinformation)
+  adds the empty 128-WCHAR registry key, a true daylight-adjustment
+  disabled byte and three zero padding bytes (432 bytes total).
+  Invalid output returns 0xffffffff and error 87, without partial
+  publication; success preserves last error. These are fixed synthetic
+  descriptions, not host localization, registry lookup, configurable
+  zones or historical daylight-saving rules.
 - [`Sleep(n)`](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-sleep)
   uses the low DWORD milliseconds. A finite positive sleep suspends a
   scheduled thread until its deadline; if no runnable thread remains,
