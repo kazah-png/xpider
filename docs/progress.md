@@ -7618,6 +7618,27 @@ existing immutable namespace rather than a new storage or kernel
 execution stage. Kernel remains 47%, storage remains 5%, and exact
 weighted development remains 55.47%.
 
+### Masked vector memory access review
+
+The native masked load previously read an entire operand before applying
+a dword mask, and could not distinguish the integer qword encoding.
+All sixteen VMASKMOVPS/PD and VPMASKMOVD/Q forms now use checked,
+sign-selected element spans at both vector widths in decoded Python JIT
+and direct native execution. Loads publish after all selected reads;
+stores preflight all selected writes under the same deterministic guest
+fault policy. Masked-off spans are never accessed; memory-only operands,
+the floating W=0 restriction, independent integer W width selection,
+aliases, upper-lane retirement, RIP-relative addressing and address
+overflow are checked. Six [regressions](../tests/test_vex_masked_move.py)
+cover every lane mask, 64 additional seeded raw groups per encoding,
+sparse and invalid mappings, zero masks, aliased operands and reserved
+forms. The exact guest bytes for 2,192 cases were also executed on
+GNU x86-64 AVX2 hardware for valid mapped operands. Targeted UBSan
+checks passed. This corrects the existing masked-memory family and
+removes decoded/native delegation gaps, but does not add a new
+architectural stage or full AVX exception/cache semantics. CPU remains
+40%; exact weighted development remains 55.47%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

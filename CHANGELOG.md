@@ -6,6 +6,13 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Make all sixteen AVX/AVX2 masked memory move forms use only selected
+  element spans. Native qword and store forms now share the checked
+  path with floating and dword loads; the Python JIT decodes them all.
+  Load publication and store preflight are deterministic on faults,
+  zero masks do not access memory, and reserved W/register encodings
+  are rejected. Six regressions compare all masks and actual AVX2 bytes.
+
 - Use the full five-bit AVX floating-point comparison predicate rather
   than aliasing it to the three-bit SSE predicate. Add scalar mask
   comparisons in both encodings and direct decoded/native execution

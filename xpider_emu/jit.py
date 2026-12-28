@@ -691,6 +691,14 @@ def _decode_vex(window, address):
             return None
         return length + 1, _vex_delegate(window[0], address,
                                          next_rip + 1), False
+    if map_id == 2 and prefix == 1 and opcode in (0x8C, 0x8E, 0x2C, 0x2D, 0x2E, 0x2F):
+        integer = opcode in (0x8C, 0x8E)
+        if operand[0] == "reg" or (not integer and rex & 8):
+            return None
+        lane_bits = 64 if (rex & 8 if integer else opcode & 1) else 32
+        store = opcode in (0x8E, 0x2E, 0x2F)
+        return length, _vex_masked_move(reg, vvvv, operand, bits, lane_bits,
+                                        store, next_rip), store
     if map_id == 2 and prefix == 1 and opcode == 0x13:
         if vvvv != 0 or rex & 8:
             return None
@@ -2095,6 +2103,16 @@ def _sse_string_compare(opcode, reg, operand, immediate, width, next_rip, *, vex
         cpu.rip = next_rip
         cpu._packed_string_compare(opcode, reg, _guest_operand(cpu, operand, next_rip),
                                     immediate, width, vex=vex)
+        return False
+
+    return handler
+
+
+def _vex_masked_move(reg, first, operand, bits, lane_bits, store, next_rip):
+    def handler(cpu):
+        cpu.rip = next_rip
+        cpu._vex_masked_move(reg, first, _guest_operand(cpu, operand, next_rip),
+                             bits, lane_bits, store)
         return False
 
     return handler

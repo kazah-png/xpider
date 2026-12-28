@@ -1908,6 +1908,29 @@ class CPU:
                 f"unaligned {bits}-bit vector operand at {address:#x}")
         self.memory.write(address, value.to_bytes(bits // 8, "little"))
 
+    def _vex_masked_move(self, reg, first, operand, bits, lane_bits, store):
+        """Use only the active lane spans of a memory-only masked move."""
+        address = self._operand_address(operand)
+        size = lane_bits // 8
+        mask = self._read_vector(first, bits)
+        source = self._read_vector(reg, bits)
+        active = [(lane * lane_bits, address + lane * size)
+                  for lane in range(bits // lane_bits)
+                  if mask & (1 << ((lane + 1) * lane_bits - 1))]
+        if store:
+            # Deterministic guest policy: validate every selected lane
+            # before any store, with no reads of the destination.
+            for _, target in active:
+                self.memory.check_write(target, size)
+            lane_mask = (1 << lane_bits) - 1
+            for shift, target in active:
+                self.memory.write(target, ((source >> shift) & lane_mask).to_bytes(size, "little"))
+        else:
+            result = 0
+            for shift, target in active:
+                result |= int.from_bytes(self.memory.read(target, size), "little") << shift
+            self._write_vector(reg, result, bits)
+
     def _vex_permute(self, opcode, reg, first, operand, bits, immediate, *, variable):
         """Raw vector element selection from lane-local or full-width groups."""
         memory_or_register = self._read_vex_operand(operand, bits, aligned=False)
@@ -3003,40 +3026,15 @@ class CPU:
                         self._write_vector(vvvv, mask, bits)
                 return
             if opcode in (0x8C, 0x8E, 0x2C, 0x2D, 0x2E, 0x2F):
-                # Masked moves: only lanes whose mask high bit is set access
-                # memory. Loads zero masked-off lanes.
-                if opcode in (0x8C, 0x8E):
-                    data_bits = 64 if rex & 8 else 32
-                    store = opcode == 0x8E
-                else:
-                    data_bits = 64 if opcode in (0x2D, 0x2F) else 32
-                    store = opcode in (0x2E, 0x2F)
+                integer = opcode in (0x8C, 0x8E)
+                if not integer and rex & 8:
+                    raise UnsupportedInstruction(f"reserved VMASKMOV encoding at {start:#x}")
+                lane_bits = (64 if (rex & 8 if integer else opcode & 1) else 32)
+                store = opcode in (0x8E, 0x2E, 0x2F)
                 _, reg, rm = self._modrm(rex)
                 if rm[0] == "reg":
-                    raise UnsupportedInstruction(
-                        f"masked move requires memory at {start:#x}")
-                address = self._operand_address(rm)
-                mask = self._read_vector(vvvv, bits)
-                source = self._read_vector(reg, bits)
-                lane_mask = (1 << data_bits) - 1
-                high_bit = 1 << (data_bits - 1)
-                result = source if store else 0
-                for lane in range(bits // data_bits):
-                    shift = lane * data_bits
-                    if not mask & (high_bit << shift):
-                        continue
-                    lane_address = address + lane * (data_bits // 8)
-                    if store:
-                        value = (source >> shift) & lane_mask
-                        self.memory.write(lane_address,
-                                          value.to_bytes(data_bits // 8, "little"))
-                    else:
-                        value = int.from_bytes(
-                            self.memory.read(lane_address, data_bits // 8), "little")
-                        result = (result & ~(lane_mask << shift)) | (value << shift)
-                        self._write_vector(reg, result, bits)
-                if not store:
-                    self._write_vector(reg, result, bits)
+                    raise UnsupportedInstruction(f"masked move requires memory at {start:#x}")
+                self._vex_masked_move(reg, vvvv, rm, bits, lane_bits, store)
                 return
         if map_id == 3 and prefix == 1 and 0x60 <= opcode <= 0x63:
             if bits != 128 or vvvv != 0:

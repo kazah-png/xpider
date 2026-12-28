@@ -572,9 +572,23 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   legacy block IR, handles these encodings.
 - AVX2 also adds VPMADDUBSW, VPSIGNB/W/D, VPMULHRSW, VPBLENDVB and VBLENDVPS/VBLENDVPD with
   their per-lane is4 masks.
-- AVX2 masked moves (VPMASKMOVD/Q, VMASKMOVPS/PD) and VSIB gathers
-  (VPGATHERDD/DQ/QD/QQ, VGATHERDPS/DPD/QPS/QPD) access only active lanes and
-  clear their gather masks as elements are loaded.
+- [AVX/AVX2 masked moves](https://cdrdv2-public.intel.com/774492/325383-sdm-vol-2abcd.pdf)
+  cover VMASKMOVPS/PD and VPMASKMOVD/Q loads and stores at both
+  vector widths. The mask is VEX.vvvv; only its element sign bits matter.
+  The memory-only operand accesses only active, exact 4- or 8-byte
+  spans; a clear mask never touches that lane, even if it is unmapped.
+  A load builds the whole destination before publishing, zeroes inactive
+  elements and clears the upper YMM half for VEX.128. A store snapshots
+  its source, preflights every active lane before any guest write, and
+  leaves inactive memory and its vector registers unchanged. This
+  deterministic fault policy does not model hardware partial stores,
+  alignment-check exceptions, cache effects or MMIO. Lane offsets cannot
+  wrap the emulator address bound; VMASKMOVPS/PD requires W=0, whereas
+  VPMASKMOVD/Q selects the element width with W. No flags change. All
+  sixteen forms use decoded Python JIT and direct native execution;
+  emitted blocks retain the existing delegation path.
+- VSIB gathers (VPGATHERDD/DQ/QD/QQ, VGATHERDPS/DPD/QPS/QPD) access only
+  active lanes and clear their gather masks as elements are loaded.
 - [VCVTPH2PS](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2c-manual.pdf)
   adds the F16C binary16-to-binary32 widening direction in VEX.128
   (four lanes, XMM or exact m64) and VEX.256 (eight lanes, XMM

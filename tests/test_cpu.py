@@ -5857,7 +5857,7 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.xmm["xmm0"], dwords(0, 6, 0, 8))
 
         # VMASKMOVPD stores only active qword lanes.
-        cpu = cpu_for(bytes.fromhex("c4 e2 e9 2f 03 f4"))
+        cpu = cpu_for(bytes.fromhex("c4 e2 69 2f 03 f4"))
         cpu.regs["rbx"] = 0x2000
         cpu.memory.write(0x2000, qwords(9, 9).to_bytes(16, "little"))
         cpu.xmm["xmm0"] = qwords(111, 222)

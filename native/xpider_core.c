@@ -3803,28 +3803,59 @@ static int run_vex_fma(xpider_cpu *cpu, struct vex_prefix *vex,
     return 1;
 }
 
-static int run_vex_maskload(xpider_cpu *cpu, struct vex_prefix *vex,
-                            unsigned opcode) {
+/* AVX/AVX2 masked moves: only selected element spans participate.
+ * Preflight all stores under the emulator's deterministic fault policy. */
+static int run_vex_masked_move(xpider_cpu *cpu, struct vex_prefix *vex,
+                               unsigned opcode) {
     struct operand op;
-    uint64_t next_rip;
-    uint64_t mask_vector[4], loaded[4], result[4];
-    unsigned index, lane;
-    int reg;
-    if (vex->map != 2 || vex->pp != 1 || opcode != 0x8C) return -2;
+    uint64_t address, mask[4], source[4], result[4] = {0, 0, 0, 0};
+    unsigned lane_bits, size, lanes, active = 0;
+    int reg, integer, store;
+    if (vex->map != 2 || vex->pp != 1) return -2;
+    integer = opcode == 0x8C || opcode == 0x8E;
+    if (!integer && (opcode < 0x2C || opcode > 0x2F)) return -2;
+    if (!integer && (vex->rex & 8)) return -1;
+    lane_bits = (integer ? (vex->rex & 8) : (opcode & 1)) ? 64u : 32u;
+    store = opcode == 0x8E || opcode == 0x2E || opcode == 0x2F;
+    size = lane_bits / 8;
+    lanes = vex->bits / lane_bits;
     if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
-    next_rip = cpu->rip;
-    if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, loaded)) return 0;
-    read_vec(cpu, (int)vex->vvvv, vex->bits, mask_vector);
-    for (index = 0; index < 4; index++) result[index] = 0;
-    for (lane = 0; lane < vex->bits / 32; lane++) {
-        unsigned word = (unsigned)(lane / 2);
-        unsigned shift = 32 * (lane % 2);
-        uint64_t part = (loaded[word] >> shift) & 0xFFFFFFFFu;
-        uint64_t mask = (mask_vector[word] >> shift) & 0xFFFFFFFFu;
-        if (mask & 0x80000000u)
-            result[word] |= part << shift;
+    if (op.kind == OP_REG) return -1;
+    address = address_of(cpu, &op, cpu->rip);
+    read_vec(cpu, (int)vex->vvvv, vex->bits, mask);
+    read_vec(cpu, reg, vex->bits, source);
+    for (unsigned lane = 0; lane < lanes; lane++) {
+        unsigned offset = lane * size;
+        unsigned word = lane * lane_bits / 64;
+        unsigned shift = lane * lane_bits % 64;
+        uint64_t value;
+        if (!(mask[word] & (UINT64_C(1) << (shift + lane_bits - 1)))) continue;
+        if (address > UINT64_MAX - offset) {
+            raise_fault(cpu, store ? XPIDER_FAULT_WRITE : XPIDER_FAULT_READ, address);
+            return 0;
+        }
+        active |= 1u << lane;
+        if (store) {
+            if (find_segment(cpu, address + offset, size, XPIDER_PERM_WRITE) == NULL) {
+                raise_fault(cpu, XPIDER_FAULT_WRITE, address + offset);
+                return 0;
+            }
+        } else {
+            if (!load_n(cpu, address + offset, size, &value)) return 0;
+            result[word] |= value << shift;
+        }
     }
-    write_vec(cpu, reg, vex->bits, result);
+    if (!store) {
+        write_vec(cpu, reg, vex->bits, result);
+        return 1;
+    }
+    for (unsigned lane = 0; lane < lanes; lane++) {
+        if (active & (1u << lane)) {
+            unsigned word = lane * lane_bits / 64;
+            unsigned shift = lane * lane_bits % 64;
+            if (!store_n(cpu, address + lane * size, size, source[word] >> shift)) return 0;
+        }
+    }
     return 1;
 }
 
@@ -4806,7 +4837,7 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
     {
         int handled = run_vex_fma(cpu, &vex, opcode);
         if (handled != -2) return handled;
-        handled = run_vex_maskload(cpu, &vex, opcode);
+        handled = run_vex_masked_move(cpu, &vex, opcode);
         if (handled != -2) return handled;
     }
     {
