@@ -4070,42 +4070,49 @@ static int run_vex_lane_transfer2(xpider_cpu *cpu, struct vex_prefix *vex,
     unsigned index;
     int reg;
     if (vex->map != 3 || vex->pp != 1) return -2;
-    if (opcode == 0x18 || opcode == 0x38) {
-        /* VINSERTF128/VINSERTI128 set one 128-bit lane from the r/m low half. */
-        if (vex->bits != 256) return -1;
+    if (opcode == 0x06 || opcode == 0x18 || opcode == 0x19 ||
+            opcode == 0x38 || opcode == 0x39 || opcode == 0x46) {
+        int extract = opcode == 0x19 || opcode == 0x39;
+        int insert = opcode == 0x18 || opcode == 0x38;
+        unsigned span = (extract || insert) ? 128u : 256u;
+        if (vex->bits != 256 || (vex->rex & 8) || (extract && vex->vvvv != 0))
+            return -1;
         if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
         if (!fetch_n(cpu, 1, &immediate)) return 0;
         next_rip = cpu->rip;
-        if (!read_vec_operand(cpu, &op, 128, 0, next_rip, source)) return 0;
-        read_vec(cpu, (int)vex->vvvv, 256, left);
-        result[0] = left[0];
-        result[1] = left[1];
-        result[2] = left[2];
-        result[3] = left[3];
-        if (immediate & 1) {
-            result[2] = source[0];
-            result[3] = source[1];
-        } else {
-            result[0] = source[0];
-            result[1] = source[1];
+        /* One complete mapped operand, even for an all-zero permute.
+         * Preflight the whole extraction destination before either qword. */
+        if (op.kind != OP_REG) {
+            uint64_t address = address_of(cpu, &op, next_rip);
+            if (find_segment(cpu, address, span / 8,
+                             extract ? XPIDER_PERM_WRITE : XPIDER_PERM_READ) == NULL) {
+                raise_fault(cpu, extract ? XPIDER_FAULT_WRITE : XPIDER_FAULT_READ, address);
+                return 0;
+            }
         }
-        write_vec(cpu, reg, 256, result);
-        return 1;
-    }
-    if (opcode == 0x06 || opcode == 0x46) {
-        /* VPERM2F128/VPERM2I128 compose a 256-bit value from lane pairs. */
-        if (vex->bits != 256 || (vex->rex & 8)) return -1;
-        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
-        if (!fetch_n(cpu, 1, &immediate)) return 0;
-        next_rip = cpu->rip;
-        if (!read_vec_operand(cpu, &op, 256, 0, next_rip, source)) return 0;
+        if (extract) {
+            read_vec(cpu, reg, 256, source);
+            index = (unsigned)(immediate & 1) * 2;
+            result[0] = source[index];
+            result[1] = source[index + 1];
+            result[2] = result[3] = 0;
+            return write_vec_operand(cpu, &op, 128, 0, next_rip, result);
+        }
+        if (!read_vec_operand(cpu, &op, span, 0, next_rip, source)) return 0;
         read_vec(cpu, (int)vex->vvvv, 256, left);
-        for (index = 0; index < 2; index++) {
-            unsigned control = (unsigned)((immediate >> (index * 4)) & 0xF);
-            const uint64_t *group = (control & 2) ? source : left;
-            unsigned lane = control & 1;
-            result[index * 2] = (control & 8) ? 0 : group[lane * 2];
-            result[index * 2 + 1] = (control & 8) ? 0 : group[lane * 2 + 1];
+        if (insert) {
+            for (index = 0; index < 4; index++) result[index] = left[index];
+            index = (unsigned)(immediate & 1) * 2;
+            result[index] = source[0];
+            result[index + 1] = source[1];
+        } else {
+            for (index = 0; index < 2; index++) {
+                unsigned control = (unsigned)((immediate >> (index * 4)) & 0xF);
+                const uint64_t *group = (control & 2) ? source : left;
+                unsigned lane = control & 1;
+                result[index * 2] = (control & 8) ? 0 : group[lane * 2];
+                result[index * 2 + 1] = (control & 8) ? 0 : group[lane * 2 + 1];
+            }
         }
         write_vec(cpu, reg, 256, result);
         return 1;
@@ -4713,35 +4720,6 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
                 result[index] = abs_lanes(source[index], lane_bits);
         }
         write_vec(cpu, reg, vex.bits, result);
-        return 1;
-    }
-    if (vex.map == 3 && (opcode == 0x19 || opcode == 0x39) && vex.bits == 256) {
-        /* VEXTRACTF128/VEXTRACTI128 store one 128-bit lane of a 256-bit
-         * register into an XMM register or into memory. */
-        uint64_t immediate;
-        if (vex.pp != 1) return -1;
-        if (!decode_modrm(cpu, vex.rex, &reg, &op)) return 0;
-        if (!fetch_n(cpu, 1, &immediate)) return 0;
-        next_rip = cpu->rip;
-        read_vec(cpu, reg, 256, source);
-        if (immediate & 1) {
-            result[0] = source[2];
-            result[1] = source[3];
-        } else {
-            result[0] = source[0];
-            result[1] = source[1];
-        }
-        result[2] = 0;
-        result[3] = 0;
-        if (op.kind == OP_REG) {
-            write_vec(cpu, op.reg, 128, result);
-            return 1;
-        }
-        {
-            uint64_t address = address_of(cpu, &op, next_rip);
-            if (!store_n(cpu, address, 8, result[0])) return 0;
-            if (!store_n(cpu, address + 8, 8, result[1])) return 0;
-        }
         return 1;
     }
     {

@@ -517,6 +517,16 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   precedence over its two-bit selector. Bits 2 and 6 are ignored. These
   encodings require VEX.L=1 and VEX.W=0. A memory source still reads all
   32 bytes before a destination write, even when both halves are zeroed.
+  VINSERTF128/VINSERTI128 instead read exactly 16 bytes or the low
+  XMM half and replace the half selected by immediate bit 0.
+  VEXTRACTF128/VEXTRACTI128 use the same bit to select a source half;
+  register destinations clear their upper YMM half, while memory
+  destinations receive exactly 16 bytes. All four insert/extract forms
+  require L=1 and W=0, and extraction additionally requires encoded
+  vvvv=1111b. All six forms share decoded Python JIT operands and a
+  native handler, preflight the complete memory span (unaligned accepted),
+  and leave flags unchanged. Reserved controls and invalid spans fail
+  before publication. Emitted blocks still delegate these forms.
 - FMA3 scalar and packed MADD/MSUB/NMADD/NMSUB plus the packed ADDSUB/SUBADD
   lane variants use exact rational arithmetic so the result is rounded only
   once.

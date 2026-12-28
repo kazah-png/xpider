@@ -1916,6 +1916,27 @@ class CPU:
                 f"unaligned {bits}-bit vector operand at {address:#x}")
         self.memory.write(address, value.to_bytes(bits // 8, "little"))
 
+    def _vex_lane128(self, opcode, reg, first, operand, immediate):
+        """Transfer whole 128-bit lanes, taking all operands before writing."""
+        mask = (1 << 128) - 1
+        if opcode in (0x19, 0x39):
+            source = self._read_vector(reg, 256)
+            self._write_vex_operand(operand, (source >> (128 * (immediate & 1))) & mask,
+                                    128, aligned=False)
+            return
+        left = self._read_vector(first, 256)
+        if opcode in (0x18, 0x38):
+            source = self._read_vex_operand(operand, 128, aligned=False)
+            shift = 128 * (immediate & 1)
+            result = (left & ~(mask << shift)) | (source << shift)
+        else:
+            source = self._read_vex_operand(operand, 256, aligned=False)
+            lanes = (left & mask, left >> 128, source & mask, source >> 128)
+            low = 0 if immediate & 8 else lanes[immediate & 3]
+            high = 0 if immediate & 128 else lanes[(immediate >> 4) & 3]
+            result = low | (high << 128)
+        self._write_vector(reg, result, 256)
+
     def _read_vex_scalar(self, operand: tuple[str, int], bits: int) -> int:
         if operand[0] == "reg":
             return self.xmm[f"xmm{operand[1]}"] & ((1 << bits) - 1)
@@ -3083,47 +3104,14 @@ class CPU:
                     reg, self._blend_immediate(left, source, 32, immediate,
                                                total_bits=bits), bits)
                 return
-            if opcode in (0x06, 0x46):
-                # VPERM2F128/VPERM2I128 select from both sources, or zero
-                # each destination half independently of its selector.
-                if bits != 256 or rex & 8:
+            if opcode in (0x06, 0x18, 0x19, 0x38, 0x39, 0x46):
+                if (bits != 256 or rex & 8
+                        or (opcode in (0x19, 0x39) and vvvv != 0)):
                     raise UnsupportedInstruction(
-                        f"VPERM2 requires VEX.L=1 and W=0 at {start:#x}")
+                        f"reserved VEX lane transfer encoding at {start:#x}")
                 _, reg, rm = self._modrm(rex)
                 immediate = self._fetch(1)
-                source = self._read_vex_operand(rm, 256, aligned=False)
-                left = self._read_vector(vvvv, 256)
-                lane_mask = (1 << 128) - 1
-                lanes = (left & lane_mask, left >> 128,
-                         source & lane_mask, source >> 128)
-                low = 0 if immediate & 8 else lanes[immediate & 3]
-                high = 0 if immediate & 128 else lanes[(immediate >> 4) & 3]
-                self._write_vector(reg, low | (high << 128), 256)
-                return
-            if opcode in (0x38, 0x39):
-                # VINSERTI128/VEXTRACTI128 mirror the F128 lane transfers.
-                if bits != 256:
-                    raise UnsupportedInstruction(
-                        f"VINSERTI128/VEXTRACTI128 requires 256 bits at {start:#x}")
-                _, reg, rm = self._modrm(rex)
-                immediate = self._fetch(1)
-                lane_mask = (1 << 128) - 1
-                if opcode == 0x38:
-                    source = self._read_vex_operand(rm, 128, aligned=False)
-                    left = self._read_vector(vvvv, 256)
-                    if immediate & 1:
-                        result = (left & lane_mask) | ((source & lane_mask) << 128)
-                    else:
-                        result = (left & ~lane_mask) | (source & lane_mask)
-                    self._write_vector(reg, result, 256)
-                else:
-                    source = self._read_vector(reg, 256)
-                    value = (source >> (128 * (immediate & 1))) & lane_mask
-                    if rm[0] == "reg":
-                        self._write_vector(rm[1], value, 128)
-                    else:
-                        self.memory.write(self._operand_address(rm),
-                                          value.to_bytes(16, "little"))
+                self._vex_lane128(opcode, reg, vvvv, rm, immediate)
                 return
             if opcode in (0x4A, 0x4B, 0x4C):
                 # VBLENDVPS/VBLENDVPD/VPBLENDVB read the mask from is4.
@@ -3218,37 +3206,7 @@ class CPU:
                                                    immediate, total_bits=bits)
                 self._write_vector(reg, result, bits)
                 return
-            if opcode == 0x18:
-                # VINSERTF128 replaces one 128-bit lane of a 256-bit value.
-                if bits != 256:
-                    raise UnsupportedInstruction(
-                        f"VINSERTF128 requires 256 bits at {start:#x}")
-                _, reg, rm = self._modrm(rex)
-                immediate = self._fetch(1)
-                source = self._read_vex_operand(rm, 128, aligned=False)
-                left = self._read_vector(vvvv, 256)
-                lane_mask = (1 << 128) - 1
-                if immediate & 1:
-                    result = (left & lane_mask) | ((source & lane_mask) << 128)
-                else:
-                    result = (left & ~lane_mask) | (source & lane_mask)
-                self._write_vector(reg, result, 256)
-                return
-            if opcode == 0x19:
-                # VEXTRACTF128 stores one 128-bit lane.
-                if bits != 256:
-                    raise UnsupportedInstruction(
-                        f"VEXTRACTF128 requires 256 bits at {start:#x}")
-                _, reg, rm = self._modrm(rex)
-                immediate = self._fetch(1)
-                source = self._read_vector(reg, 256)
-                value = (source >> (128 * (immediate & 1))) & ((1 << 128) - 1)
-                if rm[0] == "reg":
-                    self._write_vector(rm[1], value, 128)
-                else:
-                    self.memory.write(self._operand_address(rm),
-                                      value.to_bytes(16, "little"))
-                return
+
         raise UnsupportedInstruction(
             f"unsupported VEX map {map_id} prefix {prefix} opcode {opcode:#x} at {start:#x}")
 

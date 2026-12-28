@@ -642,6 +642,12 @@ def _decode_vex(window, address):
         return length + 1, _sse_string_compare(opcode, reg, operand, window[length],
                                                64 if rex & 8 else 32, next_rip + 1,
                                                vex=True), False
+    if map_id == 3 and prefix == 1 and opcode in (0x06, 0x18, 0x19, 0x38, 0x39, 0x46):
+        if (bits != 256 or rex & 8 or length >= len(window)
+                or (opcode in (0x19, 0x39) and vvvv != 0)):
+            return None
+        return length + 1, _vex_lane128(opcode, reg, vvvv, operand, window[length],
+                                        next_rip + 1), False
     if map_id == 3 and prefix == 1 and opcode in (0x14, 0x15, 0x16, 0x17, 0x20, 0x21, 0x22):
         if bits != 128 or (opcode < 0x20 and vvvv != 0) or length >= len(window):
             return None
@@ -2060,6 +2066,15 @@ def _sse_string_compare(opcode, reg, operand, immediate, width, next_rip, *, vex
         cpu.rip = next_rip
         cpu._packed_string_compare(opcode, reg, _guest_operand(cpu, operand, next_rip),
                                     immediate, width, vex=vex)
+        return False
+
+    return handler
+
+
+def _vex_lane128(opcode, reg, first, operand, immediate, next_rip):
+    def handler(cpu):
+        cpu.rip = next_rip
+        cpu._vex_lane128(opcode, reg, first, _guest_operand(cpu, operand, next_rip), immediate)
         return False
 
     return handler

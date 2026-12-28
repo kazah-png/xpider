@@ -4,6 +4,16 @@ All notable changes to Xpider are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Route all six AVX/AVX2 whole-128-bit lane transfer forms through
+  decoded Python JIT operands and one native handler. Require L=1,
+  W=0, and reserved vvvv on extraction. Check the entire m128/m256
+  source or m128 destination before publishing either half; even a
+  zeroing permute must read its complete operand. Six regressions
+  cover every immediate, seeded raw vectors, aliasing, exact unaligned
+  RIP-relative spans, reserved fields, and real AVX2 byte execution.
+
 ### Added
 
 - Count actual scheduler idle jumps separately from thread dispatches,

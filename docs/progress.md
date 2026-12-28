@@ -7407,6 +7407,26 @@ remains 47% and storage 5%: these are additional queries over the
 already modeled immutable store, not new media or storage semantics.
 Exact weighted development remains 55.44%.
 
+### Whole-lane AVX transfer consistency review
+
+The six existing VINSERTF128/VINSERTI128, VEXTRACTF128/VEXTRACTI128
+and VPERM2F128/VPERM2I128 forms now share one decoded Python JIT
+helper and one direct native handler. Inserts read exactly m128,
+permutes m256 (even for both zero controls), and extracts preflight
+the entire m128 destination before writing either qword. All require
+L=1 and W=0; extraction requires encoded vvvv=1111b. Register
+source aliases are snapshotted before publication, extraction to XMM
+clears its upper YMM half, and flags remain unchanged. The six
+[regressions](../tests/test_vex_lane128.py) check every immediate,
+64 seeded raw-value groups per form, both register and memory routes,
+destination/source aliases, exact unaligned RIP-relative operands,
+short, split and wrong-permission spans, reserved encodings and
+3,840 exact AVX2 hardware results on GNU x86-64.
+CPU remains 40% and recompiler 98%: this corrects already modeled
+forms and avoids re-decoding them in the Python JIT, rather than
+adding a new architectural family. Emitted blocks still delegate.
+Exact weighted development remains 55.44%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:
