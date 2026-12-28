@@ -2167,6 +2167,28 @@ allocation-family ownership, not a separately enumerable process heap.
   call leaves last error, unused capacity, file positions and
   enumeration cursors unchanged. Flat mode has no canonical parent
   namespace and does not provide this class.
+- FileNormalizedNameInfo (24) uses the same bounded FILE_NAME_INFO
+  record as class 2, including the four-byte required-length-only
+  response on short capacity. The
+  [Win32 class enumeration](https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ne-minwinbase-file_info_by_handle_class)
+  and [normalized name information](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fsa/3d5c68f8-fbc5-4f94-a51d-3600a319fd45)
+  describe the canonical volume-relative name; the synthetic tree
+  already uses a single casefolded name per identity, without short
+  names or a separate on-disk case spelling. This subset therefore
+  returns the exact same name for both classes and retains its
+  existing checked-buffer and metadata-only access conventions.
+- FileCaseSensitiveInfo (23) returns exactly one zero DWORD for
+  directory handles with read-attributes access, representing the
+  fixed case-insensitive lookup policy. See
+  [FILE_CASE_SENSITIVE_INFORMATION](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_case_sensitive_information)
+  and [query access requirements](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntqueryinformationfile).
+  Ordinary file handles and shorter or inaccessible outputs fail
+  with 87, directories lacking read-attributes access with 5, and
+  invalid or nonfile handles with 6. Both classes use low DWORD
+  class and capacity arguments and preserve last error on success;
+  they do not consume enumeration entries or change file offsets.
+  No host lookup, alternate short name, case-preservation claim,
+  or changeable directory policy is added.
 - The same extended information API accepts FileFullDirectoryInfo (14)
   and FileFullDirectoryRestartInfo (15) on listable handles in the explicit
   immutable tree. It returns as many complete immediate child records in

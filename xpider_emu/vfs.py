@@ -56,6 +56,8 @@ FILE_ID_BOTH_DIRECTORY_TAIL = struct.Struct("<28xQ")
 FILE_ID_INFO = 18
 FILE_ID_EXTD_DIRECTORY_INFO = 19
 FILE_ID_EXTD_DIRECTORY_RESTART_INFO = 20
+FILE_CASE_SENSITIVE_INFO = 23
+FILE_NORMALIZED_NAME_INFO = 24
 GENERIC_READ = 0x80000000
 FILE_READ_ATTRIBUTES = 0x80
 FILE_LIST_DIRECTORY = 1
@@ -585,14 +587,23 @@ class VirtualFiles:
             return struct.pack("<Q8x", size), 0
         if info_class == FILE_ATTRIBUTE_TAG_INFO:
             return struct.pack("<II", attr, 0), 0
-        if info_class == FILE_NAME_INFO:
+        if info_class in (FILE_NAME_INFO, FILE_NORMALIZED_NAME_INFO):
             # Flat lookup intentionally collapses parent names and has no
-            # canonical volume-relative namespace to report.
+            # canonical volume-relative namespace to report. Both classes
+            # share the already-normalized, casefolded synthetic name.
             path, error = self.final_path(handle, VOLUME_NAME_NONE)
             if error:
                 return None, error
             name = path[:-2]
             return struct.pack("<I", len(name)) + name, 0
+        if info_class == FILE_CASE_SENSITIVE_INFO:
+            # The explicit tree has one case-insensitive lookup policy.
+            # Only directory handles with read-attributes access can query it.
+            if not entry.directory:
+                return None, ERROR_INVALID_PARAMETER
+            if not entry.readable:
+                return None, ERROR_ACCESS_DENIED
+            return bytes(4), 0
         if info_class == FILE_ID_INFO:
             return struct.pack("<Q", VIRTUAL_VOLUME_SERIAL) + index.to_bytes(16, "little"), 0
         return None, ERROR_INVALID_PARAMETER
@@ -1048,7 +1059,7 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         if capacity is not None and capacity < len(record):
             if info_class == FILE_STREAM_INFO:
                 return fail(ERROR_INSUFFICIENT_BUFFER)
-            if info_class != FILE_NAME_INFO or capacity < 4:
+            if info_class not in (FILE_NAME_INFO, FILE_NORMALIZED_NAME_INFO) or capacity < 4:
                 return fail(ERROR_INVALID_PARAMETER)
             # FILE_NAME_INFO publishes the required byte length on a
             # short buffer. This subset never writes a partial name.

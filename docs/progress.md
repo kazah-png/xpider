@@ -6904,6 +6904,24 @@ and recompiler coverage remains 98%: this adds execution paths for
 an existing interpreted instruction, not a new instruction family.
 Exact weighted development remains 54.14%.
 
+### Canonical name and directory case policy review
+
+FileNormalizedNameInfo projects the existing canonical driveless
+name into the same checked FILE_NAME_INFO record as FileNameInfo.
+FileCaseSensitiveInfo reports a fixed zero DWORD on a directory
+with read-attributes access. Duplicate handles and independent
+enumerations retain their existing identity and cursor behavior;
+no path spelling, case policy or host data is changed.
+
+Six [regressions](../tests/test_vfs_normalized_name.py) check
+1,536 seeded name/alias opens, deeply nested UTF-16 names, short
+header-only results, exact and rejected spans, directory access,
+duplicate handles, unchanged cursors and both repeated Win64
+imports across all four CPU selections. Storage remains 5% and
+kernel/services 46%: these interfaces describe already-modeled
+read-only tree metadata, not a new disk or allocation mechanism.
+Exact weighted development remains 54.14%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

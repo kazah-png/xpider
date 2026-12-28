@@ -6,6 +6,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Return the existing canonical FILE_NAME_INFO record through
+  FileNormalizedNameInfo (24), and query the immutable directory
+  case policy through FileCaseSensitiveInfo (23) with read-attributes
+  access. Six regressions cover UTF-16 names and aliases, exact and
+  short spans, handle lifetime, enumeration cursors and repeated
+  authored imports; the flat namespace remains unsupported.
+
+
 - Compile legacy XMM PALIGNR directly in the Python JIT, native
   interpreter and emitted blocks. Share the native lane helper with
   VPALIGNR without changing its lane boundaries or destination width.
