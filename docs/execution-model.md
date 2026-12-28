@@ -471,6 +471,25 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
 - VEX 0F 38/3A additions include VPMOVSX/ZX, VPABS, VPMIN/MAX, VPMULDQ,
   VPMULLD, VPCMPEQQ/GTQ, VPACKUSDW, VROUNDPS/PD/SS/SD, VPEXTR/VPINSR,
   VPERMIL and VPERM2F128, plus the is4 variable blends.
+- The eighteen legacy/`VEX.128.66.0F3A` narrow element transfers
+  cover PEXTRB/W/D/Q, EXTRACTPS, PINSRB/D/Q and INSERTPS. The
+  8/16/32/64-bit lane index is the appropriate low portion of the
+  immediate. Extraction to a GPR zero-extends the result (or writes
+  the full qword); extraction to memory writes just 1/2/4/8 bytes.
+  Integer insertion uses the low source bits and replaces one lane.
+  INSERTPS selects a register dword with bits 7:6 (ignored for
+  m32, which always reads exactly four bytes), writes the lane
+  selected by bits 5:4, and then zeroes the lanes specified by bits
+  3:0. Source/destination aliases use the old values; all actual
+  spans are checked using RIP after imm8, even a fully zeroed
+  INSERTPS destination. Legacy writes retain the upper YMM half;
+  VEX inserts merge the explicit first source and clear the upper
+  half. Extraction changes no vector state and all forms preserve
+  flags. VEX.L=1 and nonreserved extraction vvvv are rejected.
+  The public extract opcodes 14–17 are distinct from the 4A/4B/4C
+  variable blend opcodes; 19 is the 256-bit F128 extraction,
+  not VEXTRACTPS. The Python JIT and direct native core decode
+  these forms, with emitted-block delegation where necessary.
 - Legacy SSE4.1 PTEST (`66 0F 38 17 /r`) checks two XMM sources,
   sets the five modeled flags as for VPTEST, and leaves both entire
   vector registers unchanged. The legacy m128 source must be aligned

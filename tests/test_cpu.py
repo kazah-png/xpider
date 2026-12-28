@@ -5304,7 +5304,7 @@ class CPUTests(unittest.TestCase):
                          0x00070003000700030007000300070003)
 
         # VPBLENDVB takes its byte mask from the is4 register.
-        cpu = cpu_for(bytes.fromhex("c4 e3 71 10 c2 30 f4"))
+        cpu = cpu_for(bytes.fromhex("c4 e3 71 4c c2 30 f4"))
         cpu.xmm["xmm1"] = dwords(1, 2, 3, 4)
         cpu.xmm["xmm2"] = dwords(10, 20, 30, 40)
         cpu.xmm["xmm3"] = dwords(0x80808080, 0, 0x80808080, 0)
@@ -5312,14 +5312,14 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.xmm["xmm0"], dwords(10, 2, 30, 4))
 
         # VBLENDVPS and VBLENDVPD use per-lane sign bits.
-        cpu = cpu_for(bytes.fromhex("c4 e3 71 14 c2 30 f4"))
+        cpu = cpu_for(bytes.fromhex("c4 e3 71 4a c2 30 f4"))
         cpu.xmm["xmm1"] = dwords(1, 2, 3, 4)
         cpu.xmm["xmm2"] = dwords(10, 20, 30, 40)
         cpu.xmm["xmm3"] = dwords(0x80000000, 0, 0x80000000, 0)
         cpu.run()
         self.assertEqual(cpu.xmm["xmm0"], dwords(10, 2, 30, 4))
 
-        cpu = cpu_for(bytes.fromhex("c4 e3 71 15 c2 30 f4"))
+        cpu = cpu_for(bytes.fromhex("c4 e3 71 4b c2 30 f4"))
         cpu.xmm["xmm1"] = 0x0000000000000002_0000000000000001
         cpu.xmm["xmm2"] = 0x0000000000000020_0000000000000010
         cpu.xmm["xmm3"] = 0x0000000000000000_8000000000000000

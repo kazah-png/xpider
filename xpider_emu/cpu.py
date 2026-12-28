@@ -1457,37 +1457,10 @@ class CPU:
                     product ^= left << bit
             self.xmm[f"xmm{reg}"] = product & ((1 << 128) - 1)
             return
-        if opcode in (0x14, 0x15, 0x16, 0x17):
-            # PEXTRB/PEXTRW/PEXTRD-Q/EXTRACTPS extract one lane.
+        if opcode in (0x14, 0x15, 0x16, 0x17, 0x20, 0x21, 0x22):
             _, reg, rm = self._modrm(rex)
-            lane = self._fetch(1)
-            if opcode == 0x14:
-                bits, lanes = 8, 16
-            elif opcode == 0x15:
-                bits, lanes = 16, 8
-            elif opcode == 0x16:
-                bits, lanes = (64, 2) if rex & 8 else (32, 4)
-            else:
-                bits, lanes = 32, 4
-            value = (self.xmm[f"xmm{reg}"] >> (bits * (lane & (lanes - 1)))) & (
-                (1 << bits) - 1)
-            if rm[0] == "reg":
-                self._write_reg(rm[1], value, 64 if bits == 64 else 32)
-            else:
-                self.memory.write(self._operand_address(rm), value.to_bytes(bits // 8, "little"))
-            return
-        if opcode in (0x20, 0x22):
-            # PINSRB/PINSRD-Q insert the low byte, dword or qword of the source.
-            _, reg, rm = self._modrm(rex)
-            lane = self._fetch(1)
-            if opcode == 0x20:
-                bits, lanes = 8, 16
-            else:
-                bits, lanes = (64, 2) if rex & 8 else (32, 4)
-            value = self._read_operand(rm, bits)
-            shift = bits * (lane & (lanes - 1))
-            mask = ((1 << bits) - 1) << shift
-            self.xmm[f"xmm{reg}"] = (self.xmm[f"xmm{reg}"] & ~mask) | (value << shift)
+            immediate = self._fetch(1)
+            self._lane_transfer_3a(opcode, reg, reg, rm, rex, immediate, vex=False)
             return
         if opcode == 0x0F:
             # PALIGNR concatenates destination:source and shifts right by bytes.
@@ -1514,6 +1487,46 @@ class CPU:
             return
         raise UnsupportedInstruction(
             f"unsupported opcode 66 0f 3a {opcode:02x} at {start:#x}")
+
+    def _lane_transfer_3a(self, opcode, reg, first, operand, rex, immediate, *, vex):
+        # The ModRM.reg field is the vector source for extraction, or
+        # destination for insertion. All memory addresses use end-of-imm8.
+        if opcode in (0x14, 0x20):
+            width = 8
+        elif opcode == 0x15:
+            width = 16
+        elif opcode in (0x16, 0x22) and rex & 8:
+            width = 64
+        else:
+            width = 32
+        mask = (1 << width) - 1
+        if opcode < 0x20:
+            shift = width * (immediate & (128 // width - 1))
+            value = (self.xmm[f"xmm{reg}"] >> shift) & mask
+            if operand[0] == "reg":
+                self._write_reg(operand[1], value, 64 if width == 64 else 32)
+            else:
+                self.memory.write(self._operand_address(operand), value.to_bytes(width // 8, "little"))
+            return
+        left = self.xmm[f"xmm{first}"]
+        if opcode == 0x21:
+            # INSERTPS uses an XMM source selector only for a register;
+            # m32 always supplies the one dword. Zero-mask comes last.
+            source = self._read_vex_scalar(operand, 32) if operand[0] != "reg" else (
+                self.xmm[f"xmm{operand[1]}"] >> (32 * (immediate >> 6))) & mask
+            shift = 32 * ((immediate >> 4) & 3)
+            result = (left & ~(mask << shift)) | (source << shift)
+            for lane in range(4):
+                if immediate & (1 << lane):
+                    result &= ~(mask << (32 * lane))
+        else:
+            source = self._read_operand(operand, width)
+            shift = width * (immediate & (128 // width - 1))
+            result = (left & ~(mask << shift)) | (source << shift)
+        if vex:
+            self._write_vector(reg, result, 128)
+        else:
+            self.xmm[f"xmm{reg}"] = result
 
     def _round_vector(self, opcode, reg, first, operand, bits, immediate, *, vex):
         width = 32 if opcode in (0x08, 0x0A) else 64
@@ -3060,23 +3073,6 @@ class CPU:
                 immediate = self._fetch(1)
                 self._vex_single_to_half(reg, rm, bits, immediate)
                 return
-            if opcode in (0x10, 0x14, 0x15):
-                # VPBLENDVB/VBLENDVPS/VBLENDVPD read their mask from is4.
-                _, reg, rm = self._modrm(rex)
-                is4 = self._fetch(1)
-                lane_bits = {0x10: 8, 0x14: 32, 0x15: 64}[opcode]
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                mask = self._read_vector((is4 >> 4) & 0xF, bits)
-                lane_mask = (1 << lane_bits) - 1
-                result = left
-                for lane in range(bits // lane_bits):
-                    shift = lane * lane_bits
-                    if mask & (1 << (lane_bits - 1 + shift)):
-                        result = (result & ~(lane_mask << shift)) | (
-                            ((source >> shift) & lane_mask) << shift)
-                self._write_vector(reg, result, bits)
-                return
             if opcode == 0x02:
                 # VPBLENDD selects dword lanes with an immediate mask.
                 _, reg, rm = self._modrm(rex)
@@ -3157,42 +3153,12 @@ class CPU:
                 immediate = self._fetch(1)
                 self._round_vector(opcode, reg, vvvv, rm, bits, immediate, vex=True)
                 return
-            if opcode in (0x14, 0x15, 0x16, 0x17):
-                # VPEXTRB/W/D and VEXTRACTPS read one lane.
+            if opcode in (0x14, 0x15, 0x16, 0x17, 0x20, 0x21, 0x22):
+                if bits != 128 or (opcode < 0x20 and vvvv != 0):
+                    raise UnsupportedInstruction(f"reserved VEX lane transfer at {start:#x}")
                 _, reg, rm = self._modrm(rex)
-                lane = self._fetch(1)
-                if opcode == 0x14:
-                    lane_bits, lanes = 8, 16
-                elif opcode == 0x15:
-                    lane_bits, lanes = 16, 8
-                elif opcode == 0x16:
-                    lane_bits, lanes = (64, 2) if rex & 8 else (32, 4)
-                else:
-                    lane_bits, lanes = 32, 4
-                value = (self.xmm[f"xmm{reg}"] >> (
-                    lane_bits * (lane & (lanes - 1)))) & ((1 << lane_bits) - 1)
-                if rm[0] == "reg":
-                    self._write_reg(rm[1], value, 64 if lane_bits == 64 else 32)
-                else:
-                    self.memory.write(self._operand_address(rm),
-                                      value.to_bytes(lane_bits // 8, "little"))
-                return
-            if opcode in (0x20, 0x22):
-                # VPINSRB/D insert into the vvvv destination.
-                if bits != 128:
-                    raise UnsupportedInstruction(
-                        f"unsupported 256-bit VPINSR at {start:#x}")
-                _, reg, rm = self._modrm(rex)
-                lane = self._fetch(1)
-                if opcode == 0x20:
-                    lane_bits, lanes = 8, 16
-                else:
-                    lane_bits, lanes = (64, 2) if rex & 8 else (32, 4)
-                value = self._read_operand(rm, lane_bits)
-                shift = lane_bits * (lane & (lanes - 1))
-                mask = ((1 << lane_bits) - 1) << shift
-                result = (self.xmm[f"xmm{vvvv}"] & ~mask) | (value << shift)
-                self._write_vector(reg, result, 128)
+                immediate = self._fetch(1)
+                self._lane_transfer_3a(opcode, reg, vvvv, rm, rex, immediate, vex=True)
                 return
             if opcode in (0x04, 0x05):
                 # VPERMILPS/PD with an immediate index mask.
