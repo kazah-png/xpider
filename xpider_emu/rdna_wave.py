@@ -171,6 +171,18 @@ PACKED_SIGNED_CLAMP = frozenset((V_PK_MAD_I16, V_PK_ADD_I16, V_PK_SUB_I16))
 PACKED_UNSIGNED_CLAMP = frozenset((V_PK_MAD_U16, V_PK_ADD_U16, V_PK_SUB_U16))
 PACKED_CLAMP = PACKED_SIGNED_CLAMP | PACKED_UNSIGNED_CLAMP
 PACKED_CLAMP_CONTROL = 1 << 12  # internal bit after selectors and sign masks
+# Unmodified full-dword products and mixed integer operations (gfx1030).
+V_MUL_LO_U32 = 361
+V_MUL_HI_U32 = 362
+V_MUL_HI_I32 = 364
+V_LSHL_ADD_U32 = 838
+V_ADD_LSHL_U32 = 839
+V_ADD3_U32 = 877
+V_LSHL_OR_B32 = 879
+V_AND_OR_B32 = 881
+V_OR3_B32 = 882
+V_MAD_U32_U16 = 883
+V_MAD_I32_I16 = 885
 V_MAD_I32_I24 = 322
 V_MAD_U32_U24 = 323
 V_BFE_U32 = 328
@@ -743,6 +755,16 @@ VOP3_BINARY = {256 + op: op for op in (
     V_CVT_PKRTZ_F16_F32, V_ADD_F16, V_SUB_F16, V_SUBREV_F16, V_MUL_F16,
     V_MIN_F16, V_MAX_F16,
 )}
+# These three opcodes have only a VOP3 encoding, not a promoted VOP2.
+# Keep VOP2_OPS captured before extending the shared binary ALU table.
+VOP3_PRODUCTS = {
+    V_MUL_LO_U32: operator.mul,
+    V_MUL_HI_U32: lambda a, b: (a * b) >> 32,
+    V_MUL_HI_I32: lambda a, b: (_signed32(a) * _signed32(b)) >> 32,
+}
+VOP3_BINARY.update({op: op for op in VOP3_PRODUCTS})
+BINARY_U32.update(VOP3_PRODUCTS)
+
 
 
 def _signed24(value: int) -> int:
@@ -764,6 +786,14 @@ def _sad_lanes(a: int, b: int, width: int) -> int:
 
 
 TERNARY_U32 = {
+    V_LSHL_ADD_U32: lambda a, b, c: (a << (b & 31)) + c,
+    V_ADD_LSHL_U32: lambda a, b, c: (a + b) << (c & 31),
+    V_ADD3_U32: lambda a, b, c: a + b + c,
+    V_LSHL_OR_B32: lambda a, b, c: (a << (b & 31)) | c,
+    V_AND_OR_B32: lambda a, b, c: (a & b) | c,
+    V_OR3_B32: lambda a, b, c: a | b | c,
+    V_MAD_U32_U16: lambda a, b, c: (a & 0xFFFF) * (b & 0xFFFF) + c,
+    V_MAD_I32_I16: lambda a, b, c: _signed16(a & 0xFFFF) * _signed16(b & 0xFFFF) + c,
     V_MAD_I32_I24: lambda a, b, c: _signed24(a) * _signed24(b) + c,
     V_MAD_U32_U24: lambda a, b, c: (a & 0xFFFFFF) * (b & 0xFFFFFF) + c,
     V_BFE_U32: lambda a, b, c: (a >> (b & 31)) & ((1 << (c & 31)) - 1),

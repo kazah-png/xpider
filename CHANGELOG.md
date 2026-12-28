@@ -39,6 +39,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add the three VOP3A full-width integer low/high product forms and
+  eight mixed three-source integer shift/add/OR/AND and halfword
+  multiply-add forms. Use complete scalar/vector source snapshots,
+  exact low-five-bit counts and wrapping dword results. Six regressions
+  cover published bytes, seeded groups, every halfword pattern, aliases,
+  masks and a two-channel guest texture.
+
 - SearchPathA/W now find the first ordinary file in an explicit ordered
   virtual directory list (or the virtual current directory), including
   optional extension selection and exact canonical file-part pointers.

@@ -3169,6 +3169,19 @@ without exposing or enumerating another real Windows heap.
   `V_SAD_HI_U8` shifts the byte-difference sum left by 16 before
   adding the third source. The result always wraps at 32 bits:
   there is no per-halfword saturation or separate low-half carry mask.
+  Three VOP3A-only full-width products (361/362/364) select the
+  unsigned low/high or signed high dword of the exact 64-bit product.
+  These are not promoted VOP2 encodings and require unused SRC2 zero.
+  Eight additional three-source integer encodings include
+  V_LSHL_ADD_U32 (838), V_ADD_LSHL_U32 (839), V_ADD3_U32 (877),
+  V_LSHL_OR_B32 (879), V_AND_OR_B32 (881), V_OR3_B32 (882),
+  V_MAD_U32_U16 (883) and V_MAD_I32_I16 (885). Shift counts use
+  their low five bits. The two halfword MAD forms use the low
+  unsigned/signed 16 bits of the first two sources and the whole
+  third dword. Each result is reduced modulo 2^32 with no carry
+  output. Only unmodified encodings are accepted. The shared
+  source snapshot, literal, scalar-slot and EXEC publication
+  rules apply, preserving SCC and VCC and inactive lanes.
   `V_FMA_F32` (opcode 331) is the first floating three-source operation.
   It forms the exact finite product and addend at a common integer
   binary scale and rounds the final value once to FP32, not through an
