@@ -1,4 +1,4 @@
-"""Bounded process-local Win64 global memory objects.
+"""Bounded process-local Win64 fixed and movable memory objects.
 
 Fixed handles are guest pointers; movable handles have independent identities.
 Neither family exposes actual host memory, a clipboard or interprocess sharing.
@@ -27,18 +27,20 @@ GLOBAL_MEMORY_SYMBOLS = ("GlobalAlloc", "GlobalReAlloc", "GlobalFree", "GlobalSi
 
 
 @dataclass
-class _GlobalObject:
+class _MemoryObject:
     address: int
     movable: bool
     locks: int = 0
 
 
-class GlobalMemory:
-    """Live ownership ledger independent of LocalAlloc and all other heaps."""
+class MemoryObjects:
+    """One owned allocation family and a distinct opaque identity range."""
 
-    def __init__(self, memory):
-        self.heap = ProcessHeap(memory, base=GLOBAL_MEMORY_BASE)
-        self._objects: dict[int, _GlobalObject] = {}
+    def __init__(self, memory, *, base, handle_base):
+        self.memory = memory
+        self.heap = ProcessHeap(memory, base=base)
+        self._handle_base = handle_base
+        self._objects: dict[int, _MemoryObject] = {}
         self._next_identity = 0
 
     def lookup(self, handle):
@@ -49,7 +51,9 @@ class GlobalMemory:
             return None
         return obj
 
-    def allocate(self, size, movable):
+    def allocate(self, size, movable=False):
+        if not self.heap._valid_size(size):
+            return 0
         if len(self._objects) >= MAX_GLOBAL_OBJECTS or (
                 movable and self._next_identity >= MAX_GLOBAL_IDENTITIES):
             return 0
@@ -57,9 +61,9 @@ class GlobalMemory:
         address = 0 if movable and not size else self.heap.allocate(max(1, size))
         if not address and (size or not movable):
             return 0
-        handle = GLOBAL_HANDLE_BASE + 16 * self._next_identity if movable else address
+        handle = self._handle_base + 16 * self._next_identity if movable else address
         try:
-            self._objects[handle] = _GlobalObject(address, movable)
+            self._objects[handle] = _MemoryObject(address, movable)
         except MemoryError:
             if address:
                 self.heap.free(address)
@@ -99,6 +103,12 @@ class GlobalMemory:
             self._objects[address] = obj
         return address, 0
 
+    def size(self, handle):
+        obj = self.lookup(handle)
+        if obj is None:
+            return None
+        return self.heap.size(obj.address) if obj.address else 0
+
     def free(self, handle):
         obj = self.lookup(handle)
         if obj is None or (obj.address and not self.heap.free(obj.address)):
@@ -115,8 +125,15 @@ class GlobalMemory:
         return 0
 
 
-def global_memory_services(table: GlobalMemory, *, set_last_error=None):
-    """Fixed and movable memory only; no GMEM_MODIFY or sharing semantics."""
+class GlobalMemory(MemoryObjects):
+    """Live ownership ledger independent of LocalAlloc and all other heaps."""
+
+    def __init__(self, memory):
+        super().__init__(memory, base=GLOBAL_MEMORY_BASE, handle_base=GLOBAL_HANDLE_BASE)
+
+
+def memory_object_services(table: MemoryObjects, *, prefix, set_last_error=None):
+    """Shared bounded ABI; fixed unlock differs between Local and Global."""
     def fail(code, result=0):
         if set_last_error is not None:
             set_last_error(code)
@@ -175,7 +192,7 @@ def global_memory_services(table: GlobalMemory, *, set_last_error=None):
         if obj is None:
             return fail(ERROR_INVALID_HANDLE)
         if not obj.movable:
-            return 1
+            return 1 if prefix == "Global" else fail(ERROR_NOT_LOCKED)
         if obj.locks == 0:
             return fail(ERROR_NOT_LOCKED)
         obj.locks -= 1
@@ -188,8 +205,13 @@ def global_memory_services(table: GlobalMemory, *, set_last_error=None):
             return fail(ERROR_INVALID_HANDLE, GMEM_INVALID_HANDLE)
         return obj.locks | (0 if obj.address else GMEM_DISCARDED)
 
-    return {("kernel32.dll", name): callback for name, callback in (
-        ("GlobalAlloc", alloc), ("GlobalReAlloc", realloc), ("GlobalFree", free),
-        ("GlobalSize", size), ("GlobalLock", lock), ("GlobalHandle", identity),
-        ("GlobalUnlock", unlock), ("GlobalFlags", flags),
+    return {("kernel32.dll", prefix + name): callback for name, callback in (
+        ("Alloc", alloc), ("ReAlloc", realloc), ("Free", free),
+        ("Size", size), ("Lock", lock), ("Handle", identity),
+        ("Unlock", unlock), ("Flags", flags),
     )}
+
+
+def global_memory_services(table: GlobalMemory, *, set_last_error=None):
+    """Fixed and movable memory only; no GMEM_MODIFY or sharing semantics."""
+    return memory_object_services(table, prefix="Global", set_last_error=set_last_error)

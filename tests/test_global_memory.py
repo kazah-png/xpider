@@ -253,10 +253,11 @@ class GlobalMemoryTests(unittest.TestCase):
                 if cpu.native_runner is not None:cpu.native_runner.close()
 
 
-def guest():
+def guest(prefix="Global"):
     # Two distinct import slots for each repeated lock/unlock name.
     names=("GlobalAlloc","GlobalLock","GlobalLock","GlobalFlags","GlobalHandle",
            "GlobalUnlock","GlobalUnlock","GetLastError","GlobalReAlloc","GlobalSize","GlobalFree")
+    names=tuple(prefix+name[6:] if name.startswith("Global") else name for name in names)
     code=bytearray()
     def emit(s):code.extend(bytes.fromhex(s))
     def rel(s,target):

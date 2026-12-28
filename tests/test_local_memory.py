@@ -82,7 +82,7 @@ class LocalMemoryTests(unittest.TestCase):
         va=s["VirtualAlloc"](0,16,0x3000,4)
         private=s["HeapCreate"](0,0,0)
         other=s["HeapAlloc"](private,0,16)
-        for flags in (2,0x42,0x80,0x10,0x8000,True,-1,1<<64):
+        for flags in (0x80,0x10,0x8000,True,-1,1<<64):
             self.assertEqual(s["LocalAlloc"](flags,8),0)
             self.assertEqual(self.errors[-1],87)
         for size in (True,-1,1<<64):
