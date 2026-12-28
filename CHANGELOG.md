@@ -16,6 +16,16 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Admit independently mapped signed-16 stereo, 5.1 and 7.1 PCM
+  planes through twelve explicit tagged/untagged submit and queue
+  imports. Snapshot the complete QWORD pointer table and every
+  complete nonzero plane before synchronization, including omitted
+  LFE, then normalize through the existing stereo FIFO. Six
+  regressions compare numeric frame projections, mixed queues,
+  source aliases and mutation, exact/invalid spans, capacities and
+  actual authored PE imports.
+
+
 - Count actual scheduler idle jumps separately from thread dispatches,
   and expose checked optional FILETIME records via GetSystemTimes.
   In the synthetic single-processor model kernel duration includes

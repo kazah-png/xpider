@@ -200,6 +200,22 @@ def _downmix_surround(pcm: bytes, frames: int, channels: int) -> bytes:
     return bytes(output)
 
 
+def _interleave_planes(planes, frames: int) -> bytes | None:
+    """Snapshot exact s16 channel planes in source-frame order."""
+    if (type(frames) is not int or not 0 < frames <= MAX_BUFFER_FRAMES
+            or not isinstance(planes, tuple)
+            or len(planes) not in (CHANNELS, SURROUND_51, SURROUND_71)
+            or any(not isinstance(plane, (bytes, bytearray)) or len(plane) != frames * 2
+                   for plane in planes)):
+        return None
+    stride = len(planes) * 2
+    interleaved = bytearray(frames * stride)
+    for channel, plane in enumerate(planes):
+        interleaved[2*channel::stride] = plane[0::2]
+        interleaved[2*channel+1::stride] = plane[1::2]
+    return bytes(interleaved)
+
+
 def _stereo_pcm(pcm: bytes, frames: int, channels: int,
                 sample_bytes: int = 2, *, float32: bool = False,
                 float64: bool = False) -> bytes | None:
@@ -650,6 +666,24 @@ class AudioDevice:
             voice.start(stereo, frames, tag=tag)
         return True
 
+    def submit_planar(self, handle: int, planes: tuple[bytes, ...], frames: int,
+                      loop: bool = False, *, tag: int = 0) -> bool:
+        """Submit independently stored signed-16 channel planes."""
+        if self._completion_voice(handle) is None or type(tag) is not int or not 0 <= tag <= COUNTER_MAX:
+            return False
+        pcm = _interleave_planes(planes, frames)
+        return pcm is not None and self.submit(
+            handle, pcm, frames, loop, channels=len(planes), tag=tag)
+
+    def queue_planar(self, handle: int, planes: tuple[bytes, ...], frames: int,
+                     *, tag: int = 0) -> bool:
+        """Queue planar PCM through the existing normalized-stereo FIFO."""
+        if self._completion_voice(handle) is None or type(tag) is not int or not 0 <= tag <= COUNTER_MAX:
+            return False
+        pcm = _interleave_planes(planes, frames)
+        return pcm is not None and self.queue(
+            handle, pcm, frames, channels=len(planes), tag=tag)
+
     def flush_queue(self, handle: int) -> int | None:
         """Discard only buffers still pending after the current clock boundary."""
         voice = self.voices.get(handle) if type(handle) is int else None
@@ -1008,6 +1042,9 @@ _TAGGED_FORMATS = (("", CHANNELS, 2, False), ("Mono", 1, 2, False),
                    ("Surround51", SURROUND_51, 2, False),
                    ("Surround71", SURROUND_71, 2, False))
 
+_PLANAR_FORMATS = (("Planar", CHANNELS), ("PlanarSurround51", SURROUND_51),
+                   ("PlanarSurround71", SURROUND_71))
+
 
 AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "QueueBuffer", "SubmitMonoBuffer", "QueueMonoBuffer",
@@ -1029,7 +1066,10 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "ReadVoiceCompletion", "ReadVoiceCompletions", "GetVoiceCompletionStats", "FlushVoiceQueue", "StopVoice",
                  "SetVoicePosition", "SetVoiceLoopCount", "VoiceLoopCount") + tuple(
                      f"{action}{suffix}TaggedBuffer"
-                     for suffix, *_format in _TAGGED_FORMATS for action in ("Submit", "Queue"))
+                     for suffix, *_format in _TAGGED_FORMATS for action in ("Submit", "Queue")) + tuple(
+                     f"{action}{suffix}{tagged}Buffer"
+                     for suffix, _channels in _PLANAR_FORMATS
+                     for action in ("Submit", "Queue") for tagged in ("", "Tagged"))
 
 
 def audio_services(device: AudioDevice, memory):
@@ -1065,6 +1105,31 @@ def audio_services(device: AudioDevice, memory):
                 handle, pcm, frames, channels=channels, sample_bytes=sample_bytes,
                 float32=floating and sample_bytes == 4,
                 float64=floating and sample_bytes == 8, tag=tag))
+        return service
+
+    def planar_pcm(submit, channels, tagged):
+        def service(handle=0, table=0, frames=0, argument=0, *_rest):
+            if (memory is None or device._completion_voice(handle) is None
+                    or type(table) is not int or not 0 < table <= COUNTER_MAX
+                    or type(frames) is not int or not 0 < frames <= MAX_BUFFER_FRAMES
+                    or ((tagged or submit)
+                        and (type(argument) is not int or not 0 <= argument <= COUNTER_MAX))):
+                return 0
+            try:
+                addresses = struct.unpack("<" + "Q"*channels,
+                                          memory.read(table, 8*channels))
+                if any(address == 0 for address in addresses):
+                    return 0
+                # Copy every full plane, including an omitted LFE, before
+                # admission advances the clock. Aliased planes are legal.
+                planes = tuple(memory.read(address, 2*frames) for address in addresses)
+            except MemoryFault:
+                return 0
+            tag = argument if tagged else 0
+            if submit:
+                return int(device.submit_planar(handle, planes, frames,
+                                               not tagged and bool(argument & 1), tag=tag))
+            return int(device.queue_planar(handle, planes, frames, tag=tag))
         return service
 
     def submit_mono_buffer(handle=0, address=0, frames=0, loop=0, *_rest):
@@ -1390,6 +1455,10 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "GetVoiceState"): get_voice_state,
         ("audio.dll", "GetVoiceQueueState"): get_voice_queue_state,
         ("audio.dll", "GetVoiceAutomationState"): get_voice_automation_state,
+        **{("audio.dll", f"{name}{suffix}{tagged}Buffer"):
+           planar_pcm(name == "Submit", channels, bool(tagged))
+           for suffix, channels in _PLANAR_FORMATS
+           for name in ("Submit", "Queue") for tagged in ("", "Tagged")},
         **{("audio.dll", f"{name}{suffix}TaggedBuffer"):
            tagged_pcm(action, channels, sample_bytes, floating)
            for suffix, channels, sample_bytes, floating in _TAGGED_FORMATS

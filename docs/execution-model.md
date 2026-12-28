@@ -5120,8 +5120,10 @@ without exposing or enumerating another real Windows heap.
   layout: both `Submit<suffix>TaggedBuffer` and
   `Queue<suffix>TaggedBuffer` accept suffixes `Mono`, `U8`,
   `MonoU8`, `S24`, `MonoS24`, `S32`, `MonoS32`, `F32`,
-  `MonoF32`, `F64`, `MonoF64`, `Surround51` and `Surround71`
-  (empty suffix selects the original stereo s16).
+  `MonoF32`, `F64`, `MonoF64`, `Surround51`, `Surround71`,
+  `Planar`, `PlanarSurround51` and `PlanarSurround71`
+  (empty suffix selects the original stereo s16; the planar suffixes
+  take a plane-pointer table rather than an interleaved byte span).
   The full fourth argument is always the tag, not a loop flag, and
   untagged calls retain their prior ABI and tag zero. Complete input
   spans and format validation precede synchronization, including
@@ -5241,6 +5243,23 @@ without exposing or enumerating another real Windows heap.
   automation, completion tags and capture operate on the stereo
   projection. This is not a WAVEFORMATEXTENSIBLE parser, a
   multichannel output device or a codec.
+- `SubmitPlanarBuffer` / `QueuePlanarBuffer`,
+  `SubmitPlanarSurround51Buffer` / `QueuePlanarSurround51Buffer`, and
+  `SubmitPlanarSurround71Buffer` / `QueuePlanarSurround71Buffer`
+  admit the same s16 stereo, six- and eight-channel layouts from
+  independently stored planes. The second argument is a pointer to an
+  exact array of 2, 6 or 8 little-endian QWORD guest addresses; each
+  nonzero address must name a readable span of exactly frames × 2 bytes
+  (1..48,000 frames per plane). Unaligned and aliased read-only
+  inputs are accepted; a split mapping, invalid table or any invalid
+  plane, including LFE, rejects the whole admission before sync.
+  All twelve tagged/untagged submit/queue imports snapshot the planes
+  before normalizing through the existing stereo projection and FIFO;
+  tagged variants use the full fourth QWORD tag and untagged submits
+  use bit 0 as the loop flag. Python callers can use
+  `submit_planar(handle, tuple_of_planes, frames, loop=False, tag=0)`
+  or `queue_planar(handle, tuple_of_planes, frames, tag=0)`.
+  This adds a source layout, not a new output format or mixer stage.
 - `SetVoiceStartDelay(handle, frames)` defers source playback for the next
   0..480,000 mixer output frames (up to ten seconds). The low DWORD
   specifies a duration relative to the synchronized current output

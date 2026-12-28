@@ -7427,6 +7427,29 @@ forms and avoids re-decoding them in the Python JIT, rather than
 adding a new architectural family. Emitted blocks still delegate.
 Exact weighted development remains 55.44%.
 
+### Planar signed-16 source layout review
+
+The synthetic audio endpoint now accepts independent signed-16 stereo,
+5.1 and 7.1 planes through twelve named tagged/untagged submit and
+queue imports. The pointer table and each nonzero channel address
+must describe one complete readable span. Unaligned and aliased
+planes are supported; a short, split, inaccessible or overflowing
+plane, including the omitted LFE, rejects submission before the
+clock or FIFO changes. The admitted data is snapshotted, interleaved
+and passed to the existing single-round stereo projection. Source
+frame counts, loop rules and tag/completion semantics are unchanged.
+
+Six [regressions](../tests/test_audio_planar.py) check 12,288 seeded
+numeric source frames and directed channel boundaries, mixed planar
+and interleaved queues across six rates and three resampling modes,
+all twelve imports and tag/loop behavior, source aliases and mutation,
+invalid table and channel spans even when adjacent, maximum capacity,
+and authored Win64 imports across all four CPU selections.
+Audio remains 30%: the independent source layout is new, but the
+normalization, mixer and output model are unchanged. No hardware
+or codec support is introduced. Exact weighted development remains
+55.44%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:
