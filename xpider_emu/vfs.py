@@ -44,9 +44,15 @@ FILE_NAME_INFO = 2
 FILE_STREAM_INFO = 7
 FILE_COMPRESSION_INFO = 8
 FILE_ATTRIBUTE_TAG_INFO = 9
+FILE_ID_BOTH_DIRECTORY_INFO = 10
+FILE_ID_BOTH_DIRECTORY_RESTART_INFO = 11
 FILE_FULL_DIRECTORY_INFO = 14
 FILE_FULL_DIRECTORY_RESTART_INFO = 15
 FILE_FULL_DIRECTORY_HEADER = struct.Struct("<II6QIII")
+# FILE_ID_BOTH_DIR_INFO tail after the 68-byte full prefix: zero
+# ShortNameLength, alignment byte, 12 WCHAR short name, two alignment
+# bytes, then the ordinary 64-bit FileId at offset 96.
+FILE_ID_BOTH_DIRECTORY_TAIL = struct.Struct("<28xQ")
 FILE_ID_INFO = 18
 FILE_ID_EXTD_DIRECTORY_INFO = 19
 FILE_ID_EXTD_DIRECTORY_RESTART_INFO = 20
@@ -354,8 +360,9 @@ class VirtualFiles:
                 entries.append((leaf, len(data), FILE_ATTRIBUTE_READONLY))
         return sorted(entries)
 
-    def directory_information(self, handle, capacity, *, restart=False, extended=False, publish):
-        """Publish complete full or extended-ID records from one per-handle cursor."""
+    def directory_information(self, handle, capacity, *, restart=False, extended=False,
+                              both=False, publish):
+        """Publish complete directory records from one per-open-object cursor."""
         entry = self._handles.get(handle)
         if entry is None:
             return ERROR_INVALID_HANDLE
@@ -376,12 +383,16 @@ class VirtualFiles:
             name = leaf.encode("utf-16-le")
             record = FILE_FULL_DIRECTORY_HEADER.pack(
                 0, 0, *([FILETIME_EPOCH]*4), size, size, attributes, len(name), 0)
-            if extended:
+            if extended or both:
                 # The identity is the same 128-bit value as FileIdInfo on
                 # a handle for this child, not the enumeration ordinal.
                 child = "\\".join(part for part in (entry.canonical_name, leaf) if part)
                 indexes = self._directory_indexes if attributes == FILE_ATTRIBUTE_DIRECTORY else self._file_indexes
-                record += bytes(4) + indexes[child].to_bytes(16, "little")
+                index = indexes[child]
+                if both:
+                    record += FILE_ID_BOTH_DIRECTORY_TAIL.pack(index)
+                else:
+                    record += bytes(4) + index.to_bytes(16, "little")
             record += name
             start = (len(records)+7) & ~7
             if start + len(record) > capacity:
@@ -1060,14 +1071,18 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         info_class &= 0xFFFFFFFF
         capacity &= 0xFFFFFFFF
         if info_class in (FILE_FULL_DIRECTORY_INFO, FILE_FULL_DIRECTORY_RESTART_INFO,
-                          FILE_ID_EXTD_DIRECTORY_INFO, FILE_ID_EXTD_DIRECTORY_RESTART_INFO):
+                          FILE_ID_EXTD_DIRECTORY_INFO, FILE_ID_EXTD_DIRECTORY_RESTART_INFO,
+                          FILE_ID_BOTH_DIRECTORY_INFO, FILE_ID_BOTH_DIRECTORY_RESTART_INFO):
             if type(output) is not int or not 0 < output < 1 << 64:
                 return fail(ERROR_INVALID_PARAMETER)
             try:
                 error = table.directory_information(
                     handle, capacity,
-                    restart=info_class in (FILE_FULL_DIRECTORY_RESTART_INFO, FILE_ID_EXTD_DIRECTORY_RESTART_INFO),
+                    restart=info_class in (FILE_FULL_DIRECTORY_RESTART_INFO,
+                                           FILE_ID_EXTD_DIRECTORY_RESTART_INFO,
+                                           FILE_ID_BOTH_DIRECTORY_RESTART_INFO),
                     extended=info_class in (FILE_ID_EXTD_DIRECTORY_INFO, FILE_ID_EXTD_DIRECTORY_RESTART_INFO),
+                    both=info_class in (FILE_ID_BOTH_DIRECTORY_INFO, FILE_ID_BOTH_DIRECTORY_RESTART_INFO),
                     publish=lambda record: memory.write(output, record))
             except MemoryFault:
                 return fail(ERROR_INVALID_PARAMETER)

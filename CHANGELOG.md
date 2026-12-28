@@ -6,6 +6,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- FileIdBothDirectoryInfo and FileIdBothDirectoryRestartInfo return
+  complete synthetic directory entries with the 64-bit file ID at
+  offset 96, zero short-name fields and UTF-16 names at offset 104.
+  Both share continuation and restart with the existing directory
+  layouts, including duplicate handles. Six regressions cover exact
+  capacities, identities, failed restarts and authored mixed queries.
+
 - Execute all four SSE4.2 packed string compare forms and their
   VEX.128 encodings. Support explicit signed 32/64-bit and
   implicit zero-terminated fragment lengths, byte/word signed

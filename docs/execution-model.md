@@ -2163,11 +2163,25 @@ allocation-family ownership, not a separately enumerable process heap.
   zero DWORD reparse tag and a 16-byte identity matching FileIdInfo
   for the named child. The UTF-16 leaf immediately follows, with
   the same relative eight-byte record alignment and final exact end.
-  The two layouts use one cursor per directory handle, so switching
-  classes continues at the next child and either restart class
-  rewinds that shared cursor only after a successful publication.
-  Neither layout creates child handles or reveals host identity.
+  All directory record layouts use one cursor per open directory
+  object, so switching classes continues at the next child and any
+  restart class rewinds that shared cursor only after a successful
+  publication. Duplicate handles share it; independent opens do not.
+  No layout creates child handles or reveals host identity.
   See also the [record alignment specification](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fscc/36172f0b-8dce-435a-8748-859978d632f8).
+- FileIdBothDirectoryInfo (10) and FileIdBothDirectoryRestartInfo
+  (11) use the same checked batching and shared cursor with the
+  [FILE_ID_BOTH_DIR_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_both_dir_info)
+  layout. The 104-byte prefix contains the same 68-byte full
+  directory header followed by zero ShortNameLength, alignment
+  byte, twelve zero WCHAR short-name units, two zero alignment bytes
+  and a QWORD FileId at offset 96. This ID matches the synthetic
+  legacy file index and low QWORD of the 128-bit FileIdInfo identity.
+  No 8.3 alias is invented. UTF-16 leaf names begin at offset 104
+  without a terminator. Relative alignment, complete-prefix
+  selection, exact output span, access/lifetime checks, and
+  commit-after-publication rules are identical to the existing
+  directory classes, including failed restart and duplicate handles.
 - `GetFileType` reports FILE_TYPE_DISK (1) for the virtual file and
   directory handle types, including metadata-only handles. Unknown,
   closed, search and mapping handles return FILE_TYPE_UNKNOWN (0)
