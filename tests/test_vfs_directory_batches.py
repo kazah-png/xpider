@@ -127,7 +127,9 @@ class DirectoryBatchTests(unittest.TestCase):
         self.assertEqual(self.call("GetFileTime",listing,OUT,0,0),0)
         self.assertEqual(self.errors[-1],5)
         self.assertEqual(self.open("b",LIST,0),INVALID_HANDLE)
-        self.assertEqual(self.errors[-1],87)
+        # The specific read bit is now valid for files. A directory
+        # still requires its explicit BACKUP_SEMANTICS opt-in.
+        self.assertEqual(self.errors[-1],5)
         file=self.table.open("a")
         mapping,error=self.table.create_mapping(file,0);self.assertEqual(error,0)
         search,_=self.table.find_first("b/*")

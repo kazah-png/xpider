@@ -2045,19 +2045,27 @@ without exposing or enumerating another real Windows heap.
   resolves a guest path to its base name (full canonical relative path
   in tree mode) and reads all seven Win64
   arguments (including three stack slots). This subset accepts
-  `OPEN_EXISTING` only, access `GENERIC_READ` or zero, share-mask bits
+  `OPEN_EXISTING` only, access zero or any combination of
+  `GENERIC_READ`, `FILE_READ_DATA` (0x1) and
+  `FILE_READ_ATTRIBUTES` (0x80), share-mask bits
   0–2 (accepted but not enforced), null security/template pointers and
   flags/attributes 0, `FILE_ATTRIBUTE_NORMAL` or `FILE_ATTRIBUTE_READONLY`.
   DWORD arguments use their low 32 bits. Missing files, write access,
   creation/truncation modes, overlapped I/O flags and other unsupported
   options return `INVALID_HANDLE` without allocating a handle.
-  Zero-access file handles can query this synthetic size and close but cannot
-  read or seek; there is no security descriptor or host permission model.
+  Zero-access file handles can query this synthetic size and
+  ordinary metadata and close but cannot read, seek, map or retrieve
+  GetFileTime. The specific data and attribute rights are independent:
+  FILE_READ_DATA grants read, seek and immutable mapping;
+  FILE_READ_ATTRIBUTES grants GetFileTime. GENERIC_READ grants both.
+  This is a bounded guest-object rights model (see
+  [file access rights](https://learn.microsoft.com/en-us/windows/win32/fileio/file-access-rights-constants)),
+  not a security descriptor or host permission model.
   In explicit tree mode only, a directory (including the root) can also
   be opened with FILE_FLAG_BACKUP_SEMANTICS (0x02000000) combined with
   the listed attributes, OPEN_EXISTING and desired access 0,
   FILE_READ_ATTRIBUTES, FILE_LIST_DIRECTORY, their combination or
-  GENERIC_READ. Only FILE_LIST_DIRECTORY or GENERIC_READ permits
+  GENERIC_READ (including redundant combinations). Only FILE_LIST_DIRECTORY or GENERIC_READ permits
   handle-based enumeration. There are at most 32 directory
   handles, with distinct non-recycled handles and stable metadata
   identities. This flag is only an opt-in to a synthetic directory object:
@@ -2165,8 +2173,8 @@ without exposing or enumerating another real Windows heap.
   and invalid requests do not allocate handles, write records or
   move existing cursors. No host paths or host code-page translation.
 - [`GetFileTime`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfiletime)
-  accepts a readable virtual file handle or a directory handle opened with
-  attribute access and three optional eight-byte
+  accepts a virtual file or directory handle with the modeled
+  read-attributes right and three optional eight-byte
   FILETIME output pointers. All requested spans must be writable and
   disjoint before any is written; null outputs are omitted, including
   all three at once. Each result is the same fixed FILETIME
@@ -2174,7 +2182,7 @@ without exposing or enumerating another real Windows heap.
   attribute and search records. Reading, seeking, reopening or elapsed
   virtual time does not change it. With thread services enabled, wrong
   handle types or closed handles report ERROR_INVALID_HANDLE,
-  metadata-only handles ERROR_ACCESS_DENIED, and invalid output spans
+  handles without the explicit attribute right ERROR_ACCESS_DENIED, and invalid output spans
   ERROR_INVALID_PARAMETER; success preserves the caller's last error.
   No host file times, access-time updates or SetFileTime are provided.
 - [`GetFileInformationByHandle`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfileinformationbyhandle)

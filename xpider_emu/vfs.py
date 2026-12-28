@@ -60,7 +60,8 @@ FILE_CASE_SENSITIVE_INFO = 23
 FILE_NORMALIZED_NAME_INFO = 24
 GENERIC_READ = 0x80000000
 FILE_READ_ATTRIBUTES = 0x80
-FILE_LIST_DIRECTORY = 1
+FILE_READ_DATA = 1
+FILE_LIST_DIRECTORY = FILE_READ_DATA
 FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
 FILE_TYPE_DISK = 1
 VOLUME_NAME_DOS = 0
@@ -166,6 +167,7 @@ class _FileHandle:
     directory: bool = False
     listable: bool = False
     directory_cursor: int = 0
+    read_attributes: bool = False
 
 
 class VirtualFiles:
@@ -312,7 +314,14 @@ class VirtualFiles:
         self._current_directory = canonical
         return 0
 
-    def open(self, name: str, *, readable: bool = True) -> int:
+    def open(self, name: str, *, readable: bool = True,
+             read_attributes: bool | None = None) -> int:
+        # Existing callers keep the historical combined permission: a
+        # readable open can query times; a zero-rights open cannot.
+        if read_attributes is None:
+            read_attributes = readable
+        if type(readable) is not bool or type(read_attributes) is not bool:
+            return INVALID_HANDLE
         try:
             name = self._canonical(name)
         except ValueError:
@@ -322,7 +331,8 @@ class VirtualFiles:
             return INVALID_HANDLE
         handle = self._allocate_handle()
         if handle != INVALID_HANDLE:
-            self._handles[handle] = _FileHandle(data, readable, self._file_indexes[name], name)
+            self._handles[handle] = _FileHandle(data, readable, self._file_indexes[name], name,
+                                                read_attributes=read_attributes)
         return handle
 
     def open_directory(self, name: str, *, read_attributes: bool = False,
@@ -347,8 +357,8 @@ class VirtualFiles:
         if handle == INVALID_HANDLE:
             return handle, ERROR_NOT_ENOUGH_MEMORY
         self._handles[handle] = _FileHandle(
-            b"", read_attributes, self._directory_indexes[canonical], canonical,
-            directory=True, listable=list_directory)
+            b"", False, self._directory_indexes[canonical], canonical,
+            directory=True, listable=list_directory, read_attributes=read_attributes)
         return handle, 0
 
     def _tree_children(self, parent):
@@ -499,11 +509,12 @@ class VirtualFiles:
         return int(self._searches.pop(handle, None) is not None)
 
     def handle_error(self, handle: int, *, require_readable: bool = False,
-                     allow_directory: bool = False) -> int:
+                     require_attributes: bool = False) -> int:
         entry = self._handles.get(handle)
         if entry is None:
             return ERROR_INVALID_HANDLE
-        if require_readable and (not entry.readable or (entry.directory and not allow_directory)):
+        if ((require_readable and (not entry.readable or entry.directory))
+                or (require_attributes and not entry.read_attributes)):
             return ERROR_ACCESS_DENIED
         return 0
 
@@ -606,7 +617,7 @@ class VirtualFiles:
             # Only directory handles with read-attributes access can query it.
             if not entry.directory:
                 return None, ERROR_INVALID_PARAMETER
-            if not entry.readable:
+            if not entry.read_attributes:
                 return None, ERROR_ACCESS_DENIED
             return bytes(4), 0
         if info_class == FILE_ID_INFO:
@@ -879,9 +890,12 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         flags &= 0xFFFFFFFF
         backup = bool(flags & FILE_FLAG_BACKUP_SEMANTICS)
         base_flags = flags & ~FILE_FLAG_BACKUP_SEMANTICS
-        valid_access = access in (0, GENERIC_READ) or (
-            table._tree and backup and access in (FILE_READ_ATTRIBUTES, FILE_LIST_DIRECTORY,
-                                                   FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY))
+        # GENERIC_READ includes both modeled read rights. The same
+        # FILE_READ_DATA bit means FILE_LIST_DIRECTORY for directories.
+        # All other rights stay outside the bounded read-only subset.
+        valid_access = not access & ~(GENERIC_READ | FILE_READ_DATA | FILE_READ_ATTRIBUTES)
+        read_data = bool(access & (GENERIC_READ | FILE_READ_DATA))
+        read_attributes = bool(access & (GENERIC_READ | FILE_READ_ATTRIBUTES))
         if (not name_pointer or not valid_access
                 or share & ~FILE_SHARE_MASK or security or template
                 or disposition != OPEN_EXISTING
@@ -898,13 +912,12 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             if not backup:
                 return fail(ERROR_ACCESS_DENIED, INVALID_HANDLE)
             handle, error = table.open_directory(
-                name, read_attributes=bool(access & FILE_READ_ATTRIBUTES) or access == GENERIC_READ,
-                list_directory=bool(access & FILE_LIST_DIRECTORY) or access == GENERIC_READ)
+                name, read_attributes=read_attributes, list_directory=read_data)
             return fail(error, INVALID_HANDLE) if error else handle
         # The flag is scoped to directories in the explicit tree.
         if backup:
             return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
-        handle = table.open(name, readable=access == GENERIC_READ)
+        handle = table.open(name, readable=read_data, read_attributes=read_attributes)
         return (fail(ERROR_NOT_ENOUGH_MEMORY, INVALID_HANDLE)
                 if handle == INVALID_HANDLE else handle)
 
@@ -1056,7 +1069,7 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         return 1
 
     def get_file_time(handle=0, creation=0, access=0, modified=0, *_rest):
-        error = table.handle_error(handle, require_readable=True, allow_directory=True)
+        error = table.handle_error(handle, require_attributes=True)
         if error:
             return fail(error)
         # Each requested FILETIME is optional. Validate all distinct
