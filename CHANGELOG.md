@@ -32,6 +32,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- SearchPathA/W now find the first ordinary file in an explicit ordered
+  virtual directory list (or the virtual current directory), including
+  optional extension selection and exact canonical file-part pointers.
+  Validate all input paths and both output spans, including aliased
+  inputs and insufficient-buffer probes. Six regressions cover ordered
+  search, seeded histories and repeated six-argument guest imports.
+  No host, registry or module search participates.
+
 - Preserve original admitted PCM channel count, sample width, encoding
   and interleaved/planar layout alongside each normalized buffer. The
   new GetVoiceSourceFormats snapshot identifies live current and

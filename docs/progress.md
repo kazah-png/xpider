@@ -7599,6 +7599,25 @@ remain applicable. This enriches observation of the existing
 normalized source pipeline without adding a mixer or hardware stage.
 Audio remains 30%; exact weighted development remains 55.47%.
 
+### Ordered virtual path lookup review
+
+The read-only tree now supports checked SearchPathA/W with explicit
+ordered virtual directory lists or a null list selecting only the
+virtual current directory. Each candidate is an ordinary leaf with an
+optional extension; complete path-list validation precedes lookup.
+The result is a canonical, reopenable absolute file name with a checked
+optional leaf pointer, shared with the existing lexical-path publisher.
+Missing files and directories remain distinguishable; no directory
+can match as a file, and no host search, registry/PATH lookup or module
+loading is involved. Six [regressions](../tests/test_vfs_search_path.py)
+exercise precedence, extension rules, 2,048 seeded lookup histories,
+Unicode and narrow projection, NUL-inclusive capacity probes, exact
+and faulting spans, aliased inputs and six-argument repeated PE imports
+across the four CPU selections. This adds a lookup interface over the
+existing immutable namespace rather than a new storage or kernel
+execution stage. Kernel remains 47%, storage remains 5%, and exact
+weighted development remains 55.47%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

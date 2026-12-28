@@ -293,6 +293,57 @@ class VirtualFiles:
                        len(absolute[:absolute.rfind("\\")+1].encode("utf-16-le")))
         return data, leaf_offset
 
+    def search_path(self, directories: str | None, filename: str,
+                    extension: str | None) -> tuple[bytes | None, int | None, int]:
+        """Search an explicit ordered directory list for an ordinary file.
+
+        A null list selects only the virtual current directory. No host,
+        system search path, environment or module-loading policy participates.
+        """
+        if not self._tree:
+            return None, None, ERROR_INVALID_PARAMETER
+        try:
+            if not filename or "\\" in filename or "/" in filename or filename == ".":
+                raise ValueError("search requires a leaf")
+            leaf = _tree_path(filename)
+            if extension is not None:
+                if (not extension.startswith(".") or len(extension) < 2
+                        or "/" in extension or "\\" in extension):
+                    raise ValueError("invalid extension")
+                # Validate even if the filename already has an extension.
+                _tree_path("x" + extension)
+                if "." not in filename:
+                    leaf = _tree_path(filename + extension)
+            if directories is None:
+                paths = [self._current_directory]
+            else:
+                paths = []
+                for part in directories.split(";"):
+                    # Accept one ordinary trailing separator, not an empty
+                    # component or doubled separator.
+                    if part.endswith(("/", "\\")):
+                        part = part[:-1]
+                        if part.endswith(("/", "\\")):
+                            raise ValueError("doubled separator")
+                    paths.append(self._resolve_tree_path(part))
+            # Validate the entire list before accepting a match.
+            for parent in paths:
+                canonical = parent + "\\" + leaf if parent else leaf
+                if len(canonical.split("\\")) > MAX_TREE_DEPTH:
+                    raise ValueError("search path is too deep")
+        except ValueError:
+            return None, None, ERROR_INVALID_PARAMETER
+        for parent in paths:
+            canonical = parent + "\\" + leaf if parent else leaf
+            if canonical in self._contents:
+                try:
+                    data, offset = self.full_path(TREE_ROOT + "\\" + canonical)
+                except ValueError:
+                    return None, None, ERROR_INVALID_PARAMETER
+                return data, offset, 0
+        return None, None, (ERROR_FILE_NOT_FOUND if any(p in self._directories for p in paths)
+                            else ERROR_PATH_NOT_FOUND)
+
     def final_path(self, handle: int, flags: int = VOLUME_NAME_DOS) -> tuple[bytes | None, int]:
         """Resolve the immutable canonical identity held by a live file/directory."""
         if not self._tree or flags not in (VOLUME_NAME_DOS, VOLUME_NAME_NONE):
@@ -1287,6 +1338,9 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             data, leaf_offset = table.full_path(name)
         except ValueError:
             return fail(ERROR_INVALID_PARAMETER)
+        return publish_path(data, leaf_offset, capacity, output, file_part, wide=wide)
+
+    def publish_path(data, leaf_offset, capacity, output, file_part, *, wide):
         if not wide:
             try:
                 data = data.decode("utf-16-le").encode("ascii")
@@ -1312,6 +1366,20 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             value = 0 if leaf_offset is None else output + leaf_offset
             memory.write(file_part, struct.pack("<Q", value))
         return units - 1
+
+    def search_path(directories, filename, extension, capacity, output, file_part, *, wide=True):
+        read = (lambda ptr: _read_utf16(memory, ptr, CURRENT_DIRECTORY_UNITS)
+                if wide else _read_ascii_path(memory, ptr))
+        # Snapshot all supplied strings before writing, including aliases.
+        path = read(directories) if directories else None
+        name = read(filename) if filename else None
+        suffix = read(extension) if extension else None
+        if name is None or (directories and path is None) or (extension and suffix is None):
+            return fail(ERROR_INVALID_PARAMETER)
+        data, offset, error = table.search_path(path, name, suffix)
+        if error:
+            return fail(error)
+        return publish_path(data, offset, capacity, output, file_part, wide=wide)
 
     def get_final_path_name(handle=0, output=0, capacity=0, flags=0, *_rest, wide=True):
         data, error = table.final_path(handle, flags & 0xFFFFFFFF)
@@ -1545,6 +1613,8 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             ("kernel32.dll", "GetCurrentDirectoryA"): partial(get_current_directory, wide=False),
             ("kernel32.dll", "SetCurrentDirectoryA"): partial(set_current_directory, wide=False),
             ("kernel32.dll", "GetFullPathNameA"): partial(get_full_path_name, wide=False),
+            ("kernel32.dll", "SearchPathW"): search_path,
+            ("kernel32.dll", "SearchPathA"): partial(search_path, wide=False),
             ("kernel32.dll", "GetFinalPathNameByHandleA"): partial(get_final_path_name, wide=False),
             ("kernel32.dll", "GetLogicalDrives"): get_logical_drives,
             ("kernel32.dll", "GetLogicalDriveStringsW"): get_logical_drive_strings,
@@ -1564,7 +1634,7 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
 
 FILE_TREE_SYMBOLS = ("GetCurrentDirectoryW", "SetCurrentDirectoryW", "GetFullPathNameW",
                      "GetFinalPathNameByHandleW", "GetCurrentDirectoryA", "SetCurrentDirectoryA",
-                     "GetFullPathNameA", "GetFinalPathNameByHandleA",
+                     "GetFullPathNameA", "GetFinalPathNameByHandleA", "SearchPathW", "SearchPathA",
                      "GetLogicalDrives", "GetLogicalDriveStringsW",
                      "GetDriveTypeW", "GetVolumeInformationW", "GetVolumeInformationByHandleW",
                      "GetLogicalDriveStringsA", "GetDriveTypeA", "GetVolumeInformationA",

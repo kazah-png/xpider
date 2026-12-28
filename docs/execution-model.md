@@ -2539,6 +2539,27 @@ without exposing or enumerating another real Windows heap.
   handle or writing output. The same shared FindNextFileA/W and FindClose
   paths preserve ordering, error rules, quota, and canonical Unicode records.
 
+- [`SearchPathW`](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-searchpathw)
+  and its ASCII A counterpart are available only in the explicit tree.
+  They accept a bounded semicolon-separated ordered list of virtual
+  directories (relative to the current directory or rooted under
+  `C:\Xpider`); a null list means only the current virtual directory.
+  The filename must be a single ordinary leaf. An optional dot-prefixed
+  extension is appended only to a leaf without a dot. Empty list
+  components, invalid names, foreign roots and traversal are rejected
+  even if an earlier directory would contain the file. Missing
+  directories are skipped; the first existing ordinary file wins.
+  A list with no existing directories yields error 3 and a search
+  with no matching file in an existing directory yields error 2.
+  All three inputs use the bounded 260-character convention. The result
+  is the canonical absolute path, with an optional QWORD pointer to its
+  leaf. Insufficient capacity returns the required units including NUL,
+  without publishing either output; success excludes NUL. Both output
+  spans are checked before either write, and aliased inputs are captured
+  first. ASCII projection rejects an unrepresentable result with 1113.
+  This is a guest-only file lookup, not a system/registry/PATH search
+  or a DLL loading mechanism; no handle or host access is involved.
+
 - [`CreateFileMappingW`](https://learn.microsoft.com/windows/win32/api/memoryapi/nf-memoryapi-createfilemappingw)
   accepts a readable virtual file handle, PAGE_READONLY (2) or PAGE_WRITECOPY (8), null security
   and name pointers, and a high/low DWORD maximum size (zero means the
