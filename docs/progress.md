@@ -6967,6 +6967,28 @@ representations of the existing fixed clock, not a new time
 source, scheduler or timezone mechanism. Exact weighted
 development remains 54.39%.
 
+### RDNA 2 FP16 extrema review
+
+Min/max in e32/e64 and min3/max3/med3 in VOP3A now select the
+raw low-half encoding in the existing synthetic IEEE-style
+policy. Signaling NaNs are quieted with their original sign and
+payload, quiet NaNs defer to the other operand, and signed zero
+uses the directed extremum or numerical-equality median rules.
+All float inline operands have half-precision values; masked
+destination lanes and scalar condition state are unchanged.
+
+Six [regressions](../tests/test_rdna_fp16_extrema.py) compare
+65,536 pairs with permuted half partners and dirty high words,
+16,316 directed and seeded triples against an independent
+floating-point selection oracle, seven public encodings,
+typed constants, aliases, condition masks and a guest shader
+clamping an RGBA gradient across all four CPU selections.
+The previous FP16 arithmetic and FP32 extrema suites also pass.
+GPU remains 81%: the five operations extend the already-modeled
+nonpacked half numeric family, rather than introducing packed
+math, FP mode, modifiers or a new pipeline. Exact weighted
+development remains 54.39%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

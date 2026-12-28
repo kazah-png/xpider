@@ -2984,6 +2984,27 @@ allocation-family ownership, not a separately enumerable process heap.
   No modifiers, selectable FP mode, exception flags, payload
   guarantees, packed arithmetic or physical GPU validation are
   added.
+  The ordinary [FP16 min/max forms](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=144)
+  (VOP2 57/58 and VOP3A 313/314), and VOP3A
+  [min3/max3](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=189)
+  and [med3](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=190)
+  (849/852/855), select low-half encodings rather than evaluating
+  arithmetic. In the fixed IEEE-style selection policy, the first
+  signaling NaN is quieted while retaining its sign and payload;
+  quiet NaNs defer to the other operand, including a second quiet
+  NaN. Minimum selects negative zero over positive zero, maximum
+  the reverse. Min3/Max3 compose the corresponding binary selection
+  in source order. Med3 uses Min3 when any input is NaN, otherwise
+  removes the numerically equal maximum in documented source order
+  and takes the maximum of the other pair (opposite zero signs are
+  numerically equal). This matches the bounded FP32 selection policy
+  independently of FP16 arithmetic's canonical NaN rule. All float
+  inline sources use half-precision encodings; the full selected
+  payload and zero upper destination half are published only for
+  active lanes. VCC/SCC are unchanged and unmodified operand-only
+  encodings are required. The seven forms were checked against
+  LLVM 19.1.7 GFX10's `gfx10_asm_vop2.s` and `gfx10_asm_vop3.s`
+  fixtures, not a physical GPU.
   The VOPC opcode selects the comparison outcomes: less, equal, greater
   (and unordered for FP32). Signed I32 compares the interpreted signed
   values, not the raw dwords. FP32 equality includes either signed zero,

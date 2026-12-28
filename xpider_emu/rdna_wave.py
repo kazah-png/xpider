@@ -217,6 +217,8 @@ V_SUB_NC_U32 = 38
 V_SUBREV_NC_U32 = 39
 V_CVT_PKRTZ_F16_F32 = 47
 V_ADD_F16, V_SUB_F16, V_SUBREV_F16, V_MUL_F16 = 50, 51, 52, 53
+V_MAX_F16, V_MIN_F16 = 57, 58
+V_MIN3_F16, V_MAX3_F16, V_MED3_F16 = 849, 852, 855
 CMPX_OPCODE_OFFSET = 16
 VCC_LO = 106
 EXEC_LO = 126
@@ -513,7 +515,46 @@ def _half_arithmetic(op: int, left: int, right: int) -> int:
     return _round_half_units(abs(total), 24, sign)
 
 
-HALF_BINARY = frozenset((V_ADD_F16, V_SUB_F16, V_SUBREV_F16, V_MUL_F16))
+def _is_nan_f16(bits: int) -> bool:
+    return (bits & 0x7fff) > 0x7c00
+
+
+def _extremum_f16(a: int, b: int, *, maximum: bool) -> int:
+    """IEEE-style low-half selection, preserving the selected raw payload."""
+    a, b = a & 0xffff, b & 0xffff
+    for value in (a, b):
+        if _is_nan_f16(value) and not value & 0x200:
+            return value | 0x200
+    if _is_nan_f16(a):
+        return b
+    if _is_nan_f16(b):
+        return a
+    # Monotone non-NaN keys include the signed-zero tie ordering.
+    left = a ^ (0xffff if a & 0x8000 else 0x8000)
+    right = b ^ (0xffff if b & 0x8000 else 0x8000)
+    return (a if left >= right else b) if maximum else (a if left < right else b)
+
+
+def _half_ternary(op: int, a: int, b: int, c: int) -> int:
+    a, b, c = a & 0xffff, b & 0xffff, c & 0xffff
+    if op == V_MIN3_F16 or (op == V_MED3_F16 and any(
+            _is_nan_f16(v) for v in (a, b, c))):
+        return _extremum_f16(_extremum_f16(a, b, maximum=False), c, maximum=False)
+    top = _extremum_f16(_extremum_f16(a, b, maximum=True), c, maximum=True)
+    if op == V_MAX3_F16:
+        return top
+    # As in FP32, +0 and -0 compare numerically equal when choosing
+    # the remaining pair, rather than imposing a sorted-bit median.
+    if top == a or not ((top | a) & 0x7fff):
+        return _extremum_f16(b, c, maximum=True)
+    if top == b or not ((top | b) & 0x7fff):
+        return _extremum_f16(a, c, maximum=True)
+    return _extremum_f16(a, b, maximum=True)
+
+
+HALF_SELECTION = frozenset((V_MIN_F16, V_MAX_F16))
+HALF_TERNARY = frozenset((V_MIN3_F16, V_MAX3_F16, V_MED3_F16))
+HALF_BINARY = frozenset((V_ADD_F16, V_SUB_F16, V_SUBREV_F16, V_MUL_F16)) | HALF_SELECTION
 
 
 CONVERSIONS = {
@@ -587,6 +628,7 @@ VOP3_BINARY = {256 + op: op for op in (
     V_LSHRREV_B32, V_ASHRREV_I32, V_LSHLREV_B32,
     V_AND_B32, V_OR_B32, V_XOR_B32, V_ADD_NC_U32, V_SUB_NC_U32, V_SUBREV_NC_U32,
     V_CVT_PKRTZ_F16_F32, V_ADD_F16, V_SUB_F16, V_SUBREV_F16, V_MUL_F16,
+    V_MIN_F16, V_MAX_F16,
 )}
 
 
@@ -821,7 +863,7 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             sdst = (word >> 8) & 0x7f if dual else 0
             valid_dest = (dst < SGPR_COUNT or dst == VCC_LO) if compare else (
                 dst + (2 if mad64 or shift64 else 1) <= VGPR_COUNT)
-            if ((op not in TERNARY_U32 and op not in FLOAT_TERNARY
+            if ((op not in TERNARY_U32 and op not in FLOAT_TERNARY and op not in HALF_TERNARY
                  and op not in VOP3_BINARY and not half_convert and not compare and not select and not dual
                  and not shift64)
                     or not valid_dest or word & (0x8000 if dual else 0xFF00)
@@ -1617,10 +1659,20 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
         elif kind == "unary-bits":
             values = tuple(UNARY_BITS[op](a) for a in left)
         elif kind == "ternary":
-            operation = FLOAT_TERNARY[op] if op in FLOAT_TERNARY else TERNARY_U32[op]
-            values = tuple(operation(a, b, c) & MASK32
-                           for a, b, c in zip(left, vector_source(src1, literal),
-                                              vector_source(src2, literal)))
+            right, third = vector_source(src1, literal), vector_source(src2, literal)
+            if op in HALF_TERNARY:
+                if src0 in FLOAT_INLINE:
+                    left = (single_to_half(FLOAT_INLINE[src0], 0),) * WAVE_LANES
+                if src1 in FLOAT_INLINE:
+                    right = (single_to_half(FLOAT_INLINE[src1], 0),) * WAVE_LANES
+                if src2 in FLOAT_INLINE:
+                    third = (single_to_half(FLOAT_INLINE[src2], 0),) * WAVE_LANES
+                values = tuple(_half_ternary(op, a, b, c)
+                               for a, b, c in zip(left, right, third))
+            else:
+                operation = FLOAT_TERNARY[op] if op in FLOAT_TERNARY else TERNARY_U32[op]
+                values = tuple(operation(a, b, c) & MASK32
+                               for a, b, c in zip(left, right, third))
         elif kind == "select-e64":
             mask = scalar_source(src2, literal)
             values = tuple(b if mask & (1 << lane) else a for lane, (a, b)
@@ -1635,7 +1687,11 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
                     left = (single_to_half(FLOAT_INLINE[src0], 0),) * WAVE_LANES
                 if kind == "binary-e64" and src1 in FLOAT_INLINE:
                     right = (single_to_half(FLOAT_INLINE[src1], 0),) * WAVE_LANES
-                values = tuple(_half_arithmetic(op, a, b) for a, b in zip(left, right))
+                if op in HALF_SELECTION:
+                    values = tuple(_extremum_f16(a, b, maximum=op == V_MAX_F16)
+                                   for a, b in zip(left, right))
+                else:
+                    values = tuple(_half_arithmetic(op, a, b) for a, b in zip(left, right))
             elif op in FLOAT_SELECTION:
                 operation = FLOAT_SELECTION[op]
                 values = tuple(operation(a, b) for a, b in zip(left, right))

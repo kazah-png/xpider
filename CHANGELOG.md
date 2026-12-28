@@ -6,6 +6,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Select raw FP16 minima, maxima and medians using the ordinary
+  e32/e64 min/max and three-source VOP3A min3/max3/med3 encodings,
+  with the fixed IEEE-style NaN payload and signed-zero rules.
+  Six regressions compare all half patterns, directed and seeded
+  triples, typed constants, aliases, masks and an authored gradient.
+
+
 - Convert between FILETIME and DOS date/time WORDs within the fixed
   UTC clock. Check every calendar field, use deterministic two-second
   truncation, validate both output spans before publishing and consume
