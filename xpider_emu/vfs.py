@@ -608,6 +608,31 @@ class VirtualFiles:
             return None, ERROR_PATH_NOT_FOUND
         return None, ERROR_FILE_NOT_FOUND
 
+    def volume_path(self, name: str) -> tuple[str | None, int]:
+        """Resolve the descriptive volume of a bounded lexical tree path.
+
+        Missing files and directories do not change the volume identity.
+        No path is opened, and unsupported namespaces remain rejected.
+        """
+        if not self._tree or not isinstance(name, str):
+            return None, ERROR_INVALID_PARAMETER
+        if not name:
+            return None, 0
+        normalized = name.replace("/", "\\")
+        root = VIRTUAL_VOLUME_ROOT.casefold()
+        extended = normalized.startswith(EXTENDED_DOS_PREFIX)
+        if normalized.casefold() not in (root[:-1], root, EXTENDED_DOS_PREFIX + root):
+            if normalized.endswith("\\\\"):
+                return None, ERROR_INVALID_PARAMETER
+            # One trailing separator is allowed even for an absent leaf.
+            if normalized.endswith("\\"):
+                normalized = normalized[:-1]
+            try:
+                self.full_path(normalized)
+            except ValueError:
+                return None, ERROR_INVALID_PARAMETER
+        return (EXTENDED_DOS_PREFIX if extended else "") + VIRTUAL_VOLUME_ROOT, 0
+
     def volume_capacity(self, name: str | None) -> tuple[int, int]:
         """Describe only the immutable byte payload of the explicit tree."""
         if not self._tree:
@@ -1258,6 +1283,34 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         return fail(error) if error else write_volume_information(
             label, label_units, serial, component, flags, filesystem, filesystem_units)
 
+    def get_volume_path_name(pointer=0, output=0, capacity=0, *_rest, wide=True):
+        if type(pointer) is not int or pointer <= 0:
+            return fail(ERROR_INVALID_PARAMETER)
+        # Snapshot the complete string before writing any result, including
+        # when the caller uses its input buffer as the destination.
+        name = (_read_utf16(memory, pointer, CURRENT_DIRECTORY_UNITS) if wide
+                else _read_ascii_path(memory, pointer))
+        if name is None:
+            return fail(ERROR_INVALID_PARAMETER)
+        root, error = table.volume_path(name)
+        if root is None:
+            return fail(error)
+        units = capacity & 0xFFFFFFFF
+        if units == len(root):
+            # The documented one-character-short case omits only the
+            # trailing separator and still has room for the terminator.
+            root = root[:-1]
+        elif units < len(root) + 1:
+            return fail(ERROR_INSUFFICIENT_BUFFER)
+        if type(output) is not int or output <= 0:
+            return fail(ERROR_INVALID_PARAMETER)
+        data = (root + "\0").encode("utf-16-le" if wide else "ascii")
+        try:
+            memory.write(output, data)
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        return 1
+
     def get_disk_free_space_ex(directory=0, available=0, total=0, free=0, *_rest, wide=True):
         if type(directory) is not int or directory < 0:
             return fail(ERROR_INVALID_PARAMETER)
@@ -1367,6 +1420,8 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             ("kernel32.dll", "GetDriveTypeA"): partial(get_drive_type, wide=False),
             ("kernel32.dll", "GetVolumeInformationA"): partial(get_volume_information, wide=False),
             ("kernel32.dll", "GetVolumeInformationByHandleW"): get_volume_information_by_handle,
+            ("kernel32.dll", "GetVolumePathNameW"): get_volume_path_name,
+            ("kernel32.dll", "GetVolumePathNameA"): partial(get_volume_path_name, wide=False),
             ("kernel32.dll", "GetDiskFreeSpaceExW"): get_disk_free_space_ex,
             ("kernel32.dll", "GetDiskFreeSpaceExA"): partial(get_disk_free_space_ex, wide=False),
         })
@@ -1379,6 +1434,7 @@ FILE_TREE_SYMBOLS = ("GetCurrentDirectoryW", "SetCurrentDirectoryW", "GetFullPat
                      "GetLogicalDrives", "GetLogicalDriveStringsW",
                      "GetDriveTypeW", "GetVolumeInformationW", "GetVolumeInformationByHandleW",
                      "GetLogicalDriveStringsA", "GetDriveTypeA", "GetVolumeInformationA",
+                     "GetVolumePathNameW", "GetVolumePathNameA",
                      "GetDiskFreeSpaceExW", "GetDiskFreeSpaceExA")
 FILE_SYMBOLS = ("CreateFileW", "CreateFileA", "ReadFile", "SetFilePointer", "SetFilePointerEx",
                 "GetFileSize", "GetFileSizeEx", "GetFileType", "GetFileAttributesW",

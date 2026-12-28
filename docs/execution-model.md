@@ -2019,6 +2019,24 @@ allocation-family ownership, not a separately enumerable process heap.
   Root input can alias an output because it is snapshotted first.
   There is no narrow by-handle variant; the defined W entry is retained.
   No physical capacity is implied.
+- Tree-only [GetVolumePathNameW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getvolumepathnamew)
+  and its A alias classify a bounded lexical path on the single
+  descriptive volume, independently of whether that file or directory
+  exists. Accept the bare C: specifier, C: root, the explicit extended
+  DOS root, and relative or rooted paths allowed by the same tree
+  resolver, including one trailing separator. W uses at most 260
+  UTF-16 units including the terminator; A uses the existing 260-byte
+  ASCII subset; resolved absolute lexical paths retain their existing
+  limit. The result is the fixed uppercase `C:\\` or
+  `\\\\?\\C:\\` for an extended input. Capacities use the low DWORD:
+  four or eight characters including NUL are sufficient, respectively;
+  exactly one character less omits the trailing separator, while
+  smaller capacities fail with 122. Empty input fails with last error
+  zero, other invalid inputs or writes with 87. Snapshot the input,
+  then write only the actual complete result (permitting aliasing);
+  success returns 1 and preserves last error. Missing lexical tails
+  do not imply accessible files. No parent traversal, foreign drive,
+  remote mount, junction, generic DOS device, or host lookup is added.
 - Tree-only [GetDiskFreeSpaceExW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdiskfreespaceexw)
   and its A alias report the fixed logical capacity of the supplied
   immutable volume. The directory can be null (current synthetic
