@@ -6,6 +6,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Expose the fixed ideal processor through GetThreadIdealProcessorEx,
+  SetThreadIdealProcessorEx and SetThreadIdealProcessor. Check the
+  full four-byte PROCESSOR_NUMBER and optional aliased output;
+  distinguish the low-DWORD zero preference and Win64 query sentinel
+  64 from unsupported processors. Six regressions cover lifetimes,
+  topology, exact spans, seeded queries and repeated authored imports.
+
 - Execute S_BITSET0_B64 and S_BITSET1_B64 in both bounded scalar
   dispatches. Select any bit of the old ordinary SGPR pair using a
   dword index, including either-half aliases, inline integers and

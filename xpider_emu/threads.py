@@ -41,6 +41,10 @@ THREAD_PRIORITY_ERROR_RETURN = 0x7FFFFFFF
 # The only valid affinity in the single-logical-processor guest.
 THREAD_AFFINITY_MASK = (1 << SYNTHETIC_LOGICAL_PROCESSORS) - 1
 GROUP_AFFINITY_RECORD = THREAD_AFFINITY_MASK.to_bytes(8, "little") + bytes(8)
+# x64 PROCESSOR_NUMBER: WORD group, BYTE number, BYTE reserved.
+IDEAL_PROCESSOR_RECORD = bytes(4)
+MAXIMUM_PROCESSORS = 64  # Win64 SDK query sentinel, not the guest processor count
+IDEAL_PROCESSOR_FAILED = 0xFFFFFFFF
 # A fixed epoch, not the host wall clock. FILETIME counts 100 ns units.
 FILETIME_EPOCH = 116444736000000000  # 1970-01-01 UTC
 FILETIME_PER_TICK = 10
@@ -50,7 +54,9 @@ THREAD_SYMBOLS = frozenset(("CreateThread", "GetCurrentThread", "GetCurrentThrea
                             "GetLastError", "SetLastError", "GetCurrentProcess",
                             "GetCurrentProcessId", "GetProcessId", "GetProcessIdOfThread", "GetProcessTimes",
                             "SuspendThread", "ResumeThread", "GetThreadPriority", "SetThreadPriority",
-                            "GetThreadGroupAffinity", "SetThreadGroupAffinity", "SetThreadAffinityMask"))
+                            "GetThreadGroupAffinity", "SetThreadGroupAffinity", "SetThreadAffinityMask",
+                            "GetThreadIdealProcessorEx", "SetThreadIdealProcessorEx",
+                            "SetThreadIdealProcessor"))
 
 
 class ThreadExit(Exception):
@@ -505,6 +511,53 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
         # no host affinity operation or change to the round-robin policy.
         return THREAD_AFFINITY_MASK
 
+    def write_ideal_processor(output):
+        if type(output) is not int or output <= 0:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        try:
+            scheduler.memory.write(output, IDEAL_PROCESSOR_RECORD)
+        except MemoryFault:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        return 1
+
+    def get_thread_ideal_processor_ex(handle, output, *_args):
+        if not affinity_target(handle):
+            return 0
+        return write_ideal_processor(output)
+
+    def set_thread_ideal_processor_ex(handle, source, previous=0, *_args):
+        if not affinity_target(handle, mutating=True):
+            return 0
+        if type(source) is not int or source <= 0:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        try:
+            # Snapshot before an aliased output, including the reserved byte.
+            record = scheduler.memory.read(source, len(IDEAL_PROCESSOR_RECORD))
+        except MemoryFault:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        if record != IDEAL_PROCESSOR_RECORD:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        return write_ideal_processor(previous) if previous != 0 else 1
+
+    def set_thread_ideal_processor(handle, processor, *_args):
+        # The x64 MAXIMUM_PROCESSORS sentinel is a query, not a new
+        # ideal processor. Like other queries it can inspect a retained
+        # worker handle; setting a preference requires a live thread.
+        number = processor & 0xFFFFFFFF if type(processor) is int else None
+        if not affinity_target(handle, mutating=(number != MAXIMUM_PROCESSORS)):
+            return IDEAL_PROCESSOR_FAILED
+        if number not in (0, MAXIMUM_PROCESSORS):
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return IDEAL_PROCESSOR_FAILED
+        # Zero is both the sole valid processor and the previous ideal.
+        # This has no effect on scheduler state.
+        return 0
+
     def get_exit_code(handle, pointer, *_args):
         index = thread_index(handle)
         if index is None:
@@ -588,6 +641,9 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
         "GetThreadGroupAffinity": get_thread_group_affinity,
         "SetThreadGroupAffinity": set_thread_group_affinity,
         "SetThreadAffinityMask": set_thread_affinity_mask,
+        "GetThreadIdealProcessorEx": get_thread_ideal_processor_ex,
+        "SetThreadIdealProcessorEx": set_thread_ideal_processor_ex,
+        "SetThreadIdealProcessor": set_thread_ideal_processor,
         "ExitThread": exit_thread,
         "GetLastError": get_last_error,
         "SetLastError": set_last_error,

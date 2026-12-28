@@ -1121,6 +1121,24 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   Successful calls preserve last error. Since the only supported
   affinity is unchanged, no scheduling, priority, clock, processor
   migration or host-affinity operation is introduced.
+- With `--win32-threads`,
+  [GetThreadIdealProcessorEx](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadidealprocessorex),
+  [SetThreadIdealProcessorEx](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-setthreadidealprocessorex)
+  and [SetThreadIdealProcessor](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-setthreadidealprocessor)
+  expose the sole synthetic processor as the fixed ideal. The exact
+  four-byte PROCESSOR_NUMBER has WORD group 0, BYTE number 0 and
+  BYTE reserved 0. The Ex setter snapshots that complete record
+  before an optional previous-record write (including aliases);
+  the getter requires a writable complete record. The legacy
+  setter uses the low DWORD: 0 sets the only possible preference,
+  and the Win64 SDK MAXIMUM_PROCESSORS value 64 queries it. Both
+  return the previous processor 0 or the failure sentinel
+  0xffffffff. Ex forms use BOOL return values. Invalid records,
+  processor numbers and required/short pointers fail with error
+  87 and no output. Queries accept a retained exited-worker handle;
+  setters require a live thread (error 6 on invalid handles or a
+  halted setter target). Success preserves last error. These hints
+  introduce no new affinity, priority or host scheduling behavior.
 - With `--win32-threads`, the first bounded
   [CreateToolhelp32Snapshot](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/nf-tlhelp32-createtoolhelp32snapshot)
   subset accepts the low-DWORD flags 2 (process), 4 (thread) or 6
