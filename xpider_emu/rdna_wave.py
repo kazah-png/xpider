@@ -172,6 +172,11 @@ PACKED_UNSIGNED_CLAMP = frozenset((V_PK_MAD_U16, V_PK_ADD_U16, V_PK_SUB_U16))
 PACKED_CLAMP = PACKED_SIGNED_CLAMP | PACKED_UNSIGNED_CLAMP
 PACKED_CLAMP_CONTROL = 1 << 12  # internal bit after selectors and sign masks
 # Unmodified full-dword products and mixed integer operations (gfx1030).
+V_BFM_B32 = 867
+V_BCNT_U32_B32 = 868
+V_MBCNT_LO_U32_B32 = 869
+V_MBCNT_HI_U32_B32 = 870
+MASKED_BIT_COUNTS = frozenset((V_MBCNT_LO_U32_B32, V_MBCNT_HI_U32_B32))
 V_MUL_LO_U32 = 361
 V_MUL_HI_U32 = 362
 V_MUL_HI_I32 = 364
@@ -253,6 +258,7 @@ V_LSHLREV_B32 = 26
 V_AND_B32 = 27
 V_OR_B32 = 28
 V_XOR_B32 = 29
+V_XNOR_B32 = 30
 V_ADD_NC_U32 = 37
 V_SUB_NC_U32 = 38
 V_SUBREV_NC_U32 = 39
@@ -738,6 +744,7 @@ BINARY_U32 = {
     V_AND_B32: operator.and_,
     V_OR_B32: operator.or_,
     V_XOR_B32: operator.xor,
+    V_XNOR_B32: lambda a, b: ~(a ^ b),
     V_ADD_NC_U32: operator.add,
     V_SUB_NC_U32: operator.sub,
     V_SUBREV_NC_U32: lambda a, b: b - a,
@@ -751,11 +758,11 @@ VOP3_BINARY = {256 + op: op for op in (
     V_ADD_F32, V_SUB_F32, V_SUBREV_F32, V_MUL_F32, V_MIN_F32, V_MAX_F32,
     V_MIN_I32, V_MAX_I32, V_MIN_U32, V_MAX_U32,
     V_LSHRREV_B32, V_ASHRREV_I32, V_LSHLREV_B32,
-    V_AND_B32, V_OR_B32, V_XOR_B32, V_ADD_NC_U32, V_SUB_NC_U32, V_SUBREV_NC_U32,
+    V_AND_B32, V_OR_B32, V_XOR_B32, V_XNOR_B32, V_ADD_NC_U32, V_SUB_NC_U32, V_SUBREV_NC_U32,
     V_CVT_PKRTZ_F16_F32, V_ADD_F16, V_SUB_F16, V_SUBREV_F16, V_MUL_F16,
     V_MIN_F16, V_MAX_F16,
 )}
-# These three opcodes have only a VOP3 encoding, not a promoted VOP2.
+# These opcodes have only a VOP3 encoding, not a promoted VOP2.
 # Keep VOP2_OPS captured before extending the shared binary ALU table.
 VOP3_PRODUCTS = {
     V_MUL_LO_U32: operator.mul,
@@ -764,6 +771,13 @@ VOP3_PRODUCTS = {
 }
 VOP3_BINARY.update({op: op for op in VOP3_PRODUCTS})
 BINARY_U32.update(VOP3_PRODUCTS)
+# Bit count and mask construction are ordinary binary operations. The
+# masked count forms additionally depend on the physical wave32 lane ID.
+VOP3_BINARY.update({op: op for op in (V_BFM_B32, V_BCNT_U32_B32, *MASKED_BIT_COUNTS)})
+BINARY_U32.update({
+    V_BFM_B32: lambda width, offset: ((1 << (width & 31)) - 1) << (offset & 31),
+    V_BCNT_U32_B32: lambda bits, base: bits.bit_count() + base,
+})
 
 
 
@@ -1927,6 +1941,13 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
                 operation = FLOAT_BINARY[op]
                 values = tuple(_float_bits(operation(_float32(a), _float32(b)))
                                for a, b in zip(left, right))
+            elif op in MASKED_BIT_COUNTS:
+                # The prefix mask is determined by the lane's fixed
+                # position, not its rank among EXEC-active lanes. In
+                # wave32 there are no preceding high-word lanes.
+                values = tuple((b + ((a & ((1 << lane) - 1)).bit_count()
+                                     if op == V_MBCNT_LO_U32_B32 else 0)) & MASK32
+                               for lane, (a, b) in enumerate(zip(left, right)))
             else:
                 operation = BINARY_U32[op]
                 values = tuple(operation(a, b) & MASK32 for a, b in zip(left, right))

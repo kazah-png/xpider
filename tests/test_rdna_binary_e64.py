@@ -17,7 +17,7 @@ from xpider_emu.native import load_library
 from xpider_emu.pe_runner import create_pe_cpu
 from xpider_emu.rdna_wave import execute_wave32, WaveProgramError
 
-OPS = (3, 4, 5, 8, 15, 16, 17, 18, 19, 20, 22, 24, 26, 27, 28, 29, 37, 38, 39)
+OPS = (3, 4, 5, 8, 15, 16, 17, 18, 19, 20, 22, 24, 26, 27, 28, 29, 30, 37, 38, 39)
 
 
 def binary(op, dst, a, b):
@@ -45,7 +45,7 @@ def reference(op, a, b):
             19: lambda: min(a, b), 20: lambda: max(a, b),
             22: lambda: b // 2**(a % 32), 24: lambda: sb // 2**(a % 32),
             26: lambda: b * 2**(a % 32), 27: lambda: a & b,
-            28: lambda: a | b, 29: lambda: a ^ b,
+            28: lambda: a | b, 29: lambda: a ^ b, 30: lambda: MASK ^ (a ^ b),
             37: lambda: a + b, 38: lambda: a - b, 39: lambda: b - a}[op]() % 2**32
 
 
@@ -130,7 +130,7 @@ class BinaryE64Tests(unittest.TestCase):
                 execute_wave32(words(0xBF820002, *binary(op, 0, 255, 255), 123, END))
         # Neighboring operations must not silently enter the supported subset.
         # CNDMASK has its own explicit mask selector tests.
-        for op in (2, 6, 9, 21, 23, 25, 30, 36, 43):
+        for op in (2, 6, 9, 21, 23, 25, 36, 43):
             with self.assertRaises(WaveProgramError):
                 execute_wave32(words(*binary(op, 0, 256, 257), END))
 

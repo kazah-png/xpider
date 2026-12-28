@@ -46,6 +46,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add V_XNOR_B32 in both compact and extended encodings, plus
+  V_BFM_B32, V_BCNT_U32_B32 and both masked bit counts in VOP3A.
+  The low prefix count uses physical lane position even with sparse
+  EXEC; the high form copies its accumulator in wave32. Six
+  regressions cover published bytes, all mask widths and offsets,
+  every bit position, seeded inputs, aliasing and a guest texture.
+
 - Add HeapValidate and a busy-only HeapWalk over the existing synthetic
   process/private heap ledger. Check exact owned logical extents and
   caller-owned 40-byte walk records, distinguish exhaustion from invalid

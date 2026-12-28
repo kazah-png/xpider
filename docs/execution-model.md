@@ -3082,7 +3082,7 @@ without exposing or enumerating another real Windows heap.
   lowest active lane from a VGPR to an SGPR, or lane zero when EXEC is
   empty. Vector instructions with a general first source can broadcast an
   SGPR to all lanes; the VOP2 second source is still a VGPR.
-  `V_AND_B32`, `V_OR_B32`, `V_XOR_B32`, `V_LSHLREV_B32`, `V_LSHRREV_B32`
+  `V_AND_B32`, `V_OR_B32`, `V_XOR_B32`, `V_XNOR_B32`, `V_LSHLREV_B32`, `V_LSHRREV_B32`
   and `V_ASHRREV_I32` operate independently on active lanes without changing
   VCC. The reverse shifts take the low five bits of their first source as
   the count. `V_SUB_NC_U32` and `V_SUBREV_NC_U32` wrap at 32 bits and
@@ -3217,6 +3217,18 @@ without exposing or enumerating another real Windows heap.
   output. Only unmodified encodings are accepted. The shared
   source snapshot, literal, scalar-slot and EXEC publication
   rules apply, preserving SCC and VCC and inactive lanes.
+  V_XNOR_B32 uses VOP2 opcode 30 or promoted VOP3A opcode 286.
+  Four further VOP3A-only encodings construct a dword bit mask
+  (V_BFM_B32, 867), add the population count of SRC0 to SRC1
+  (V_BCNT_U32_B32, 868), or count bits preceding the current lane
+  in the low/high half of the wave (V_MBCNT_LO/HI_U32_B32, 869/870).
+  Mask widths and offsets use their low five bits, with truncation
+  at bit 32. The low masked count uses the lane's fixed position,
+  not its rank in EXEC; the high count in wave32 simply copies
+  SRC1. Addition wraps at 32 bits. All six encodings preserve
+  SCC, VCC and inactive lanes, and VOP3A requires zero unused SRC2
+  and no modifiers. Public AMD RDNA 2 sections 12.7 and 12.12
+  and LLVM 19.1.7 GFX10 encodings provide the reference.
   `V_FMA_F32` (opcode 331) is the first floating three-source operation.
   It forms the exact finite product and addend at a common integer
   binary scale and rounds the final value once to FP32, not through an

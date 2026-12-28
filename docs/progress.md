@@ -7723,6 +7723,21 @@ another bounded vector-layout family and corrects backend coverage,
 but does not add a new architectural stage or full AVX exception
 support. CPU stays 40%; exact weighted development stays 55.75%.
 
+### RDNA 2 bit-mask and wave32 population-count review
+
+Six unmodified VALU encodings now cover XNOR, bit-mask construction,
+population count and both wave-prefix count operations. The two
+masked forms use fixed lane positions independently of EXEC, with
+the high half empty in wave32; all results wrap at 32 bits and
+preserve SCC, VCC and inactive lanes. Six
+[regressions](../tests/test_rdna_bit_counts.py) use published GFX10
+bytes, 4,160 seeded/directed pairs per encoding, all 1,024 mask
+width/offset pairs, every single-bit prefix position with sparse
+masks, scalar and alias sources, reserved encodings and a 32-pixel
+guest texture across four CPU selections. This extends the existing
+integer wave subset, without adding a hardware scheduling or wave64
+stage. GPU stays 85%; exact weighted development stays 55.75%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:
