@@ -99,6 +99,10 @@ XMM_DUP_REG = 68
 XMM_DUP_MEM = 69
 XMM_PTEST_REG = 70
 XMM_PTEST_MEM = 71
+XMM_BLEND_REG = 72
+XMM_BLEND_MEM = 73
+XMM_BLEND_IMMEDIATE_KINDS = {0x0C: 0, 0x0D: 1, 0x0E: 2}
+XMM_BLEND_VARIABLE_KINDS = {0x10: 3, 0x14: 4, 0x15: 5}
 XMM_UNPACK_KINDS = {0x60: 0, 0x61: 1, 0x62: 2, 0x6C: 3,
                     0x68: 4, 0x69: 5, 0x6A: 6, 0x6D: 7}
 XMM_PACK_KINDS = {0x63: 0, 0x67: 1, 0x6B: 2}
@@ -108,7 +112,7 @@ XMM_OPERATIONS = (XMM_MOVE_REG, XMM_LOAD, XMM_STORE, XMM_ALU_REG, XMM_ALU_MEM,
                   XMM_EXTRACT_WORD, XMM_BYTE_MASK, XMM_DWORD_MASK, XMM_QWORD_MASK,
                   XMM_FP_SHUFFLE_REG, XMM_FP_SHUFFLE_MEM,
                   XMM_HALF_REG, XMM_HALF_LOAD, XMM_HALF_STORE, XMM_DUP_REG, XMM_DUP_MEM,
-                  XMM_PTEST_REG, XMM_PTEST_MEM)
+                  XMM_PTEST_REG, XMM_PTEST_MEM, XMM_BLEND_REG, XMM_BLEND_MEM)
 XMM_SHUFFLE_KINDS = {0x66: 0, 0xF3: 1, 0xF2: 2}
 XMM_SHIFT_KINDS = {
     (0x71, 2): 0, (0x71, 4): 1, (0x71, 6): 2,
@@ -407,6 +411,19 @@ def xmm_fp_shuffle(bits, dst, count, src=None, **address):
         plain = operation(XMM_FP_SHUFFLE_REG, dst, src)
     mode = count | (0x100 if bits == 64 else 0)
     return (*plain[:4], plain[4] | (mode << ADDRESS_KIND_SHIFT))
+
+
+def xmm_blend(kind, dst, count=0, src=None, **address):
+    """Select complete lanes by imm8 or the corresponding XMM0 sign bit."""
+    if type(kind) is not int or not 0 <= kind <= 5:
+        raise ValueError("unknown packed XMM blend")
+    if type(count) is not int or not 0 <= count <= 255 or (kind >= 3 and count):
+        raise ValueError("invalid packed XMM blend control")
+    if src is None:
+        plain = memory_operation(XMM_BLEND_MEM, dst, **address)
+    else:
+        plain = operation(XMM_BLEND_REG, dst, src)
+    return (*plain[:4], plain[4] | (((kind << 8) | count) << ADDRESS_KIND_SHIFT))
 
 
 def xmm_pack(kind, dst, src=None, **address):

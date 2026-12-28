@@ -736,18 +736,23 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
             return None
         return length, _nop, False
     if mandatory == 0x66 and second == 0x3A:
-        if length >= len(window) or window[length] != 0x42:
+        if length >= len(window) or window[length] not in (0x0C, 0x0D, 0x0E, 0x42):
             return None
+        third = window[length]
         decoded = _decode_modrm(window, length + 1, rex)
         if decoded is None:
             return None
         length, reg, operand = decoded
         if length >= len(window):
             return None
+        if third != 0x42:
+            bits = {0x0C: 32, 0x0D: 64, 0x0E: 16}[third]
+            return length + 1, _sse_blend(reg, operand, bits, window[length],
+                                          address + length + 1), False
         return length + 1, _sse_mpsad(reg, reg, operand, 128, window[length],
                                       address + length + 1), False
     if mandatory == 0x66 and second == 0x38:
-        if length >= len(window) or window[length] not in (*range(12), 0x17, 0x1C, 0x1D, 0x1E,
+        if length >= len(window) or window[length] not in (*range(12), 0x10, 0x14, 0x15, 0x17, 0x1C, 0x1D, 0x1E,
                                                       *PACKED_WIDEN_SIZES, 0x28, 0x29, 0x2A, 0x2B, 0x37, *range(0x38, 0x42)):
             return None
         third = window[length]
@@ -755,6 +760,9 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
         if decoded is None:
             return None
         length, reg, operand = decoded
+        if third in (0x10, 0x14, 0x15):
+            bits = {0x10: 8, 0x14: 32, 0x15: 64}[third]
+            return length, _sse_blend(reg, operand, bits, None, address + length), False
         if third == 0x2A:
             if operand[0] == "reg":
                 return None
@@ -1983,6 +1991,19 @@ def _decode_sse(window, address, length, rex, width, mandatory, second):
     if store:
         return length, _sse_store(reg, operand, scalar, aligned, next_rip), False
     return length, _sse_load(reg, operand, scalar, aligned, next_rip), False
+
+
+def _sse_blend(reg, operand, bits, immediate, next_rip):
+    def handler(cpu):
+        cpu.rip = next_rip
+        source = _vector_read(cpu, operand, next_rip, False)
+        left = cpu.xmm[f"xmm{reg}"]
+        control = cpu.xmm["xmm0"] if immediate is None else immediate
+        cpu.xmm[f"xmm{reg}"] = cpu._xmm_blend(
+            left, source, control, bits, variable=immediate is None)
+        return False
+
+    return handler
 
 
 def _sse_mpsad(reg, first, operand, bits, immediate, next_rip, *, vex=False):

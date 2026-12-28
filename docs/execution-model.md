@@ -329,6 +329,23 @@ m128 source (the existing relaxed data-alignment policy applies).
 VEX.L must be zero and encoded VEX.vvvv must be all ones; W is ignored.
 See [Intel SDM, PHMINPOSUW](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 
+The six legacy SSE4.1 blend forms now execute directly in all four
+execution selections. BLENDPS/BLENDPD/PBLENDW
+(`66 0F 3A 0C/0D/0E /r ib`) use the low four, two or eight
+immediate bits, respectively, to select complete 32-, 64- or 16-bit
+lanes from r/m rather than the old destination. PBLENDVB/BLENDVPS/BLENDVPD
+(`66 0F 38 10/14/15 /r`) instead select 8-, 32- or 64-bit lanes
+by their corresponding sign bit in the original XMM0. Both operands
+and the implicit mask are snapshotted before writing, including XMM0
+as source or destination. No floating-point transformation or flag
+change occurs, and the upper YMM half is preserved. The complete
+readable m128 span is checked even when every lane selects the old
+destination (existing relaxed synthetic packed-arithmetic alignment);
+RIP-relative immediate forms use the address after imm8. The Python
+JIT and native block emitter decode the operands and control once,
+and the emitted helper shares the direct native semantics.
+See [Intel SDM, BLENDPS/PD, PBLENDW, PBLENDVB and BLENDVPS/PD](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+
 Legacy MPSADBW (`66 0F 3A 42 /r ib`) and VMPSADBW
 (`VEX.128/256.66.0F3A.WIG 42 /r ib`) calculate eight unsigned
 four-byte absolute-difference sums in each independent 128-bit lane.

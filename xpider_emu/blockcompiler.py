@@ -291,8 +291,24 @@ def _decode_one(reader):
             if field & 7:
                 raise DecoderError("NOP requires opcode extension /0")
             return codegen.operation(codegen.NOP)
+        if second == 0x3A and operand_size and not code_segment:
+            third = reader.byte()
+            kind = codegen.XMM_BLEND_IMMEDIATE_KINDS.get(third)
+            if kind is None:
+                raise DecoderError("unsupported 66 0F 3A operation")
+            operand, field = _modrm(reader, rex)
+            count = reader.byte()
+            if operand.is_register:
+                return codegen.xmm_blend(kind, field, count, src=operand.register)
+            return codegen.xmm_blend(kind, field, count, **_address_fields(operand, reader))
         if second == 0x38 and operand_size and not code_segment:
             third = reader.byte()
+            if third in codegen.XMM_BLEND_VARIABLE_KINDS:
+                operand, field = _modrm(reader, rex)
+                kind = codegen.XMM_BLEND_VARIABLE_KINDS[third]
+                if operand.is_register:
+                    return codegen.xmm_blend(kind, field, src=operand.register)
+                return codegen.xmm_blend(kind, field, **_address_fields(operand, reader))
             if third == 0x17:
                 operand, field = _modrm(reader, rex)
                 if operand.is_register:

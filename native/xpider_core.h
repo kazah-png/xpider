@@ -282,6 +282,13 @@ XPIDER_API int xpider_xmm_shuffle(xpider_cpu *cpu, uint64_t operand,
 #define XPIDER_FP_SHUFFLE_MEMORY 0x200u
 XPIDER_API int xpider_xmm_fp_shuffle(xpider_cpu *cpu, uint64_t operand,
                                      unsigned reg, uint64_t mode);
+/* Legacy blend: imm8, kind 0..5 in bits 8..10, memory in bit 11.
+ * Kinds 0..2 are PS/PD/W immediate; 3..5 are VB/VPS/VPD with XMM0. */
+#define XPIDER_BLEND_MEMORY 0x800u
+#define XPIDER_BLEND_VALID(mode) ((mode) <= 0x5FFu && \
+    ((mode) < 0x300u || ((mode) & 0xFFu) == 0))
+XPIDER_API int xpider_xmm_blend(xpider_cpu *cpu, uint64_t operand,
+                                unsigned reg, uint64_t mode);
 /* Half move: high destination/source in bit 0, operation in bits 1..2. */
 #define XPIDER_HALF_REG 0u
 #define XPIDER_HALF_LOAD 2u

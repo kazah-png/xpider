@@ -854,6 +854,19 @@ class CPU:
         return result
 
     @staticmethod
+    def _xmm_blend(left: int, source: int, control: int, lane_bits: int,
+                   *, variable: bool = False) -> int:
+        """Select complete bit-pattern lanes; a variable mask uses sign bits."""
+        result = left
+        for lane in range(128 // lane_bits):
+            shift = lane * lane_bits
+            bit = shift + lane_bits - 1 if variable else lane
+            if control & (1 << bit):
+                mask = ((1 << lane_bits) - 1) << shift
+                result = (result & ~mask) | (source & mask)
+        return result
+
+    @staticmethod
     def _xmm_alignr(destination: int, source: int, immediate: int) -> int:
         shift = (immediate & 0xFF) * 8
         if shift >= 256:
@@ -1246,17 +1259,10 @@ class CPU:
             # PBLENDVB/BLENDVPS/BLENDVPD use XMM0 as the lane mask.
             _, reg, rm = self._modrm(rex)
             source = self._read_xmm_operand(rm, aligned=False)
-            destination = self.xmm[f"xmm{reg}"]
-            mask = self.xmm["xmm0"]
             bits = {0x10: 8, 0x14: 32, 0x15: 64}[opcode]
-            lane_mask = (1 << bits) - 1
-            result = destination
-            for lane in range(128 // bits):
-                if mask & (1 << (bits - 1 + bits * lane)):
-                    shift = bits * lane
-                    result = (result & ~(lane_mask << shift)) | (
-                        ((source >> shift) & lane_mask) << shift)
-            self.xmm[f"xmm{reg}"] = result
+            self.xmm[f"xmm{reg}"] = self._xmm_blend(
+                self.xmm[f"xmm{reg}"], source, self.xmm["xmm0"], bits,
+                variable=True)
             return
         if opcode == 0x00:
             # PSHUFB: each mask byte selects a source byte or zeroes it.
@@ -1496,13 +1502,8 @@ class CPU:
             immediate = self._fetch(1)
             bits = {0x0C: 32, 0x0D: 64, 0x0E: 16}[opcode]
             source = self._read_xmm_operand(rm, aligned=False)
-            destination = self.xmm[f"xmm{reg}"]
-            result = destination
-            for lane in range(128 // bits):
-                if immediate & (1 << lane):
-                    lane_mask = ((1 << bits) - 1) << (bits * lane)
-                    result = (result & ~lane_mask) | (source & lane_mask)
-            self.xmm[f"xmm{reg}"] = result
+            self.xmm[f"xmm{reg}"] = self._xmm_blend(
+                self.xmm[f"xmm{reg}"], source, immediate, bits)
             return
         raise UnsupportedInstruction(
             f"unsupported opcode 66 0f 3a {opcode:02x} at {start:#x}")

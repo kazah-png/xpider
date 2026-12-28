@@ -1320,6 +1320,15 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
     if (second == 0x3A && mandatory == 0x66) {
         uint8_t third;
         if (!fetch8(cpu, &third)) return 0;
+        if (third >= 0x0C && third <= 0x0E) {
+            uint8_t immediate;
+            if (!decode_modrm(cpu, rex, &reg, &op) ||
+                    !fetch8(cpu, &immediate)) return 0;
+            return xpider_xmm_blend(cpu,
+                op.kind == OP_REG ? (uint64_t)op.reg : address_of(cpu, &op, cpu->rip),
+                (unsigned)reg, ((third - 0x0Cu) << 8) | immediate |
+                (op.kind == OP_REG ? 0 : XPIDER_BLEND_MEMORY));
+        }
         if (third != 0x42) return -1;
         return run_mpsad(cpu, rex, 128, -1);
     }
@@ -1327,6 +1336,14 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
         uint8_t third;
         int kind;
         if (!fetch8(cpu, &third)) return 0;
+        if (third == 0x10 || third == 0x14 || third == 0x15) {
+            unsigned blend_kind = third == 0x10 ? 3u : third == 0x14 ? 4u : 5u;
+            if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+            return xpider_xmm_blend(cpu,
+                op.kind == OP_REG ? (uint64_t)op.reg : address_of(cpu, &op, cpu->rip),
+                (unsigned)reg, (blend_kind << 8) |
+                (op.kind == OP_REG ? 0 : XPIDER_BLEND_MEMORY));
+        }
         if (third == 0x17) {
             if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
             return xpider_xmm_ptest(cpu,
@@ -1976,6 +1993,43 @@ int xpider_xmm_fp_shuffle(xpider_cpu *cpu, uint64_t operand,
     }
     xmm_apply_fp_shuffle(cpu, reg, mode & XPIDER_FP_SHUFFLE_PD ? 64 : 32,
                          (unsigned)(mode & 0xFFu), low, high);
+    return 1;
+}
+
+int xpider_xmm_blend(xpider_cpu *cpu, uint64_t operand,
+                     unsigned reg, uint64_t mode) {
+    unsigned kind = (unsigned)((mode >> 8) & 7u);
+    static const unsigned widths[] = {32, 64, 16, 8, 32, 64};
+    uint64_t source[2], left[2], mask[2], result[2];
+    unsigned bits;
+    if (cpu == NULL || reg >= 16 ||
+            !XPIDER_BLEND_VALID(mode & ~UINT64_C(0x800))) return 0;
+    bits = widths[kind];
+    if (mode & XPIDER_BLEND_MEMORY) {
+        if (!load16(cpu, operand, 0, &source[0], &source[1])) return 0;
+    } else {
+        if (operand >= 16) return 0;
+        source[0] = cpu->xmm[operand][0];
+        source[1] = cpu->xmm[operand][1];
+    }
+    /* Every source, including the implicit mask, is snapshotted. This
+     * matters when either operand aliases XMM0 or the other operand. */
+    for (unsigned word = 0; word < 2; word++) {
+        left[word] = cpu->xmm[reg][word];
+        mask[word] = cpu->xmm[0][word];
+        result[word] = left[word];
+    }
+    for (unsigned lane = 0; lane < 128 / bits; lane++) {
+        unsigned word = lane * bits / 64;
+        unsigned shift = lane * bits % 64;
+        uint64_t lane_mask = width_mask(bits) << shift;
+        unsigned selected = kind < 3 ? (unsigned)((mode >> lane) & 1u)
+            : (unsigned)((mask[word] >> (shift + bits - 1)) & 1u);
+        if (selected) result[word] = (result[word] & ~lane_mask)
+                                   | (source[word] & lane_mask);
+    }
+    cpu->xmm[reg][0] = result[0];
+    cpu->xmm[reg][1] = result[1];
     return 1;
 }
 
