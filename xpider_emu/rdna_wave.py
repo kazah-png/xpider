@@ -671,13 +671,29 @@ TERNARY_U32 = {
 }
 # The low bits of the VOPC opcode are an outcome mask. FP32 uses the
 # fourth bit for unordered (NaN); integers only need less/equal/greater.
+# GFX10 splits FP16 ordered/unordered opcodes into two distinct ranges.
 COMPARE_F32 = range(16)
 COMPARE_I32 = range(128, 136)
 COMPARE_U32 = range(192, 200)
-COMPARE_OPS = frozenset((*COMPARE_F32, *COMPARE_I32, *COMPARE_U32))
+COMPARE_F16 = frozenset((*range(200, 208), *range(232, 240)))
+COMPARE_OPS = frozenset((*COMPARE_F32, *COMPARE_I32, *COMPARE_U32)) | COMPARE_F16
 
 
 def _compare(op: int, a: int, b: int) -> bool:
+    if op in COMPARE_F16:
+        predicate = op - (200 if op < 208 else 224)
+        a, b = a & 0xffff, b & 0xffff
+        if _is_nan_f16(a) or _is_nan_f16(b):
+            return bool(predicate & 8)
+        # Normalize both zero encodings before ordering the raw half bits.
+        if not a & 0x7fff:
+            a = 0
+        if not b & 0x7fff:
+            b = 0
+        a ^= 0xffff if a & 0x8000 else 0x8000
+        b ^= 0xffff if b & 0x8000 else 0x8000
+        outcome = 1 if a < b else 2 if a == b else 4
+        return bool(predicate & outcome)
     if op in COMPARE_F32:
         a, b = _float32(a), _float32(b)
         if math.isnan(a) or math.isnan(b):
@@ -854,15 +870,17 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             # Integer and selected FP32 operations use unmodified VOP3.
             # Never ignore ABS, OP_SEL, CLAMP, OMOD or NEG.
             half_convert = op in VOP3_HALF_CONVERSIONS
-            compare = op in COMPARE_OPS
+            half_cmpx = op - CMPX_OPCODE_OFFSET in COMPARE_F16
+            compare = op in COMPARE_OPS or half_cmpx
             select = op == V_CNDMASK_E64
             carry = op in CARRY_OPS
             mad64 = op in MAD64_OPS
             shift64 = op in SHIFT64_OPS
             dual = carry or mad64
             sdst = (word >> 8) & 0x7f if dual else 0
-            valid_dest = (dst < SGPR_COUNT or dst == VCC_LO) if compare else (
-                dst + (2 if mad64 or shift64 else 1) <= VGPR_COUNT)
+            valid_dest = (dst == EXEC_LO if half_cmpx else
+                          (dst < SGPR_COUNT or dst == VCC_LO) if compare else
+                          dst + (2 if mad64 or shift64 else 1) <= VGPR_COUNT)
             if ((op not in TERNARY_U32 and op not in FLOAT_TERNARY and op not in HALF_TERNARY
                  and op not in VOP3_BINARY and not half_convert and not compare and not select and not dual
                  and not shift64)
@@ -1564,9 +1582,15 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
         left = vector_source(src0, literal)
         if kind in ("compare", "compare-e64"):
             wide = kind == "compare-e64"
-            updates_exec = not wide and op - CMPX_OPCODE_OFFSET in COMPARE_OPS
+            updates_exec = op - CMPX_OPCODE_OFFSET in (
+                COMPARE_F16 if wide else COMPARE_OPS)
             predicate = op - CMPX_OPCODE_OFFSET if updates_exec else op
             right = vector_source(src1, literal) if wide else registers[src1]
+            if predicate in COMPARE_F16:
+                if src0 in FLOAT_INLINE:
+                    left = (single_to_half(FLOAT_INLINE[src0], 0),) * WAVE_LANES
+                if wide and src1 in FLOAT_INLINE:
+                    right = (single_to_half(FLOAT_INLINE[src1], 0),) * WAVE_LANES
             mask = sum(1 << lane for lane, (a, b) in enumerate(zip(left, right))
                        if exec_mask & (1 << lane) and _compare(predicate, a, b))
             if updates_exec:

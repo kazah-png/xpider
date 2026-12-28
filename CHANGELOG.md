@@ -6,6 +6,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Execute all sixteen FP16 ordered/unordered predicate pairs in
+  VOPC and VOP3A, including CMPX forms with the checked e64 EXEC
+  destination. Read typed half inline constants, ignore high source
+  halves, equate signed zeros and keep VCC/SCC independent of EXEC
+  intersections. Six regressions compare all half encodings, 64
+  public instruction forms, mask lifetimes and an authored texture.
+
+
 - Add legacy DPPS/DPPD and VEX.128 VDPPD, and correct the existing
   VDPPS.128/.256 product/broadcast masks and pairwise rounded sum.
   Decode all five forms directly in the Python JIT and native core;

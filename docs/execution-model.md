@@ -2853,8 +2853,10 @@ allocation-family ownership, not a separately enumerable process heap.
   The destination is a supported SGPR or VCC_LO, not a vector register:
   the new 32-bit mask contains only matching **active** lanes and clears
   inactive bits. A compare writing an SGPR preserves VCC, EXEC and SCC;
-  an explicit VCC destination replaces VCC only. CMPX e64, EXEC
-  destinations and all comparison modifiers remain outside this subset.
+  an explicit VCC destination replaces VCC only. FP16 CMPX e64 also
+  accepts the exact EXEC_LO destination as described below; other
+  CMPX e64 forms, other EXEC destinations and all comparison
+  modifiers remain outside this subset.
   `V_CNDMASK_B32_e64` (opcode 257) takes two independently selected
   data operands and a third mask source naming a supported SGPR or
   VCC_LO (not EXEC, an immediate or a VGPR). It selects the second
@@ -3053,12 +3055,29 @@ allocation-family ownership, not a separately enumerable process heap.
   LLVM 19.1.7 GFX10's `gfx10_asm_vop2.s` and `gfx10_asm_vop3.s`
   fixtures, not a physical GPU.
   The VOPC opcode selects the comparison outcomes: less, equal, greater
-  (and unordered for FP32). Signed I32 compares the interpreted signed
+  (and unordered for FP32/FP16). Signed I32 compares the interpreted signed
   values, not the raw dwords. FP32 equality includes either signed zero,
   and NaN selects only the unordered outcome, so e.g. ordered inequality
   and not-equal differ on NaN. Both always-false and always-true predicates
-  still honor EXEC. FP16/FP64 comparisons and class tests remain
-  unsupported. A synthetic PE selects two colors using a fractional-coordinate threshold.
+  still honor EXEC. The sixteen [FP16 predicates](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=169)
+  use VOPC/VOP3A opcodes 200–207 (false through ordered) and
+  232–239 (unordered through true), and CMPX 216–223/248–255.
+  They interpret the low binary16 halves, including gradual
+  subnormal values, signed-zero equality and both kinds of NaN
+  as unordered. Inline floating constants are encoded in FP16;
+  integer constants, literals and register words supply their
+  low 16 raw bits. Narrow CMP/CMPX use the existing bounded
+  source selectors; unmodified e64 CMP supports the checked
+  scalar/VCC destination and e64 CMPX requires EXEC_LO (126),
+  with SRC2 and all modifier fields zero. The full predicate
+  mask is calculated from pre-instruction sources and EXEC;
+  CMPX can only narrow EXEC and never writes VCC or SCC.
+  All 64 forms match [LLVM 19.1.7 VOPC](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/test/MC/AMDGPU/gfx10_asm_vopc.s),
+  [VOPC e64](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/test/MC/AMDGPU/gfx10_asm_vopc_e64.s)
+  and [VOPCX](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/test/MC/AMDGPU/gfx10_asm_vopcx.s)
+  encoding fixtures, not a physical GPU. FP64 comparisons, class
+  tests and configurable FP exceptions/modes remain unsupported.
+  Synthetic PEs select colors using fractional and half-precision thresholds.
   In this synthetic ABI `v0` starts with each lane's index and `v1` through
   `v31` start at zero. Successful completion writes all 32 final `v0`
   values to a separate aligned 128-byte VRAM span, lowest lane first.
