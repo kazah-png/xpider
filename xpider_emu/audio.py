@@ -48,6 +48,9 @@ MAX_COMPLETIONS = 256
 COMPLETION_LAYOUT = struct.Struct("<4Q")
 COMPLETION_STATS_LAYOUT = struct.Struct("<IIQ")
 CAPTURE_RANGE_LAYOUT = struct.Struct("<QQ")
+QUEUE_HEADER_LAYOUT = struct.Struct("<4I")
+QUEUE_BUFFER_LAYOUT = struct.Struct("<QII")
+VOICE_QUEUE_BYTES = QUEUE_HEADER_LAYOUT.size + (1 + MAX_PENDING_BUFFERS) * QUEUE_BUFFER_LAYOUT.size
 
 
 class VoiceState(NamedTuple):
@@ -63,6 +66,14 @@ class VoiceState(NamedTuple):
     resampling: int
     consumed_frames: int
     completed_buffers: int
+
+
+class VoiceQueueState(NamedTuple):
+    """Metadata only for the active buffer, its loop, and the pending FIFO."""
+
+    current: tuple[int, int] | None   # tag, source frames
+    pending: tuple[tuple[int, int], ...]
+    loop: tuple[int, int, int] | None  # inclusive start, exclusive end, future wraps
 
 
 class AudioVoice:
@@ -825,6 +836,19 @@ class AudioDevice:
                           voice.resampling_mode, voice.consumed_frames,
                           voice.completed_buffers)
 
+    def queue_state(self, handle: int) -> VoiceQueueState | None:
+        """Synchronize once, then observe active and pending buffer metadata."""
+        voice = self.voices.get(handle) if type(handle) is int else None
+        if voice is None:
+            return None
+        self.sync()
+        current = (voice.tag, voice.frames) if voice.active else None
+        loop = ((voice.loop_start, voice.loop_end,
+                 LOOP_INFINITE if voice.loop_remaining is None else voice.loop_remaining)
+                if voice.active and voice.loop else None)
+        return VoiceQueueState(current,
+                               tuple((tag, frames) for _, frames, tag in voice.pending), loop)
+
     def _completion_voice(self, handle: int):
         return self.voices.get(handle) if type(handle) is int else None
 
@@ -911,7 +935,7 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "SetVoiceOutputMatrixRamp",
                  "SetVoicePaused", "SetVoiceSampleRate", "SetVoiceSampleRateRamp",
                  "SetVoiceResamplingMode", "SetVoiceLoopRegion", "SetVoiceStartDelay", "VoicePosition",
-                 "FramesRendered", "GetVoiceState",
+                 "FramesRendered", "GetVoiceState", "GetVoiceQueueState",
                  "ReadVoiceCompletion", "ReadVoiceCompletions", "GetVoiceCompletionStats", "FlushVoiceQueue", "StopVoice",
                  "SetVoicePosition", "SetVoiceLoopCount", "VoiceLoopCount") + tuple(
                      f"{action}{suffix}TaggedBuffer"
@@ -1107,6 +1131,27 @@ def audio_services(device: AudioDevice, memory):
         memory.write(pointer, VOICE_STATE_LAYOUT.pack(*state))
         return 1
 
+    def get_voice_queue_state(handle=0, pointer=0, size=0, *_rest):
+        if (memory is None or device._completion_voice(handle) is None
+                or type(pointer) is not int or pointer <= 0
+                or type(size) is not int or not 0 <= size <= COUNTER_MAX
+                or (size & 0xFFFFFFFF) != VOICE_QUEUE_BYTES):
+            return 0
+        try:
+            memory.check_write(pointer, VOICE_QUEUE_BYTES)
+        except MemoryFault:
+            return 0
+        state = device.queue_state(handle)
+        start, end, repeats = state.loop or (0, 0, 0)
+        data = bytearray(QUEUE_HEADER_LAYOUT.pack(
+            int(state.current is not None), len(state.pending), start, end))
+        data.extend(QUEUE_BUFFER_LAYOUT.pack(*(state.current or (0, 0)), repeats))
+        for tag, frames in state.pending:
+            data.extend(QUEUE_BUFFER_LAYOUT.pack(tag, frames, 0))
+        data.extend(bytes((MAX_PENDING_BUFFERS - len(state.pending)) * QUEUE_BUFFER_LAYOUT.size))
+        memory.write(pointer, data)
+        return 1
+
     def read_voice_completion(handle=0, pointer=0, *_rest):
         if device._completion_voice(handle) is None or not pointer or memory is None:
             return 0
@@ -1215,6 +1260,7 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "VoicePosition"): voice_position,
         ("audio.dll", "FramesRendered"): frames_rendered,
         ("audio.dll", "GetVoiceState"): get_voice_state,
+        ("audio.dll", "GetVoiceQueueState"): get_voice_queue_state,
         **{("audio.dll", f"{name}{suffix}TaggedBuffer"):
            tagged_pcm(action, channels, sample_bytes, floating)
            for suffix, channels, sample_bytes, floating in _TAGGED_FORMATS

@@ -4882,6 +4882,26 @@ allocation-family ownership, not a separately enumerable process heap.
   invalid interval returns 0 without rendering; a finite loop that runs out
   of wraps during synchronization also rejects the change. Success returns 1.
   Replacement resets the region.
+- `GetVoiceQueueState(handle, output, size)` synchronizes once and
+  returns a non-consuming, fixed 96-byte metadata snapshot. The low
+  DWORD of size must be 96. The complete writable range and voice handle
+  are validated before synchronization. The 16-byte header contains
+  four little-endian DWORDs: active (0 or 1), pending count (0..4,
+  excluding current), active loop start and exclusive loop end
+  (both zero when not wrapping). At offset 16 the current-buffer record
+  contains QWORD tag, DWORD source-frame length, DWORD remaining wraps
+  (0xffffffff unbounded, zero without wrapping). It is all zero while
+  idle, even when GetVoiceState still describes a completed or stopped
+  buffer. Four 16-byte records at offsets 32, 48, 64 and 80 contain
+  QWORD tag, DWORD source-frame length, and reserved DWORD zero for
+  pending buffers in FIFO order. Unused records are zero-filled. A
+  zero tag is not an absence sentinel; the active and count fields
+  disambiguate it. Completion, flush, replacement and cancellation
+  update the snapshot at the same clock boundary as the existing
+  voice state. The query neither consumes completion records nor
+  modifies playback beyond the normal elapsed-time synchronization.
+  It returns 1 on success, 0 with no output or synchronization on
+  invalid arguments. No PCM payload or native audio API is exposed.
 - `SetVoiceLoopCount(handle, repeats)` limits the number of future
   end-to-start wraps in an active looping buffer. Counts are full
   integers from 0 to 0xfffffffe; invalid handles/counts fail before

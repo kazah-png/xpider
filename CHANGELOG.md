@@ -6,6 +6,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- GetVoiceQueueState observes active and pending PCM metadata in a fixed
+  96-byte record with QWORD tags, source lengths, and the current loop
+  region/count. Empty and unused records are cleared; the query checks
+  the full writable span before synchronizing and consumes neither
+  queued buffers nor completion records. Six regressions cover FIFO
+  crossings, exact spans/limits, loop tails, cancellation, and repeated
+  authored imports.
+
 - Expose the fixed ideal processor through GetThreadIdealProcessorEx,
   SetThreadIdealProcessorEx and SetThreadIdealProcessor. Check the
   full four-byte PROCESSOR_NUMBER and optional aliased output;
