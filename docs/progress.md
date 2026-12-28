@@ -7102,6 +7102,27 @@ already-modeled scalar half numeric family, without new packed data
 selection, FP mode, exceptions or hardware dispatch. Exact weighted
 development remains 54.64%.
 
+### System timing and scheduler idle-accounting review
+
+GetSystemTimes now queries the actual positive scheduler clock jumps
+separately from accumulated per-thread dispatch counts. The single
+synthetic processor's kernel duration equals its idle duration;
+there is no separate kernel execution state. Each elapsed counter
+uses 100 ns units with independent saturation. Closed worker history
+still contributes to user time, and external clock edits or wrapping
+do not synthesize idle time. All three output records are independently
+optional and preflighted before publication.
+
+Six [regressions](../tests/test_system_times.py) cover 4,096 seeded
+idle/dispatch ledger steps, external clock edits, saturation, all
+optional output combinations, invalid and overlapping spans, closed
+worker history, real cooperative sleep/wait and repeated authored
+GetSystemTimes imports across all four CPU selections. System user
+time matches existing process-time accounting. Kernel/services
+remains 46%: new observation of the existing scheduler does not
+introduce real kernel/user execution modes, additional processors
+or new scheduling policy. Exact weighted development remains 54.64%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

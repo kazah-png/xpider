@@ -1307,6 +1307,24 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   last termination tick. No external process, host CPU-time or
   process-access-rights query is implemented.
 - With `--win32-threads`,
+  [`GetSystemTimes`](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getsystemtimes)
+  accepts three independently optional eight-byte FILETIME output
+  records (idle, kernel and user). The scheduler accounts for the
+  actual positive time jump when every runnable thread is blocked and
+  it advances to the next deadline, independently of the wrapping
+  CPU clock. External edits, ordinary dispatches, yields and blocked
+  time while another thread runs are not idle jumps. Ten 100-ns units
+  are counted per jumped microsecond, and user time is the same sum of
+  recorded dispatches reported by GetProcessTimes, including closed
+  worker histories and the current query's dispatch. Because there is
+  no distinct kernel execution or other guest process, kernel time
+  equals idle time here (the public API includes idle in kernel time).
+  Converted counts saturate independently at uint64. All present
+  output spans are preflighted and must be disjoint; invalid pointers
+  return 0/error 87 without writing, success returns 1 and preserves
+  last error, even with no requested outputs. No host CPU accounting
+  or multiprocessor sampling is performed.
+- With `--win32-threads`,
   [`GetCurrentProcess`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getcurrentprocess)
   returns the 64-bit current-process pseudo-handle (-1) and
   [`GetCurrentProcessId`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getcurrentprocessid)

@@ -53,6 +53,7 @@ THREAD_SYMBOLS = frozenset(("CreateThread", "GetCurrentThread", "GetCurrentThrea
                             "GetThreadId", "GetExitCodeThread", "GetThreadTimes", "ExitThread", "CloseHandle",
                             "GetLastError", "SetLastError", "GetCurrentProcess",
                             "GetCurrentProcessId", "GetProcessId", "GetProcessIdOfThread", "GetProcessTimes",
+                            "GetSystemTimes",
                             "SuspendThread", "ResumeThread", "GetThreadPriority", "SetThreadPriority",
                             "GetThreadGroupAffinity", "SetThreadGroupAffinity", "SetThreadAffinityMask",
                             "GetThreadIdealProcessorEx", "SetThreadIdealProcessorEx",
@@ -134,6 +135,7 @@ class Scheduler:
         self._clock_observers = []
         self.thread_handles: dict[int, int] = {}
         self._yield_requested = False
+        self.idle_ticks = 0
         self.adopt_current()
 
     def adopt_current(self) -> None:
@@ -195,6 +197,12 @@ class Scheduler:
     def account_dispatch(self) -> None:
         """Charge one synthetic microsecond to the thread starting a step."""
         self.threads[self.index].execution_ticks += 1
+
+    def advance_idle(self, deadline: int) -> None:
+        """Charge only actual scheduler jumps, never a wrap or external clock edit."""
+        delta = max(0, deadline - self.cpu.tsc)
+        self.idle_ticks += delta
+        self.cpu.tsc += delta
 
     def switch(self) -> bool:
         """Move to the next runnable thread; return False when all finished."""
@@ -619,6 +627,32 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
         return write_times((created, exited, kernel, user), threads[0].creation_tick,
                            exit_tick, sum(t.execution_ticks for t in threads))
 
+    def get_system_times(idle=0, kernel=0, user=0, *_args):
+        # Windows permits any of the three outputs to be omitted. In
+        # this one-processor synthetic system no kernel instructions or
+        # other processes exist, so kernel time consists of idle time.
+        pointers = (idle, kernel, user)
+        if any(type(p) is not int or p < 0 for p in pointers):
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        present = [p for p in pointers if p]
+        if any(abs(a-b) < 8 for i, a in enumerate(present) for b in present[i+1:]):
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        try:
+            for pointer in present:
+                scheduler.memory.check_write(pointer, 8)
+        except MemoryFault:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        idle_time = min(FILETIME_MAX, scheduler.idle_ticks * FILETIME_PER_TICK)
+        user_time = min(FILETIME_MAX, FILETIME_PER_TICK *
+                        sum(t.execution_ticks for t in scheduler.threads))
+        for pointer, value in zip(pointers, (idle_time, idle_time, user_time)):
+            if pointer:
+                scheduler.memory.write(pointer, value.to_bytes(8, "little"))
+        return 1
+
     def exit_thread(code, *_args):
         raise ThreadExit(code)
 
@@ -631,6 +665,7 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
         "GetCurrentProcessId": lambda *_args: SYNTHETIC_PROCESS_ID,
         "GetProcessId": get_process_id,
         "GetProcessTimes": get_process_times,
+        "GetSystemTimes": get_system_times,
         "GetProcessIdOfThread": get_process_id_of_thread,
         "SuspendThread": suspend_thread,
         "ResumeThread": resume_thread,

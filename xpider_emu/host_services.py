@@ -155,7 +155,7 @@ class HostServiceCPU(CPU):
                         raise CPUError("every guest thread is blocked")
                     # An idle guest does not retire any instructions. Advance
                     # only its virtual clock to the next timed wakeup.
-                    self.tsc = max(self.tsc, deadline)
+                    scheduler.advance_idle(deadline)
                     scheduler.wake_sleepers(self.tsc)
                     # A timed wait may have ended while its thread is still
                     # suspended. Continue to the next deadline, if any.

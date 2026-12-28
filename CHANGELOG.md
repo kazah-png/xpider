@@ -6,6 +6,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Count actual scheduler idle jumps separately from thread dispatches,
+  and expose checked optional FILETIME records via GetSystemTimes.
+  In the synthetic single-processor model kernel duration includes
+  idle time, and user duration includes all recorded dispatches.
+  Six regressions cover clock edits, retained worker history,
+  saturation, optional/invalid outputs and authored timed sleeps.
+
+
 - Execute the unmodified VOP3A V_FMA_F16 opcode with exact finite
   product-plus-sum on the binary16 subnormal product grid, rounded
   once. Retain the old upper destination half as specified for low
