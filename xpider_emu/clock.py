@@ -104,6 +104,30 @@ def clock_services(cpu, scheduler=None, memory=None, *, set_last_error=None):
         memory.write(pointer, data)
         return 0
 
+    def query_interrupt_time(pointer=0, *_rest):
+        # Thread sleeps and scheduler idle jumps are working-state time,
+        # not system suspend. There is no power-state bias or hardware
+        # interpolation; all four accessors use the same elapsed clock.
+        value = min(FILETIME_MAX, cpu.tsc * FILETIME_PER_TICK)
+        return write_time(pointer, value.to_bytes(8, "little"))
+
+    def query_unbiased_interrupt_time(pointer=0, *_rest):
+        try:
+            query_interrupt_time(pointer)
+        except (MemoryFault, ValueError):
+            return invalid_conversion()
+        return 1
+
+    def compare_filetime(first=0, second=0, *_rest):
+        # LONG has no failure sentinel distinct from the ordering result.
+        # As for void time queries, malformed input is a guest diagnostic.
+        if (memory is None or any(type(p) is not int or p <= 0
+                                  for p in (first, second))):
+            raise ValueError("invalid FILETIME comparison pointer")
+        a = int.from_bytes(memory.read(first, 8), "little")
+        b = int.from_bytes(memory.read(second, 8), "little")
+        return ((a > b) - (a < b)) & MASK32  # LONG in EAX
+
     def get_system_time_as_filetime(pointer=0, *_args):
         return write_time(pointer, absolute_time().to_bytes(8, "little"))
 
@@ -244,6 +268,11 @@ def clock_services(cpu, scheduler=None, memory=None, *, set_last_error=None):
         ("kernel32.dll", "GetTickCount64"): get_tick_count64,
         ("kernel32.dll", "QueryPerformanceCounter"): query_performance_counter,
         ("kernel32.dll", "QueryPerformanceFrequency"): query_performance_frequency,
+        ("kernel32.dll", "QueryInterruptTime"): query_interrupt_time,
+        ("kernel32.dll", "QueryInterruptTimePrecise"): query_interrupt_time,
+        ("kernel32.dll", "QueryUnbiasedInterruptTime"): query_unbiased_interrupt_time,
+        ("kernel32.dll", "QueryUnbiasedInterruptTimePrecise"): query_interrupt_time,
+        ("kernel32.dll", "CompareFileTime"): compare_filetime,
         ("kernel32.dll", "GetSystemTimeAsFileTime"): get_system_time_as_filetime,
         ("kernel32.dll", "GetSystemTimePreciseAsFileTime"): get_system_time_as_filetime,
         ("kernel32.dll", "GetSystemTime"): get_system_time,
@@ -263,7 +292,9 @@ def clock_services(cpu, scheduler=None, memory=None, *, set_last_error=None):
 
 CLOCK_SYMBOLS = ("GetTickCount", "GetTickCount64",
                  "QueryPerformanceCounter", "QueryPerformanceFrequency", "Sleep",
-                 "SwitchToThread", "GetSystemTimeAsFileTime",
+                 "SwitchToThread", "QueryInterruptTime", "QueryInterruptTimePrecise",
+                 "QueryUnbiasedInterruptTime", "QueryUnbiasedInterruptTimePrecise",
+                 "CompareFileTime", "GetSystemTimeAsFileTime",
                  "GetSystemTimePreciseAsFileTime", "GetSystemTime",
                  "FileTimeToSystemTime", "SystemTimeToFileTime",
                  "FileTimeToDosDateTime", "DosDateTimeToFileTime",

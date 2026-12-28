@@ -6,6 +6,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Query elapsed 100 ns interrupt time via all four named methods in
+  the deterministic working-state clock, and compare complete FILETIME
+  records as unsigned values with a Win64 LONG result. Six regressions
+  cover units, saturation, scheduler idle time, full-width ordering,
+  invalid spans and repeated authored imports in all four CPU modes.
+
+
 - Select raw FP16 minima, maxima and medians using the ordinary
   e32/e64 min/max and three-source VOP3A min3/max3/med3 encodings,
   with the fixed IEEE-style NaN payload and signed-zero rules.

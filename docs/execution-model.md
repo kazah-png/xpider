@@ -1465,6 +1465,29 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   returns the low 32 bits of that value and wraps after `2^32` guest milliseconds.
   `QueryPerformanceCounter` writes `tsc` and `QueryPerformanceFrequency`
   reports 1 MHz, so every timestamp is reproducible.
+- [`QueryInterruptTime`](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryinterrupttime),
+  [`QueryInterruptTimePrecise`](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryinterrupttimeprecise),
+  [`QueryUnbiasedInterruptTime`](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryunbiasedinterrupttime)
+  and [`QueryUnbiasedInterruptTimePrecise`](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryunbiasedinterrupttimeprecise)
+  publish the exact eight-byte elapsed count `min(2^64-1, 10*tsc)`,
+  in 100 ns units without the UTC origin. The synthetic machine
+  remains in its working state, including thread sleeps and scheduler
+  idle jumps, so biased/unbiased and coarse/precise results share
+  the same microsecond-resolution counter. No hardware interrupt,
+  power-state suspension, timer-resolution change or interpolation
+  is modeled. The BOOL unbiased query returns 1 on success, or 0
+  with optional last error 87 for invalid output; the other three
+  have void semantics and diagnose invalid output. Successful calls
+  preserve last error and do not advance the clock.
+- [`CompareFileTime`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-comparefiletime)
+  compares two fully readable eight-byte records without calendar
+  conversion or clock access. This synthetic comparison orders
+  unsigned raw FILETIME values across the entire uint64 domain,
+  including values outside the conversion domain. The signed LONG
+  result -1, 0 or 1 is encoded in the low DWORD of RAX. Identical
+  and overlapping input spans are allowed; both are read in full.
+  Null or invalid pointers produce a terminal guest diagnostic,
+  rather than an invented ordering result. No input is changed.
 - [`GetSystemTimeAsFileTime`](https://learn.microsoft.com/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemtimeasfiletime)
   and [`GetSystemTimePreciseAsFileTime`](https://learn.microsoft.com/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemtimepreciseasfiletime)
   write one little-endian 64-bit UTC FILETIME: `116444736000000000 + 10*tsc`

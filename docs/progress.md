@@ -6989,6 +6989,25 @@ nonpacked half numeric family, rather than introducing packed
 math, FP mode, modifiers or a new pipeline. Exact weighted
 development remains 54.39%.
 
+### Elapsed interrupt-time and FILETIME ordering review
+
+All four named interrupt-time queries expose the same saturated
+100 ns counter in the permanently working synthetic system. Idle
+scheduler jumps count as elapsed working-state time, not system
+suspend; there is no bias, hardware interpolation or timer-resolution
+control. CompareFileTime compares the raw unsigned eight-byte records
+without calendar conversion or virtual clock access. Its signed LONG
+ordering result is encoded in the low DWORD, including -1.
+
+Six [regressions](../tests/test_interrupt_clock.py) check 4,096 seeded
+elapsed counter witnesses, more than 12,000 ordered full-width pairs
+using independent high/low DWORD comparisons, sleep and idle jumps,
+exact and invalid spans, input aliases and repeated authored imports
+across all four CPU selections. Kernel/services remains 46%:
+these accessors extend the existing deterministic clock rather than
+introducing a new source or scheduler. Exact weighted development
+remains 54.39%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:
