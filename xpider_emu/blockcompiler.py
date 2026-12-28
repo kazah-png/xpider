@@ -293,6 +293,12 @@ def _decode_one(reader):
             return codegen.operation(codegen.NOP)
         if second == 0x3A and operand_size and not code_segment:
             third = reader.byte()
+            if third == 0x0F:
+                operand, field = _modrm(reader, rex)
+                count = reader.byte()
+                if operand.is_register:
+                    return codegen.xmm_alignr(field, count, src=operand.register)
+                return codegen.xmm_alignr(field, count, **_address_fields(operand, reader))
             kind = codegen.XMM_BLEND_IMMEDIATE_KINDS.get(third)
             if kind is None:
                 raise DecoderError("unsupported 66 0F 3A operation")

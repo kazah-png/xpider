@@ -346,6 +346,20 @@ JIT and native block emitter decode the operands and control once,
 and the emitted helper shares the direct native semantics.
 See [Intel SDM, BLENDPS/PD, PBLENDW, PBLENDVB and BLENDVPS/PD](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 
+Legacy XMM PALIGNR (`66 0F 3A 0F /r ib`) also executes directly
+in all four selections. It takes sixteen bytes from the concatenation
+of the complete r/m source followed by the old destination, starting
+at the unsigned immediate byte offset, with zeros beyond the
+32-byte concatenation. Counts of 32 or higher therefore produce zero,
+but still require the complete readable memory operand (relaxed
+synthetic alignment). Legacy execution leaves the upper YMM half
+and flags intact; register aliases read the original operands.
+RIP-relative memory addresses include the immediate byte. The emitted
+helper shares its lane implementation with the direct native VEX
+forms, which retain their separate 128-bit lane and upper-half rules.
+The unprefixed MMX encoding is not part of this implementation.
+See [Intel SDM, PALIGNR](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+
 Legacy MPSADBW (`66 0F 3A 42 /r ib`) and VMPSADBW
 (`VEX.128/256.66.0F3A.WIG 42 /r ib`) calculate eight unsigned
 four-byte absolute-difference sums in each independent 128-bit lane.

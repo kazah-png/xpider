@@ -6887,6 +6887,23 @@ the interfaces expose the already documented absent-headset
 model without new peripheral behavior. Exact weighted development
 remains 54.14%.
 
+### Legacy PALIGNR execution review
+
+The previously interpreted XMM PALIGNR now has decoded Python JIT,
+direct native and emitted block execution. A common native lane
+helper also serves VPALIGNR. All unsigned byte counts, complete source
+reads (even for zero results), register aliases, flags and legacy
+upper-half preservation agree on the supported synthetic forms.
+
+Six [regressions](../tests/test_palignr.py) cover all 256 counts in
+three operand routes across the four engines, 768 independently
+checked host SSSE3 results, RIP/SIB addressing, exact and invalid
+spans, and malformed block IR. The existing five VPALIGNR
+regressions continue to check VEX lane behavior. CPU remains 39%
+and recompiler coverage remains 98%: this adds execution paths for
+an existing interpreted instruction, not a new instruction family.
+Exact weighted development remains 54.14%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

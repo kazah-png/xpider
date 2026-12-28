@@ -742,7 +742,7 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
             return None
         return length, _nop, False
     if mandatory == 0x66 and second == 0x3A:
-        if length >= len(window) or window[length] not in (0x0C, 0x0D, 0x0E, 0x42, 0x60, 0x61, 0x62, 0x63):
+        if length >= len(window) or window[length] not in (0x0C, 0x0D, 0x0E, 0x0F, 0x42, 0x60, 0x61, 0x62, 0x63):
             return None
         third = window[length]
         decoded = _decode_modrm(window, length + 1, rex)
@@ -755,6 +755,9 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
             return length + 1, _sse_string_compare(third, reg, operand, window[length],
                                                    64 if rex & 8 else 32,
                                                    address + length + 1), False
+        if third == 0x0F:
+            return length + 1, _sse_alignr(reg, operand, window[length],
+                                           address + length + 1), False
         if third != 0x42:
             bits = {0x0C: 32, 0x0D: 64, 0x0E: 16}[third]
             return length + 1, _sse_blend(reg, operand, bits, window[length],
@@ -2001,6 +2004,17 @@ def _decode_sse(window, address, length, rex, width, mandatory, second):
     if store:
         return length, _sse_store(reg, operand, scalar, aligned, next_rip), False
     return length, _sse_load(reg, operand, scalar, aligned, next_rip), False
+
+
+def _sse_alignr(reg, operand, immediate, next_rip):
+    def handler(cpu):
+        cpu.rip = next_rip
+        source = _vector_read(cpu, operand, next_rip, False)
+        cpu.xmm[f"xmm{reg}"] = cpu._xmm_alignr(
+            cpu.xmm[f"xmm{reg}"], source, immediate)
+        return False
+
+    return handler
 
 
 def _sse_blend(reg, operand, bits, immediate, next_rip):

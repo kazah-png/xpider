@@ -6,6 +6,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Compile legacy XMM PALIGNR directly in the Python JIT, native
+  interpreter and emitted blocks. Share the native lane helper with
+  VPALIGNR without changing its lane boundaries or destination width.
+  Six regressions compare all 256 immediate values, register aliases,
+  complete memory operands, RIP/SIB addresses and 768 SSSE3 hardware
+  results; flags and the legacy upper YMM half remain unchanged.
+
+
 - FileIdBothDirectoryInfo and FileIdBothDirectoryRestartInfo return
   complete synthetic directory entries with the 64-bit file ID at
   offset 96, zero short-name fields and UTF-16 names at offset 104.

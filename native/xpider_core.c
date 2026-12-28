@@ -1330,6 +1330,15 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
                 (unsigned)reg, ((third - 0x0Cu) << 8) | immediate |
                 (op.kind == OP_REG ? 0 : XPIDER_BLEND_MEMORY));
         }
+        if (third == 0x0F) {
+            uint8_t immediate;
+            if (!decode_modrm(cpu, rex, &reg, &op) ||
+                    !fetch8(cpu, &immediate)) return 0;
+            return xpider_xmm_alignr(cpu,
+                op.kind == OP_REG ? (uint64_t)op.reg : address_of(cpu, &op, cpu->rip),
+                (unsigned)reg, immediate |
+                (op.kind == OP_REG ? 0 : XPIDER_ALIGNR_MEMORY));
+        }
         if (third >= 0x60 && third <= 0x63)
             return run_pcmpstr(cpu, rex, third, 0);
         if (third != 0x42) return -1;
@@ -1996,6 +2005,40 @@ int xpider_xmm_fp_shuffle(xpider_cpu *cpu, uint64_t operand,
     }
     xmm_apply_fp_shuffle(cpu, reg, mode & XPIDER_FP_SHUFFLE_PD ? 64 : 32,
                          (unsigned)(mode & 0xFFu), low, high);
+    return 1;
+}
+
+static void alignr_lane(const uint64_t *left, const uint64_t *source,
+                        unsigned count, uint64_t *result) {
+    uint64_t combined[4] = {source[0], source[1], left[0], left[1]};
+    for (unsigned i = 0; i < 2; i++) {
+        unsigned bit = count * 8 + i * 64;
+        unsigned word = bit / 64;
+        unsigned offset = bit % 64;
+        if (word >= 4) {
+            result[i] = 0;
+            continue;
+        }
+        uint64_t low = combined[word];
+        uint64_t high = word + 1 < 4 ? combined[word + 1] : 0;
+        result[i] = offset ? (low >> offset) | (high << (64 - offset)) : low;
+    }
+}
+
+int xpider_xmm_alignr(xpider_cpu *cpu, uint64_t operand,
+                      unsigned reg, uint64_t mode) {
+    uint64_t source[2], result[2];
+    if (cpu == NULL || reg >= 16 || mode > 0x1FFu) return 0;
+    if (mode & XPIDER_ALIGNR_MEMORY) {
+        if (!load16(cpu, operand, 0, &source[0], &source[1])) return 0;
+    } else {
+        if (operand >= 16) return 0;
+        source[0] = cpu->xmm[operand][0];
+        source[1] = cpu->xmm[operand][1];
+    }
+    alignr_lane(cpu->xmm[reg], source, (unsigned)(mode & 0xFFu), result);
+    cpu->xmm[reg][0] = result[0];
+    cpu->xmm[reg][1] = result[1];
     return 1;
 }
 
@@ -3940,8 +3983,8 @@ static int run_vex_lane_transfer2(xpider_cpu *cpu, struct vex_prefix *vex,
                                   unsigned opcode) {
     struct operand op;
     uint64_t next_rip, immediate = 0;
-    uint64_t left[4], source[4], result[4], combined[4];
-    unsigned index, i;
+    uint64_t left[4], source[4], result[4];
+    unsigned index;
     int reg;
     if (vex->map != 3 || vex->pp != 1) return -2;
     if (opcode == 0x18 || opcode == 0x38) {
@@ -3987,37 +4030,15 @@ static int run_vex_lane_transfer2(xpider_cpu *cpu, struct vex_prefix *vex,
     if (opcode == 0x0F) {
         /* VPALIGNR concatenates vvvv:r/m and shifts right by whole bytes
          * inside each 128-bit lane. */
-        unsigned shift;
         if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
         if (!fetch_n(cpu, 1, &immediate)) return 0;
         next_rip = cpu->rip;
         if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
             return 0;
         read_vec(cpu, (int)vex->vvvv, vex->bits, left);
-        /* Keep the full unsigned count: 32 bytes or more shifts
-         * both halves beyond the concatenation, producing zeros. */
-        shift = (unsigned)(immediate & 0xFF) * 8;
-        for (index = 0; index < vex->bits / 64; index += 2) {
-            for (i = 0; i < 4; i++) {
-                if (i < 2) combined[i] = source[index + i];
-                else combined[i] = left[index + i - 2];
-            }
-            for (i = 0; i < 2; i++) {
-                unsigned bit = shift + i * 64;
-                unsigned word = bit / 64;
-                unsigned offset = bit % 64;
-                uint64_t low, high;
-                if (word >= 4) {
-                    result[index + i] = 0;
-                    continue;
-                }
-                low = combined[word];
-                high = word + 1 < 4 ? combined[word + 1] : 0;
-                result[index + i] = offset
-                                    ? ((low >> offset) | (high << (64 - offset)))
-                                    : low;
-            }
-        }
+        for (index = 0; index < vex->bits / 64; index += 2)
+            alignr_lane(left + index, source + index,
+                        (unsigned)(immediate & 0xFFu), result + index);
         write_vec(cpu, reg, vex->bits, result);
         return 1;
     }

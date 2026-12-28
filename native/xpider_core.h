@@ -282,6 +282,10 @@ XPIDER_API int xpider_xmm_shuffle(xpider_cpu *cpu, uint64_t operand,
 #define XPIDER_FP_SHUFFLE_MEMORY 0x200u
 XPIDER_API int xpider_xmm_fp_shuffle(xpider_cpu *cpu, uint64_t operand,
                                      unsigned reg, uint64_t mode);
+/* Legacy byte alignment: imm8 and memory in bit 8. */
+#define XPIDER_ALIGNR_MEMORY 0x100u
+XPIDER_API int xpider_xmm_alignr(xpider_cpu *cpu, uint64_t operand,
+                                 unsigned reg, uint64_t mode);
 /* Legacy blend: imm8, kind 0..5 in bits 8..10, memory in bit 11.
  * Kinds 0..2 are PS/PD/W immediate; 3..5 are VB/VPS/VPD with XMM0. */
 #define XPIDER_BLEND_MEMORY 0x800u
