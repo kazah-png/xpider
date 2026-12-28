@@ -228,7 +228,10 @@ class InputDeviceTests(unittest.TestCase):
         self.assertEqual(set(placeholders), {("input.dll", name) for name in INPUT_SYMBOLS}
                          | {(module, name) for module in XINPUT_MODULES for name in XINPUT_SYMBOLS}
                          | {(module, name) for module in ("xinput1_4.dll", "xinput1_3.dll")
-                            for name in ("XInputEnable", "XInputGetKeystroke", "XInputGetBatteryInformation")})
+                            for name in ("XInputEnable", "XInputGetKeystroke", "XInputGetBatteryInformation")}
+                         | {("xinput1_4.dll", "XInputGetAudioDeviceIds"),
+                            ("xinput1_3.dll", "XInputGetDSoundAudioDeviceGuids"),
+                            ("xinput9_1_0.dll", "XInputGetDSoundAudioDeviceGuids")})
         for (dll, name), callback in placeholders.items():
             self.assertEqual(callback(), 0 if dll == "input.dll" or name == "XInputEnable" else 1167)
 

@@ -60,6 +60,9 @@ XINPUT_MODULES = ("xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll")
 XINPUT_SYMBOLS = ("XInputGetState", "XInputSetState", "XInputGetCapabilities")
 XINPUT_EXTENDED_MODULES = XINPUT_MODULES[:2]
 XINPUT_EXTENDED_SYMBOLS = ("XInputEnable", "XInputGetKeystroke", "XInputGetBatteryInformation")
+XINPUT_AUDIO_KEYS = (("xinput1_4.dll", "XInputGetAudioDeviceIds"),
+                     ("xinput1_3.dll", "XInputGetDSoundAudioDeviceGuids"),
+                     ("xinput9_1_0.dll", "XInputGetDSoundAudioDeviceGuids"))
 XINPUT_BATTERY_BYTES = 2
 XINPUT_ANY = 0xFF
 XINPUT_KEYSTROKE_BYTES = 8
@@ -843,6 +846,55 @@ def input_services(device: InputDevice, memory):
             return ERROR_INVALID_PARAMETER
         return 0
 
+    def audio_index(index):
+        return type(index) is int and device._valid_index(index & 0xFFFFFFFF)
+
+    def publish_absent_audio(index, spans):
+        # Preflight every selected output before the controller timeline
+        # advances. Distinct records cannot partially overlap each other.
+        for i, (pointer, size) in enumerate(spans):
+            if any(pointer < other + width and other < pointer + size
+                   for other, width in spans[:i]):
+                return ERROR_INVALID_PARAMETER
+            memory.check_write(pointer, size)
+        if device.state(index & 0xFFFFFFFF) is None:
+            return ERROR_DEVICE_NOT_CONNECTED
+        for pointer, size in spans:
+            memory.write(pointer, bytes(size))
+        return 0
+
+    def xinput_get_audio_device_ids(index=0, render=0, render_count=0,
+                                    capture=0, capture_count=0, *_rest):
+        if (not audio_index(index) or memory is None
+                or any(type(p) is not int or not 0 <= p <= _MAX_U64
+                       for p in (render, render_count, capture, capture_count))):
+            return ERROR_INVALID_PARAMETER
+        spans = []
+        try:
+            for buffer, count in ((render, render_count), (capture, capture_count)):
+                if buffer and not count:
+                    return ERROR_INVALID_PARAMETER
+                if count:
+                    spans.append((count, 4))
+                # With no device attached, no string is required. If the
+                # caller supplied capacity, publish one empty WCHAR only;
+                # a null or zero-capacity buffer is not dereferenced.
+                if buffer and int.from_bytes(memory.read(count, 4), "little"):
+                    spans.append((buffer, 2))
+            return publish_absent_audio(index, spans)
+        except MemoryFault:
+            return ERROR_INVALID_PARAMETER
+
+    def xinput_get_dsound_audio_device_guids(index=0, render=0, capture=0, *_rest):
+        if (not audio_index(index) or memory is None
+                or any(type(p) is not int or not 0 < p <= _MAX_U64 for p in (render, capture))):
+            return ERROR_INVALID_PARAMETER
+        try:
+            # The virtual controller has no headset or host identifiers.
+            return publish_absent_audio(index, [(render, 16), (capture, 16)])
+        except MemoryFault:
+            return ERROR_INVALID_PARAMETER
+
     def get_controller_count(*_args):
         return device.count()
 
@@ -1029,6 +1081,8 @@ def input_services(device: InputDevice, memory):
         **{(module, "XInputGetKeystroke"): xinput_get_keystroke for module in XINPUT_EXTENDED_MODULES},
         **{(module, "XInputGetBatteryInformation"): xinput_get_battery_information
            for module in XINPUT_EXTENDED_MODULES},
+        XINPUT_AUDIO_KEYS[0]: xinput_get_audio_device_ids,
+        **{key: xinput_get_dsound_audio_device_guids for key in XINPUT_AUDIO_KEYS[1:]},
         ("input.dll", "GetControllerPacket"): get_controller_packet,
         ("input.dll", "GetControllerFilteredPacket"):
             lambda *args: get_controller_packet(*args, filtered=True),
@@ -1068,4 +1122,5 @@ def input_service_placeholders():
                for module in XINPUT_EXTENDED_MODULES},
             **{(module, name): (lambda *_args: ERROR_DEVICE_NOT_CONNECTED)
                for module in XINPUT_EXTENDED_MODULES
-               for name in XINPUT_EXTENDED_SYMBOLS if name != "XInputEnable"}}
+               for name in XINPUT_EXTENDED_SYMBOLS if name != "XInputEnable"},
+            **{key: (lambda *_args: ERROR_DEVICE_NOT_CONNECTED) for key in XINPUT_AUDIO_KEYS}}

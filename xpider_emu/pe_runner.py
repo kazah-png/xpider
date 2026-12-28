@@ -15,7 +15,7 @@ from .heap import (MEMORY_SYMBOLS, GuestHeap, memory_service_placeholders,
 from .handle_services import duplicate_handle_service
 from .host_services import HostServiceCPU, StackArgumentService
 from .input import (INPUT_SYMBOLS, XINPUT_MODULES, XINPUT_SYMBOLS,
-                    XINPUT_EXTENDED_MODULES, XINPUT_EXTENDED_SYMBOLS, InputDevice,
+                    XINPUT_EXTENDED_MODULES, XINPUT_EXTENDED_SYMBOLS, XINPUT_AUDIO_KEYS, InputDevice,
                     input_services, input_service_placeholders)
 from .jit import BlockJit
 from .memory import Memory
@@ -419,7 +419,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
             if ((module.name.casefold() == "input.dll" and symbol.name in INPUT_SYMBOLS)
                     or (module.name.casefold() in XINPUT_MODULES and symbol.name in XINPUT_SYMBOLS)
                     or (module.name.casefold() in XINPUT_EXTENDED_MODULES
-                        and symbol.name in XINPUT_EXTENDED_SYMBOLS)):
+                        and symbol.name in XINPUT_EXTENDED_SYMBOLS) or key in XINPUT_AUDIO_KEYS):
                 input_addresses.setdefault(key, []).append(address)
             if (module.name.casefold() == "kernel32.dll"
                     and symbol.name in FILE_SYMBOLS + FILE_TREE_SYMBOLS):
@@ -626,6 +626,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         controller = InputDevice(now=lambda: cpu.tsc, script=input_script)
         cpu.input = controller
         for key, callback in input_services(controller, memory).items():
+            if key == XINPUT_AUDIO_KEYS[0]:
+                callback = StackArgumentService(callback, 1)
             for address in input_addresses.get(key, ()):
                 cpu.replace_service(address, callback)
     if win32_clock:

@@ -5194,6 +5194,29 @@ allocation-family ownership, not a separately enumerable process heap.
   hardware, physical headset, FIFO consumption or last-error change.
 
 
+- Named [XInputGetAudioDeviceIds](https://learn.microsoft.com/en-us/windows/win32/api/xinput/nf-xinput-xinputgetaudiodeviceids)
+  is provided only by the 1.4 DLL, with the fifth Win64 argument
+  (capture count pointer) read from the guest stack. The synthetic
+  gamepad never has a headset. On a connected slot, each supplied
+  render/capture DWORD count is written as zero (no device ID);
+  a nonnull buffer with positive capacity receives exactly one
+  zero WCHAR. A null buffer or zero capacity is not dereferenced,
+  and a nonnull buffer requires its count pointer. A count-only
+  query needs a writable DWORD, not a readable capacity; an
+  omitted pair needs neither pointer. These empty-output details
+  are explicit synthetic conventions, not host device discovery.
+- Named [XInputGetDSoundAudioDeviceGuids](https://learn.microsoft.com/en-us/windows/win32/api/xinput/nf-xinput-xinputgetdsoundaudiodeviceguids)
+  is provided by the 1.3 and 9.1.0 aliases, not 1.4. The two
+  required GUID outputs receive 16 zero bytes each (GUID_NULL)
+  for a connected slot. Both headset queries use the low DWORD
+  controller index 0–3, check complete selected readable/writable
+  spans and reject overlapping output records before applying the
+  timeline. Invalid arguments return 87, disconnected controllers
+  1167, with outputs untouched; success returns 0. No queries
+  change last error, consume events, or depend on enable, motor
+  or calibration state. No actual headset, microphone, DirectSound
+  or WASAPI endpoint is created, and no host identifiers are read.
+
 - `GetControllerPacket(index, pointer)` writes a coherent 40-byte
   raw snapshot: little-endian u64 revision, u64 last-change guest tick,
   u32 connected flag (0 or 1), reserved zero DWORD, and the existing
