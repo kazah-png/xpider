@@ -25,6 +25,10 @@ HEAP_ZERO_MEMORY = 8
 HEAP_REALLOC_IN_PLACE_ONLY = 16
 SIZE_FAILURE = (1 << 64) - 1
 ERROR_INVALID_PARAMETER = 87
+ERROR_INVALID_DATA = 13
+ERROR_NO_MORE_ITEMS = 259
+PROCESS_HEAP_ENTRY_BUSY = 4
+HEAP_ENTRY_LAYOUT = struct.Struct("<QIBBH24x")  # Win64 PROCESS_HEAP_ENTRY, busy only
 
 
 class ProcessHeap:
@@ -58,6 +62,36 @@ class ProcessHeap:
         if type(address) is not int or self.arena.capacity(address) is None:
             return None
         return self._sizes.get(address)
+
+    def _checked_block(self, address: int) -> int | None:
+        """Return the requested extent only when its backing is still owned."""
+        if type(address) is not int:
+            return None
+        requested = self._sizes.get(address)
+        capacity = self.arena.capacity(address)
+        if (not self._valid_size(requested) or capacity is None
+                or capacity < max(1, requested)):
+            return None
+        return requested
+
+    def validate(self, address: int = 0) -> bool:
+        if type(address) is not int:
+            return False
+        if address:
+            return self._checked_block(address) is not None
+        return (len(self._sizes) == self.arena.allocation_count
+                and all(self._checked_block(at) is not None for at in self._sizes))
+
+    def busy_entries(self) -> tuple[bytes, ...] | None:
+        """Live allocated blocks only, in address order; no host or free metadata."""
+        if not self.validate():
+            return None
+        # There are no in-band heap control records or regions in the
+        # synthetic arena. Report the logical size and a zero overhead
+        # field, not the allocator's unexposed retained padded capacity.
+        return tuple(HEAP_ENTRY_LAYOUT.pack(at, self._sizes[at], 0, 0,
+                                            PROCESS_HEAP_ENTRY_BUSY)
+                     for at in sorted(self._sizes))
 
     def free(self, address: int) -> bool:
         if self.size(address) is None or not self.arena.free(address):
@@ -166,16 +200,16 @@ class ProcessHeapTable:
 
 
 PROCESS_HEAP_SYMBOLS = ("GetProcessHeap", "HeapAlloc", "HeapReAlloc", "HeapSize", "HeapFree",
-                        "HeapCreate", "HeapDestroy", "GetProcessHeaps")
+                        "HeapCreate", "HeapDestroy", "GetProcessHeaps", "HeapValidate", "HeapWalk")
 
 
 def process_heap_services(heap: ProcessHeap | ProcessHeapTable, *, set_last_error=None):
     """Expose the bounded heap table, preserving each API's error convention."""
     table = heap if isinstance(heap, ProcessHeapTable) else ProcessHeapTable(heap)
 
-    def fail():
+    def fail(error=ERROR_INVALID_PARAMETER):
         if set_last_error is not None:
-            set_last_error(ERROR_INVALID_PARAMETER)
+            set_last_error(error)
         return 0
 
     def dword(value):
@@ -235,6 +269,38 @@ def process_heap_services(heap: ProcessHeap | ProcessHeapTable, *, set_last_erro
                 return fail()
         return len(handles)
 
+    def heap_validate(handle=0, flags=0, address=0, *_rest):
+        selected = table.lookup(handle)
+        # Microsoft's validation API has no extended last-error result.
+        return int(selected is not None and dword(flags) == 0
+                   and selected.validate(address))
+
+    def heap_walk(handle=0, pointer=0, *_rest):
+        selected = table.lookup(handle)
+        if selected is None or type(pointer) is not int or pointer <= 0:
+            return fail()
+        try:
+            previous = table.memory.read(pointer, HEAP_ENTRY_LAYOUT.size)
+            table.memory.check_write(pointer, HEAP_ENTRY_LAYOUT.size)
+        except MemoryFault:
+            return fail()
+        entries = selected.busy_entries()
+        if entries is None:
+            return fail(ERROR_INVALID_DATA)
+        if previous[:8] == bytes(8):
+            index = 0
+        else:
+            # The complete preceding record must still describe a live
+            # block of this heap. No hidden cursor or allocation is made.
+            try:
+                index = entries.index(previous) + 1
+            except ValueError:
+                return fail()
+        if index == len(entries):
+            return fail(ERROR_NO_MORE_ITEMS)
+        table.memory.write(pointer, entries[index])
+        return 1
+
     return {
         ("kernel32.dll", "GetProcessHeap"): get_process_heap,
         ("kernel32.dll", "HeapAlloc"): heap_alloc,
@@ -244,4 +310,6 @@ def process_heap_services(heap: ProcessHeap | ProcessHeapTable, *, set_last_erro
         ("kernel32.dll", "HeapCreate"): heap_create,
         ("kernel32.dll", "HeapDestroy"): heap_destroy,
         ("kernel32.dll", "GetProcessHeaps"): get_process_heaps,
+        ("kernel32.dll", "HeapValidate"): heap_validate,
+        ("kernel32.dll", "HeapWalk"): heap_walk,
     }

@@ -7685,6 +7685,25 @@ from 30% to 31% for this newly supported per-buffer scheduled playback
 behavior; exact weighted development is 55.75%. No native audio API,
 codec, sound card or commercial title is demonstrated.
 
+### Process heap busy-inventory review
+
+HeapValidate and HeapWalk are now opt-in queries of the existing
+guest process/private heap tables. Validation checks the logical
+size and exact owned backing of a single block or the whole ledger.
+The busy-only walk produces a checked 40-byte Win64 record in
+ascending guest address order, with requested size, no exposed
+control structures and no hidden cursor. Independent callers can
+continue from an exact currently live record; exhaustion, invalid
+continuations and detected replaced backing are distinguishable.
+It preserves the validation API's no-last-error rule and never
+walks host heap metadata. Six [regressions](../tests/test_process_heap_walk.py)
+cover independent cursors, zero-byte/shrunk allocations, stale and
+replaced blocks, exact spans, 2,048 seeded allocation/reallocation/
+free operations across three heaps and repeated PE imports across
+four CPU selections. This is a diagnostic interface for an existing
+allocator, not a new allocation or scheduling stage. Kernel remains
+47%; exact weighted development remains 55.75%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

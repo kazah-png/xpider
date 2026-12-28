@@ -1932,6 +1932,29 @@ also describe explicitly supplied file views as documented above.
   writable or nothing is written. HeapCreate, HeapDestroy and
   GetProcessHeaps fail with zero and coarse error 87 when thread errors are
   enabled; success preserves last error.
+- [HeapValidate](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapvalidate)
+  accepts zero low-DWORD flags and a null block pointer for the selected
+  heap's entire requested-size/owned-mapping ledger, or an exact live
+  block base for one allocation. It verifies the recorded extent fits
+  its owned backing; foreign, replaced and released blocks fail. It
+  does not inspect arbitrary guest contents or expose real heap headers,
+  and returns a BOOL without changing last error, even on failure.
+- [HeapWalk](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapwalk)
+  exposes only live busy allocations of the selected synthetic heap in
+  ascending address order. Its caller-owned 40-byte Win64
+  PROCESS_HEAP_ENTRY contains the QWORD base, DWORD requested bytes,
+  zero overhead/region bytes, PROCESS_HEAP_ENTRY_BUSY (4), and an
+  all-zero union. A null lpData starts a walk; subsequent calls require
+  the exact previous live record. The complete input and output span
+  are checked before publication; exhaustion returns 0/error 259
+  without changing it. Invalid handles/cursors/spans return 87 and a
+  detected inconsistent heap ledger returns 13; success preserves
+  last error. Independent cursors need no hidden walk handle or
+  cleanup. This is a live busy-only inventory, not a frozen traversal
+  of mutable heaps: a removed or resized previous record is rejected;
+  equal reused numeric addresses cannot distinguish generations.
+  No free/region records, native HeapLock or serialization are modeled.
+
   No real heap headers, exceptions, executable memory, serialization
   flags, page commitment for private heaps or host memory APIs are
   implemented.

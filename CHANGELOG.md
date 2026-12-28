@@ -39,6 +39,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add HeapValidate and a busy-only HeapWalk over the existing synthetic
+  process/private heap ledger. Check exact owned logical extents and
+  caller-owned 40-byte walk records, distinguish exhaustion from invalid
+  cursors or inconsistent backing, and preserve last-error conventions.
+  Six regressions cover independent cursors, stale mappings, exact spans,
+  seeded allocations and repeated Win64 imports.
+
 - Admit finite per-buffer loop plans to the synthetic PCM FIFO through
   checked mono/stereo descriptors and observe current/pending plans in
   a fixed non-consuming snapshot. Promotion, lookahead and bulk cursor
