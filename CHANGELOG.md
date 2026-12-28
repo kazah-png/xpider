@@ -6,6 +6,15 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Execute four unmodified RDNA 2 FP16 binary arithmetic operations
+  in e32 and e64 forms: add, subtract, reverse subtract and multiply.
+  Round exact fixed-point sums/products directly to binary16 in the
+  existing nearest-even synthetic mode; preserve signed zeros,
+  gradual underflow and canonical NaNs. Six regressions compare all
+  half patterns and exponent boundaries, typed constants, aliases,
+  masks and authored pixel output.
+
+
 - Return the existing canonical FILE_NAME_INFO record through
   FileNormalizedNameInfo (24), and query the immutable directory
   case policy through FileCaseSensitiveInfo (23) with read-attributes

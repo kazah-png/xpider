@@ -2945,9 +2945,28 @@ allocation-family ownership, not a separately enumerable process heap.
   canonical quiet NaN (0x7e00 or 0x7fc00000). EXEC controls publication
   and VCC/SCC are not changed. The e64 decoder rejects all modifiers
   and nonzero unused sources; SDWA/DPP, hardware MODE/exception state,
-  FP16 arithmetic, packed math and FP64 remain outside this subset.
+  packed math and FP64 remain outside this subset.
   The six ordinary encodings match the LLVM 19.1.7 GFX10 assembly
   fixtures (`gfx10_asm_vop1.s` and `gfx10_asm_vop2.s`).
+  Four unmodified [VOP2 FP16 arithmetic forms](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=143)
+  (`V_ADD_F16`, `V_SUB_F16`, `V_SUBREV_F16`, `V_MUL_F16`,
+  opcodes 50–53 and corresponding VOP3A 306–309) evaluate the
+  low binary16 halves and round once directly to nearest-even.
+  Exact finite sums use integer multiples of 2**-24 and products
+  multiples of 2**-48, with gradual underflow and signed overflow
+  to infinity, without an intermediate rounded FP32 result.
+  The fixed synthetic policy canonicalizes all NaNs, preserves
+  the signed zero of a product, and returns +0 for exact
+  cancellation except negative zero plus negative zero (after
+  applying the selected subtraction). Both e64 float inline
+  operands and the e32 first source use binary16 constant values.
+  Only selected EXEC lanes write; the unused high destination
+  half is deterministically zero in those lanes, other lanes
+  retain all 32 bits, and VCC/SCC are unchanged. The eight
+  encodings match the [LLVM 19.1.7 GFX10 fixture](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/test/MC/AMDGPU/gfx10_asm_vop2.s).
+  No modifiers, selectable FP mode, exception flags, payload
+  guarantees, packed arithmetic or physical GPU validation are
+  added.
   The VOPC opcode selects the comparison outcomes: less, equal, greater
   (and unordered for FP32). Signed I32 compares the interpreted signed
   values, not the raw dwords. FP32 equality includes either signed zero,

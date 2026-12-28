@@ -216,6 +216,7 @@ V_ADD_NC_U32 = 37
 V_SUB_NC_U32 = 38
 V_SUBREV_NC_U32 = 39
 V_CVT_PKRTZ_F16_F32 = 47
+V_ADD_F16, V_SUB_F16, V_SUBREV_F16, V_MUL_F16 = 50, 51, 52, 53
 CMPX_OPCODE_OFFSET = 16
 VCC_LO = 106
 EXEC_LO = 126
@@ -461,6 +462,60 @@ def _wave_single_to_half(bits: int, mode=0) -> int:
     return single_to_half(bits, mode)
 
 
+def _half_units(raw: int) -> int:
+    """Magnitude of a finite binary16 value in units of 2**-24."""
+    exponent, fraction = (raw >> 10) & 31, raw & 1023
+    return ((1024 + fraction) << (exponent - 1)) if exponent else fraction
+
+
+def _round_half_units(magnitude: int, fractional_bits: int, sign: int) -> int:
+    """Round an exact nonnegative fixed-point value directly to binary16."""
+    # Keep eleven significant bits, or the subnormal grid if coarser.
+    # Multiplication uses the 2**-48 grid; addition uses 2**-24.
+    shift = max(fractional_bits - 24, magnitude.bit_length() - 11, 0)
+    whole, remainder = divmod(magnitude, 1 << shift)
+    if shift and (remainder > (1 << (shift - 1)) or
+                  (remainder == (1 << (shift - 1)) and whole & 1)):
+        whole += 1
+    units = whole << (shift + 24 - fractional_bits)
+    if units < 1024:
+        return sign | units
+    top = units.bit_length() - 1
+    exponent = top - 9
+    if exponent >= 31:
+        return sign | 0x7c00
+    return sign | (exponent << 10) | ((units >> (top - 10)) & 1023)
+
+
+def _half_arithmetic(op: int, left: int, right: int) -> int:
+    """Unmodified low-half arithmetic in the fixed wave numeric policy."""
+    a, b = left & 0xffff, right & 0xffff
+    if op == V_SUBREV_F16:
+        a, b = b, a
+    if op in (V_SUB_F16, V_SUBREV_F16):
+        b ^= 0x8000
+    aa, bb = a & 0x7fff, b & 0x7fff
+    if aa > 0x7c00 or bb > 0x7c00:
+        return 0x7e00
+    if op == V_MUL_F16:
+        sign = (a ^ b) & 0x8000
+        if aa == 0x7c00 or bb == 0x7c00:
+            return 0x7e00 if aa == 0 or bb == 0 else sign | 0x7c00
+        return _round_half_units(_half_units(aa) * _half_units(bb), 48, sign)
+    if aa == bb == 0x7c00:
+        return a if a == b else 0x7e00
+    if aa == 0x7c00 or bb == 0x7c00:
+        return a if aa == 0x7c00 else b
+    x, y = _half_units(aa), _half_units(bb)
+    total = (-x if a & 0x8000 else x) + (-y if b & 0x8000 else y)
+    # Under nearest-even, exact cancellation is +0 except -0 + -0.
+    sign = 0x8000 if total < 0 or (total == 0 and a == b == 0x8000) else 0
+    return _round_half_units(abs(total), 24, sign)
+
+
+HALF_BINARY = frozenset((V_ADD_F16, V_SUB_F16, V_SUBREV_F16, V_MUL_F16))
+
+
 CONVERSIONS = {
     V_CVT_F32_I32: lambda a: _float_bits(float(_signed32(a))),
     V_CVT_F32_U32: lambda a: _float_bits(float(a)),
@@ -523,7 +578,7 @@ BINARY_U32 = {
     V_CVT_PKRTZ_F16_F32: lambda a, b: (_wave_single_to_half(a, 3) |
                                       (_wave_single_to_half(b, 3) << 16)),
 }
-VOP2_OPS = frozenset((V_CNDMASK_B32, *BINARY_U32, *FLOAT_BINARY, *FLOAT_SELECTION))
+VOP2_OPS = frozenset((V_CNDMASK_B32, *BINARY_U32, *FLOAT_BINARY, *FLOAT_SELECTION, *HALF_BINARY))
 # gfx1030 promotes these VOP2 opcodes by 256 in VOP3A. CNDMASK
 # uses an explicit third mask source and follows its own decode path.
 VOP3_BINARY = {256 + op: op for op in (
@@ -531,7 +586,7 @@ VOP3_BINARY = {256 + op: op for op in (
     V_MIN_I32, V_MAX_I32, V_MIN_U32, V_MAX_U32,
     V_LSHRREV_B32, V_ASHRREV_I32, V_LSHLREV_B32,
     V_AND_B32, V_OR_B32, V_XOR_B32, V_ADD_NC_U32, V_SUB_NC_U32, V_SUBREV_NC_U32,
-    V_CVT_PKRTZ_F16_F32,
+    V_CVT_PKRTZ_F16_F32, V_ADD_F16, V_SUB_F16, V_SUBREV_F16, V_MUL_F16,
 )}
 
 
@@ -1575,7 +1630,13 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
                            for lane, (a, b) in enumerate(zip(left, registers[src1])))
         else:
             right = vector_source(src1, literal) if kind == "binary-e64" else registers[src1]
-            if op in FLOAT_SELECTION:
+            if op in HALF_BINARY:
+                if src0 in FLOAT_INLINE:
+                    left = (single_to_half(FLOAT_INLINE[src0], 0),) * WAVE_LANES
+                if kind == "binary-e64" and src1 in FLOAT_INLINE:
+                    right = (single_to_half(FLOAT_INLINE[src1], 0),) * WAVE_LANES
+                values = tuple(_half_arithmetic(op, a, b) for a, b in zip(left, right))
+            elif op in FLOAT_SELECTION:
                 operation = FLOAT_SELECTION[op]
                 values = tuple(operation(a, b) for a, b in zip(left, right))
             elif op in FLOAT_BINARY:
