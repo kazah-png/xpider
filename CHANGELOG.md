@@ -6,6 +6,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Execute S_BITSET0_B64 and S_BITSET1_B64 in both bounded scalar
+  dispatches. Select any bit of the old ordinary SGPR pair using a
+  dword index, including either-half aliases, inline integers and
+  literals, with unchanged SCC, EXEC and VCC. Six regressions cover
+  all 64 positions, exact encodings, aliases, invalid operands and
+  authored texture output.
+
 - Execute the sixteen ordinary-register RDNA 2 SOPK immediate
   arithmetic/comparison forms in both the scalar and wave32 dispatches.
   MOVK/CMOVK and ADDK/MULK use signed immediates, CMPK distinguishes

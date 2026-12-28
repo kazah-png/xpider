@@ -2581,6 +2581,12 @@ allocation-family ownership, not a separately enumerable process heap.
   or a single following literal word. Qword literals, qword
   inline constants and special register pairs are not supported.
   Odd or incomplete pairs are rejected at decode time.
+  S_BITSET0/1_B64 use an ordinary even pair as a read/modify/write
+  destination and one dword index (ordinary SGPR, integer inline
+  constant or following literal word). Only the low six index bits
+  select a bit to clear/set; both old destination words and the
+  index are read before publication, including either-half aliases.
+  These operations preserve SCC and do not write EXEC or VCC.
   Six additional SOP1 forms reduce a qword to a single ordinary
   SGPR (including an odd register or either word of the source).
   `S_BCNT0_I32_B64` and `S_BCNT1_I32_B64` count zero and one bits,
@@ -2618,7 +2624,7 @@ allocation-family ownership, not a separately enumerable process heap.
   subset's thirty-six SOP2 arithmetic/bitwise/select operations and fourteen
   signed/unsigned and bit-test SOPC predicates against the same SGPR file, plus
   fifteen dword SOP1 forms, sixteen ordinary-register SOPK forms and
-  the thirty qword scalar forms above with ordinary even SGPR pairs
+  the thirty-two qword scalar forms above with ordinary even SGPR pairs
   for qword operands. SOPK performs the same embedded-immediate operations
   even with empty EXEC, preserving EXEC and VCC.
   SCC has the same carry, borrow, signed-overflow, selection and

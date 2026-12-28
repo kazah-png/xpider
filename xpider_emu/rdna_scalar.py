@@ -302,7 +302,10 @@ def unary_scalar(op: int, value: int, previous: int, scc: int,
 MASK64 = (1 << 64) - 1
 SOP1_PAIR_64 = frozenset((4, 6, 8, 10, 12))  # MOV, CMOV, NOT, WQM, BREV
 SOP1_REDUCE_64 = frozenset((14, 16, 18, 20, 22, 24))
-SOP1_64 = SOP1_PAIR_64 | SOP1_REDUCE_64
+S_BITSET0_B64 = 28
+S_BITSET1_B64 = 30
+SOP1_BITSET_64 = frozenset((S_BITSET0_B64, S_BITSET1_B64))
+SOP1_64 = SOP1_PAIR_64 | SOP1_REDUCE_64 | SOP1_BITSET_64
 SOP2_LOGIC_64 = {
     15: operator.and_, 17: operator.or_, 19: operator.xor,
     21: lambda a, b: a & ~b, 23: lambda a, b: a | ~b,
@@ -336,6 +339,8 @@ def decode_scalar64(word):
             if dst >= SGPR_COUNT:
                 raise ScalarProgramError("unsupported scalar reduction destination")
             pairs = (src0,)
+        elif op in SOP1_BITSET_64:
+            pairs = (dst,)
         else:
             pairs = (src0, dst)
     elif word & SOPC_MASK == SOPC_ENCODING:
@@ -360,7 +365,9 @@ def decode_scalar64(word):
     if not all(_pair_selector(src) for src in pairs):
         raise ScalarProgramError("unsupported scalar register pair")
     dwords = ()
-    if kind == "scalar64-binary" and op == S_BFM_B64:
+    if kind == "scalar64-unary" and op in SOP1_BITSET_64:
+        dwords = (src0,)
+    elif kind == "scalar64-binary" and op == S_BFM_B64:
         dwords = (src0, src1)
     elif ((kind == "scalar64-binary" and (op in SOP2_SHIFT_64 or op in SOP2_EXTRACT_64))
           or (kind == "scalar64-compare" and op in (14, 15))):
@@ -384,6 +391,16 @@ def execute_scalar64(kind, op, dst, sources, registers, literal, scc):
         # Both selectors are ordinary dwords, not register pairs.
         width, offset = (_source(src, registers, literal) & 63 for src in sources)
         result = (((1 << width) - 1) << offset) & MASK64
+        registers[dst:dst+2] = (result & MASK32, result >> 32)
+        return scc
+
+    if kind == "scalar64-unary" and op in SOP1_BITSET_64:
+        # The source is a dword bit index, not a qword pair. Read it
+        # and both old destination words before writing either half.
+        index = _source(sources[0], registers, literal) & 63
+        previous = qword(dst)
+        bit = 1 << index
+        result = previous & ~bit if op == S_BITSET0_B64 else previous | bit
         registers[dst:dst+2] = (result & MASK32, result >> 32)
         return scc
 
