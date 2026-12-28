@@ -23,6 +23,10 @@ MIN_SOURCE_RATE = 8000
 MAX_SOURCE_RATE = 96000
 CHANNELS = 2
 BYTES_PER_FRAME = CHANNELS * 2
+SURROUND_51 = 6
+SURROUND_71 = 8
+SURROUND_CENTER_GAIN = 46341  # nearest Q16 to 1/sqrt(2)
+SURROUND_PAIR_GAIN = 32768    # each back/side channel of a 7.1 pair
 SAMPLE_MIN = -0x8000
 SAMPLE_MAX = 0x7FFF
 MAX_VOICES = 8
@@ -172,6 +176,30 @@ def _interpolate(a: int, b: int, phase: int) -> int:
     return -((-weighted + SAMPLE_RATE // 2) // SAMPLE_RATE)
 
 
+def _downmix_surround(pcm: bytes, frames: int, channels: int) -> bytes:
+    # Channel order is FL, FR, FC, LFE, BL, BR[, SL, SR]. The
+    # synthetic stereo admission projection omits LFE, and sums
+    # all selected channels before one signed rounding/saturation.
+    output = bytearray(frames * BYTES_PER_FRAME)
+    for i, samples in enumerate(struct.iter_unpack("<6h" if channels == SURROUND_51 else "<8h", pcm)):
+        fl, fr, fc, _, bl, br = samples[:6]
+        center = fc * SURROUND_CENTER_GAIN
+        if channels == SURROUND_51:
+            left = bl * SURROUND_CENTER_GAIN
+            right = br * SURROUND_CENTER_GAIN
+        else:
+            sl, sr = samples[6:]
+            left = (bl + sl) * SURROUND_PAIR_GAIN
+            right = (br + sr) * SURROUND_PAIR_GAIN
+        result = []
+        for value in (fl * VOLUME_UNITY + center + left,
+                      fr * VOLUME_UNITY + center + right):
+            rounded = (abs(value) + VOLUME_UNITY//2) // VOLUME_UNITY
+            result.append(_saturate(-rounded if value < 0 else rounded))
+        struct.pack_into("<hh", output, i * BYTES_PER_FRAME, *result)
+    return bytes(output)
+
+
 def _stereo_pcm(pcm: bytes, frames: int, channels: int,
                 sample_bytes: int = 2, *, float32: bool = False,
                 float64: bool = False) -> bytes | None:
@@ -181,13 +209,16 @@ def _stereo_pcm(pcm: bytes, frames: int, channels: int,
     if (type(float32) is not bool or type(float64) is not bool
             or (float32 and sample_bytes != 4) or (float64 != (sample_bytes == 8))):
         return None
-    if type(channels) is not int or channels not in (1, CHANNELS):
+    if (type(channels) is not int or channels not in (1, CHANNELS, SURROUND_51, SURROUND_71)
+            or (channels in (SURROUND_51, SURROUND_71) and sample_bytes != 2)):
         return None
     if type(frames) is not int or not 0 < frames <= MAX_BUFFER_FRAMES:
         return None
     if len(pcm) != frames * channels * sample_bytes:
         return None
     pcm = bytes(pcm)
+    if channels in (SURROUND_51, SURROUND_71):
+        return _downmix_surround(pcm, frames, channels)
     if float32 or float64:
         # Reject nonfinite samples before clipping. Clamping beyond the
         # normalized range before scaling avoids overflow for finite f64.
@@ -587,7 +618,7 @@ class AudioDevice:
     def submit(self, handle: int, pcm: bytes, frames: int, loop: bool = False,
                *, channels: int = CHANNELS, sample_bytes: int = 2, tag: int = 0,
                float32: bool = False, float64: bool = False) -> bool:
-        """Start a voice on a mono or interleaved stereo integer or binary32/64 buffer."""
+        """Start a voice on normalized mono/stereo PCM or signed-16 surround."""
         voice = self.voices.get(handle)
         if voice is None or type(tag) is not int or not 0 <= tag <= COUNTER_MAX:
             return False
@@ -602,7 +633,7 @@ class AudioDevice:
     def queue(self, handle: int, pcm: bytes, frames: int,
               *, channels: int = CHANNELS, sample_bytes: int = 2, tag: int = 0,
               float32: bool = False, float64: bool = False) -> bool:
-        """Append mono or stereo integer or binary32/64 PCM, starting immediately if idle."""
+        """Append normalized PCM, starting immediately if idle."""
         voice = self.voices.get(handle)
         if voice is None or type(tag) is not int or not 0 <= tag <= COUNTER_MAX:
             return False
@@ -973,7 +1004,9 @@ _TAGGED_FORMATS = (("", CHANNELS, 2, False), ("Mono", 1, 2, False),
                    ("S24", CHANNELS, 3, False), ("MonoS24", 1, 3, False),
                    ("S32", CHANNELS, 4, False), ("MonoS32", 1, 4, False),
                    ("F32", CHANNELS, 4, True), ("MonoF32", 1, 4, True),
-                   ("F64", CHANNELS, 8, True), ("MonoF64", 1, 8, True))
+                   ("F64", CHANNELS, 8, True), ("MonoF64", 1, 8, True),
+                   ("Surround51", SURROUND_51, 2, False),
+                   ("Surround71", SURROUND_71, 2, False))
 
 
 AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
@@ -983,6 +1016,8 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "SubmitS32Buffer", "QueueS32Buffer", "SubmitMonoS32Buffer", "QueueMonoS32Buffer",
                  "SubmitF32Buffer", "QueueF32Buffer", "SubmitMonoF32Buffer", "QueueMonoF32Buffer",
                  "SubmitF64Buffer", "QueueF64Buffer", "SubmitMonoF64Buffer", "QueueMonoF64Buffer",
+                 "SubmitSurround51Buffer", "QueueSurround51Buffer",
+                 "SubmitSurround71Buffer", "QueueSurround71Buffer",
                  "SetDeviceVolume", "SetDeviceVolumeRamp", "GetDeviceVolume", "GetDeviceAutomationState",
                  "GetDeviceCaptureRange", "ReadDeviceCapture",
                  "SetVoiceVolume", "SetVoiceVolumeRamp", "SetVoiceChannelVolumes",
@@ -1327,6 +1362,10 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "QueueF64Buffer"): queue_pcm(CHANNELS, 8, float64=True),
         ("audio.dll", "SubmitMonoF64Buffer"): submit_pcm(1, 8, float64=True),
         ("audio.dll", "QueueMonoF64Buffer"): queue_pcm(1, 8, float64=True),
+        ("audio.dll", "SubmitSurround51Buffer"): submit_pcm(SURROUND_51, 2),
+        ("audio.dll", "QueueSurround51Buffer"): queue_pcm(SURROUND_51, 2),
+        ("audio.dll", "SubmitSurround71Buffer"): submit_pcm(SURROUND_71, 2),
+        ("audio.dll", "QueueSurround71Buffer"): queue_pcm(SURROUND_71, 2),
         ("audio.dll", "SetDeviceVolume"): set_device_volume,
         ("audio.dll", "SetDeviceVolumeRamp"): set_device_volume_ramp,
         ("audio.dll", "GetDeviceVolume"): get_device_volume,

@@ -5036,7 +5036,8 @@ without exposing or enumerating another real Windows heap.
   layout: both `Submit<suffix>TaggedBuffer` and
   `Queue<suffix>TaggedBuffer` accept suffixes `Mono`, `U8`,
   `MonoU8`, `S24`, `MonoS24`, `S32`, `MonoS32`, `F32`,
-  `MonoF32`, `F64` and `MonoF64` (empty suffix selects the original stereo s16).
+  `MonoF32`, `F64`, `MonoF64`, `Surround51` and `Surround71`
+  (empty suffix selects the original stereo s16).
   The full fourth argument is always the tag, not a loop flag, and
   untagged calls retain their prior ABI and tag zero. Complete input
   spans and format validation precede synchronization, including
@@ -5133,6 +5134,29 @@ without exposing or enumerating another real Windows heap.
   `sample_bytes=8, float64=True`; width 8 is not an integer format
   and the two float flags are mutually exclusive. No mixer precision
   or codec changes accompany this input conversion.
+- `SubmitSurround51Buffer` / `QueueSurround51Buffer` and
+  `SubmitSurround71Buffer` / `QueueSurround71Buffer` accept signed
+  little-endian 16-bit source samples only (12 or 16 bytes per frame).
+  Tagged counterparts take the same full-QWORD tag as other formats;
+  untagged submission retains the loop flag. Python callers select
+  `channels=6` or `channels=8` with `sample_bytes=2`.
+  Source order is FL, FR, FC, LFE, BL, BR and, for eight channels,
+  SL, SR, matching ascending speaker-bit order in the
+  [Windows channel-mask description](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/channel-mask).
+  This synthetic interface uses its own explicit fixed stereo projection:
+  each front channel at Q16 unity (65536), center at 46341 into both
+  outputs; six-channel rear channels at 46341 into their respective
+  output, eight-channel rear and side channels at 32768 each into
+  their respective output. LFE contributes zero. Sum the signed
+  contributions, round once to the nearest integer (ties away from
+  zero), then saturate to signed 16-bit. No independent channel state
+  or configurable downmix is implied. The full source frame span,
+  including omitted LFE, must be readable before admission.
+  Queues may mix these normalized buffers with mono/stereo formats
+  at their original frame counts; loops, resampling, gain/matrix
+  automation, completion tags and capture operate on the stereo
+  projection. This is not a WAVEFORMATEXTENSIBLE parser, a
+  multichannel output device or a codec.
 - `SetVoiceStartDelay(handle, frames)` defers source playback for the next
   0..480,000 mixer output frames (up to ten seconds). The low DWORD
   specifies a duration relative to the synchronized current output
