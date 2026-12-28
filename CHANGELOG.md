@@ -6,6 +6,15 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Read a virtual file synchronously from the explicit 64-bit offset in
+  a checked x64 OVERLAPPED record, with immediate success/status/count
+  and updated shared file cursor and offset. Require a null event,
+  reject positive positioned EOF without publication and allow the
+  optional count output. Six regressions cover shared/independent
+  cursors, 4,096 seeded reads, short and zero-length reads, full-width
+  offsets, malformed spans and repeated authored imports.
+
+
 - Execute all sixteen FP16 ordered/unordered predicate pairs in
   VOPC and VOP3A, including CMPX forms with the checked e64 EXEC
   destination. Read typed half inline constants, ignore high source

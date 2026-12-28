@@ -84,6 +84,7 @@ ERROR_TOO_MANY_OPEN_FILES = 4
 ERROR_ACCESS_DENIED = 5
 ERROR_NOT_ENOUGH_MEMORY = 8
 ERROR_NO_MORE_FILES = 18
+ERROR_HANDLE_EOF = 38
 ERROR_INSUFFICIENT_BUFFER = 122
 ERROR_NEGATIVE_SEEK = 131
 ERROR_MORE_DATA = 234
@@ -506,14 +507,18 @@ class VirtualFiles:
             return ERROR_ACCESS_DENIED
         return 0
 
-    def read(self, handle: int, size: int, *, advance: bool = True) -> bytes | None:
-        """Return at most size bytes; optionally preview without moving the cursor."""
+    def read(self, handle: int, size: int, *, advance: bool = True,
+             position: int | None = None) -> bytes | None:
+        """Read at the shared cursor or an explicit bounded byte position."""
         entry = self._handles.get(handle)
         if entry is None or entry.directory or not entry.readable or size < 0:
             return None
-        chunk = entry.data[entry.position:entry.position + size]
+        start = entry.position if position is None else position
+        if type(start) is not int or not 0 <= start <= MAX_FILE_POSITION:
+            return None
+        chunk = entry.data[start:start + size]
         if advance:
-            entry.position += len(chunk)
+            entry.position = start + len(chunk)
         return chunk
 
     def seek(self, handle: int, offset: int, method: int = 0,
@@ -904,29 +909,52 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
                 if handle == INVALID_HANDLE else handle)
 
     def read_file(handle, buffer, size, read_pointer, overlapped):
-        # The fifth Win64 argument is required to be NULL: only
-        # synchronous reads from the immutable mapped asset are supported.
+        # The opt-in file table only opens synchronous immutable handles.
+        # A nonnull fifth argument supplies an explicit position in a
+        # complete Win64 OVERLAPPED record, not a pending I/O operation.
         size &= 0xFFFFFFFF
-        if overlapped or not read_pointer or (size and not buffer):
+        if (not overlapped and not read_pointer) or (size and not buffer):
             return fail(ERROR_INVALID_PARAMETER)
         error = table.handle_error(handle, require_readable=True)
         if error:
             return fail(error)
-        data = table.read(handle, size, advance=False)
-        # Both outputs must fit before either changes. Require disjoint
-        # payload and count spans; zero-byte reads have no payload span.
-        if data and buffer < read_pointer + 4 and read_pointer < buffer + len(data):
+        position = None
+        if overlapped:
+            try:
+                _, _, position, event = struct.unpack("<4Q", memory.read(overlapped, 32))
+            except MemoryFault:
+                return fail(ERROR_INVALID_PARAMETER)
+            if event or position > MAX_FILE_POSITION:
+                return fail(ERROR_INVALID_PARAMETER)
+        data = table.read(handle, size, advance=False, position=position)
+        if position is not None and size and not data:
+            # Positive explicit reads at or beyond EOF fail, with no
+            # publication (the synthetic checked-error convention).
+            return fail(ERROR_HANDLE_EOF)
+        records = []
+        if data:
+            records.append((buffer, data))
+        if read_pointer:
+            records.append((read_pointer, struct.pack("<I", len(data))))
+        if position is not None:
+            # Complete synchronously: success, transferred byte count,
+            # updated 64-bit offset and unchanged null event.
+            records.append((overlapped, struct.pack("<4Q", 0, len(data),
+                                                   position + len(data), 0)))
+        records.sort()
+        if any(a+len(raw) > b for (a, raw), (b, _) in zip(records, records[1:])):
             return fail(ERROR_INVALID_PARAMETER)
         try:
-            memory.check_write(read_pointer, 4)
-            if data:
-                memory.check_write(buffer, len(data))
+            for pointer, raw in records:
+                memory.check_write(pointer, len(raw))
         except MemoryFault:
             return fail(ERROR_INVALID_PARAMETER)
-        if data:
-            memory.write(buffer, data)
-        memory.write(read_pointer, len(data).to_bytes(4, "little"))
-        table.seek(handle, len(data), 1, allow_past_end=True)
+        for pointer, raw in records:
+            memory.write(pointer, raw)
+        if position is None:
+            table.seek(handle, len(data), 1, allow_past_end=True)
+        else:
+            table.seek(handle, position + len(data), 0, allow_past_end=True)
         return 1
 
     def set_file_pointer(handle=0, offset=0, high_pointer=0, method=0, *_rest):

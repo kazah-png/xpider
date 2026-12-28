@@ -572,7 +572,7 @@ class VfsRunnerTests(unittest.TestCase):
                     self.assertEqual(cpu.files.open("data.txt"), FILE_HANDLE_BASE)
                 self.assertEqual(cpu.files.named_size("data.txt"), 5)
 
-    def test_guest_rejects_overlapped_read_then_reads_same_bytes(self):
+    def test_guest_rejects_invalid_overlapped_pointer_then_reads_same_bytes(self):
         cpu = create_pe_cpu(parse_pe(make_vfs_pe(retry_read=True)), return_from_entry=True,
                             files={"data.txt": b"hello world"})
         cpu.run(max_steps=500)

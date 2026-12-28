@@ -642,7 +642,7 @@ XInput remain absent.
 ### Synchronous virtual file read review
 
 ReadFile now uses the fifth Win64 stack argument and rejects non-null
-OVERLAPPED requests. The requested length uses its low DWORD; the actual
+OVERLAPPED requests in that initial revision. The requested length uses its low DWORD; the actual
 payload is previewed from the mapped asset without moving the cursor.
 Both disjoint writable output spans are checked before either changes.
 Zero-length, short and EOF reads report the actual count. The
@@ -7053,6 +7053,31 @@ half numeric family can now participate in lane conditions, saved
 predicates and explicit exec control. No physical GPU, FP64/class
 comparison, modifier or FP status support is claimed. Exact weighted
 development rises from 54.39% to 54.64% (0.25 points).
+
+### Synchronous positioned virtual-file read review
+
+ReadFile accepts a complete x64 OVERLAPPED record on an already
+synchronous immutable virtual-file handle. The bounded explicit
+offset selects the beginning of the transfer; success returns
+the immediate status, exact count, advanced offset and matching
+shared cursor with a null event. Optional count and actual
+payload spans must fit and cannot alias the record or each other.
+Positive positioned EOF is rejected without publication, whereas
+ordinary sequential EOF retains its successful zero-byte behavior.
+Zero-length positioned calls select the supplied offset without
+consuming file data. No asynchronous open, event signaling, pending
+operation, host access, storage mutation or new disk format is added.
+
+Six [regressions](../tests/test_vfs_positional_read.py) exercise
+4,096 seeded positioned and matching sequential reads in flat/tree
+namespaces, duplicate and independent cursors, short/zero/EOF
+transfers, full-width offsets and exact/invalid output spans,
+wrong handle kinds and the fifth Win64 argument through repeated
+authored IAT slots in all four CPU selections. Prior read tests
+continue to reject malformed OVERLAPPED pointers. Storage remains
+5% and kernel/services 46%: this adds a new read entry path atop
+the existing immutable asset model, not storage backing or async
+I/O. Exact weighted development remains 54.64%.
 
 ## Related work: decomp.dev
 

@@ -2021,16 +2021,32 @@ allocation-family ownership, not a separately enumerable process heap.
   to a different object table. Each family requires its respective
   opt-in; this is not a platform-security facility.
   [`ReadFile`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-readfile)
-  consumes all five Win64 arguments. Only a null OVERLAPPED pointer
-  is accepted, the requested length uses its low DWORD, and a writable
-  four-byte count pointer is required. The payload is bounded by the
-  remaining mapped file bytes; a positive request requires a nonnull buffer,
-  and only the actual nonempty payload span must be writable and disjoint
-  from the count. Zero-length or EOF reads succeed with a count of zero.
-  Both output spans are validated before writing either or advancing the
-  cursor. This synthetic subset deliberately leaves both outputs unchanged
-  on rejection instead of Windows' general error-count convention; no
-  asynchronous I/O is implemented.
+  consumes all five Win64 arguments. The requested length uses its
+  low DWORD. With a null OVERLAPPED pointer, a writable four-byte
+  count pointer is required and the read starts at the shared current
+  file position. With a nonnull pointer, the synthetic synchronous
+  subset reads the complete 32-byte x64
+  [OVERLAPPED](https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ns-minwinbase-overlapped)
+  record (`Internal`, `InternalHigh`, low/high offset, `hEvent`).
+  Only a null event and offsets at most 2^63-1 are supported;
+  the count pointer may then be null. The read starts at that explicit
+  position and completes immediately, writing success status zero,
+  the full transferred count, advanced 64-bit offset and unchanged null
+  event. The shared cursor moves to that same end position; duplicate
+  handles observe the new position and independent opens do not.
+  A positive positioned read starting at/beyond EOF returns 0 with
+  ERROR_HANDLE_EOF (38); an ordinary sequential EOF read succeeds
+  with count zero. Zero-length positioned reads publish a zero count
+  and select the supplied offset (even past EOF) in this model.
+  Positive requests require a nonnull buffer. Only the actual
+  nonempty payload span must fit, and all present outputs (payload,
+  count, complete record) must be disjoint and writable. Invalid
+  parameters fail with error 87 without writing or consuming bytes;
+  other rejected calls likewise preserve the prior outputs and cursor,
+  deliberately unlike Windows' general error-count convention.
+  Success preserves last error. No FILE_FLAG_OVERLAPPED opens,
+  pending state, event notification, completion port, writable
+  backing or asynchronous I/O is implemented.
   [`SetFilePointer`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfilepointer)
   supports begin/current/end using the low DWORD of the origin argument.
   With a null high-part pointer the distance is signed 32-bit and the
