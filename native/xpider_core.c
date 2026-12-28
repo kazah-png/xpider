@@ -1190,6 +1190,7 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
 static int run_conversion(xpider_cpu *cpu, unsigned rex,
                           unsigned mandatory, unsigned second);
 static int run_mpsad(xpider_cpu *cpu, unsigned rex, unsigned bits, int first);
+static int run_round_vector(xpider_cpu *cpu, unsigned rex, unsigned bits, int first, unsigned opcode);
 static int run_dot(xpider_cpu *cpu, unsigned rex, unsigned bits, int first,
                    unsigned lane_bits);
 static int run_pcmpstr(xpider_cpu *cpu, unsigned rex, unsigned opcode, int vex);
@@ -1323,6 +1324,8 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
     if (second == 0x3A && mandatory == 0x66) {
         uint8_t third;
         if (!fetch8(cpu, &third)) return 0;
+        if (third >= 0x08 && third <= 0x0B)
+            return run_round_vector(cpu, rex, 128, -1, third);
         if (third >= 0x0C && third <= 0x0E) {
             uint8_t immediate;
             if (!decode_modrm(cpu, rex, &reg, &op) ||
@@ -3325,16 +3328,67 @@ static uint64_t fp_to_int_round(uint64_t bits, unsigned fp_width,
 }
 
 static uint64_t round_fp_bits(uint64_t bits, unsigned width, unsigned mode) {
-    double value, rounded;
-    if (fp_is_nan(bits, width)) return bits;
-    value = fp_from_bits(bits, width);
-    if (value > 1e300 || value < -1e300) return bits;
-    if (mode == 1) rounded = floor(value);
-    else if (mode == 2) rounded = ceil(value);
-    else if (mode == 3) rounded = trunc(value);
-    else rounded = nearbyint(value);
-    if (rounded == 0.0) rounded = copysign(0.0, value);
-    return fp_to_bits(rounded, width);
+    unsigned fraction_bits = width == 32 ? 23u : 52u;
+    unsigned bias = width == 32 ? 127u : 1023u;
+    uint64_t sign = bits & (UINT64_C(1) << (width - 1));
+    uint64_t magnitude = bits ^ sign;
+    uint64_t fraction_mask = (UINT64_C(1) << fraction_bits) - 1;
+    unsigned exponent = (unsigned)(magnitude >> fraction_bits);
+    int power = (int)exponent - (int)bias;
+    uint64_t remainder, unit, retained;
+    int increment;
+    if (fp_is_nan(bits, width)) return fp_quiet(bits, width);
+    if (!magnitude || power >= (int)fraction_bits) return bits;
+    if (power < 0) {
+        increment = (mode == 1 && sign) || (mode == 2 && !sign) ||
+                    (!mode && power == -1 && (magnitude & fraction_mask));
+        return sign | (increment ? (uint64_t)bias << fraction_bits : 0);
+    }
+    unit = UINT64_C(1) << (fraction_bits - (unsigned)power);
+    remainder = magnitude & (unit - 1);
+    retained = magnitude - remainder;
+    /* At power zero the integer low bit is the implicit leading one.
+     * Otherwise it lives in the explicit significand fraction. */
+    increment = remainder && ((mode == 1 && sign) || (mode == 2 && !sign) ||
+                (!mode && (remainder > unit / 2 || (remainder == unit / 2 &&
+                         (!power || (retained & unit))))));
+    return sign | (retained + (increment ? unit : 0));
+}
+
+static int run_round_vector(xpider_cpu *cpu, unsigned rex, unsigned bits, int first,
+                            unsigned opcode) {
+    struct operand op;
+    uint64_t source[4] = {0, 0, 0, 0}, result[4] = {0, 0, 0, 0};
+    unsigned width = (opcode == 0x08 || opcode == 0x0A) ? 32u : 64u;
+    int scalar = opcode >= 0x0A, reg;
+    uint8_t immediate;
+    unsigned mode;
+    uint64_t mask = width_mask(width);
+    if (!decode_modrm(cpu, rex, &reg, &op) || !fetch8(cpu, &immediate)) return 0;
+    mode = immediate & 4u ? 0u : (unsigned)(immediate & 3u);
+    if (scalar) {
+        if (!read_vec_scalar(cpu, &op, width, cpu->rip, &source[0])) return 0;
+        read_vec(cpu, first < 0 ? reg : first, 128, result);
+        result[0] = (result[0] & ~mask) | round_fp_bits(source[0], width, mode);
+    } else {
+        if (op.kind != OP_REG) {
+            uint64_t address = address_of(cpu, &op, cpu->rip);
+            if (find_segment(cpu, address, bits / 8, XPIDER_PERM_READ) == NULL) {
+                raise_fault(cpu, XPIDER_FAULT_READ, address);
+                return 0;
+            }
+        }
+        if (!read_vec_operand(cpu, &op, bits, 0, cpu->rip, source)) return 0;
+        for (unsigned lane = 0; lane < bits / width; lane++) {
+            unsigned word = lane * width / 64, shift = lane * width % 64;
+            result[word] |= round_fp_bits((source[word] >> shift) & mask, width, mode) << shift;
+        }
+    }
+    if (first < 0) {
+        cpu->xmm[reg][0] = result[0];
+        cpu->xmm[reg][1] = result[1];
+    } else write_vec(cpu, reg, bits, result);
+    return 1;
 }
 
 /* ---- generic integer lane operations ---------------------------------- */
@@ -3880,22 +3934,10 @@ static int run_vex_fp_ops2(xpider_cpu *cpu, struct vex_prefix *vex,
         write_vec(cpu, reg, vex->bits, result);
         return 1;
     }
-    if (vex->map == 3 && vex->pp == 1 && opcode == 0x08) {
-        /* VROUNDPS rounds each lane to an integer value. */
-        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
-        if (!fetch_n(cpu, 1, &immediate)) return 0;
-        next_rip = cpu->rip;
-        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
-            return 0;
-        for (index = 0; index < 4; index++) result[index] = 0;
-        for (lane = 0; lane < vex->bits / 32; lane++) {
-            uint64_t part = (source[lane / 2] >> (32 * (lane % 2)))
-                            & 0xFFFFFFFFu;
-            uint64_t rounded = round_fp_bits(part, 32, (unsigned)(immediate & 3));
-            result[lane / 2] |= (rounded & 0xFFFFFFFFu) << (32 * (lane % 2));
-        }
-        write_vec(cpu, reg, vex->bits, result);
-        return 1;
+    if (vex->map == 3 && vex->pp == 1 && opcode >= 0x08 && opcode <= 0x0B) {
+        int scalar = opcode >= 0x0A;
+        if ((scalar && vex->bits != 128) || (!scalar && vex->vvvv != 0)) return -1;
+        return run_round_vector(cpu, vex->rex, vex->bits, (int)vex->vvvv, opcode);
     }
     if (vex->map == 1 && opcode == 0xC2 && (vex->pp == 0 || vex->pp == 1)) {
         /* VCMPPS/VCMPPD build lane masks from the imm8 predicate. */

@@ -642,6 +642,12 @@ def _decode_vex(window, address):
         return length + 1, _sse_string_compare(opcode, reg, operand, window[length],
                                                64 if rex & 8 else 32, next_rip + 1,
                                                vex=True), False
+    if map_id == 3 and prefix == 1 and 0x08 <= opcode <= 0x0B:
+        scalar = opcode >= 0x0A
+        if (scalar and bits != 128) or (not scalar and vvvv != 0) or length >= len(window):
+            return None
+        return length + 1, _sse_round(opcode, reg, vvvv, operand, bits,
+                                      window[length], next_rip + 1, vex=True), False
     if map_id == 3 and prefix == 1 and opcode in (0x40, 0x41):
         if (opcode == 0x41 and bits != 128) or length >= len(window):
             return None
@@ -747,7 +753,7 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
             return None
         return length, _nop, False
     if mandatory == 0x66 and second == 0x3A:
-        if length >= len(window) or window[length] not in (0x0C, 0x0D, 0x0E, 0x0F, 0x40, 0x41, 0x42, 0x60, 0x61, 0x62, 0x63):
+        if length >= len(window) or window[length] not in (0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x40, 0x41, 0x42, 0x60, 0x61, 0x62, 0x63):
             return None
         third = window[length]
         decoded = _decode_modrm(window, length + 1, rex)
@@ -756,6 +762,9 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
         length, reg, operand = decoded
         if length >= len(window):
             return None
+        if 0x08 <= third <= 0x0B:
+            return length + 1, _sse_round(third, reg, reg, operand, 128,
+                                          window[length], address + length + 1), False
         if 0x60 <= third <= 0x63:
             return length + 1, _sse_string_compare(third, reg, operand, window[length],
                                                    64 if rex & 8 else 32,
@@ -2043,6 +2052,16 @@ def _sse_string_compare(opcode, reg, operand, immediate, width, next_rip, *, vex
         cpu.rip = next_rip
         cpu._packed_string_compare(opcode, reg, _guest_operand(cpu, operand, next_rip),
                                     immediate, width, vex=vex)
+        return False
+
+    return handler
+
+
+def _sse_round(opcode, reg, first, operand, bits, immediate, next_rip, *, vex=False):
+    def handler(cpu):
+        cpu.rip = next_rip
+        cpu._round_vector(opcode, reg, first, _guest_operand(cpu, operand, next_rip),
+                          bits, immediate, vex=vex)
         return False
 
     return handler

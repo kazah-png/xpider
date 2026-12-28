@@ -1501,28 +1501,7 @@ class CPU:
             # ROUNDPS/PD/SS/SD round each lane to an integer value.
             _, reg, rm = self._modrm(rex)
             immediate = self._fetch(1)
-            width = 32 if opcode in (0x08, 0x0A) else 64
-            scalar = opcode in (0x0A, 0x0B)
-            mode = immediate & 3
-            if immediate & 8:
-                mode = 0
-            if scalar:
-                source = self._read_sized_xmm_source(rm, width // 8,
-                                                     aligned=False)
-            else:
-                source = self._read_xmm_operand(rm, aligned=False)
-            result = 0
-            lane_count = 1 if scalar else 128 // width
-            for lane in range(lane_count):
-                shift = lane * width
-                bits = (source >> shift) & ((1 << width) - 1)
-                rounded = self._round_fp_bits(bits, width, mode)
-                result |= rounded << shift
-            if scalar:
-                self.xmm[f"xmm{reg}"] = self._merge_lane(
-                    self.xmm[f"xmm{reg}"], result, width)
-            else:
-                self.xmm[f"xmm{reg}"] = result
+            self._round_vector(opcode, reg, reg, rm, 128, immediate, vex=False)
             return
         if opcode in (0x0C, 0x0D, 0x0E):
             # BLENDPS/BLENDPD/PBLENDW select lanes with an immediate mask.
@@ -1536,9 +1515,30 @@ class CPU:
         raise UnsupportedInstruction(
             f"unsupported opcode 66 0f 3a {opcode:02x} at {start:#x}")
 
+    def _round_vector(self, opcode, reg, first, operand, bits, immediate, *, vex):
+        width = 32 if opcode in (0x08, 0x0A) else 64
+        scalar = opcode in (0x0A, 0x0B)
+        # Bit 2 selects the fixed synthetic MXCSR rounding mode (nearest).
+        # Bit 3 suppresses precision exceptions, which are not modeled.
+        mode = 0 if immediate & 4 else immediate & 3
+        source = (self._read_vex_scalar(operand, width) if scalar else
+                  self._read_vex_operand(operand, bits, aligned=False))
+        mask = (1 << width) - 1
+        result = 0
+        for shift in range(0, width if scalar else bits, width):
+            result |= self._round_fp_bits((source >> shift) & mask, width, mode) << shift
+        if scalar:
+            result = self._merge_lane(self.xmm[f"xmm{first}"], result, width)
+        if vex:
+            self._write_vector(reg, result, bits)
+        else:
+            self.xmm[f"xmm{reg}"] = result
+
     @staticmethod
     def _round_fp_bits(bits: int, width: int, mode: int) -> int:
-        if CPU._fp_is_nan(bits, width) or math.isinf(CPU._fp_from_bits(bits, width)):
+        if CPU._fp_is_nan(bits, width):
+            return CPU._fp_quiet(bits, width)
+        if math.isinf(CPU._fp_from_bits(bits, width)):
             return bits
         value = CPU._fp_from_bits(bits, width)
         if mode == 1:
@@ -3149,30 +3149,13 @@ class CPU:
                 return
             if opcode in (0x08, 0x09, 0x0A, 0x0B):
                 # VROUNDPS/PD/SS/SD round lanes; scalar forms merge vvvv.
-                width = 32 if opcode in (0x08, 0x0A) else 64
                 scalar = opcode in (0x0A, 0x0B)
-                if scalar and bits != 128:
+                if (scalar and bits != 128) or (not scalar and vvvv != 0):
                     raise UnsupportedInstruction(
-                        f"unsupported 256-bit VROUND at {start:#x}")
+                        f"unsupported VROUND prefix at {start:#x}")
                 _, reg, rm = self._modrm(rex)
                 immediate = self._fetch(1)
-                mode = immediate & 3
-                if immediate & 8:
-                    mode = 0
-                if scalar:
-                    source = self._read_vex_scalar(rm, width)
-                    rounded = self._round_fp_bits(source, width, mode)
-                    merged = (self.xmm[f"xmm{vvvv}"]
-                              & ~((1 << width) - 1)) | rounded
-                    self._write_vector(reg, merged, 128)
-                else:
-                    source = self._read_vex_operand(rm, bits, aligned=False)
-                    result = 0
-                    lane_mask = (1 << width) - 1
-                    for shift in range(0, bits, width):
-                        result |= self._round_fp_bits(
-                            (source >> shift) & lane_mask, width, mode) << shift
-                    self._write_vector(reg, result, bits)
+                self._round_vector(opcode, reg, vvvv, rm, bits, immediate, vex=True)
                 return
             if opcode in (0x14, 0x15, 0x16, 0x17):
                 # VPEXTRB/W/D and VEXTRACTPS read one lane.
