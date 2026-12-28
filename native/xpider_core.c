@@ -1190,6 +1190,8 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
 static int run_conversion(xpider_cpu *cpu, unsigned rex,
                           unsigned mandatory, unsigned second);
 static int run_mpsad(xpider_cpu *cpu, unsigned rex, unsigned bits, int first);
+static int run_fp_mask_compare(xpider_cpu *cpu, unsigned rex, unsigned bits,
+                               int first, unsigned width, int scalar);
 static int run_round_vector(xpider_cpu *cpu, unsigned rex, unsigned bits, int first, unsigned opcode);
 static int run_lane_transfer_3a(xpider_cpu *cpu, unsigned rex, int first, unsigned opcode);
 static int run_dot(xpider_cpu *cpu, unsigned rex, unsigned bits, int first,
@@ -1322,6 +1324,10 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
         if ((reg & 7) != 0) return -1;
         return 1;
     }
+    if (second == 0xC2)
+        return run_fp_mask_compare(cpu, rex, 128, -1,
+            mandatory == 0x66 || mandatory == 0xF2 ? 64 : 32,
+            mandatory == 0xF2 || mandatory == 0xF3);
     if (second == 0x3A && mandatory == 0x66) {
         uint8_t third;
         if (!fetch8(cpu, &third)) return 0;
@@ -3615,20 +3621,57 @@ static void horizontal_int_lane(const uint64_t *target, const uint64_t *source,
 
 /* ---- VEX blends, lane inserts, permutes and align -------------------- */
 
-/* The legacy CMPPS/CMPPD predicate table, as the interpreter documents it. */
+/* Value-level predicates: signaling vs quiet exceptions are not modeled. */
 static int fp_predicate(unsigned predicate, uint64_t left_bits,
                         uint64_t right_bits, unsigned width) {
-    int unordered = fp_is_nan(left_bits, width) || fp_is_nan(right_bits, width);
-    double left = fp_from_bits(left_bits, width);
-    double right = fp_from_bits(right_bits, width);
-    if (predicate == 0) return !unordered && left == right;
-    if (predicate == 1) return !unordered && left < right;
-    if (predicate == 2) return !unordered && left <= right;
-    if (predicate == 3) return unordered;
-    if (predicate == 4) return unordered || left != right;
-    if (predicate == 5) return unordered || !(left < right);
-    if (predicate == 6) return unordered || !(left <= right);
-    return !unordered;
+    static const unsigned masks[16] = {2, 1, 3, 8, 13, 14, 12, 7,
+                                       10, 9, 11, 0, 5, 6, 4, 15};
+    unsigned relation;
+    if (fp_is_nan(left_bits, width) || fp_is_nan(right_bits, width)) relation = 8;
+    else {
+        double left = fp_from_bits(left_bits, width);
+        double right = fp_from_bits(right_bits, width);
+        relation = left < right ? 1 : left == right ? 2 : 4;
+    }
+    return (masks[predicate & 15] & relation) != 0;
+}
+
+static int run_fp_mask_compare(xpider_cpu *cpu, unsigned rex, unsigned bits,
+                               int first, unsigned width, int scalar) {
+    struct operand op;
+    uint64_t left[4], source[4] = {0, 0, 0, 0}, result[4] = {0, 0, 0, 0};
+    uint64_t mask = width_mask(width);
+    uint8_t immediate;
+    int reg;
+    unsigned predicate;
+    if (!decode_modrm(cpu, rex, &reg, &op) || !fetch8(cpu, &immediate)) return 0;
+    predicate = immediate & (first < 0 ? 7u : 31u);
+    read_vec(cpu, first < 0 ? reg : first, bits, left);
+    if (scalar) {
+        if (!read_vec_scalar(cpu, &op, width, cpu->rip, &source[0])) return 0;
+        result[0] = left[0] & ~mask;
+        result[1] = left[1];
+    } else {
+        if (op.kind != OP_REG) {
+            uint64_t address = address_of(cpu, &op, cpu->rip);
+            if (find_segment(cpu, address, bits / 8, XPIDER_PERM_READ) == NULL) {
+                raise_fault(cpu, XPIDER_FAULT_READ, address);
+                return 0;
+            }
+        }
+        if (!read_vec_operand(cpu, &op, bits, 0, cpu->rip, source)) return 0;
+    }
+    for (unsigned lane = 0; lane < (scalar ? 1u : bits / width); lane++) {
+        unsigned word = lane * width / 64, shift = lane * width % 64;
+        if (fp_predicate(predicate, (left[word] >> shift) & mask,
+                         (source[word] >> shift) & mask, width))
+            result[word] |= mask << shift;
+    }
+    if (first < 0) {
+        cpu->xmm[reg][0] = result[0];
+        cpu->xmm[reg][1] = result[1];
+    } else write_vec(cpu, reg, bits, result);
+    return 1;
 }
 
 /* ---- FMA and masked loads -------------------------------------------- */
@@ -3930,38 +3973,16 @@ static int run_vex_fp_ops3(xpider_cpu *cpu, struct vex_prefix *vex,
 
 static int run_vex_fp_ops2(xpider_cpu *cpu, struct vex_prefix *vex,
                            unsigned opcode) {
-    struct operand op;
-    uint64_t next_rip, immediate = 0;
-    uint64_t left[4], source[4], result[4];
-    unsigned index, lane, lane_bits;
-    int reg;
     if (vex->map == 3 && vex->pp == 1 && opcode >= 0x08 && opcode <= 0x0B) {
         int scalar = opcode >= 0x0A;
         if ((scalar && vex->bits != 128) || (!scalar && vex->vvvv != 0)) return -1;
         return run_round_vector(cpu, vex->rex, vex->bits, (int)vex->vvvv, opcode);
     }
-    if (vex->map == 1 && opcode == 0xC2 && (vex->pp == 0 || vex->pp == 1)) {
-        /* VCMPPS/VCMPPD build lane masks from the imm8 predicate. */
-        lane_bits = vex->pp == 0 ? 32 : 64;
-        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
-        if (!fetch_n(cpu, 1, &immediate)) return 0;
-        next_rip = cpu->rip;
-        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
-            return 0;
-        read_vec(cpu, (int)vex->vvvv, vex->bits, left);
-        for (index = 0; index < 4; index++) result[index] = 0;
-        for (lane = 0; lane < vex->bits / lane_bits; lane++) {
-            unsigned word = (unsigned)(lane / (64 / lane_bits));
-            unsigned shift = lane_bits * (lane % (64 / lane_bits));
-            uint64_t mask = width_mask(lane_bits);
-            uint64_t a = (left[word] >> shift) & mask;
-            uint64_t b = (source[word] >> shift) & mask;
-            uint64_t value = fp_predicate((unsigned)(immediate & 7), a, b,
-                                          lane_bits) ? mask : 0;
-            result[word] |= value << shift;
-        }
-        write_vec(cpu, reg, vex->bits, result);
-        return 1;
+    if (vex->map == 1 && opcode == 0xC2) {
+        int scalar = vex->pp >= 2;
+        if (scalar && vex->bits != 128) return -1;
+        return run_fp_mask_compare(cpu, vex->rex, vex->bits, (int)vex->vvvv,
+                                   vex->pp & 1 ? 64 : 32, scalar);
     }
     return -2;
 }

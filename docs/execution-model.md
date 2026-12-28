@@ -446,9 +446,23 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   clear them, and VEX.256 writes both.
 - The supported VEX subset uses the 0F map: VMOVAPS/UPS, VMOVDQA/DQU,
   VMOVSS/SD, packed and scalar ADD/SUB/MUL/DIV/SQRT/MIN/MAX for single and
-  double precision, VCMPPS/PD, VCOMISS/SD, integer conversions,
+  double precision, VCMPPS/PD/SS/SD, VCOMISS/SD, integer conversions,
   CVTSS2SD/CVTSD2SS and packed integer add/sub/compare/logic/min/max/multiply
   for 128- and 256-bit operands.
+- CMPPS/PD and CMPSS/SD use the legacy three-bit immediate comparison
+  table. VCMPPS/PD and VCMPSS/SD use all five predicate bits: sixteen
+  value-level relations, each with a quiet/signaling variant. Ordered
+  comparison treats signed zeroes equally; either NaN is unordered.
+  The result is a full all-ones or zero mask per compared element.
+  Packed operations read the entire 128/256-bit operand even for
+  constant-false/true predicates. Scalar forms read exactly m32/m64,
+  preserving the remaining XMM bits from the old destination (legacy)
+  or VEX first source, and require VEX.L=0. Operands are snapshotted
+  before publication, RIP-relative addressing includes the immediate,
+  and flags are unchanged. The Python JIT decodes all ten forms and the
+  direct native engine executes them; emitted blocks may delegate.
+  MXCSR status, quiet/signaling exception differences, and DAZ/FTZ
+  modes remain out of scope. See [Intel SDM, CMPPS/PD/SS/SD](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 - Lane-local operations cover VPSHUFD/HW/LW, VSHUFPS/PD, VPUNPCK/VPACK, per-lane
   shifts, VPSHUFB, VPALIGNR, VBLENDPS/PD/W, broadcasts and 128-bit lane
   insert/extract. [VPALIGNR](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)

@@ -714,6 +714,13 @@ def _decode_vex(window, address):
                                                *shift, next_rip), False
     if map_id != 1:
         return None
+    if opcode == 0xC2:
+        scalar = prefix in (2, 3)
+        if length >= len(window) or (scalar and bits != 128):
+            return None
+        return length + 1, _fp_mask_compare(reg, vvvv, operand, bits,
+                                              64 if prefix in (1, 3) else 32,
+                                              window[length], scalar, next_rip + 1), False
     if prefix == 0 and opcode in (0x10, 0x28):
         return length, _vex_move(reg, operand, bits, opcode == 0x28, True,
                                  next_rip), False
@@ -886,7 +893,7 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
                                 address + length)
         return length, handler, False
     if second in (0x10, 0x11, 0x12, 0x13, 0x16, 0x17, 0x28, 0x29, 0x57, 0x6F, 0x7F, 0x6E, 0x7E,
-                  0xD7, 0xC4, 0xC5, 0xC6, 0x14, 0x15, 0x50, 0xEF, 0xFE, 0x76, 0x70, 0x71, 0x72, 0x73, 0x58, 0x59, 0x5C, 0x5E,
+                  0xD7, 0xC2, 0xC4, 0xC5, 0xC6, 0x14, 0x15, 0x50, 0xEF, 0xFE, 0x76, 0x70, 0x71, 0x72, 0x73, 0x58, 0x59, 0x5C, 0x5E,
                   0x2E, 0x2F, 0x5A, 0x5B, 0x2A, 0x2C, 0x2D) or second in _LANEWISE:
         return _decode_sse(window, address, length, rex, width, mandatory, second)
     if 0x40 <= second <= 0x4F or 0x90 <= second <= 0x9F or second == 0xAF:
@@ -1984,6 +1991,17 @@ def _decode_sse(window, address, length, rex, width, mandatory, second):
         scalar = mandatory in (0xF2, 0xF3)
         return (length, _fp_arithmetic(second, operand, reg, fp_width, scalar,
                                        address + length), False)
+    if second == 0xC2:
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        if length >= len(window):
+            return None
+        return length + 1, _fp_mask_compare(reg, None, operand, 128,
+                                              64 if mandatory in (0x66, 0xf2) else 32,
+                                              window[length], mandatory in (0xf2, 0xf3),
+                                              address + length + 1), False
     if second in (0x2E, 0x2F):
         if mandatory not in (0, 0x66):
             return None
@@ -2297,6 +2315,15 @@ def _sse_movmskb(register, operand, bits, next_rip):
     return handler
 
 
+def _fp_mask_compare(reg, first, operand, bits, width, immediate, scalar, next_rip):
+    def handler(cpu):
+        cpu.rip = next_rip
+        cpu._fp_mask_compare(_guest_operand(cpu, operand, next_rip), reg, first,
+                             width, bits, immediate, scalar)
+        return False
+    return handler
+
+
 def _fp_arithmetic(operation, operand, reg, width, scalar, next_rip):
     """Floating-point ADD/MUL/SUB/DIV.
 
@@ -2317,7 +2344,7 @@ def _fp_arithmetic(operation, operand, reg, width, scalar, next_rip):
     return handler
 
 
-_VEX_IMMEDIATE_FORMS = (0x70, 0x71, 0x72, 0x73, 0xC2, 0xC4, 0xC5, 0xC6)
+_VEX_IMMEDIATE_FORMS = (0x70, 0x71, 0x72, 0x73, 0xC4, 0xC5, 0xC6)
 
 
 def _vex_delegate(prefix_byte, start, next_rip):

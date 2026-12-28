@@ -6,6 +6,13 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Use the full five-bit AVX floating-point comparison predicate rather
+  than aliasing it to the three-bit SSE predicate. Add scalar mask
+  comparisons in both encodings and direct decoded/native execution
+  for all ten forms, with exact memory widths and source snapshots.
+  Six regressions compare all immediate bytes, ordered/unordered
+  relations, special values, aliases, faults and actual AVX bytes.
+
 - Correct variable VPERMILPD's bit-1 selector and the independent
   256-bit immediate qword controls. Route all twelve in-lane and
   full-width AVX/AVX2 element permutation forms through decoded

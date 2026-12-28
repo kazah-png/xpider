@@ -966,41 +966,33 @@ class CPU:
     @staticmethod
     def _fp_predicate(predicate: int, left_bits: int, right_bits: int,
                       width: int) -> bool:
-        """Evaluate one legacy CMPPS/CMPPD predicate for a lane."""
-        unordered = (CPU._fp_is_nan(left_bits, width)
-                     or CPU._fp_is_nan(right_bits, width))
-        left = CPU._fp_from_bits(left_bits, width)
-        right = CPU._fp_from_bits(right_bits, width)
-        if predicate == 0:
-            return not unordered and left == right
-        if predicate == 1:
-            return not unordered and left < right
-        if predicate == 2:
-            return not unordered and left <= right
-        if predicate == 3:
-            return unordered
-        if predicate == 4:
-            return unordered or left != right
-        if predicate == 5:
-            return unordered or not left < right
-        if predicate == 6:
-            return unordered or not left <= right
-        return not unordered
+        """Evaluate the value result (not MXCSR exceptions) of an AVX predicate."""
+        if CPU._fp_is_nan(left_bits, width) or CPU._fp_is_nan(right_bits, width):
+            relation = 8
+        else:
+            left = CPU._fp_from_bits(left_bits, width)
+            right = CPU._fp_from_bits(right_bits, width)
+            relation = 1 if left < right else 2 if left == right else 4
+        # The second set of 16 differs only in the exception policy.
+        masks = (2, 1, 3, 8, 13, 14, 12, 7, 10, 9, 11, 0, 5, 6, 4, 15)
+        return bool(masks[predicate & 15] & relation)
 
-    def _packed_fp_compare(self, operand: tuple[str, int], reg: int,
-                           width: int, predicate: int) -> None:
-        """Apply a legacy CMPPS/CMPPD predicate to every lane."""
-        source = self._read_xmm_operand(operand, aligned=False)
-        destination = self.xmm[f"xmm{reg}"]
-        lane_mask = (1 << width) - 1
-        predicate &= 7
-        result = 0
-        for shift in range(0, 128, width):
-            matched = self._fp_predicate(
-                predicate, (destination >> shift) & lane_mask,
-                (source >> shift) & lane_mask, width)
-            result |= (lane_mask if matched else 0) << shift
-        self.xmm[f"xmm{reg}"] = result
+    def _fp_mask_compare(self, operand, reg, first, width, bits, immediate, scalar):
+        """SSE or AVX lane mask, preserving the appropriate merge source."""
+        left = self._read_vector(reg if first is None else first, bits)
+        source = (self._read_vex_scalar(operand, width) if scalar else
+                  self._read_vex_operand(operand, bits, aligned=False))
+        mask = (1 << width) - 1
+        predicate = immediate & (7 if first is None else 31)
+        result = left & ~mask if scalar else 0
+        for shift in range(0, width if scalar else bits, width):
+            if self._fp_predicate(predicate, (left >> shift) & mask,
+                                  (source >> shift) & mask, width):
+                result |= mask << shift
+        if first is None:
+            self.xmm[f"xmm{reg}"] = result
+        else:
+            self._write_vector(reg, result, bits)
 
     def _fp_source(self, operand: tuple[str, int], width: int) -> int:
         if operand[0] == "reg":
@@ -2545,21 +2537,14 @@ class CPU:
                 _, reg, rm = self._modrm(rex)
                 self._fp_compare(rm, reg, 32 if prefix == 0 else 64)
                 return
-            if prefix in (0, 1) and opcode == 0xC2:
-                # VCMPPS/VCMPPD produce lane masks from an imm8 predicate.
-                lane_bits = 32 if prefix == 0 else 64
+            if opcode == 0xC2:
+                scalar = prefix in (2, 3)
+                if scalar and bits != 128:
+                    raise UnsupportedInstruction(f"unsupported scalar comparison width at {start:#x}")
                 _, reg, rm = self._modrm(rex)
                 immediate = self._fetch(1)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                lane_mask = (1 << lane_bits) - 1
-                result = 0
-                for shift in range(0, bits, lane_bits):
-                    matched = self._fp_predicate(
-                        immediate & 7, (left >> shift) & lane_mask,
-                        (source >> shift) & lane_mask, lane_bits)
-                    result |= (lane_mask if matched else 0) << shift
-                self._write_vector(reg, result, bits)
+                self._fp_mask_compare(rm, reg, vvvv, 64 if prefix in (1, 3) else 32,
+                                      bits, immediate, scalar)
                 return
             if prefix in (2, 3) and opcode == 0x2A and bits == 128:
                 # VCVTSI2SS/SD merges the converted low lane with vvvv.
@@ -3263,6 +3248,13 @@ class CPU:
                         value = self._read_xmm_operand(rm, aligned=False)
                     self.xmm[f"xmm{reg}"] = self._xmm_duplicate(value, kind)
                     return
+                if second == 0xC2:
+                    _, reg, rm = self._modrm(rex)
+                    immediate = self._fetch(1)
+                    self._fp_mask_compare(rm, reg, None,
+                                          64 if mandatory_prefix in (0x66, 0xf2) else 32,
+                                          128, immediate, mandatory_prefix != 0x66)
+                    return
                 if mandatory_prefix == 0xf2:
                     if second in (0x10, 0x11):
                         # MOVSD transfers 64 bits without floating-point semantics.
@@ -3430,12 +3422,6 @@ class CPU:
                         # Packed double-precision arithmetic.
                         _, reg, rm = self._modrm(rex)
                         self._packed_fp_arithmetic(second, rm, reg, 64)
-                        return
-                    if second == 0xC2:
-                        # CMPPD compares two double lanes with an imm8 predicate.
-                        _, reg, rm = self._modrm(rex)
-                        immediate = self._fetch(1)
-                        self._packed_fp_compare(rm, reg, 64, immediate)
                         return
                     if second == 0x5A:
                         # CVTPD2PS narrows to two singles and clears the upper half.
@@ -4243,7 +4229,7 @@ class CPU:
                 # CMPPS compares four single lanes with an imm8 predicate.
                 _, reg, rm = self._modrm(rex)
                 immediate = self._fetch(1)
-                self._packed_fp_compare(rm, reg, 32, immediate)
+                self._fp_mask_compare(rm, reg, None, 32, 128, immediate, False)
                 return
             if second == 0x5A:
                 # CVTPS2PD widens the two low singles to two doubles.
