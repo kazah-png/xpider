@@ -3236,8 +3236,16 @@ without exposing or enumerating another real Windows heap.
   now cover the nineteen base opcodes 0–18. Fourteen integer forms
   multiply/add, multiply low, add/subtract, reverse logical/arithmetic
   shifts and select signed/unsigned extrema. Each half computes
-  separately modulo 2^16, without carry between halves; reverse
-  shift counts use only the selected half's low four bits. Signed
+  separately modulo 2^16 by default, without carry between halves;
+  the six signed/unsigned MAD, ADD and SUB opcodes also accept CLAMP
+  and saturate the exact widened integer result once, before
+  truncation, to [-32768,32767] or [0,65535]. Signed multiply-add
+  uses the signed values of all three selected operands, including
+  the addend, with no intermediate saturation. This follows the
+  [RDNA 2 clamp rules](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=56)
+  and the six supported integer clamp encodings listed by
+  [LLVM for GFX1030](https://releases.llvm.org/18.1.0/docs/AMDGPU/AMDGPUAsmGFX1030.html).
+  Reverse shift counts use only the selected half's low four bits. Signed
   extrema and arithmetic right shift interpret the selected half
   as two's complement. The five FP16 forms FMA, add, multiply,
   minimum and maximum independently use the existing half arithmetic
@@ -3252,7 +3260,8 @@ without exposing or enumerating another real Windows heap.
   selector/negation fields (the unused high selector may be set).
   Snapshot both input halves before writing the complete destination
   word in active lanes; inactive words and EXEC/VCC/SCC remain
-  unchanged. Reject clamp, integer negation, nonregister sources,
+  unchanged. Reject clamp outside those six integer forms (including the
+  FP16 clamp field), integer negation, nonregister sources,
   unsupported opcodes (including dot/mixed precision), SDWA/DPP and
   hardware mode or exception-state semantics. No physical GPU
   execution is established.

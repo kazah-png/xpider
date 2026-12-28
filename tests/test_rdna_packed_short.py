@@ -124,8 +124,9 @@ class PackedShortTests(unittest.TestCase):
             first, second = instruction(op,5,257,258,3)
             expected = bytes((5,0x40,op,0xcc,1,5,14 if op in TERNARY else 2,0x18))
             self.assertEqual(words(first,second),expected)
-            with self.assertRaisesRegex(WaveProgramError,"clamp"):
-                execute_wave32(words(first|0x8000,second,END))
+            if op not in (0,2,3,9,10,11):
+                with self.assertRaisesRegex(WaveProgramError,"clamp"):
+                    execute_wave32(words(first|0x8000,second,END))
             with self.assertRaisesRegex(WaveProgramError,"missing VOP3P"):
                 execute_wave32(words(first))
             with self.assertRaisesRegex(WaveProgramError,"instruction boundary"):

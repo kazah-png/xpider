@@ -167,6 +167,10 @@ PACKED_INTEGER = frozenset(range(V_PK_MAD_I16, V_PK_MIN_U16 + 1))
 PACKED_FLOAT = frozenset(range(V_PK_FMA_F16, V_PK_MAX_F16 + 1))
 PACKED_OPS = PACKED_INTEGER | PACKED_FLOAT
 PACKED_TERNARY = frozenset((V_PK_MAD_I16, V_PK_MAD_U16, V_PK_FMA_F16))
+PACKED_SIGNED_CLAMP = frozenset((V_PK_MAD_I16, V_PK_ADD_I16, V_PK_SUB_I16))
+PACKED_UNSIGNED_CLAMP = frozenset((V_PK_MAD_U16, V_PK_ADD_U16, V_PK_SUB_U16))
+PACKED_CLAMP = PACKED_SIGNED_CLAMP | PACKED_UNSIGNED_CLAMP
+PACKED_CLAMP_CONTROL = 1 << 12  # internal bit after selectors and sign masks
 V_MAD_I32_I24 = 322
 V_MAD_U32_U24 = 323
 V_BFE_U32 = 328
@@ -568,8 +572,10 @@ def _signed16(value: int) -> int:
     return value - 65536 if value & 0x8000 else value
 
 
-def _packed_integer(op: int, chosen: tuple[int, ...]) -> int:
-    """Value-level unclamped short arithmetic; no cross-half carry."""
+def _packed_integer(op: int, chosen: tuple[int, ...], *, clamp=False) -> int:
+    """Independent short arithmetic, with saturation before truncation."""
+    if clamp and op in PACKED_SIGNED_CLAMP:
+        chosen = tuple(_signed16(value) for value in chosen)
     a, b = chosen[:2]
     if op in (V_PK_MAD_I16, V_PK_MAD_U16):
         value = a * b + chosen[2]
@@ -593,6 +599,9 @@ def _packed_integer(op: int, chosen: tuple[int, ...]) -> int:
         value = select(a, b)
     else:
         raise AssertionError("invalid packed integer operation")
+    if clamp:
+        minimum, maximum = (-32768, 32767) if op in PACKED_SIGNED_CLAMP else (0, 65535)
+        value = min(maximum, max(minimum, value))
     return value & 0xffff
 
 
@@ -607,7 +616,7 @@ def _packed_short(op: int, inputs: tuple[int, ...], controls: int) -> int:
                        (0x8000 if negate & (1 << i) else 0)
                        for i, value in enumerate(inputs))
         if op in PACKED_INTEGER:
-            value = _packed_integer(op, chosen)
+            value = _packed_integer(op, chosen, clamp=bool(controls & PACKED_CLAMP_CONTROL))
         elif op == V_PK_FMA_F16:
             value = _fma_f16(*chosen)
         elif op in (V_PK_MIN_F16, V_PK_MAX_F16):
@@ -972,7 +981,8 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             continue
         if word & VOP3P_MASK == VOP3P_ENCODING:
             op, dst = (word >> 16) & 127, word & 255
-            if op not in PACKED_OPS or dst >= VGPR_COUNT or word & 0x8000:
+            clamp = bool(word & 0x8000)
+            if op not in PACKED_OPS or dst >= VGPR_COUNT or (clamp and op not in PACKED_CLAMP):
                 raise WaveProgramError("unsupported VOP3P operation, destination or clamp")
             if index == len(words):
                 raise WaveProgramError("missing VOP3P operand word")
@@ -1000,6 +1010,8 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             if len({src for src in selectors if src < SGPR_COUNT}) > 2:
                 raise WaveProgramError("too many VOP3P scalar sources")
             controls = select_low | select_high << 3 | negate_low << 6 | negate_high << 9
+            if clamp:
+                controls |= PACKED_CLAMP_CONTROL
             result[pc] = _Instruction("packed-short", op, dst, src0, src1, 0,
                                       index, src2, op_sel=controls)
             continue

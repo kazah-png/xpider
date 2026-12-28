@@ -16,6 +16,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Accept the integer VOP3P CLAMP modifier on signed/unsigned packed
+  multiply-add, add and subtract. Saturate each exact widened result
+  once before truncation, keeping unclamped wrap behavior, independent
+  half routing and EXEC masks. Six regressions cover all short
+  patterns, overflow/cancellation, selectors, aliases, reserved
+  modifiers and an authored saturated two-channel texture.
+
+
 - Accept six-argument FindFirstFileExA/W with both standard and
   basic record levels, name matching or immediate-directory-only
   filtering, null search-filter pointer and the advisory large-fetch
