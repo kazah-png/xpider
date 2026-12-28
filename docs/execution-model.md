@@ -4983,6 +4983,31 @@ allocation-family ownership, not a separately enumerable process heap.
   modifies playback beyond the normal elapsed-time synchronization.
   It returns 1 on success, 0 with no output or synchronization on
   invalid arguments. No PCM payload or native audio API is exposed.
+- `GetVoiceAutomationState(handle, output, size)` reports the
+  four independent voice envelopes at a single output-clock boundary.
+  The low DWORD size is exactly 88 bytes. The first QWORD is the
+  absolute number of output frames rendered (the index of the next
+  frame). At offset 8 are three DWORDs: current master gain, target
+  gain and remaining output frames. At offset 20 are five DWORDs:
+  current left/right gains, target left/right gains, remaining frames.
+  At offset 40 are eight signed DWORDs (current LL, LR, RL, RR
+  followed by their four targets) and an unsigned remaining-frame
+  DWORD. At offset 76 are the current source rate, target rate and
+  remaining output frames as three DWORDs. Gains and coefficients
+  retain their Q16.16 units, rates are in Hz. Inactive envelopes
+  report target equal to current and zero remaining frames.
+- `GetDeviceAutomationState(output, size)` returns a 24-byte record:
+  QWORD output boundary, DWORD current gain, target gain, remaining
+  output frames and reserved zero DWORD. It works even with no
+  voices. Both queries check the exact writable guest span (including
+  an unaligned span) before synchronizing once; the voice query also
+  checks the handle. Success returns 1. Invalid arguments return 0
+  with no synchronization or output; a synchronized boundary
+  outside the QWORD domain returns 0 without publishing a record.
+  These snapshots reflect immediate setters, retargets, completion
+  and idle/paused/delayed/bulk clock advances. They neither consume
+  completions nor alter automation or playback beyond ordinary clock
+  synchronization; no hardware endpoint or audio API is added.
 - `SetVoiceLoopCount(handle, repeats)` limits the number of future
   end-to-start wraps in an active looping buffer. Counts are full
   integers from 0 to 0xfffffffe; invalid handles/counts fail before

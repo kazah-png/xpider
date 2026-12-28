@@ -51,6 +51,10 @@ CAPTURE_RANGE_LAYOUT = struct.Struct("<QQ")
 QUEUE_HEADER_LAYOUT = struct.Struct("<4I")
 QUEUE_BUFFER_LAYOUT = struct.Struct("<QII")
 VOICE_QUEUE_BYTES = QUEUE_HEADER_LAYOUT.size + (1 + MAX_PENDING_BUFFERS) * QUEUE_BUFFER_LAYOUT.size
+# QWORD output boundary followed by current/target/remaining for each
+# envelope. Matrix coefficients are signed; the other values are unsigned.
+VOICE_AUTOMATION_LAYOUT = struct.Struct("<Q8I8iI3I")
+DEVICE_AUTOMATION_LAYOUT = struct.Struct("<Q4I")
 
 
 class VoiceState(NamedTuple):
@@ -74,6 +78,38 @@ class VoiceQueueState(NamedTuple):
     current: tuple[int, int] | None   # tag, source frames
     pending: tuple[tuple[int, int], ...]
     loop: tuple[int, int, int] | None  # inclusive start, exclusive end, future wraps
+
+
+class AutomationRamp(NamedTuple):
+    """Values for the next output frame, target and remaining output frames."""
+
+    current: tuple[int, ...]
+    target: tuple[int, ...]
+    remaining: int
+
+    def words(self) -> tuple[int, ...]:
+        return (*self.current, *self.target, self.remaining)
+
+
+class VoiceAutomationState(NamedTuple):
+    frame: int
+    master: AutomationRamp
+    channels: AutomationRamp
+    matrix: AutomationRamp
+    rate: AutomationRamp
+
+
+class DeviceAutomationState(NamedTuple):
+    frame: int
+    gain: AutomationRamp
+
+
+def _automation_ramp(current, ramp) -> AutomationRamp:
+    """Describe the live envelope; an inactive envelope targets its value."""
+    target, remaining = (current, 0) if ramp is None else (ramp[1], ramp[2]-ramp[3])
+    if type(current) is int:
+        current, target = (current,), (target,)
+    return AutomationRamp(current, target, remaining)
 
 
 class AudioVoice:
@@ -365,6 +401,12 @@ class AudioDevice:
         """Observe the gain for the next output frame."""
         self.sync()
         return self.device_volume
+
+    def device_automation_state(self) -> DeviceAutomationState:
+        """Observe the device gain and its boundary without altering the ramp."""
+        self.sync()
+        return DeviceAutomationState(self.rendered, _automation_ramp(
+            self.device_volume, self.device_volume_ramp))
 
     def set_volume(self, handle: int, volume: int) -> bool:
         """Set a voice volume in 1/65536 units, clamped to ``0..1``."""
@@ -849,6 +891,19 @@ class AudioDevice:
         return VoiceQueueState(current,
                                tuple((tag, frames) for _, frames, tag in voice.pending), loop)
 
+    def voice_automation_state(self, handle: int) -> VoiceAutomationState | None:
+        """Take one coherent snapshot of the four independent voice ramps."""
+        voice = self._completion_voice(handle)
+        if voice is None:
+            return None
+        self.sync()
+        return VoiceAutomationState(
+            self.rendered,
+            _automation_ramp(voice.volume, voice.volume_ramp),
+            _automation_ramp(voice.channel_volumes, voice.channel_volume_ramp),
+            _automation_ramp(voice.output_matrix, voice.output_matrix_ramp),
+            _automation_ramp(voice.source_rate, voice.source_rate_ramp))
+
     def _completion_voice(self, handle: int):
         return self.voices.get(handle) if type(handle) is int else None
 
@@ -928,14 +983,14 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "SubmitS32Buffer", "QueueS32Buffer", "SubmitMonoS32Buffer", "QueueMonoS32Buffer",
                  "SubmitF32Buffer", "QueueF32Buffer", "SubmitMonoF32Buffer", "QueueMonoF32Buffer",
                  "SubmitF64Buffer", "QueueF64Buffer", "SubmitMonoF64Buffer", "QueueMonoF64Buffer",
-                 "SetDeviceVolume", "SetDeviceVolumeRamp", "GetDeviceVolume",
+                 "SetDeviceVolume", "SetDeviceVolumeRamp", "GetDeviceVolume", "GetDeviceAutomationState",
                  "GetDeviceCaptureRange", "ReadDeviceCapture",
                  "SetVoiceVolume", "SetVoiceVolumeRamp", "SetVoiceChannelVolumes",
                  "SetVoiceChannelVolumeRamp", "SetVoiceOutputMatrix", "GetVoiceOutputMatrix",
                  "SetVoiceOutputMatrixRamp",
                  "SetVoicePaused", "SetVoiceSampleRate", "SetVoiceSampleRateRamp",
                  "SetVoiceResamplingMode", "SetVoiceLoopRegion", "SetVoiceStartDelay", "VoicePosition",
-                 "FramesRendered", "GetVoiceState", "GetVoiceQueueState",
+                 "FramesRendered", "GetVoiceState", "GetVoiceQueueState", "GetVoiceAutomationState",
                  "ReadVoiceCompletion", "ReadVoiceCompletions", "GetVoiceCompletionStats", "FlushVoiceQueue", "StopVoice",
                  "SetVoicePosition", "SetVoiceLoopCount", "VoiceLoopCount") + tuple(
                      f"{action}{suffix}TaggedBuffer"
@@ -1009,6 +1064,39 @@ def audio_services(device: AudioDevice, memory):
 
     def get_device_volume(*_rest):
         return device.get_device_volume()
+
+    def automation_span(pointer, size, layout):
+        if (memory is None or type(pointer) is not int or pointer <= 0
+                or type(size) is not int or not 0 <= size <= COUNTER_MAX
+                or (size & 0xFFFFFFFF) != layout.size):
+            return False
+        try:
+            memory.check_write(pointer, layout.size)
+        except MemoryFault:
+            return False
+        return True
+
+    def get_device_automation_state(pointer=0, size=0, *_rest):
+        if not automation_span(pointer, size, DEVICE_AUTOMATION_LAYOUT):
+            return 0
+        state = device.device_automation_state()
+        if state.frame > COUNTER_MAX:
+            return 0
+        memory.write(pointer, DEVICE_AUTOMATION_LAYOUT.pack(
+            state.frame, *state.gain.words(), 0))
+        return 1
+
+    def get_voice_automation_state(handle=0, pointer=0, size=0, *_rest):
+        if (device._completion_voice(handle) is None
+                or not automation_span(pointer, size, VOICE_AUTOMATION_LAYOUT)):
+            return 0
+        state = device.voice_automation_state(handle)
+        if state.frame > COUNTER_MAX:
+            return 0
+        memory.write(pointer, VOICE_AUTOMATION_LAYOUT.pack(
+            state.frame, *state.master.words(), *state.channels.words(),
+            *state.matrix.words(), *state.rate.words()))
+        return 1
 
     def get_device_capture_range(pointer=0, size=0, *_rest):
         if (memory is None or type(pointer) is not int or pointer <= 0
@@ -1242,6 +1330,7 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "SetDeviceVolume"): set_device_volume,
         ("audio.dll", "SetDeviceVolumeRamp"): set_device_volume_ramp,
         ("audio.dll", "GetDeviceVolume"): get_device_volume,
+        ("audio.dll", "GetDeviceAutomationState"): get_device_automation_state,
         ("audio.dll", "GetDeviceCaptureRange"): get_device_capture_range,
         ("audio.dll", "ReadDeviceCapture"): read_device_capture,
         ("audio.dll", "SetVoiceVolume"): set_voice_volume,
@@ -1261,6 +1350,7 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "FramesRendered"): frames_rendered,
         ("audio.dll", "GetVoiceState"): get_voice_state,
         ("audio.dll", "GetVoiceQueueState"): get_voice_queue_state,
+        ("audio.dll", "GetVoiceAutomationState"): get_voice_automation_state,
         **{("audio.dll", f"{name}{suffix}TaggedBuffer"):
            tagged_pcm(action, channels, sample_bytes, floating)
            for suffix, channels, sample_bytes, floating in _TAGGED_FORMATS
