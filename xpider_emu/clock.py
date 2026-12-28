@@ -28,6 +28,7 @@ FILETIME_PER_MILLISECOND = 10_000
 MILLISECONDS_PER_DAY = 86_400_000
 GREGORIAN_CYCLE_DAYS = 146_097
 TIME_ZONE_ID_INVALID = MASK32
+DOS_FIRST_YEAR, DOS_LAST_YEAR = 1980, 2107
 
 # A fixed synthetic UTC zone, with no daylight transitions, registry or
 # host-dependent localization. The key name in the dynamic record is
@@ -138,6 +139,51 @@ def clock_services(cpu, scheduler=None, memory=None, *, set_last_error=None):
     def systemtime_to_filetime(source=0, output=0, *_args):
         return convert(source, output, 16, lambda raw: _filetime(raw).to_bytes(8, "little"))
 
+    def filetime_to_dos(source=0, date_output=0, time_output=0, *_args):
+        if (memory is None or any(type(p) is not int or p <= 0
+                                  for p in (source, date_output, time_output))
+                or abs(date_output - time_output) < 2):
+            return invalid_conversion()
+        try:
+            # Snapshot before validating and publishing both outputs: the
+            # caller may reuse the input bytes as either disjoint WORD.
+            value = int.from_bytes(memory.read(source, 8), "little")
+            if value >= 1 << 63:
+                raise ValueError("FILETIME outside conversion domain")
+            year, month, _, day, hour, minute, second, _ = struct.unpack(
+                "<8H", _systemtime(value))
+            if not DOS_FIRST_YEAR <= year <= DOS_LAST_YEAR:
+                raise ValueError("FILETIME outside DOS date domain")
+            packed_date = ((year - DOS_FIRST_YEAR) << 9) | (month << 5) | day
+            packed_time = (hour << 11) | (minute << 5) | (second // 2)
+            memory.check_write(date_output, 2)
+            memory.check_write(time_output, 2)
+            memory.write(date_output, struct.pack("<H", packed_date))
+            memory.write(time_output, struct.pack("<H", packed_time))
+        except (MemoryFault, ValueError):
+            return invalid_conversion()
+        return 1
+
+    def dos_to_filetime(packed_date=0, packed_time=0, output=0, *_args):
+        if memory is None or type(output) is not int or output <= 0:
+            return invalid_conversion()
+        # The Win64 argument slots contain WORD values, not DWORDs or
+        # pointers. Invalid calendar fields are rejected, not normalized.
+        packed_date &= 0xffff
+        packed_time &= 0xffff
+        year = DOS_FIRST_YEAR + (packed_date >> 9)
+        month, day = (packed_date >> 5) & 15, packed_date & 31
+        hour, minute = packed_time >> 11, (packed_time >> 5) & 63
+        second = (packed_time & 31) * 2
+        try:
+            result = _filetime(struct.pack("<8H", year, month, 0, day,
+                                           hour, minute, second, 0))
+            memory.check_write(output, 8)
+            memory.write(output, result.to_bytes(8, "little"))
+        except (MemoryFault, ValueError):
+            return invalid_conversion()
+        return 1
+
     def convert_local_filetime(source=0, output=0, *_args):
         # The public API requires distinct input and output records.
         if source == output:
@@ -206,6 +252,8 @@ def clock_services(cpu, scheduler=None, memory=None, *, set_last_error=None):
         ("kernel32.dll", "LocalFileTimeToFileTime"): convert_local_filetime,
         ("kernel32.dll", "GetTimeZoneInformation"): get_time_zone_information,
         ("kernel32.dll", "GetDynamicTimeZoneInformation"): get_dynamic_time_zone_information,
+        ("kernel32.dll", "FileTimeToDosDateTime"): filetime_to_dos,
+        ("kernel32.dll", "DosDateTimeToFileTime"): dos_to_filetime,
         ("kernel32.dll", "FileTimeToSystemTime"): filetime_to_systemtime,
         ("kernel32.dll", "SystemTimeToFileTime"): systemtime_to_filetime,
         ("kernel32.dll", "Sleep"): sleep,
@@ -218,6 +266,7 @@ CLOCK_SYMBOLS = ("GetTickCount", "GetTickCount64",
                  "SwitchToThread", "GetSystemTimeAsFileTime",
                  "GetSystemTimePreciseAsFileTime", "GetSystemTime",
                  "FileTimeToSystemTime", "SystemTimeToFileTime",
+                 "FileTimeToDosDateTime", "DosDateTimeToFileTime",
                  "GetLocalTime", "FileTimeToLocalFileTime", "LocalFileTimeToFileTime",
                  "GetTimeZoneInformation", "GetDynamicTimeZoneInformation")
 

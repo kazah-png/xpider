@@ -6,6 +6,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Convert between FILETIME and DOS date/time WORDs within the fixed
+  UTC clock. Check every calendar field, use deterministic two-second
+  truncation, validate both output spans before publishing and consume
+  the low WORDs of the reverse Win64 arguments. Six regressions cover
+  all calendar days and both 16-bit field spaces, precision boundaries,
+  aliases and repeated authored imports.
+
+
 - Execute four unmodified RDNA 2 FP16 binary arithmetic operations
   in e32 and e64 forms: add, subtract, reverse subtract and multiply.
   Round exact fixed-point sums/products directly to binary16 in the

@@ -6948,6 +6948,25 @@ exact weighted development increases to 54.39%. Packed math,
 FP mode and exceptions, modifiers, other arithmetic families
 and physical shader execution remain outside the bounded subset.
 
+### DOS calendar conversion review
+
+FileTimeToDosDateTime and DosDateTimeToFileTime expose explicit
+DOS date/time WORD records in the fixed UTC model. The forward
+conversion truncates to two-second precision and checks both
+disjoint outputs together; the reverse conversion uses the
+low WORDs and validates the real Gregorian calendar fields.
+Neither consumes virtual clock ticks or consults the host.
+
+Six [regressions](../tests/test_dos_clock.py) contrast every
+day in 1980–2107, all 65,536 date words and all 65,536 time
+words against an independent datetime calendar, 2,048 seeded
+timestamp/precision witnesses, input aliases, exact and invalid
+spans, and repeated authored guest imports in all four CPU
+selections. Kernel/services remains 46%: these are additional
+representations of the existing fixed clock, not a new time
+source, scheduler or timezone mechanism. Exact weighted
+development remains 54.39%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

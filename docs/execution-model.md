@@ -1497,6 +1497,23 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   with output unchanged and synthetic last error 87 when thread
   services are enabled. Success preserves last error. These are UTC
   conversions, not time-zone rules, leap seconds or host clock access.
+- [`FileTimeToDosDateTime`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-filetimetodosdatetime)
+  and [`DosDateTimeToFileTime`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-dosdatetimetofiletime)
+  project the documented DOS date/time bit fields into the fixed UTC
+  calendar. The date WORD holds year offset from 1980, month and day;
+  the time WORD holds hour, minute and two-second units. This
+  deterministic subset truncates to the preceding even second
+  (including 100 ns fractions), without rollover or host timezone
+  conversion. Only real Gregorian dates 1980–2107 are accepted;
+  reverse conversion reads the low WORD of each Win64 argument and
+  rejects invalid dates, hours, minutes or second fields. Forward
+  conversion snapshots the complete FILETIME and checks both
+  disjoint two-byte output spans before writing, including input
+  aliases. Reverse conversion checks the exact eight-byte output.
+  Invalid fields or spans return 0 and error 87 without writing;
+  success returns 1 and preserves last error. Neither conversion
+  observes or advances virtual time. This is a fixed synthetic
+  precision rule, not a native Windows filesystem timing guarantee.
 - [`GetLocalTime`](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getlocaltime)
   uses the same calendar snapshot as GetSystemTime: the synthetic local
   zone is permanently UTC. [`FileTimeToLocalFileTime`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-filetimetolocalfiletime)
