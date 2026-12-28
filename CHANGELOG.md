@@ -32,6 +32,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Preserve original admitted PCM channel count, sample width, encoding
+  and interleaved/planar layout alongside each normalized buffer. The
+  new GetVoiceSourceFormats snapshot identifies live current and
+  pending records even with repeated or zero tags, with exact checked
+  output and no raw data retention or mixer changes. Six regressions
+  cover every format import, mixed FIFO timelines and authored imports.
+
 - Add opt-in synthetic held-key timing to the shared XInput keystroke
   FIFO. Checked delay/period configuration is independent of button
   and packet revisions; repeat flags, per-key deadlines, disconnect

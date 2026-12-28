@@ -5427,6 +5427,25 @@ without exposing or enumerating another real Windows heap.
   modifies playback beyond the normal elapsed-time synchronization.
   It returns 1 on success, 0 with no output or synchronization on
   invalid arguments. No PCM payload or native audio API is exposed.
+- `GetVoiceSourceFormats(handle, output, size)` exposes the original
+  admission metadata of the current and pending PCM buffers without
+  retaining original source sample bytes. The mixer still stores stereo
+  signed-16 PCM. The low DWORD size is exactly 168 bytes: two little-endian
+  DWORDs (current present 0/1, pending count 0..4), followed by five
+  32-byte records (current, then four pending FIFO slots). Each record
+  contains QWORD tag, DWORD source-frame length, DWORD original channel
+  count, DWORD original sample bytes, DWORD encoding (1 unsigned 8-bit,
+  2 signed integer, 3 IEEE binary32/64), DWORD layout (1 interleaved,
+  2 planar), DWORD reserved zero. Absent and unused slots are all zero.
+  Each validated admission attaches one immutable format; lookahead,
+  resampling and loop traversal leave it intact and promotion carries
+  the pending record into the current slot. Flush, replacement, stop,
+  completion and release remove the corresponding live records. Sample
+  rate remains a voice-wide control, not a per-buffer field. The
+  query validates the complete writable span and handle before one
+  synchronization; invalid requests return 0 without output or sync.
+  Success returns 1 without consuming completion records. This is
+  synthetic metadata, not a native audio descriptor or codec API.
 - `GetVoiceAutomationState(handle, output, size)` reports the
   four independent voice envelopes at a single output-clock boundary.
   The low DWORD size is exactly 88 bytes. The first QWORD is the
