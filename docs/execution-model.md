@@ -2491,6 +2491,23 @@ without exposing or enumerating another real Windows heap.
   No native code-page conversion, substitution or host enumeration is
   performed. All names retain the earlier canonicalization rules.
 
+- [`FindFirstFileExW`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findfirstfileexw)
+  and its ASCII A counterpart accept the six Win64 arguments, including
+  the fifth search-filter pointer (must be null) and sixth flags DWORD.
+  Info levels FindExInfoStandard (0) and FindExInfoBasic (1) return
+  identical full records because this namespace has no short names.
+  Search operations FindExSearchNameMatch (0) and
+  [FindExSearchLimitToDirectories (1)](https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ne-minwinbase-findex_search_ops)
+  select all matching entries or only matching immediate directories
+  respectively. The directory filter is actually applied in the explicit
+  tree, and yields no match in flat mode. Additional flags may be zero
+  or FIND_FIRST_EX_LARGE_FETCH (2), an advisory hint with no effect on
+  the already-bounded captured queue. The case-sensitive, physical-only
+  and device-search options are unsupported and rejected with 87.
+  Invalid enumerations/flags/filter pointers fail before allocating a
+  handle or writing output. The same shared FindNextFileA/W and FindClose
+  paths preserve ordering, error rules, quota, and canonical Unicode records.
+
 - [`CreateFileMappingW`](https://learn.microsoft.com/windows/win32/api/memoryapi/nf-memoryapi-createfilemappingw)
   accepts a readable virtual file handle, PAGE_READONLY (2) or PAGE_WRITECOPY (8), null security
   and name pointers, and a high/low DWORD maximum size (zero means the

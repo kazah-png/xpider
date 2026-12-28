@@ -85,6 +85,11 @@ CURRENT_DIRECTORY_UNITS = 260
 FIND_NAME_UNITS = 260
 FIND_DATA_SIZE = 592
 FIND_DATA_ANSI_SIZE = 320
+FIND_EX_INFO_STANDARD = 0
+FIND_EX_INFO_BASIC = 1
+FIND_EX_SEARCH_NAME_MATCH = 0
+FIND_EX_SEARCH_LIMIT_TO_DIRECTORIES = 1
+FIND_FIRST_EX_LARGE_FETCH = 2
 ERROR_FILE_NOT_FOUND = 2
 ERROR_PATH_NOT_FOUND = 3
 ERROR_TOO_MANY_OPEN_FILES = 4
@@ -435,7 +440,8 @@ class VirtualFiles:
         handle, record, _ = self.find_first_checked(pattern)
         return handle, record
 
-    def find_first_checked(self, pattern: str, *, wide=True) -> tuple[int, bytes | None, int]:
+    def find_first_checked(self, pattern: str, *, wide=True,
+                           directories_only=False) -> tuple[int, bytes | None, int]:
         if self._tree:
             try:
                 full = self._resolve_tree_path(pattern, search=True)
@@ -463,6 +469,8 @@ class VirtualFiles:
         pattern = "*" if pattern == "*.*" else pattern.replace("[", "[[]")
         matches = deque()
         for name, size, attributes in sorted(entries):
+            if directories_only and not attributes & FILE_ATTRIBUTE_DIRECTORY:
+                continue
             if not name or "\0" in name or not fnmatchcase(name, pattern):
                 continue
             try:
@@ -1187,17 +1195,35 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             return False
         return True
 
-    def find_first_file(pattern_pointer=0, output=0, *_rest, wide=True):
+    def find_first_file(pattern_pointer=0, output=0, *_rest, wide=True,
+                        directories_only=False):
         if not pattern_pointer or not writable_find_record(output, wide=wide):
             return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
         pattern = (_read_utf16 if wide else _read_ascii_path)(memory, pattern_pointer)
         if pattern is None:
             return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
-        handle, record, error = table.find_first_checked(pattern, wide=wide)
+        handle, record, error = table.find_first_checked(
+            pattern, wide=wide, directories_only=directories_only)
         if error:
             return fail(error, INVALID_HANDLE)
         memory.write(output, record)
         return handle
+
+    def find_first_file_ex(pattern_pointer=0, level=0, output=0, search=0,
+                           search_filter=0, flags=0, *, wide=True):
+        # The info and search enums and flags occupy DWORD slots. Short
+        # names are absent for both info levels. Large fetch is advisory:
+        # our bounded Unicode queue is already captured at first search.
+        level &= 0xFFFFFFFF
+        search &= 0xFFFFFFFF
+        flags &= 0xFFFFFFFF
+        if (level not in (FIND_EX_INFO_STANDARD, FIND_EX_INFO_BASIC)
+                or search not in (FIND_EX_SEARCH_NAME_MATCH, FIND_EX_SEARCH_LIMIT_TO_DIRECTORIES)
+                or search_filter or flags & ~FIND_FIRST_EX_LARGE_FETCH):
+            return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
+        return find_first_file(
+            pattern_pointer, output, wide=wide,
+            directories_only=search == FIND_EX_SEARCH_LIMIT_TO_DIRECTORIES)
 
     def find_next_file(handle=0, output=0, *_rest, wide=True):
         # Check the whole record before consuming a match.
@@ -1498,6 +1524,8 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         ("kernel32.dll", "FindFirstFileW"): find_first_file,
         ("kernel32.dll", "FindNextFileW"): find_next_file,
         ("kernel32.dll", "FindFirstFileA"): partial(find_first_file, wide=False),
+        ("kernel32.dll", "FindFirstFileExW"): find_first_file_ex,
+        ("kernel32.dll", "FindFirstFileExA"): partial(find_first_file_ex, wide=False),
         ("kernel32.dll", "FindNextFileA"): partial(find_next_file, wide=False),
         ("kernel32.dll", "FindClose"): find_close,
         ("kernel32.dll", "CreateFileMappingW"): create_file_mapping,
@@ -1547,7 +1575,7 @@ FILE_SYMBOLS = ("CreateFileW", "CreateFileA", "ReadFile", "SetFilePointer", "Set
                 "GetFileAttributesA", "GetFileAttributesExW", "GetFileAttributesExA",
                 "GetCompressedFileSizeW", "GetCompressedFileSizeA", "GetFileTime", "GetFileInformationByHandle",
                 "GetFileInformationByHandleEx", "FindFirstFileW", "FindNextFileW",
-                "FindFirstFileA", "FindNextFileA",
+                "FindFirstFileA", "FindNextFileA", "FindFirstFileExW", "FindFirstFileExA",
                 "FindClose", "CreateFileMappingW", "MapViewOfFile", "MapViewOfFileEx",
                 "UnmapViewOfFile", "CloseHandle", "DuplicateHandle")
 

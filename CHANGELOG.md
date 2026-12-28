@@ -16,6 +16,15 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Accept six-argument FindFirstFileExA/W with both standard and
+  basic record levels, name matching or immediate-directory-only
+  filtering, null search-filter pointer and the advisory large-fetch
+  flag. Reuse the bounded shared search cursor, applying directory
+  filtering before narrow projection. Six regressions check supported
+  combinations, reserved arguments, exact output spans, Unicode cursor
+  continuation, a seeded independent search ledger and repeated PE imports.
+
+
 - Admit independently mapped signed-16 stereo, 5.1 and 7.1 PCM
   planes through twelve explicit tagged/untagged submit and queue
   imports. Snapshot the complete QWORD pointer table and every

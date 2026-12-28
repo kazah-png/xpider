@@ -7450,6 +7450,28 @@ normalization, mixer and output model are unchanged. No hardware
 or codec support is introduced. Exact weighted development remains
 55.44%.
 
+### Extended virtual search review
+
+FindFirstFileExA/W now route both standard and basic information levels
+through the existing exact 320-/592-byte records. The name-match
+operation shares the existing wildcard and path rules, while the
+directory-only operation selects immediate directory entries before
+narrow conversion. The optional large-fetch advice does not change
+the bounded snapshot or cursor. The fifth filter pointer must be null,
+and the sixth low-DWORD flag slot is checked; unsupported info levels,
+search modes and flags fail before handle allocation or output writes.
+
+Six [regressions](../tests/test_vfs_find_ex.py) exercise every supported
+combination in flat/tree and ASCII/UTF-16 mode, directory-only ordering,
+unrepresentable narrow entries and shared continuation, rejected flags
+and filter pointers, exact and invalid record spans including split
+mappings and address-space end, 4,096 seeded interleaved search ledger
+operations, and repeated authored Win64 IAT entries with both stack slots
+across all four CPU selections. The kernel/services estimate remains 47%
+and storage 5%: this extends enumeration of the same immutable namespace,
+not a new storage model or physical disk. Exact weighted development
+remains 55.44%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:
