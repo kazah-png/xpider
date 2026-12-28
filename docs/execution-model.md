@@ -3049,6 +3049,21 @@ allocation-family ownership, not a separately enumerable process heap.
   No modifiers, selectable FP mode, exception flags, payload
   guarantees, packed arithmetic or physical GPU validation are
   added.
+  The unmodified [V_FMA_F16](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=189)
+  (VOP3A opcode 843) computes an exact product-plus-sum in integer
+  units of 2^-48 and rounds once directly to binary16 in the fixed
+  nearest-even mode, with gradual underflow and signed overflow.
+  Exact cancellation produces +0 except for two negative zero terms;
+  any NaN input or invalid infinity operation produces canonical
+  quiet half NaN. All inputs are low-half values, with typed half
+  float inline constants in any source field. Unlike the earlier
+  ordinary synthetic half arithmetic's zero-high destination policy,
+  this instruction preserves the previous upper 16 bits of each
+  active destination (documented OP_SEL[3]=0 behavior). Inactive
+  lanes retain the whole word; VCC and SCC are unchanged. The
+  unmodified word pair matches the pinned LLVM GFX10 VOP3 fixture.
+  ABS, NEG, OMOD, CLAMP and nonzero OP_SEL remain rejected; no
+  configurable mode, exception flags, payload or hardware claims.
   The ordinary [FP16 min/max forms](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=144)
   (VOP2 57/58 and VOP3A 313/314), and VOP3A
   [min3/max3](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=189)

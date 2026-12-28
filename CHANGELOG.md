@@ -6,6 +6,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Execute the unmodified VOP3A V_FMA_F16 opcode with exact finite
+  product-plus-sum on the binary16 subnormal product grid, rounded
+  once. Retain the old upper destination half as specified for low
+  OP_SEL, preserve inactive lanes and use typed inline inputs. Six
+  regressions compare all half encodings, exact rational rounding,
+  special values, aliases, masks and an authored fused gradient.
+
+
 - Read a virtual file synchronously from the explicit 64-bit offset in
   a checked x64 OVERLAPPED record, with immediate success/status/count
   and updated shared file cursor and offset. Require a null event,

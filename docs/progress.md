@@ -7079,6 +7079,29 @@ continue to reject malformed OVERLAPPED pointers. Storage remains
 the existing immutable asset model, not storage backing or async
 I/O. Exact weighted development remains 54.64%.
 
+### RDNA 2 fused half arithmetic review
+
+V_FMA_F16 (VOP3A 843) performs the finite product-plus-sum exactly
+on the half subnormal product grid before one nearest-even rounding.
+Cancellation, signed zero, gradual underflow, overflow and canonical
+invalid/NaN results are independent of a host intermediate float.
+The selected low half is published with the old high half preserved,
+as the public instruction specifies when OP_SEL[3] is zero.
+All sources are snapshotted, including destination aliases, and
+inactive lanes and condition state remain unchanged.
+
+Six [regressions](../tests/test_rdna_fp16_fma.py) contrast 65,536
+half patterns with permuted partners, 16,192 directed and seeded
+triples against an independent Fraction/binary16 lookup oracle, and
+fused-only cancellation/overflow witnesses, typed inline constants,
+shared literals, aliases, masks, rejected modifiers and one authored
+fused gradient across all four CPU selections. The public unmodified
+encoding matches the pinned LLVM fixture; no physical GPU is claimed.
+GPU remains 82%: the new operation completes another part of the
+already-modeled scalar half numeric family, without new packed data
+selection, FP mode, exceptions or hardware dispatch. Exact weighted
+development remains 54.64%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

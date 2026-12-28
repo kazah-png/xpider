@@ -218,6 +218,7 @@ V_SUBREV_NC_U32 = 39
 V_CVT_PKRTZ_F16_F32 = 47
 V_ADD_F16, V_SUB_F16, V_SUBREV_F16, V_MUL_F16 = 50, 51, 52, 53
 V_MAX_F16, V_MIN_F16 = 57, 58
+V_FMA_F16 = 843
 V_MIN3_F16, V_MAX3_F16, V_MED3_F16 = 849, 852, 855
 CMPX_OPCODE_OFFSET = 16
 VCC_LO = 106
@@ -515,6 +516,29 @@ def _half_arithmetic(op: int, left: int, right: int) -> int:
     return _round_half_units(abs(total), 24, sign)
 
 
+def _fma_f16(a: int, b: int, c: int) -> int:
+    """One exact half product-plus-sum on the 2**-48 grid."""
+    a, b, c = a & 0xffff, b & 0xffff, c & 0xffff
+    aa, bb, cc = a & 0x7fff, b & 0x7fff, c & 0x7fff
+    infinity, nan = 0x7c00, 0x7e00
+    product_sign = (a ^ b) & 0x8000
+    if max(aa, bb, cc) > infinity:
+        return nan
+    if infinity in (aa, bb):
+        if 0 in (aa, bb) or (cc == infinity and product_sign != c & 0x8000):
+            return nan
+        return product_sign | infinity
+    if cc == infinity:
+        return c
+    product = _half_units(aa) * _half_units(bb)
+    addend = _half_units(cc) << 24
+    exact = (-product if product_sign else product) + (-addend if c & 0x8000 else addend)
+    if not exact:
+        # Exact cancellation is +0; two negative zero terms retain -0.
+        return product_sign & c & 0x8000 if not product and not addend else 0
+    return _round_half_units(abs(exact), 48, 0x8000 if exact < 0 else 0)
+
+
 def _is_nan_f16(bits: int) -> bool:
     return (bits & 0x7fff) > 0x7c00
 
@@ -553,7 +577,7 @@ def _half_ternary(op: int, a: int, b: int, c: int) -> int:
 
 
 HALF_SELECTION = frozenset((V_MIN_F16, V_MAX_F16))
-HALF_TERNARY = frozenset((V_MIN3_F16, V_MAX3_F16, V_MED3_F16))
+HALF_TERNARY = frozenset((V_FMA_F16, V_MIN3_F16, V_MAX3_F16, V_MED3_F16))
 HALF_BINARY = frozenset((V_ADD_F16, V_SUB_F16, V_SUBREV_F16, V_MUL_F16)) | HALF_SELECTION
 
 
@@ -1691,8 +1715,15 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
                     right = (single_to_half(FLOAT_INLINE[src1], 0),) * WAVE_LANES
                 if src2 in FLOAT_INLINE:
                     third = (single_to_half(FLOAT_INLINE[src2], 0),) * WAVE_LANES
-                values = tuple(_half_ternary(op, a, b, c)
-                               for a, b, c in zip(left, right, third))
+                if op == V_FMA_F16:
+                    # For unmodified V_FMA_F16 the hardware instruction
+                    # specifies a low-half write, preserving the old high
+                    # half. Other half operations retain their existing policy.
+                    values = tuple((old & 0xffff0000) | _fma_f16(a, b, c)
+                                   for old, a, b, c in zip(registers[dst], left, right, third))
+                else:
+                    values = tuple(_half_ternary(op, a, b, c)
+                                   for a, b, c in zip(left, right, third))
             else:
                 operation = FLOAT_TERNARY[op] if op in FLOAT_TERNARY else TERNARY_U32[op]
                 values = tuple(operation(a, b, c) & MASK32
