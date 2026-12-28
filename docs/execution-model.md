@@ -2518,7 +2518,17 @@ allocation-family ownership, not a separately enumerable process heap.
   CMOV preserves the destination unless SCC is set. NOT and WQM set
   SCC from their result; WQM expands every nonempty group of four bits
   independently and does not change EXEC. The count, reversal and search
-  rules below apply at the dword width as well.
+  rules below apply at the dword width as well. Five additional dword
+  SOP1 forms extend a signed low byte or halfword (S_SEXT_I32_I8/I16),
+  set or clear a selected bit of the old destination (S_BITSET0/1_B32,
+  using the low five bits of the source), or take the wrapped signed
+  absolute value (S_ABS_I32, including INT_MIN). Sign extension and
+  bit updates preserve SCC; absolute value sets SCC for nonzero
+  results. S_BITCMP0/1_B32 compare the selected bit of the first
+  source with zero or one, using the low five bits of the second
+  source, updating only SCC. Ordinary destinations and source
+  snapshots, including source/destination aliases, use the same
+  checked dword operand rules in both dispatches.
   The first 64-bit scalar subset shares the same SCC rules:
   SOP1 `S_MOV_B64`, `S_CMOV_B64`, `S_NOT_B64`, `S_WQM_B64`, `S_BREV_B64`; SOP2
   `S_CSELECT_B64`, `S_AND_B64`, `S_OR_B64`, `S_XOR_B64`,
@@ -2570,9 +2580,9 @@ allocation-family ownership, not a separately enumerable process heap.
   `S_MOV_B32` writes an SGPR or EXEC_LO from an SGPR, EXEC_LO, VCC_LO,
   inline integer or literal. The 32 SGPRs start zero; scalar operations
   continue with empty EXEC. The wave executes the standalone scalar
-  subset's thirty-six SOP2 arithmetic/bitwise/select operations and twelve
-  signed/unsigned SOPC predicates against the same SGPR file, plus
-  ten dword SOP1 forms, sixteen ordinary-register SOPK forms and
+  subset's thirty-six SOP2 arithmetic/bitwise/select operations and fourteen
+  signed/unsigned and bit-test SOPC predicates against the same SGPR file, plus
+  fifteen dword SOP1 forms, sixteen ordinary-register SOPK forms and
   the thirty qword scalar forms above with ordinary even SGPR pairs
   for qword operands. SOPK performs the same embedded-immediate operations
   even with empty EXEC, preserving EXEC and VCC.

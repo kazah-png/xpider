@@ -78,6 +78,9 @@ PACK_HALFWORDS = {
 # SOPC 0..5 compare signed values; 6..11 repeat the predicates unsigned.
 COMPARE = (operator.eq, operator.ne, operator.gt, operator.ge,
            operator.lt, operator.le)
+S_BITCMP0_B32 = 12
+S_BITCMP1_B32 = 13
+SOPC_32 = frozenset(range(14))
 LITERAL = 255
 
 
@@ -117,7 +120,9 @@ BINARY_OPS = frozenset((S_ADD_U32, S_SUB_U32, S_ADD_I32, S_SUB_I32,
 
 
 def compare_scalar(op: int, a: int, b: int) -> int:
-    """Return SCC for a decoded signed or unsigned SOPC comparison."""
+    """Return SCC for a decoded dword SOPC predicate."""
+    if op in (S_BITCMP0_B32, S_BITCMP1_B32):
+        return int(((a >> (b & 31)) & 1) == op - S_BITCMP0_B32)
     if op < len(COMPARE):
         a, b = _signed32(a), _signed32(b)
     return int(COMPARE[op % len(COMPARE)](a, b))
@@ -229,8 +234,15 @@ def _source(selector: int, registers: list[int], literal: int) -> int:
     return literal  # LITERAL is the only other selector accepted at decode time.
 
 
-# Ordinary scalar SOP1 operands; opcodes 3..24 alternate dword/qword.
-SOP1_UNARY_32 = frozenset((5, 7, 9, 11, 13, 15, 17, 19, 21, 23))
+# Ordinary scalar SOP1 operands; only opcodes 3..24 alternate dword/qword.
+S_SEXT_I32_I8 = 25
+S_SEXT_I32_I16 = 26
+S_BITSET0_B32 = 27
+S_BITSET1_B32 = 29
+S_ABS_I32 = 52
+SOP1_UNARY_32 = frozenset((5, 7, 9, 11, 13, 15, 17, 19, 21, 23,
+                           S_SEXT_I32_I8, S_SEXT_I32_I16, S_BITSET0_B32,
+                           S_BITSET1_B32, S_ABS_I32))
 
 
 def unary_scalar(op: int, value: int, previous: int, scc: int,
@@ -240,6 +252,18 @@ def unary_scalar(op: int, value: int, previous: int, scc: int,
     Normalize the qword opcode to its adjacent dword opcode. Reductions
     always return a single dword, including the no-match sentinel.
     """
+    if width == 32:
+        if op in (S_SEXT_I32_I8, S_SEXT_I32_I16):
+            bits = 8 if op == S_SEXT_I32_I8 else 16
+            field = value & ((1 << bits) - 1)
+            sign = 1 << (bits - 1)
+            return ((field ^ sign) - sign) & MASK32, scc
+        if op in (S_BITSET0_B32, S_BITSET1_B32):
+            bit = 1 << (value & 31)
+            return (previous & ~bit if op == S_BITSET0_B32 else previous | bit), scc
+        if op == S_ABS_I32:
+            result = abs(_signed32(value)) & MASK32
+            return result, int(result != 0)
     if width == 64:
         op -= 1
     mask = (1 << width) - 1
@@ -436,7 +460,7 @@ def _decode(words: tuple[int, ...]) -> dict[int, Instruction]:
             kind, op, selectors = "move", S_MOV_B32, (src0,)
         elif word & SOP1_MASK == SOP1_ENCODING and src1 in SOP1_UNARY_32:
             kind, op, selectors = "unary", src1, (src0,)
-        elif word & SOPC_MASK == SOPC_ENCODING and sopc_op < 2 * len(COMPARE):
+        elif word & SOPC_MASK == SOPC_ENCODING and sopc_op in SOPC_32:
             kind, op, selectors = "compare", sopc_op, (src0, src1)
             dst = 0
         elif word & SOP2_MASK == SOP2_ENCODING and sop2_op in BINARY_OPS:

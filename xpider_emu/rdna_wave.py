@@ -16,7 +16,7 @@ import operator
 import struct
 from typing import NamedTuple
 
-from .rdna_scalar import (BINARY_OPS, COMPARE, LITERAL, MASK32, MAX_PROGRAM_STEPS,
+from .rdna_scalar import (BINARY_OPS, SOPC_32, LITERAL, MASK32, MAX_PROGRAM_STEPS,
                           MAX_PROGRAM_WORDS, S_BRANCH, S_CBRANCH_SCC0,
                           S_CBRANCH_SCC1, S_ENDPGM, SGPR_COUNT, SOP1_ENCODING,
                           SOP1_MASK, SOP2_ENCODING, SOP2_MASK, SOPC_ENCODING,
@@ -831,7 +831,7 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             src0, src1 = word & 0xFF, (word >> 8) & 0xFF
             if word & SOPC_MASK == SOPC_ENCODING:
                 kind, op, dst = "scalar-compare", (word >> 16) & 0x7F, 0
-                if op >= 2 * len(COMPARE):
+                if op not in SOPC_32:
                     raise WaveProgramError("unsupported scalar comparison")
             else:
                 kind = "scalar-binary"

@@ -112,7 +112,7 @@ class WaveScalarTests(unittest.TestCase):
                                               mov(0, 131), vmove(0), END)), (3,)*32)
         for bad in (words(binary(0, 32, 128, 128), END),
                     words(binary(0, 0, 249, 128), END),
-                    words(compare(12, 128, 128), END),
+                    words(compare(16, 128, 128), END),
                     words(binary(10, 0, 255, 255), 0, END),
                     words(binary(10, 0, 128, 255)),
                     words(0xBF850001, binary(10, 0, 255, 128), 1, END)):

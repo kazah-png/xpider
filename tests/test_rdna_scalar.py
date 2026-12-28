@@ -103,7 +103,7 @@ class ScalarProgramTests(unittest.TestCase):
                      dwords(0xBF06FFFF, 3, 0xBF810000),
                      dwords(0x8500FFFF, 3, 0xBF810000),
                      dwords(0x850081FF),  # validate the unselected source as well
-                     dwords(0xBF0C8081, 0xBF810000),  # bit compare outside the subset
+                     dwords(0xBF108081, 0xBF810000),  # reserved SOPC opcode
                      dwords(0xBF860000, 0xBF810000),  # VCC branch outside the subset
                      dwords(0xBEA00380, 0xBF810000),  # s32 outside the subset
                      dwords(0xBF810000, 0),
