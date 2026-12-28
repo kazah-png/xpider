@@ -636,6 +636,12 @@ def _decode_vex(window, address):
             next_rip += 1
         return length, _bmi2_neutral(bmi2, reg, vvvv, operand, width,
                                      immediate, next_rip), False
+    if map_id == 3 and prefix == 1 and 0x60 <= opcode <= 0x63:
+        if bits != 128 or vvvv != 0 or length >= len(window):
+            return None
+        return length + 1, _sse_string_compare(opcode, reg, operand, window[length],
+                                               64 if rex & 8 else 32, next_rip + 1,
+                                               vex=True), False
     if map_id == 3 and prefix == 1 and opcode == 0x42:
         if length >= len(window):
             return None
@@ -736,7 +742,7 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
             return None
         return length, _nop, False
     if mandatory == 0x66 and second == 0x3A:
-        if length >= len(window) or window[length] not in (0x0C, 0x0D, 0x0E, 0x42):
+        if length >= len(window) or window[length] not in (0x0C, 0x0D, 0x0E, 0x42, 0x60, 0x61, 0x62, 0x63):
             return None
         third = window[length]
         decoded = _decode_modrm(window, length + 1, rex)
@@ -745,6 +751,10 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
         length, reg, operand = decoded
         if length >= len(window):
             return None
+        if 0x60 <= third <= 0x63:
+            return length + 1, _sse_string_compare(third, reg, operand, window[length],
+                                                   64 if rex & 8 else 32,
+                                                   address + length + 1), False
         if third != 0x42:
             bits = {0x0C: 32, 0x0D: 64, 0x0E: 16}[third]
             return length + 1, _sse_blend(reg, operand, bits, window[length],
@@ -2001,6 +2011,16 @@ def _sse_blend(reg, operand, bits, immediate, next_rip):
         control = cpu.xmm["xmm0"] if immediate is None else immediate
         cpu.xmm[f"xmm{reg}"] = cpu._xmm_blend(
             left, source, control, bits, variable=immediate is None)
+        return False
+
+    return handler
+
+
+def _sse_string_compare(opcode, reg, operand, immediate, width, next_rip, *, vex=False):
+    def handler(cpu):
+        cpu.rip = next_rip
+        cpu._packed_string_compare(opcode, reg, _guest_operand(cpu, operand, next_rip),
+                                    immediate, width, vex=vex)
         return False
 
     return handler

@@ -1190,6 +1190,7 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
 static int run_conversion(xpider_cpu *cpu, unsigned rex,
                           unsigned mandatory, unsigned second);
 static int run_mpsad(xpider_cpu *cpu, unsigned rex, unsigned bits, int first);
+static int run_pcmpstr(xpider_cpu *cpu, unsigned rex, unsigned opcode, int vex);
 
 /* The 0F escape: MOVZX/MOVSX, IMUL, SETcc, CMOVcc and the multi-byte NOP. */
 /* Helpers defined below the dispatch table they are called from. */
@@ -1329,6 +1330,8 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
                 (unsigned)reg, ((third - 0x0Cu) << 8) | immediate |
                 (op.kind == OP_REG ? 0 : XPIDER_BLEND_MEMORY));
         }
+        if (third >= 0x60 && third <= 0x63)
+            return run_pcmpstr(cpu, rex, third, 0);
         if (third != 0x42) return -1;
         return run_mpsad(cpu, rex, 128, -1);
     }
@@ -2880,6 +2883,104 @@ static int run_mpsad(xpider_cpu *cpu, unsigned rex, unsigned bits, int first) {
     return 1;
 }
 
+/* Absolute signed length, capped before narrowing. Unsigned subtraction
+ * handles INT_MIN in either input width without signed overflow. */
+static unsigned string_length(uint64_t value, unsigned width, unsigned lanes) {
+    uint64_t mask = width_mask(width);
+    value &= mask;
+    if (value & (UINT64_C(1) << (width - 1))) value = (0 - value) & mask;
+    return value > lanes ? lanes : (unsigned)value;
+}
+
+static int run_pcmpstr(xpider_cpu *cpu, unsigned rex, unsigned opcode, int vex) {
+    struct operand op;
+    uint64_t left[2], right[2], result[4] = {0, 0, 0, 0};
+    int a[16], b[16], reg;
+    uint8_t immediate;
+    unsigned bits, lanes, mask, al, bl, aggregate, res = 0;
+    if (!decode_modrm(cpu, rex, &reg, &op) || !fetch8(cpu, &immediate)) return 0;
+    if (op.kind != OP_REG) {
+        uint64_t address = address_of(cpu, &op, cpu->rip);
+        if (find_segment(cpu, address, 16, XPIDER_PERM_READ) == NULL) {
+            raise_fault(cpu, XPIDER_FAULT_READ, address);
+            return 0;
+        }
+    }
+    if (!read_vec_operand(cpu, &op, 128, 0, cpu->rip, right)) return 0;
+    read_vec(cpu, reg, 128, left);
+    bits = immediate & 1u ? 16u : 8u;
+    lanes = 128u / bits;
+    mask = (1u << bits) - 1u;
+    for (unsigned i = 0; i < lanes; i++) {
+        unsigned shift = i * bits;
+        unsigned av = (unsigned)(left[shift / 64] >> (shift % 64)) & mask;
+        unsigned bv = (unsigned)(right[shift / 64] >> (shift % 64)) & mask;
+        unsigned sign = immediate & 2u ? (1u << (bits - 1)) : 0u;
+        a[i] = (int)(av ^ sign) - (int)sign;
+        b[i] = (int)(bv ^ sign) - (int)sign;
+    }
+    al = bl = lanes;
+    if (opcode <= 0x61) {
+        unsigned width = rex & 8u ? 64u : 32u;
+        al = string_length(cpu->regs[0], width, lanes);
+        bl = string_length(cpu->regs[2], width, lanes);
+    } else {
+        for (unsigned i = 0; i < lanes; i++) {
+            if (!a[i] && al == lanes) al = i;
+            if (!b[i] && bl == lanes) bl = i;
+        }
+    }
+    aggregate = (immediate >> 2) & 3u;
+    for (unsigned i = 0; i < lanes; i++) {
+        int matches = 0;
+        if (aggregate == 0 && i < bl) {
+            for (unsigned j = 0; j < al; j++) matches |= a[j] == b[i];
+        } else if (aggregate == 1 && i < bl) {
+            for (unsigned j = 0; j + 1 < al; j += 2)
+                matches |= a[j] <= b[i] && b[i] <= a[j+1];
+        } else if (aggregate == 2) {
+            matches = (i >= al && i >= bl) || (i < al && i < bl && a[i] == b[i]);
+        } else if (aggregate == 3) {
+            matches = 1;
+            for (unsigned j = 0; j < lanes - i && matches; j++)
+                matches = j >= al || (i+j < bl && a[j] == b[i+j]);
+        }
+        res |= (unsigned)matches << i;
+    }
+    if (immediate & 0x10u)
+        res ^= (1u << (immediate & 0x20u ? bl : lanes)) - 1u;
+    if (opcode & 1u) {
+        unsigned index = lanes;
+        for (unsigned i = 0; i < lanes; i++) {
+            if (res & (1u << i)) {
+                index = i;
+                if (!(immediate & 0x40u)) break;
+            }
+        }
+        write_reg(cpu, 1, index, 32);
+    } else {
+        if (immediate & 0x40u) {
+            for (unsigned i = 0; i < lanes; i++) {
+                unsigned shift = i * bits;
+                if (res & (1u << i)) result[shift / 64] |= (uint64_t)mask << (shift % 64);
+            }
+        } else {
+            result[0] = res;
+        }
+        if (vex) write_vec(cpu, 0, 128, result);
+        else {
+            cpu->xmm[0][0] = result[0];
+            cpu->xmm[0][1] = result[1];
+        }
+    }
+    set_flag(cpu, XPIDER_FLAG_CF, res != 0);
+    set_flag(cpu, XPIDER_FLAG_ZF, bl < lanes);
+    set_flag(cpu, XPIDER_FLAG_SF, al < lanes);
+    set_flag(cpu, XPIDER_FLAG_OF, res & 1u);
+    set_flag(cpu, XPIDER_FLAG_PF, 0);
+    return 1;
+}
+
 static int write_vec_operand(xpider_cpu *cpu, const struct operand *op,
                              unsigned bits, int aligned, uint64_t next_rip,
                              const uint64_t *words) {
@@ -4394,6 +4495,10 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
         set_flag(cpu, XPIDER_FLAG_SF, 0);
         set_flag(cpu, XPIDER_FLAG_OF, 0);
         return 1;
+    }
+    if (vex.map == 3 && vex.pp == 1 && opcode >= 0x60 && opcode <= 0x63) {
+        if (vex.bits != 128 || vex.vvvv != 0) return -1;
+        return run_pcmpstr(cpu, vex.rex, opcode, 1);
     }
     if (vex.map == 3 && vex.pp == 1 && opcode == 0x42)
         return run_mpsad(cpu, vex.rex, vex.bits, (int)vex.vvvv);

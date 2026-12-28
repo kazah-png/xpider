@@ -372,6 +372,33 @@ both halves. Flags are unchanged; the synthetic memory system
 does not model the non-temporal cache hint or memory types.
 See [Intel SDM, MOVNTDQA](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 
+The four SSE4.2 packed string fragment forms PCMPESTRM/I and
+PCMPISTRM/I (`66 0F 3A 60/61/62/63 /r ib`) and their
+VEX.128.66.0F3A counterparts use two complete 128-bit operands.
+The explicit-length pair takes the saturated magnitude of signed
+EAX/EDX (REX.W or VEX.W selects RAX/RDX); the implicit-length pair
+ends each fragment at the first zero byte/word or its full width.
+The low two control bits select unsigned/signed byte/word elements.
+Bits 3:2 select equal-any, inclusive ranges with whole valid pairs,
+equal-each (two invalid elements compare true), or equal-ordered
+(truncated partial matches at the right fragment boundary).
+Bits 5:4 select polarity including masked negation of the valid
+second-operand positions. Bit 6 selects least/greatest matching
+index in ECX (element count when there are no matches), or a compact
+bit mask/expanded element mask in XMM0. Bit 7 is ignored. The index
+write zero-extends to RCX and does not change XMM0/YMM0. Legacy mask
+writes retain upper YMM0; VEX mask writes clear it. CF indicates any
+match, OF bit zero, SF/ZF shortened first/second fragments, PF clears
+and DF is preserved; AF remains the synthetic clear flag. The VEX
+forms require L=0 and encoded vvvv=1111. Both operands are captured
+before an implicit output, including XMM0 aliases; the complete
+m128 source is required even for empty lengths, with relaxed
+synthetic alignment and RIP relative to the end of imm8.
+Python JIT decodes operands and immediate; direct native implements
+all eight forms, and emitted blocks delegate. No string memory walk
+beyond the two fragments or CPUID feature change is introduced.
+See [Intel SDM, PCMPxSTRx](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+
 This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
 
 ## AVX / VEX arithmetic

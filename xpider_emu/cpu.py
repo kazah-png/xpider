@@ -29,7 +29,7 @@ and packed integer add/subtract/compares, scalar and packed single/double
 arithmetic and comparisons, and integer/float conversions. The 0F 38 and
 0F 3A maps add PSHUFB, PTEST, PABS, PMOVSX/PMOVZX, SSE4.1 min/max, PMULDQ,
 PMULLD, PHMINPOSUW, PCMPEQQ/PCMPGTQ, PACKUSDW, PEXTR/PINSR, PALIGNR, ROUND*, the
-immediate and variable blends, PCLMULQDQ, MOVBE and CRC32. Non-temporal
+immediate and variable blends, all four packed string fragment compare forms, PCLMULQDQ, MOVBE and CRC32. Non-temporal
 MOVNTPS/MOVNTPD/MOVNTDQ stores and MOVNTDQA loads are accepted with alignment checks. Rounding
 is fixed to round-to-nearest-even and MXCSR exceptions are not modeled. x87
 is absent.
@@ -46,7 +46,7 @@ exact single-rounding arithmetic. AVX2 adds VSIB gathers (VPGATHER*,
 VGATHER*) and the VPMASKMOVD/Q and VMASKMOVPS/PD masked moves. VEX also
 covers the bitwise AND/ANDN/OR/XOR families, VMOVD/VMOVQ, VPHADD/VPHSUB,
 VPMADDUBSW, VPSIGN, VPMULHRSW, VPHMINPOSUW, VMOVNTDQA, VCVTPH2PS/VCVTPS2PH
-binary16 conversion and the is4-masked VPBLENDVB/VBLENDVPS/
+binary16 conversion, VEX.128 packed string fragment compares and the is4-masked VPBLENDVB/VBLENDVPS/
 VBLENDVPD. Explicitly aligned moves and non-temporal loads/stores
 check alignment; other SSE/AVX memory operands may be unaligned.
 The scalar BMI1 subset (ANDN, BEXTR, BLSI/BLSMSK/BLSR) and BMI2 subset
@@ -1406,8 +1406,68 @@ class CPU:
             result |= (value & 0xFFFF) << shift
         return result
 
+    def _packed_string_compare(self, opcode, first, operand, immediate, width, *, vex=False):
+        """Compare two complete 128-bit string fragments, then publish flags/result."""
+        source = self._read_xmm_operand(operand, aligned=False)
+        left = self.xmm[f"xmm{first}"]
+        element_bytes = 2 if immediate & 1 else 1
+        lanes = 16 // element_bytes
+        signed = bool(immediate & 2)
+
+        def elements(value):
+            data = value.to_bytes(16, "little")
+            return [int.from_bytes(data[i:i+element_bytes], "little", signed=signed)
+                    for i in range(0, 16, element_bytes)]
+
+        a, b = elements(left), elements(source)
+        if opcode in (0x60, 0x61):
+            al, bl = (min(lanes, abs(self._as_signed(self._read_reg(reg, width), width)))
+                      for reg in (0, 2))
+        else:
+            al, bl = (values.index(0) if 0 in values else lanes for values in (a, b))
+
+        aggregate = (immediate >> 2) & 3
+        result = 0
+        for i in range(lanes):
+            if aggregate == 0:  # equal any
+                matches = i < bl and b[i] in a[:al]
+            elif aggregate == 1:  # inclusive ranges, complete valid pairs only
+                matches = i < bl and any(a[j] <= b[i] <= a[j+1] for j in range(0, al-1, 2))
+            elif aggregate == 2:  # equal each; two invalid elements compare true
+                matches = ((i >= al and i >= bl) or
+                           (i < al and i < bl and a[i] == b[i]))
+            else:  # equal ordered, including partial matches at the fragment boundary
+                matches = all(j >= al or (i+j < bl and a[j] == b[i+j])
+                              for j in range(lanes-i))
+            result |= int(matches) << i
+        if immediate & 0x10:
+            result ^= (1 << (bl if immediate & 0x20 else lanes)) - 1
+
+        if opcode & 1:
+            index = (result.bit_length() - 1 if immediate & 0x40 else
+                     (result & -result).bit_length() - 1) if result else lanes
+            self._write_reg(1, index, 32)
+        else:
+            if immediate & 0x40:
+                bits = element_bytes * 8
+                result_mask = sum(((1 << bits) - 1) << (i * bits)
+                                  for i in range(lanes) if result & (1 << i))
+            else:
+                result_mask = result
+            if vex:
+                self._write_vector(0, result_mask, 128)
+            else:
+                self.xmm["xmm0"] = result_mask
+        self.flags.update(cf=bool(result), zf=bl < lanes, sf=al < lanes,
+                          of=bool(result & 1), pf=False)
+
     def _sse_three_byte_3a(self, opcode: int, rex: int, start: int) -> None:
         """Decode the 66-prefixed 0F 3A SSE map subset."""
+        if 0x60 <= opcode <= 0x63:
+            _, reg, rm = self._modrm(rex)
+            immediate = self._fetch(1)
+            self._packed_string_compare(opcode, reg, rm, immediate, 64 if rex & 8 else 32)
+            return
         if opcode == 0x42:
             _, reg, rm = self._modrm(rex)
             immediate = self._fetch(1)
@@ -3000,6 +3060,14 @@ class CPU:
                 index = (immediate >> (2 * lane)) & (lanes - 1)
                 result |= ((source >> (64 * index)) & ((1 << 64) - 1)) << (64 * lane)
             self._write_vector(reg, result, bits)
+            return
+        if map_id == 3 and prefix == 1 and 0x60 <= opcode <= 0x63:
+            if bits != 128 or vvvv != 0:
+                raise UnsupportedInstruction(f"reserved VPCMPxSTR encoding at {start:#x}")
+            _, reg, rm = self._modrm(rex)
+            immediate = self._fetch(1)
+            self._packed_string_compare(opcode, reg, rm, immediate, 64 if rex & 8 else 32,
+                                        vex=True)
             return
         if map_id == 3 and prefix == 1 and opcode == 0x40:
             # VDPPS computes a dot product selected by the imm8 mask.

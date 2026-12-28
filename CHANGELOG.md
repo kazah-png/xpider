@@ -6,6 +6,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Execute all four SSE4.2 packed string compare forms and their
+  VEX.128 encodings. Support explicit signed 32/64-bit and
+  implicit zero-terminated fragment lengths, byte/word signed
+  or unsigned predicates, all aggregations and polarities,
+  implicit index/mask outputs and modeled status flags.
+  Six regressions compare all control bytes, seeded fragments,
+  signed length extrema and 10,768 GNU x86-64 hardware results.
+
 - GetVoiceQueueState observes active and pending PCM metadata in a fixed
   96-byte record with QWORD tags, source lengths, and the current loop
   region/count. Empty and unused records are cleared; the query checks
