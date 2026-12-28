@@ -10,6 +10,7 @@ from .gpu import (GPU_SYMBOLS, VRAM_BASE, VRAM_SIZE, GpuDevice,
                   gpu_service_placeholders, gpu_services)
 from .process_heap import PROCESS_HEAP_HANDLE, ProcessHeap, ProcessHeapTable
 from .local_memory import LocalMemory
+from .global_memory import GlobalMemory
 from .heap import (MEMORY_SYMBOLS, GuestHeap, memory_service_placeholders,
                    memory_services)
 from .handle_services import duplicate_handle_service
@@ -654,6 +655,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         cpu.process_heap = ProcessHeap(memory)
         cpu.process_heaps = ProcessHeapTable(cpu.process_heap)
         cpu.local_memory = LocalMemory(memory)
+        cpu.global_memory = GlobalMemory(memory)
         if win32_threads:
             for key, callback in thread_description_services(cpu.scheduler, cpu.local_memory).items():
                 for address in thread_addresses.get(key[1], ()):
@@ -661,6 +663,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         for key, callback in memory_services(heap, set_last_error=last_error_setter,
                                                process_heap=cpu.process_heaps,
                                                local_memory=cpu.local_memory,
+                                               global_memory=cpu.global_memory,
                                                file_table=file_table).items():
             for address in memory_addresses.get(key[1], ()):
                 cpu.replace_service(address, callback)

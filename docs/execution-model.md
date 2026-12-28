@@ -1900,8 +1900,60 @@ allocation-family ownership, not a separately enumerable process heap.
   full-width arguments report error 87; exhaustion or growth
   requiring an unavailable move reports error 8. Success preserves
   last error (when the thread services are enabled).
-  No movable/discarded objects, LMEM_MODIFY, global-memory handles,
-  host heap access or native allocation internals are modeled.
+  No movable/discarded local objects, LMEM_MODIFY, global-memory handles
+  within this local allocator, host heap access or native allocation internals are modeled.
+
+### Global memory objects
+
+The memory opt-in also implements the bounded subset of
+[GlobalAlloc](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-globalalloc),
+[GlobalReAlloc](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-globalrealloc),
+GlobalFree, GlobalSize, GlobalLock, GlobalUnlock, GlobalHandle and
+GlobalFlags. Objects use a separate synthetic 16 MiB guest data arena
+at 0x7FF904000000, with 4 MiB maximum logical backing extent and at most
+512 live objects, including discarded objects. This enforces ownership
+without exposing or enumerating another real Windows heap.
+
+- Allocation accepts low-DWORD GMEM_FIXED (0), GMEM_MOVEABLE (2),
+  GMEM_ZEROINIT (0x40) or combinations of MOVEABLE and ZEROINIT.
+  Every new allocation is deterministically zeroed and 16-byte aligned.
+  A fixed zero-byte request has a one-byte minimum logical extent.
+  A movable zero-byte request holds only a discarded handle, with no
+  backing. Fixed handles are pointers; movable handles are opaque
+  nonrecycling values from a separate identity range (65,536 lifetime
+  identities), never data mappings.
+- GlobalReAlloc keeps the object class, and the same handle for movable
+  objects. Growth within existing capacity stays in place. Unlocked
+  movable objects can relocate; locked movable or fixed objects need
+  GMEM_MOVEABLE to relocate. The old logical prefix is retained and
+  newly exposed bytes are zeroed. On failure backing, logical extent,
+  object identity and lock count are retained. For a movable object,
+  explicit zero-size reallocation with MOVEABLE discards its backing
+  only at lock count zero; positive-size reallocation revives it
+  under the same identity. This is the modeled GlobalDiscard macro
+  route, not a separate imported function.
+- GlobalSize returns the exact logical extent; a discarded object
+  gives zero with error 157. GlobalHandle converts an exact live
+  backing-base pointer to its owning handle. A movable handle is not
+  the data pointer. GlobalLock converts the handle to a pointer and
+  increments the count only for movable objects, bounded at 255;
+  exhaustion fails with error 8 rather than wrapping. A discarded
+  lock fails with error 157. GlobalFlags returns the low-byte lock
+  count and GMEM_DISCARDED (0x4000) for a discarded object.
+- [GlobalUnlock](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-globalunlock)
+  returns true for a fixed object or a movable object with locks still
+  outstanding. The final movable unlock returns false with last error
+  zero, distinguishing success from an unmatched unlock (error 158).
+  Freeing a live object, even one with locks, or passing null to
+  GlobalFree succeeds with zero. Unknown or stale handles give error
+  6; GlobalFree returns the invalid supplied handle and GlobalFlags
+  returns 0x8000. Malformed arguments/unsupported flags give error 87;
+  unavailable backing/identity quotas give error 8; locked discard
+  gives error 212. Other successful operations preserve last error.
+  Memory never becomes inaccessible just because the lock count reaches
+  zero; a later explicit move or discard may invalidate the pointer.
+  There is no GMEM_MODIFY, spontaneous compaction/discard, interprocess
+  sharing, clipboard, host memory or executable allocation support.
 
 ## Virtual file system
 
