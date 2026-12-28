@@ -3127,7 +3127,7 @@ without exposing or enumerating another real Windows heap.
   canonical quiet NaN (0x7e00 or 0x7fc00000). EXEC controls publication
   and VCC/SCC are not changed. The e64 decoder rejects all modifiers
   and nonzero unused sources; SDWA/DPP, hardware MODE/exception state,
-  packed math and FP64 remain outside this subset.
+  and FP64 remain outside this conversion subset.
   The six ordinary encodings match the LLVM 19.1.7 GFX10 assembly
   fixtures (`gfx10_asm_vop1.s` and `gfx10_asm_vop2.s`).
   Four unmodified [VOP2 FP16 arithmetic forms](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=143)
@@ -3147,8 +3147,8 @@ without exposing or enumerating another real Windows heap.
   retain all 32 bits, and VCC/SCC are unchanged. The eight
   encodings match the [LLVM 19.1.7 GFX10 fixture](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/test/MC/AMDGPU/gfx10_asm_vop2.s).
   No modifiers, selectable FP mode, exception flags, payload
-  guarantees, packed arithmetic or physical GPU validation are
-  added.
+  guarantees or physical GPU validation are added by these ordinary
+  arithmetic forms.
   The unmodified [V_FMA_F16](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=189)
   (VOP3A opcode 843) computes an exact product-plus-sum in integer
   units of 2^-48 and rounds once directly to binary16 in the fixed
@@ -3185,6 +3185,30 @@ without exposing or enumerating another real Windows heap.
   encodings are required. The seven forms were checked against
   LLVM 19.1.7 GFX10's `gfx10_asm_vop2.s` and `gfx10_asm_vop3.s`
   fixtures, not a physical GPU.
+  The register-only [VOP3P packed-short forms](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=171)
+  now cover the nineteen base opcodes 0–18. Fourteen integer forms
+  multiply/add, multiply low, add/subtract, reverse logical/arithmetic
+  shifts and select signed/unsigned extrema. Each half computes
+  separately modulo 2^16, without carry between halves; reverse
+  shift counts use only the selected half's low four bits. Signed
+  extrema and arithmetic right shift interpret the selected half
+  as two's complement. The five FP16 forms FMA, add, multiply,
+  minimum and maximum independently use the existing half arithmetic
+  and raw-payload selection rules for each half.
+  The two output halves independently choose each source word's
+  high or low half (OP_SEL low and high), and FP16 supports the
+  corresponding independent input sign flips. The field positions
+  match the pinned [LLVM GFX10 definitions](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/lib/Target/AMDGPU/VOP3PInstructions.td):
+  high selectors for src0/1/2 are bits 59/60/14, respectively.
+  Sources are ordinary SGPRs or VGPRs, at most two distinct scalar
+  words; binary operations require zero unused source and low
+  selector/negation fields (the unused high selector may be set).
+  Snapshot both input halves before writing the complete destination
+  word in active lanes; inactive words and EXEC/VCC/SCC remain
+  unchanged. Reject clamp, integer negation, nonregister sources,
+  unsupported opcodes (including dot/mixed precision), SDWA/DPP and
+  hardware mode or exception-state semantics. No physical GPU
+  execution is established.
   The VOPC opcode selects the comparison outcomes: less, equal, greater
   (and unordered for FP32/FP16). Signed I32 compares the interpreted signed
   values, not the raw dwords. FP32 equality includes either signed zero,

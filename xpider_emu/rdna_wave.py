@@ -144,9 +144,29 @@ VOP3A_ENCODING = 0xD4000000
 VOP3A_MASK = 0xFC000000
 VOP3P_ENCODING = 0xCC000000
 VOP3P_MASK = 0xFF800000
+V_PK_MAD_I16 = 0
+V_PK_MUL_LO_U16 = 1
+V_PK_ADD_I16 = 2
+V_PK_SUB_I16 = 3
+V_PK_LSHLREV_B16 = 4
+V_PK_LSHRREV_B16 = 5
+V_PK_ASHRREV_I16 = 6
+V_PK_MAX_I16 = 7
+V_PK_MIN_I16 = 8
+V_PK_MAD_U16 = 9
+V_PK_ADD_U16 = 10
+V_PK_SUB_U16 = 11
+V_PK_MAX_U16 = 12
+V_PK_MIN_U16 = 13
 V_PK_FMA_F16 = 14
 V_PK_ADD_F16 = 15
 V_PK_MUL_F16 = 16
+V_PK_MIN_F16 = 17
+V_PK_MAX_F16 = 18
+PACKED_INTEGER = frozenset(range(V_PK_MAD_I16, V_PK_MIN_U16 + 1))
+PACKED_FLOAT = frozenset(range(V_PK_FMA_F16, V_PK_MAX_F16 + 1))
+PACKED_OPS = PACKED_INTEGER | PACKED_FLOAT
+PACKED_TERNARY = frozenset((V_PK_MAD_I16, V_PK_MAD_U16, V_PK_FMA_F16))
 V_MAD_I32_I24 = 322
 V_MAD_U32_U24 = 323
 V_BFE_U32 = 328
@@ -544,7 +564,39 @@ def _fma_f16(a: int, b: int, c: int) -> int:
     return _round_half_units(abs(exact), 48, 0x8000 if exact < 0 else 0)
 
 
-def _packed_half(op: int, inputs: tuple[int, ...], controls: int) -> int:
+def _signed16(value: int) -> int:
+    return value - 65536 if value & 0x8000 else value
+
+
+def _packed_integer(op: int, chosen: tuple[int, ...]) -> int:
+    """Value-level unclamped short arithmetic; no cross-half carry."""
+    a, b = chosen[:2]
+    if op in (V_PK_MAD_I16, V_PK_MAD_U16):
+        value = a * b + chosen[2]
+    elif op == V_PK_MUL_LO_U16:
+        value = a * b
+    elif op in (V_PK_ADD_I16, V_PK_ADD_U16):
+        value = a + b
+    elif op in (V_PK_SUB_I16, V_PK_SUB_U16):
+        value = a - b
+    elif op == V_PK_LSHLREV_B16:
+        value = b << (a & 15)
+    elif op == V_PK_LSHRREV_B16:
+        value = b >> (a & 15)
+    elif op == V_PK_ASHRREV_I16:
+        value = _signed16(b) >> (a & 15)
+    elif op in (V_PK_MAX_I16, V_PK_MIN_I16):
+        select = max if op == V_PK_MAX_I16 else min
+        value = select(_signed16(a), _signed16(b))
+    elif op in (V_PK_MAX_U16, V_PK_MIN_U16):
+        select = max if op == V_PK_MAX_U16 else min
+        value = select(a, b)
+    else:
+        raise AssertionError("invalid packed integer operation")
+    return value & 0xffff
+
+
+def _packed_short(op: int, inputs: tuple[int, ...], controls: int) -> int:
     # Each destination half has a distinct three-bit source selector
     # and three-bit sign-negation mask, after register words are read.
     result = 0
@@ -554,8 +606,12 @@ def _packed_half(op: int, inputs: tuple[int, ...], controls: int) -> int:
         chosen = tuple(((value >> (16 if select & (1 << i) else 0)) & 0xffff) ^
                        (0x8000 if negate & (1 << i) else 0)
                        for i, value in enumerate(inputs))
-        if op == V_PK_FMA_F16:
+        if op in PACKED_INTEGER:
+            value = _packed_integer(op, chosen)
+        elif op == V_PK_FMA_F16:
             value = _fma_f16(*chosen)
+        elif op in (V_PK_MIN_F16, V_PK_MAX_F16):
+            value = _extremum_f16(*chosen, maximum=op == V_PK_MAX_F16)
         else:
             value = _half_arithmetic(V_ADD_F16 if op == V_PK_ADD_F16 else V_MUL_F16,
                                      *chosen)
@@ -916,14 +972,14 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             continue
         if word & VOP3P_MASK == VOP3P_ENCODING:
             op, dst = (word >> 16) & 127, word & 255
-            if op not in (V_PK_FMA_F16, V_PK_ADD_F16, V_PK_MUL_F16) or dst >= VGPR_COUNT or word & 0x8000:
+            if op not in PACKED_OPS or dst >= VGPR_COUNT or word & 0x8000:
                 raise WaveProgramError("unsupported VOP3P operation, destination or clamp")
             if index == len(words):
                 raise WaveProgramError("missing VOP3P operand word")
             operands = words[index]
             index += 1
             src0, src1, src2 = ((operands >> shift) & 511 for shift in (0, 9, 18))
-            ternary = op == V_PK_FMA_F16
+            ternary = op in PACKED_TERNARY
             selectors = (src0, src1, src2) if ternary else (src0, src1)
             if not ternary and (src2 or word & 0x2400 or operands & 0x80000000):
                 raise WaveProgramError("nonzero unused VOP3P source or modifier")
@@ -934,13 +990,17 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             select_high = ((operands >> 27) & 3) | (((word >> 14) & 1) << 2)
             negate_low = (operands >> 29) & 7
             negate_high = (word >> 8) & 7
+            # Integer NEG semantics are not part of this bounded subset.
+            # Do not silently interpret an integer modifier as a float sign flip.
+            if op in PACKED_INTEGER and (negate_low or negate_high):
+                raise WaveProgramError("unsupported integer VOP3P negation")
             if any(not (src < SGPR_COUNT or VGPR_SELECTOR_BASE <= src < VGPR_SELECTOR_BASE + VGPR_COUNT)
                    for src in selectors):
                 raise WaveProgramError("unsupported VOP3P register source")
             if len({src for src in selectors if src < SGPR_COUNT}) > 2:
                 raise WaveProgramError("too many VOP3P scalar sources")
             controls = select_low | select_high << 3 | negate_low << 6 | negate_high << 9
-            result[pc] = _Instruction("packed-half", op, dst, src0, src1, 0,
+            result[pc] = _Instruction("packed-short", op, dst, src0, src1, 0,
                                       index, src2, op_sel=controls)
             continue
         if word & VOP3A_MASK == VOP3A_ENCODING:
@@ -1769,10 +1829,10 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
             values = tuple(_round_float(a, FLOAT_ROUND[op]) for a in left)
         elif kind == "unary-bits":
             values = tuple(UNARY_BITS[op](a) for a in left)
-        elif kind == "packed-half":
+        elif kind == "packed-short":
             right = vector_source(src1, literal)
-            sources = (left, right, vector_source(src2, literal)) if op == V_PK_FMA_F16 else (left, right)
-            values = tuple(_packed_half(op, raw, op_sel) for raw in zip(*sources))
+            sources = (left, right, vector_source(src2, literal)) if op in PACKED_TERNARY else (left, right)
+            values = tuple(_packed_short(op, raw, op_sel) for raw in zip(*sources))
         elif kind == "ternary":
             right, third = vector_source(src1, literal), vector_source(src2, literal)
             if op in HALF_TERNARY:

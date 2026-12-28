@@ -22,7 +22,7 @@ OPS=(PK_FMA,PK_ADD,PK_MUL)
 
 def instruction(op,dst=0,a=260,b=261,c=262,*,low=0,high=7,neglo=0,neghi=0):
     # LLVM VOP3Pe_gfx10: bits 59/60/14 select high sources 0/1/2.
-    if op!=PK_FMA:
+    if op not in (0,9,PK_FMA):
         c=0
         high|=4  # assembler's canonical unused high src2 selector
     first=0xcc000000 | op<<16 | dst | low<<11 | (high&4)<<12 | neghi<<8
