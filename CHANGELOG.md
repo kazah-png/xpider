@@ -6,6 +6,15 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Correct variable VPERMILPD's bit-1 selector and the independent
+  256-bit immediate qword controls. Route all twelve in-lane and
+  full-width AVX/AVX2 element permutation forms through decoded
+  Python JIT and direct native execution. Reject reserved L/W and
+  immediate vvvv fields, check complete memory operands and preserve
+  alias snapshots. Six regressions compare real AVX2 bytes, every
+  immediate, variable controls and invalid spans.
+
+
 - Route all six AVX/AVX2 whole-128-bit lane transfer forms through
   decoded Python JIT operands and one native handler. Require L=1,
   W=0, and reserved vvvv on extraction. Check the entire m128/m256

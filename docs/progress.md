@@ -7497,6 +7497,29 @@ forms respectively. GPU remains 84%: this adds a modifier to an
 already modeled arithmetic family, without physical GPU execution
 or another pipeline stage. Exact weighted development remains 55.44%.
 
+### AVX element permutation consistency review
+
+The twelve VEX element permutation forms now use decoded Python JIT
+operands and direct native execution. VPERMILPD corrects two
+selector mistakes: its 256-bit immediate contains four separate
+qword controls, and variable selection uses bit 1 of each qword.
+VPERMILPS still selects lane-local dwords with two bits per element.
+VPERMQ/VPERMPD select full-width qwords and VPERMD/VPERMPS use full
+dword indices; the latter two obtain their index vector from vvvv.
+Reject reserved L/W and immediate vvvv fields; preflight the complete
+m128/m256 source before publication, including split mappings.
+Register aliases are snapshotted, VEX.128 clears the upper YMM half
+and flags remain unchanged.
+
+Six [regressions](../tests/test_vex_permute.py) cover all 256 immediate
+and variable-control groups, 64 additional seeded groups per form,
+register and memory routes, source aliases, unaligned exact RIP-relative
+spans, rejected prefix fields and 7,680 exact GNU x86-64 AVX2 hardware
+results. Twelve targeted UBSan tests include the whole-half transfers.
+CPU remains 40% and recompiler 98%: this corrects and consolidates
+an existing architectural family, not a new ISA or emitted-block
+compiler stage. Exact weighted development remains 55.44%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

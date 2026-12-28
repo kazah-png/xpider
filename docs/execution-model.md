@@ -527,6 +527,23 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   native handler, preflight the complete memory span (unaligned accepted),
   and leave flags unchanged. Reserved controls and invalid spans fail
   before publication. Emitted blocks still delegate these forms.
+- The twelve AVX/AVX2 element permutation forms share a decoded
+  Python JIT route and direct native handler with full checked unaligned
+  m128/m256 operands and unchanged flags. VPERMILPS immediate selects
+  each of four dword elements from its own 128-bit half using two bits
+  per destination, repeating the immediate across halves. VPERMILPD
+  immediate uses a distinct bit for each destination qword (all four
+  low bits in the 256-bit form). Variable VPERMILPS selects with the
+  low two bits of each control dword; variable VPERMILPD selects with
+  bit 1 of each control qword, not bit 0. Both variable forms use the
+  vvvv data source and the r/m control vector. Full-width VPERMQ and
+  VPERMPD use four independent two-bit immediate selectors with W=1
+  and L=1. VPERMD and VPERMPS read the data from r/m and eight indices
+  from vvvv, using their low three bits; W=0, L=1. In-lane forms use
+  W=0 at either width; all immediate forms require encoded vvvv=1111b.
+  VEX.128 clears the upper YMM half, while all sources are read before
+  destination publication. See the [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+  Emitted blocks still delegate these forms; no EVEX support is implied.
 - FMA3 scalar and packed MADD/MSUB/NMADD/NMSUB plus the packed ADDSUB/SUBADD
   lane variants use exact rational arithmetic so the result is rounded only
   once.

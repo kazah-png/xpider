@@ -1916,6 +1916,32 @@ class CPU:
                 f"unaligned {bits}-bit vector operand at {address:#x}")
         self.memory.write(address, value.to_bytes(bits // 8, "little"))
 
+    def _vex_permute(self, opcode, reg, first, operand, bits, immediate, *, variable):
+        """Raw vector element selection from lane-local or full-width groups."""
+        memory_or_register = self._read_vex_operand(operand, bits, aligned=False)
+        whole = opcode in (0x00, 0x01, 0x16, 0x36)
+        lane_bits = 64 if opcode in (0x00, 0x01, 0x05, 0x0D) else 32
+        group = (bits if whole else 128) // lane_bits
+        lane_mask = (1 << lane_bits) - 1
+        if variable:
+            first_word = self._read_vector(first, bits)
+            data, control = ((memory_or_register, first_word) if whole
+                             else (first_word, memory_or_register))
+        else:
+            data, control = memory_or_register, immediate
+        result = 0
+        for lane in range(bits // lane_bits):
+            if variable:
+                selector = control >> (lane * lane_bits + (1 if lane_bits == 64 else 0))
+            else:
+                # VPERMILPS repeats four 2-bit immediate fields per half.
+                # VPERMILPD has a distinct single control bit per qword.
+                shift = (lane if opcode == 0x05 else 2 * (lane % group))
+                selector = control >> shift
+            index = lane // group * group + (selector & (group - 1))
+            result |= ((data >> (index * lane_bits)) & lane_mask) << (lane * lane_bits)
+        self._write_vector(reg, result, bits)
+
     def _vex_lane128(self, opcode, reg, first, operand, immediate):
         """Transfer whole 128-bit lanes, taking all operands before writing."""
         mask = (1 << 128) - 1
@@ -2211,6 +2237,18 @@ class CPU:
             bits = 256 if second & 4 else 128
             prefix = second & 3
         opcode = self._fetch(1)
+        if prefix == 1 and ((map_id == 3 and opcode in (0, 1, 4, 5))
+                            or (map_id == 2 and opcode in (0x0C, 0x0D, 0x16, 0x36))):
+            variable = map_id == 2
+            whole = opcode in (0, 1, 0x16, 0x36)
+            if ((whole and bits != 256) or bool(rex & 8) != (opcode in (0, 1))
+                    or (not variable and vvvv != 0)):
+                raise UnsupportedInstruction(f"reserved VEX permute encoding at {start:#x}")
+            _, reg, rm = self._modrm(rex)
+            immediate = 0 if variable else self._fetch(1)
+            self._vex_permute(opcode, reg, vvvv, rm, bits, immediate, variable=variable)
+            return
+
         if map_id == 1 and prefix == 0 and opcode == 0x77:
             # VZEROUPPER clears the upper halves; VZEROALL clears everything.
             if bits == 256:
@@ -2890,20 +2928,6 @@ class CPU:
                     result |= value << shift
                 self._write_vector(reg, result, bits)
                 return
-            if opcode in (0x36, 0x16):
-                # VPERMD/VPERMPS permute 256-bit lanes by vector indices.
-                if bits != 256:
-                    raise UnsupportedInstruction(
-                        f"VPERMD/VPERMPS requires 256 bits at {start:#x}")
-                _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, 256, aligned=False)
-                mask = self._read_vector(vvvv, 256)
-                result = 0
-                for lane in range(8):
-                    index = (mask >> (32 * lane)) & 7
-                    result |= ((source >> (32 * index)) & 0xFFFFFFFF) << (32 * lane)
-                self._write_vector(reg, result, 256)
-                return
             if opcode in (0x45, 0x46, 0x47):
                 shift = VEX_VARIABLE_SHIFTS.get((opcode, bool(rex & 8)))
                 if shift is None:
@@ -3029,40 +3053,6 @@ class CPU:
                 if not store:
                     self._write_vector(reg, result, bits)
                 return
-            if opcode in (0x0C, 0x0D):
-                # VPERMILPS/VPERMILPD use a per-lane index vector.
-                lane_bits = 32 if opcode == 0x0C else 64
-                _, reg, rm = self._modrm(rex)
-                mask = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-
-                def permil(dest, mask_lanes, lane_bits=lane_bits):
-                    result = 0
-                    lane_mask = (1 << lane_bits) - 1
-                    for lane in range(128 // lane_bits):
-                        index = (mask_lanes >> (lane * lane_bits)) & (
-                            3 if lane_bits == 32 else 1)
-                        result |= ((dest >> (index * lane_bits)) & lane_mask) << (
-                            lane * lane_bits)
-                    return result
-
-                result = self._lane128_binary(permil, left, mask, bits)
-                self._write_vector(reg, result, bits)
-                return
-        if map_id == 3 and prefix == 1 and opcode in (0x00, 0x01):
-            # VPERMQ/VPERMPD permute the 64-bit lanes across the whole
-            # register; each 2-bit field of the immediate selects a source
-            # lane, and the 128-bit form only has two lanes to choose from.
-            _, reg, rm = self._modrm(rex)
-            immediate = self._fetch(1)
-            source = self._read_vex_operand(rm, bits, aligned=False)
-            lanes = bits // 64
-            result = 0
-            for lane in range(lanes):
-                index = (immediate >> (2 * lane)) & (lanes - 1)
-                result |= ((source >> (64 * index)) & ((1 << 64) - 1)) << (64 * lane)
-            self._write_vector(reg, result, bits)
-            return
         if map_id == 3 and prefix == 1 and 0x60 <= opcode <= 0x63:
             if bits != 128 or vvvv != 0:
                 raise UnsupportedInstruction(f"reserved VPCMPxSTR encoding at {start:#x}")
@@ -3147,30 +3137,6 @@ class CPU:
                 _, reg, rm = self._modrm(rex)
                 immediate = self._fetch(1)
                 self._lane_transfer_3a(opcode, reg, vvvv, rm, rex, immediate, vex=True)
-                return
-            if opcode in (0x04, 0x05):
-                # VPERMILPS/PD with an immediate index mask.
-                _, reg, rm = self._modrm(rex)
-                immediate = self._fetch(1)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                if opcode == 0x04:
-                    def permute(src, immediate=immediate):
-                        result = 0
-                        for lane in range(4):
-                            index = (immediate >> (2 * lane)) & 3
-                            result |= ((src >> (32 * index)) & 0xFFFFFFFF) << (
-                                32 * lane)
-                        return result
-                else:
-                    def permute(src, immediate=immediate):
-                        low = src & ((1 << 64) - 1)
-                        high = (src >> 64) & ((1 << 64) - 1)
-                        first = high if immediate & 1 else low
-                        second = high if immediate & 2 else low
-                        return first | (second << 64)
-                result = self._lane128_binary(
-                    lambda dest, src: permute(src), source, source, bits)
-                self._write_vector(reg, result, bits)
                 return
             if opcode == 0x42:
                 _, reg, rm = self._modrm(rex)

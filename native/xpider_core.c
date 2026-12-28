@@ -3935,22 +3935,6 @@ static int run_vex_fp_ops2(xpider_cpu *cpu, struct vex_prefix *vex,
     uint64_t left[4], source[4], result[4];
     unsigned index, lane, lane_bits;
     int reg;
-    if (vex->map == 3 && vex->pp == 1 && opcode == 0x00) {
-        /* VPERMQ/VPERMPD permute the 64-bit lanes across the register. */
-        unsigned lanes = vex->bits / 64;
-        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
-        if (!fetch_n(cpu, 1, &immediate)) return 0;
-        next_rip = cpu->rip;
-        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
-            return 0;
-        for (index = 0; index < lanes; index++) {
-            unsigned chosen = (unsigned)((immediate >> (2 * index))
-                                         & (lanes - 1));
-            result[index] = source[chosen];
-        }
-        write_vec(cpu, reg, vex->bits, result);
-        return 1;
-    }
     if (vex->map == 3 && vex->pp == 1 && opcode >= 0x08 && opcode <= 0x0B) {
         int scalar = opcode >= 0x0A;
         if ((scalar && vex->bits != 128) || (!scalar && vex->vvvv != 0)) return -1;
@@ -4234,25 +4218,6 @@ static int run_vex_more(xpider_cpu *cpu, struct vex_prefix *vex,
     unsigned index, lane;
     int reg;
     words = vex->bits / 64;
-    if (vex->map == 2 && vex->pp == 1
-            && (opcode == 0x16 || opcode == 0x36)) {
-        /* VPERMPS/VPERMD take their indices from the r/m operand. */
-        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
-        next_rip = cpu->rip;
-        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
-            return 0;
-        read_vec(cpu, (int)vex->vvvv, vex->bits, left);
-        for (index = 0; index < 4; index++) result[index] = 0;
-        for (lane = 0; lane < vex->bits / 32; lane++) {
-            uint64_t chosen = (left[lane / 2] >> (32 * (lane % 2)))
-                              & 0xFFFFFFFFu;
-            uint64_t value = (source[(chosen & 7) / 2]
-                              >> (32 * ((chosen & 7) % 2))) & 0xFFFFFFFFu;
-            result[lane / 2] |= value << (32 * (lane % 2));
-        }
-        write_vec(cpu, reg, vex->bits, result);
-        return 1;
-    }
     if (vex->map == 2 && vex->pp == 1
             && (opcode == 0x45 || opcode == 0x46 || opcode == 0x47)) {
         /* Per-lane variable shifts: the counts come from the r/m operand. */
@@ -4553,6 +4518,59 @@ static int run_bmi2_neutral(xpider_cpu *cpu, struct vex_prefix *vex,
     return 1;
 }
 
+/* AVX in-lane permutations and AVX2 whole-register permutations. */
+static int run_vex_permute(xpider_cpu *cpu, struct vex_prefix *vex, unsigned opcode) {
+    struct operand op;
+    uint64_t source[4], first[4], result[4] = {0, 0, 0, 0}, immediate = 0;
+    const uint64_t *data, *controls = NULL;
+    unsigned lane_bits, group, per_word, lane;
+    int reg, variable, whole, w1;
+    if (vex->pp != 1) return -2;
+    variable = vex->map == 2;
+    if (!(vex->map == 3 && (opcode == 0 || opcode == 1 || opcode == 4 || opcode == 5)) &&
+        !(variable && (opcode == 0x0C || opcode == 0x0D || opcode == 0x16 || opcode == 0x36)))
+        return -2;
+    w1 = opcode == 0 || opcode == 1;
+    whole = w1 || opcode == 0x16 || opcode == 0x36;
+    if ((whole && vex->bits != 256) || !!(vex->rex & 8) != w1 ||
+            (!variable && vex->vvvv != 0)) return -1;
+    lane_bits = w1 || opcode == 5 || opcode == 0x0D ? 64 : 32;
+    group = (whole ? vex->bits : 128u) / lane_bits;
+    per_word = 64 / lane_bits;
+    if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+    if (!variable && !fetch_n(cpu, 1, &immediate)) return 0;
+    if (op.kind != OP_REG) {
+        uint64_t address = address_of(cpu, &op, cpu->rip);
+        if (find_segment(cpu, address, vex->bits / 8, XPIDER_PERM_READ) == NULL) {
+            raise_fault(cpu, XPIDER_FAULT_READ, address);
+            return 0;
+        }
+    }
+    if (!read_vec_operand(cpu, &op, vex->bits, 0, cpu->rip, source)) return 0;
+    data = source;
+    if (variable) {
+        read_vec(cpu, (int)vex->vvvv, vex->bits, first);
+        if (whole) controls = first;
+        else { data = first; controls = source; }
+    }
+    for (lane = 0; lane < vex->bits / lane_bits; lane++) {
+        unsigned selector, index;
+        uint64_t mask = width_mask(lane_bits);
+        if (variable) {
+            unsigned shift = lane_bits * (lane % per_word) + (lane_bits == 64 ? 1u : 0u);
+            selector = (unsigned)(controls[lane / per_word] >> shift);
+        } else {
+            unsigned shift = opcode == 5 ? lane : 2 * (lane % group);
+            selector = (unsigned)(immediate >> shift);
+        }
+        index = lane / group * group + (selector & (group - 1));
+        result[lane / per_word] |= ((data[index / per_word] >> (lane_bits * (index % per_word))) & mask)
+                                  << (lane_bits * (lane % per_word));
+    }
+    write_vec(cpu, reg, vex->bits, result);
+    return 1;
+}
+
 static int run_vex(xpider_cpu *cpu, uint8_t first) {
     struct vex_prefix vex;
     struct operand op;
@@ -4566,6 +4584,8 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
         int handled = run_bmi_flags(cpu, &vex, opcode);
         if (handled != -2) return handled;
         handled = run_bmi2_neutral(cpu, &vex, opcode);
+        if (handled != -2) return handled;
+        handled = run_vex_permute(cpu, &vex, opcode);
         if (handled != -2) return handled;
     }
     words = vex.bits / 64;

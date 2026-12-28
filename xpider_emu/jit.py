@@ -636,6 +636,17 @@ def _decode_vex(window, address):
             next_rip += 1
         return length, _bmi2_neutral(bmi2, reg, vvvv, operand, width,
                                      immediate, next_rip), False
+    if prefix == 1 and ((map_id == 3 and opcode in (0, 1, 4, 5))
+                        or (map_id == 2 and opcode in (0x0C, 0x0D, 0x16, 0x36))):
+        variable = map_id == 2
+        whole = opcode in (0, 1, 0x16, 0x36)
+        if ((whole and bits != 256) or bool(rex & 8) != (opcode in (0, 1))
+                or (not variable and (vvvv != 0 or length >= len(window)))):
+            return None
+        immediate = 0 if variable else window[length]
+        extra = 0 if variable else 1
+        return length + extra, _vex_permute(opcode, reg, vvvv, operand, bits,
+                                            immediate, next_rip + extra, variable), False
     if map_id == 3 and prefix == 1 and 0x60 <= opcode <= 0x63:
         if bits != 128 or vvvv != 0 or length >= len(window):
             return None
@@ -2066,6 +2077,16 @@ def _sse_string_compare(opcode, reg, operand, immediate, width, next_rip, *, vex
         cpu.rip = next_rip
         cpu._packed_string_compare(opcode, reg, _guest_operand(cpu, operand, next_rip),
                                     immediate, width, vex=vex)
+        return False
+
+    return handler
+
+
+def _vex_permute(opcode, reg, first, operand, bits, immediate, next_rip, variable):
+    def handler(cpu):
+        cpu.rip = next_rip
+        cpu._vex_permute(opcode, reg, first, _guest_operand(cpu, operand, next_rip),
+                         bits, immediate, variable=variable)
         return False
 
     return handler
