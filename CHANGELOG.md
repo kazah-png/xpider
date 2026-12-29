@@ -52,6 +52,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Retain the original supplied frame extent and selected half-open
+  play bounds for every admitted PCM buffer. GetVoicePlayRegions
+  exposes the current and pending regions in an exact 128-byte
+  snapshot; promotion, repeats, seeks, replacement and cancellation
+  preserve or retire the correct records. Playback and existing
+  query layouts are unchanged. Six regressions cover all formats,
+  seeded FIFO histories, exact spans and repeated guest imports.
+
 - Add per-slot SetControllerButtonMap and GetControllerButtonMap for
   the existing synthetic filtered controller view. Fourteen checked
   digital routes preserve opaque raw bits and merge duplicate

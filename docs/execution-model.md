@@ -5690,7 +5690,8 @@ without exposing or enumerating another real Windows heap.
   pointer or discarded samples are retained. The selected frame count,
   zero-based cursor/seek, queue metadata and lookahead all use the
   interval as a new independent buffer, retaining its original channel
-  format and tag, not the original offset or discarded length. The
+  format and tag. Only the original extent and selected bounds are
+  retained as metadata (see GetVoicePlayRegions below). The
   selected intro and tail play once, and each finite repeat traverses
   only the selected loop. Success returns 1; malformed admission returns
   0 without syncing or altering existing playback. A valid queue attempt
@@ -5699,6 +5700,22 @@ without exposing or enumerating another real Windows heap.
   `play_region=(first,last)`; no argument preserves the old complete
   source behavior. The existing named imports, query sizes and loop ABI
   are unchanged. This is a synthetic playback-window facility only.
+- `GetVoicePlayRegions(handle, output, size)` reports immutable
+  admission geometry for every live buffer, even after promotion,
+  seeking or loop traversal. Require the exact full size 128 bytes,
+  including zero upper size bits, and a complete writable span before
+  one synchronization. Two DWORDs identify current presence and
+  pending count (0..4), followed by five 24-byte `<Q4I` records:
+  tag, original supplied frame count, inclusive original play start,
+  exclusive original play end and reserved zero. Ordinary full-buffer
+  admission records [0, original frame count); absent and unused
+  records are zero. Duplicate or zero tags are valid. The selected
+  length remains end minus start; other snapshots and cursor/loop
+  coordinates remain relative to that interval. Pending records follow
+  the FIFO, disappear on flush or replacement, and the current record
+  disappears on completion or stop. Invalid calls return 0 without
+  synchronization or publication; valid calls return 1, never consume
+  completions and expose no original PCM bytes or pointers.
 - `GetVoiceLoopPlan(handle, output, size)` requires the exact
   low-DWORD size 128. It checks the complete writable span and
   handle before a single synchronization. The 8-byte header

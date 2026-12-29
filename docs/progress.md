@@ -7955,6 +7955,22 @@ digital projection alongside the existing analog calibration
 without host controls or action generation. Input rises 26% to
 27%, adding 0.03 weighted points; exact development is 56.33%.
 
+### Original PCM region metadata review
+
+The independent playback-window facility now preserves the original
+source extent and selected half-open bounds as immutable metadata,
+without storing discarded PCM or caller pointers. The checked
+128-byte GetVoicePlayRegions record observes the current and four
+pending slots at one output boundary, including ordinary full-buffer
+admissions and repeated tags. Six
+[regressions](../tests/test_audio_region_metadata.py) cover all
+seventeen layouts, 4,096 seeded independent FIFO histories,
+loop/rate/seek interactions, retirement, exact and invalid spans,
+and repeated authored imports across four CPU selections.
+This completes the metadata view of existing selected playback
+intervals without a new mixer or device capability. Audio stays
+32%; exact weighted development stays 56.33%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

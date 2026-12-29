@@ -190,8 +190,8 @@ class AudioPlayRegionTests(unittest.TestCase):
         self.assertEqual(d.completions(v),())
 
 
-def guest():
-    names=("CreateVoice","SetVoicePaused",SUBMIT,QUEUE,SUBMIT,"GetVoiceLoopPlan","GetVoiceLoopPlan")
+def guest(query="GetVoiceLoopPlan"):
+    names=("CreateVoice","SetVoicePaused",SUBMIT,QUEUE,SUBMIT,query,query)
     code=bytearray.fromhex("48 83 ec 28")
     def emit(s):code.extend(bytes.fromhex(s))
     def rel(s,target):
