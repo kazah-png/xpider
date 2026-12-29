@@ -3,6 +3,7 @@ from collections.abc import Mapping
 import re
 
 from .memory import MemoryFault
+from .text_conversion import TEXT_SYMBOLS, text_services
 from .startup_data import (MAX_COMMAND_LINE_BYTES, MAX_ENVIRONMENT_BYTES, MAX_ENVIRONMENT_ENTRIES,
                            encode_environment_block, encode_utf16)
 
@@ -383,7 +384,7 @@ def environment_services(memory, startup, environment, *, set_last_error=None,
         block = new_block
         return 1
 
-    return {("kernel32.dll", symbol): callback for symbol, callback in zip(
+    services = {("kernel32.dll", symbol): callback for symbol, callback in zip(
         ENVIRONMENT_SYMBOLS, (get_command_line, get_variable, expand_variables,
                               get_strings, free_strings, set_variable, get_startup_info,
                               get_startup_info, get_standard_handle, set_standard_handle,
@@ -394,7 +395,9 @@ def environment_services(memory, startup, environment, *, set_last_error=None,
                               lambda *args: get_strings(*args, ansi=True),
                               lambda *args: free_strings(*args, ansi=True),
                               get_command_line_a))}
+    services.update(text_services(memory, set_last_error=set_last_error))
+    return services
 
 
 def environment_service_placeholders():
-    return {("kernel32.dll", symbol): (lambda *_args: 0) for symbol in ENVIRONMENT_SYMBOLS}
+    return {("kernel32.dll", symbol): (lambda *_args: 0) for symbol in ENVIRONMENT_SYMBOLS + TEXT_SYMBOLS}

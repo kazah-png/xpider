@@ -1874,6 +1874,45 @@ available; the runtime does not require host ADX or change CPUID.
   do not change the startup snapshot. No host descriptor, native console,
   pipe or interprocess redirection is supported.
 
+## Explicit UTF-8 text conversion
+
+- Under `--win32-environment`, the named
+  [MultiByteToWideChar](https://learn.microsoft.com/windows/win32/api/stringapiset/nf-stringapiset-multibytetowidechar)
+  and [WideCharToMultiByte](https://learn.microsoft.com/windows/win32/api/stringapiset/nf-stringapiset-widechartomultibyte)
+  services accept **only** explicit CP_UTF8 (65001), converting between
+  UTF-8 bytes and little-endian UTF-16 code units. They consume the fifth
+  and sixth, or fifth through eighth, arguments from the Win64 guest
+  stack. This does not change the existing strict ASCII projections of
+  the A environment/file APIs. No ACP, OEMCP, host locale, normalization
+  or best-fit mapping is implemented.
+- Counts and flags use their low DWORD, from checked unsigned guest
+  register/stack values. A positive signed input count selects exactly
+  that many bytes (MB) or UTF-16 code units (WC), including any embedded
+  zero. The low DWORD 0xffffffff (-1) scans through the first terminator
+  at the source's own code-unit alignment and includes it in the
+  converted result and count. Zero/other negative counts, incomplete
+  terminators and inputs larger than 65,536 bytes are rejected. The
+  complete consumed input must belong to one readable mapping. UTF-16
+  supplementary characters count as two code units; the explicit
+  counted form does not add a terminator. All Unicode scalar values are
+  supported, including BOMs and noncharacters, without normalization.
+- Zero flags substitute U+FFFD for malformed input using deterministic
+  [Unicode maximal-subpart replacement](https://unicode.org/versions/Unicode17.0.0/core-spec/chapter-3/).
+  MB_ERR_INVALID_CHARS (8) and WC_ERR_INVALID_CHARS (0x80) instead
+  reject any malformed source with 1113; other flags return 1004.
+  The two WC default-character pointers must both be null. Unsupported
+  code pages and invalid inputs return 87. This is a bounded synthetic
+  subset, not an assertion of identical replacement grouping on all
+  Windows versions.
+- A zero output capacity returns the exact required units without
+  accessing the output pointer. Positive capacity must be sufficient;
+  a short capacity returns 0/122 with no partial output. Validate
+  the complete nonwrapping actual output span and reject any overlap
+  with the consumed source span before publishing; unused capacity is
+  not accessed. Invalid pointers/overlap return 0/87, and all successes
+  preserve optional last error. No host files, code pages or text
+  services are consulted.
+
 ## Synthetic clock
 
 - With `--win32-clock`, time advances one microsecond per executed

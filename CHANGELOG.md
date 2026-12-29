@@ -6,6 +6,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add explicit CP_UTF8 MultiByteToWideChar and WideCharToMultiByte
+  imports under the environment opt-in. Accept checked counted or
+  terminated input, size-only probes, strict or deterministic U+FFFD
+  replacement and complete disjoint outputs. Consume the six- and
+  eight-argument Win64 calls; no host code page or locale is used.
+
+
 - Decode signed and unsigned 24-bit low/high product operations in both
   ordinary GFX10 VOP2 and unmodified promoted VOP3A forms, plus the
   compact signed-byte V_DOT4C_I32_I8 accumulator. Read the old vector

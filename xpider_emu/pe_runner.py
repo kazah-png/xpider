@@ -3,7 +3,7 @@
 from pe_loader import PEFormatError, PEImage
 from .audio import AUDIO_SYMBOLS, AudioDevice, audio_services
 from .clock import (CLOCK_SYMBOLS, clock_service_placeholders, clock_services)
-from .environment import (ENVIRONMENT_SYMBOLS, explicit_environment,
+from .environment import (ENVIRONMENT_SYMBOLS, TEXT_SYMBOLS, explicit_environment,
                           environment_service_placeholders, environment_services)
 from .gpu import (GPU_SYMBOLS, VRAM_BASE, VRAM_SIZE, GpuDevice,
                    ring_services,
@@ -432,7 +432,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                     and symbol.name in CLOCK_SYMBOLS):
                 clock_addresses.setdefault(symbol.name, []).append(address)
             if (module.name.casefold() == "kernel32.dll"
-                    and symbol.name in ENVIRONMENT_SYMBOLS):
+                    and symbol.name in ENVIRONMENT_SYMBOLS + TEXT_SYMBOLS):
                 environment_addresses.setdefault(symbol.name, []).append(address)
             if key in MODULE_KEYS:
                 module_addresses.setdefault(key, []).append(address)
@@ -650,6 +650,10 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                                                   set_last_error=last_error_setter,
                                                   environment_pointer=PROCESS_PARAMS_BASE + 0x80,
                                                   standard_handles_address=PROCESS_PARAMS_BASE + 0x20).items():
+            if key[1] == "MultiByteToWideChar":
+                callback = StackArgumentService(callback, 2)
+            elif key[1] == "WideCharToMultiByte":
+                callback = StackArgumentService(callback, 4)
             for address in environment_addresses.get(key[1], ()):
                 cpu.replace_service(address, callback)
     if win32_module:
