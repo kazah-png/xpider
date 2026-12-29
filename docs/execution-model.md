@@ -5502,19 +5502,30 @@ without exposing or enumerating another real Windows heap.
   invalid interval returns 0 without rendering; a finite loop that runs out
   of wraps during synchronization also rejects the change. Success returns 1.
   Replacement resets the region.
-- `QueueLoopedBuffer(handle, address, frames, descriptor)` and
-  `QueueMonoLoopedBuffer` admit signed-16 stereo/mono PCM with an
-  independent finite loop plan. The exact 24-byte descriptor
+- `Submit{format}LoopedBuffer(handle, address, frames, descriptor)`
+  and `Queue{format}LoopedBuffer` accept an independent finite loop plan
+  for every supported original PCM format: the empty suffix for signed-16
+  stereo, Mono, U8, MonoU8, S24, MonoS24, S32, MonoS32, F32, MonoF32,
+  F64, MonoF64, Surround51, Surround71, Planar, PlanarSurround51 and
+  PlanarSurround71. Planar forms take the existing channel-pointer table
+  instead of an interleaved PCM pointer. The exact 24-byte descriptor
   (`<Q4I`) is tag, inclusive source start, exclusive source end,
   future wrap count and reserved zero. Require 0 <= start < end <=
   frames and 1 <= count < 0xffffffff. The checked descriptor and
-  complete PCM are captured before synchronization; no caller-owned
-  pointer is retained. The plan follows that buffer when promoted
-  (or starts immediately when idle); the intro and tail play once.
-  The existing FIFO bound and unbounded-current rejection remain.
-  Finite wrap arithmetic and lookahead apply across multiple pending
-  loops, preserving fractional phase and completion boundaries.
-  Current-loop controls affect only the current buffer.
+  complete source (all planes, if planar) are captured and normalized
+  before synchronization; no caller-owned pointer is retained.
+  Submit replaces current and pending buffers after rendering to the
+  current clock boundary, retaining voice controls and completion history
+  without reporting cancelled buffers as completed. Queue follows the
+  existing FIFO bound and unbounded-current rejection, with its plan
+  following the buffer on promotion (or starting immediately when idle).
+  The intro and tail play once. Finite wrap arithmetic and lookahead
+  apply across pending loops, preserving fractional phase and completion
+  boundaries. Current-loop controls affect only the current buffer.
+  The original two signed-16 queue import names and descriptor ABI are
+  unchanged. Python submit/queue (including planar) take an optional
+  finite `loop_region` tuple; a submit cannot combine a finite plan
+  with the legacy unbounded-loop flag.
 - `GetVoiceLoopPlan(handle, output, size)` requires the exact
   low-DWORD size 128. It checks the complete writable span and
   handle before a single synchronization. The 8-byte header

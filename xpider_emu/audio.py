@@ -689,7 +689,7 @@ class AudioDevice:
         if voice is None or type(tag) is not int or not 0 <= tag <= COUNTER_MAX:
             return False
         if loop_region is not None:
-            if (not append or loop or type(frames) is not int
+            if (loop or type(frames) is not int
                     or type(loop_region) is not tuple or len(loop_region) != 3
                     or any(type(v) is not int for v in loop_region)):
                 return False
@@ -718,10 +718,12 @@ class AudioDevice:
 
     def submit(self, handle: int, pcm: bytes, frames: int, loop: bool = False,
                *, channels: int = CHANNELS, sample_bytes: int = 2, tag: int = 0,
-               float32: bool = False, float64: bool = False) -> bool:
-        """Start a voice on normalized mono/stereo PCM or signed-16 surround."""
+               float32: bool = False, float64: bool = False,
+               loop_region: tuple[int, int, int] | None = None) -> bool:
+        """Replace current/pending PCM with an optional finite loop plan."""
         return self._admit(handle, pcm, frames, channels=channels, sample_bytes=sample_bytes,
-                           tag=tag, float32=float32, float64=float64, loop=loop)
+                           tag=tag, float32=float32, float64=float64, loop=loop,
+                           loop_region=loop_region)
 
     def queue(self, handle: int, pcm: bytes, frames: int,
               *, channels: int = CHANNELS, sample_bytes: int = 2, tag: int = 0,
@@ -732,24 +734,25 @@ class AudioDevice:
                            tag=tag, float32=float32, float64=float64, append=True, loop_region=loop_region)
 
     def submit_planar(self, handle: int, planes: tuple[bytes, ...], frames: int,
-                      loop: bool = False, *, tag: int = 0) -> bool:
+                      loop: bool = False, *, tag: int = 0,
+                      loop_region: tuple[int, int, int] | None = None) -> bool:
         """Submit independently stored signed-16 channel planes."""
         if self._completion_voice(handle) is None or type(tag) is not int or not 0 <= tag <= COUNTER_MAX:
             return False
         pcm = _interleave_planes(planes, frames)
         return pcm is not None and self._admit(
             handle, pcm, frames, channels=len(planes), sample_bytes=2, tag=tag,
-            planar=True, loop=loop)
+            planar=True, loop=loop, loop_region=loop_region)
 
     def queue_planar(self, handle: int, planes: tuple[bytes, ...], frames: int,
-                     *, tag: int = 0) -> bool:
+                     *, tag: int = 0, loop_region: tuple[int, int, int] | None = None) -> bool:
         """Queue planar PCM through the existing normalized-stereo FIFO."""
         if self._completion_voice(handle) is None or type(tag) is not int or not 0 <= tag <= COUNTER_MAX:
             return False
         pcm = _interleave_planes(planes, frames)
         return pcm is not None and self._admit(
             handle, pcm, frames, channels=len(planes), sample_bytes=2, tag=tag,
-            planar=True, append=True)
+            planar=True, append=True, loop_region=loop_region)
 
     def flush_queue(self, handle: int) -> int | None:
         """Discard only buffers still pending after the current clock boundary."""
@@ -1134,7 +1137,7 @@ _PLANAR_FORMATS = (("Planar", CHANNELS), ("PlanarSurround51", SURROUND_51),
 
 AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "QueueBuffer", "SubmitMonoBuffer", "QueueMonoBuffer",
-                 "QueueLoopedBuffer", "QueueMonoLoopedBuffer", "GetVoiceLoopPlan",
+                 "GetVoiceLoopPlan",
                  "SubmitU8Buffer", "QueueU8Buffer", "SubmitMonoU8Buffer", "QueueMonoU8Buffer",
                  "SubmitS24Buffer", "QueueS24Buffer", "SubmitMonoS24Buffer", "QueueMonoS24Buffer",
                  "SubmitS32Buffer", "QueueS32Buffer", "SubmitMonoS32Buffer", "QueueMonoS32Buffer",
@@ -1156,7 +1159,10 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                      for suffix, *_format in _TAGGED_FORMATS for action in ("Submit", "Queue")) + tuple(
                      f"{action}{suffix}{tagged}Buffer"
                      for suffix, _channels in _PLANAR_FORMATS
-                     for action in ("Submit", "Queue") for tagged in ("", "Tagged"))
+                     for action in ("Submit", "Queue") for tagged in ("", "Tagged")) + tuple(
+                     f"{action}{suffix}LoopedBuffer"
+                     for suffix, *_format in (*_TAGGED_FORMATS, *_PLANAR_FORMATS)
+                     for action in ("Submit", "Queue"))
 
 
 def audio_services(device: AudioDevice, memory):
@@ -1183,11 +1189,23 @@ def audio_services(device: AudioDevice, memory):
         pcm = read_pcm(address, frames)
         return int(pcm is not None and device.queue(handle, pcm, frames))
 
-    def queue_looped_pcm(channels):
+    def read_planes(table, frames, channels):
+        try:
+            addresses = struct.unpack("<" + "Q"*channels,
+                                      memory.read(table, 8*channels))
+            if any(address == 0 for address in addresses):
+                return None
+            # Copy every full plane, including an omitted LFE, before
+            # admission advances the clock. Aliased planes are legal.
+            return tuple(memory.read(address, 2*frames) for address in addresses)
+        except MemoryFault:
+            return None
+
+    def looped_pcm(submit, channels, sample_bytes=2, floating=False, planar=False):
         def service(handle=0, address=0, frames=0, descriptor=0, *_rest):
             if (memory is None or device._completion_voice(handle) is None
-                    or type(address) is not int or address <= 0
-                    or type(descriptor) is not int or descriptor <= 0
+                    or type(address) is not int or not 0 < address <= COUNTER_MAX
+                    or type(descriptor) is not int or not 0 < descriptor <= COUNTER_MAX
                     or type(frames) is not int or not 1 <= frames <= MAX_BUFFER_FRAMES):
                 return 0
             try:
@@ -1197,9 +1215,18 @@ def audio_services(device: AudioDevice, memory):
                 return 0
             if reserved or not 0 <= start < end <= frames or not 1 <= repeats < LOOP_INFINITE:
                 return 0
-            pcm = read_pcm(address, frames, channels)
-            return int(pcm is not None and device.queue(
-                handle, pcm, frames, channels=channels, tag=tag, loop_region=(start, end, repeats)))
+            plan = (start, end, repeats)
+            if planar:
+                planes = read_planes(address, frames, channels)
+                action = device.submit_planar if submit else device.queue_planar
+                return int(planes is not None and action(
+                    handle, planes, frames, tag=tag, loop_region=plan))
+            pcm = read_pcm(address, frames, channels, sample_bytes)
+            action = device.submit if submit else device.queue
+            return int(pcm is not None and action(
+                handle, pcm, frames, channels=channels, sample_bytes=sample_bytes,
+                float32=floating and sample_bytes == 4,
+                float64=floating and sample_bytes == 8, tag=tag, loop_region=plan))
         return service
 
     def tagged_pcm(action, channels, sample_bytes, floating):
@@ -1221,15 +1248,8 @@ def audio_services(device: AudioDevice, memory):
                     or ((tagged or submit)
                         and (type(argument) is not int or not 0 <= argument <= COUNTER_MAX))):
                 return 0
-            try:
-                addresses = struct.unpack("<" + "Q"*channels,
-                                          memory.read(table, 8*channels))
-                if any(address == 0 for address in addresses):
-                    return 0
-                # Copy every full plane, including an omitted LFE, before
-                # admission advances the clock. Aliased planes are legal.
-                planes = tuple(memory.read(address, 2*frames) for address in addresses)
-            except MemoryFault:
+            planes = read_planes(table, frames, channels)
+            if planes is None:
                 return 0
             tag = argument if tagged else 0
             if submit:
@@ -1542,8 +1562,6 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "ReleaseVoice"): release_voice,
         ("audio.dll", "SubmitBuffer"): submit_buffer,
         ("audio.dll", "QueueBuffer"): queue_buffer,
-        ("audio.dll", "QueueLoopedBuffer"): queue_looped_pcm(CHANNELS),
-        ("audio.dll", "QueueMonoLoopedBuffer"): queue_looped_pcm(1),
         ("audio.dll", "GetVoiceLoopPlan"): get_voice_loop_plan,
         ("audio.dll", "FlushVoiceQueue"): flush_voice_queue,
         ("audio.dll", "StopVoice"): stop_voice,
@@ -1608,6 +1626,14 @@ def audio_services(device: AudioDevice, memory):
            planar_pcm(name == "Submit", channels, bool(tagged))
            for suffix, channels in _PLANAR_FORMATS
            for name in ("Submit", "Queue") for tagged in ("", "Tagged")},
+        **{("audio.dll", f"{name}{suffix}LoopedBuffer"):
+           looped_pcm(name == "Submit", channels, sample_bytes, floating)
+           for suffix, channels, sample_bytes, floating in _TAGGED_FORMATS
+           for name in ("Submit", "Queue")},
+        **{("audio.dll", f"{name}{suffix}LoopedBuffer"):
+           looped_pcm(name == "Submit", channels, planar=True)
+           for suffix, channels in _PLANAR_FORMATS
+           for name in ("Submit", "Queue")},
         **{("audio.dll", f"{name}{suffix}TaggedBuffer"):
            tagged_pcm(action, channels, sample_bytes, floating)
            for suffix, channels, sample_bytes, floating in _TAGGED_FORMATS

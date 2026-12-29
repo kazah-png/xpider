@@ -46,6 +46,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Admit finite loop descriptors when replacing or appending any of the
+  seventeen supported PCM source formats, including planar surround.
+  Reuse exact interleaved/plane snapshot and normalization checks;
+  preserve source metadata, voice controls and completion history.
+  Six regressions compare expanded numeric paths, seeded mixed-format
+  FIFO transitions, failure atomicity and repeated guest imports.
+
 - Add V_XNOR_B32 in both compact and extended encodings, plus
   V_BFM_B32, V_BCNT_U32_B32 and both masked bit counts in VOP3A.
   The low prefix count uses physical lane position even with sparse
