@@ -509,6 +509,25 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   JIT/direct native execution. VEX.W is ignored in every form.
   The result never changes flags and 128-bit forms clear the upper YMM
   half. Emitted blocks may delegate. See the [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+- All thirty-two VEX.128/256 packed interleaving and narrowing forms
+  share the interpreter and decoded Python JIT helper and native
+  structural path. VUNPCKL/HPS and VUNPCKL/HPD (map 1, 14/15,
+  mandatory prefix none/66) are raw dword/qword interleaves, not FP
+  arithmetic; NaNs, signed zeros and other original bits are retained.
+  VPUNPCKL/HBW, WD, DQ and QDQ interleave the low/high eight bytes
+  of each independent 128-bit source group at the selected element
+  width. VPACKSSWB, VPACKUSWB, VPACKSSDW and VPACKUSDW all interpret
+  the full source lanes as signed, saturating them to the signed or
+  unsigned half-width output range. Each group places narrowed
+  first-source elements before the second-source elements; no
+  elements cross the 128-bit boundary. W is ignored, the two
+  explicit sources are read before any destination write, flags
+  are unchanged and VEX.128 clears the high YMM half. The complete
+  declared unaligned m128/m256 must fit a single readable guest span
+  even for half-selecting interleaves. Emitted VEX blocks still
+  delegate these operations. The exact guest bytes have been
+  compared with [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
+  register and memory forms executed on AVX2 hardware.
 - VEX 0F 38/3A additions include VPMOVSX/ZX, VPABS, VPMIN/MAX, VPMULDQ,
   VPMULLD, VPCMPEQQ/GTQ, VPACKUSDW, VROUNDPS/PD/SS/SD, VPEXTR/VPINSR,
   VPERMIL and VPERM2F128, plus the is4 variable blends.

@@ -20,7 +20,7 @@ bytes were overwritten.
 """
 
 from .cpu import (BMI2_NEUTRAL_FORMS, BMI_FLAG_FORMS, BMI_FLAG_GROUP, DivideError, PACKED_COUNT_SHIFTS, PACKED_WIDEN_SIZES, REGISTERS,
-                  VEX_BROADCAST_WIDTHS, VEX_IMMEDIATE_SHIFTS, VEX_PACKED_MOVES, VEX_PACKED_LANES, VEX_PACKED_LANES_MAP2, VEX_SIGN_MASK_FORMS, VEX_SHUFFLE_FORMS, VEX_VARIABLE_SHIFTS)
+                  VEX_BROADCAST_WIDTHS, VEX_IMMEDIATE_SHIFTS, VEX_PACKED_MOVES, VEX_PACKED_LANES, VEX_PACKED_LANES_MAP2, VEX_PACK_UNPACK, VEX_SIGN_MASK_FORMS, VEX_SHUFFLE_FORMS, VEX_VARIABLE_SHIFTS)
 from .memory import MemoryFault
 
 
@@ -775,6 +775,10 @@ def _decode_vex(window, address):
         if shift is not None:
             return length, _vex_variable_shift(reg, vvvv, operand, bits,
                                                *shift, next_rip), False
+    structure = VEX_PACK_UNPACK.get((map_id, prefix, opcode))
+    if structure is not None:
+        return length, _vex_pack_unpack(reg, vvvv, operand, bits,
+                                        *structure, next_rip), False
     lane = VEX_PACKED_LANES_MAP2.get((prefix, opcode)) if map_id == 2 else None
     if lane is not None:
         lane_bits, operation = lane
@@ -2648,6 +2652,15 @@ def _vex_lane(lane_bits, operation, vvvv, register, operand, bits, next_rip):
         cpu.rip = _n
         cpu._vex_packed_lane(_r, _v, _guest_operand(cpu, _o, _n),
                               _b, _w, _k)
+        return False
+    return handler
+
+
+def _vex_pack_unpack(reg, first, operand, bits, lane_bits, operation, next_rip):
+    def handler(cpu):
+        cpu.rip = next_rip
+        cpu._vex_pack_unpack(reg, first, _guest_operand(cpu, operand, next_rip),
+                             bits, lane_bits, operation)
         return False
     return handler
 

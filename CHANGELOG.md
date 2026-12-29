@@ -37,6 +37,15 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Complete the packed AVX interleaves with VUNPCKL/HPS and VUNPCKL/HPD
+  at both vector widths. Route all thirty-two integer/FP unpack and
+  signed/unsigned saturating pack forms through shared interpreter and
+  direct decoded Python JIT semantics. Require a complete readable
+  native vector span and preserve raw FP bits, alias snapshots and
+  the correct independent 128-bit halves. Seven regressions compare
+  real AVX2 guest bytes and exact spans.
+
+
 - Route the remaining fifty VEX integer lane-table forms (products,
   multiply-add, signed/unsigned extrema, signs and qword comparisons)
   through direct decoded Python JIT and shared interpreter semantics.

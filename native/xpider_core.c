@@ -4431,30 +4431,50 @@ static int run_vex_structure(xpider_cpu *cpu, struct vex_prefix *vex,
     uint64_t left[4], source[4], result[4];
     uint64_t lane_out[2];
     unsigned index, lane_bits = 0;
-    int reg, high = -1;
+    int reg, mode = -1, packing = 0;
     words = vex->bits / 64;
-    if (vex->map == 1 && vex->pp == 1 && opcode >= 0x60 && opcode <= 0x6D) {
+    if (vex->map == 1 && vex->pp <= 1 && (opcode == 0x14 || opcode == 0x15)) {
+        /* VUNPCKL/HPS and VUNPCKL/HPD interleave raw dword/qword bits. */
+        lane_bits = vex->pp == 1 ? 64 : 32;
+        mode = opcode == 0x15;
+    } else if (vex->map == 1 && vex->pp == 1) {
         switch (opcode) {
-        case 0x60: lane_bits = 8; high = 0; break;
-        case 0x61: lane_bits = 16; high = 0; break;
-        case 0x62: lane_bits = 32; high = 0; break;
-        case 0x6C: lane_bits = 64; high = 0; break;
-        case 0x68: lane_bits = 8; high = 1; break;
-        case 0x69: lane_bits = 16; high = 1; break;
-        case 0x6A: lane_bits = 32; high = 1; break;
-        case 0x6D: lane_bits = 64; high = 1; break;
+        case 0x60: lane_bits = 8; mode = 0; break;
+        case 0x61: lane_bits = 16; mode = 0; break;
+        case 0x62: lane_bits = 32; mode = 0; break;
+        case 0x6C: lane_bits = 64; mode = 0; break;
+        case 0x68: lane_bits = 8; mode = 1; break;
+        case 0x69: lane_bits = 16; mode = 1; break;
+        case 0x6A: lane_bits = 32; mode = 1; break;
+        case 0x6D: lane_bits = 64; mode = 1; break;
+        case 0x63: lane_bits = 16; mode = 1; packing = 1; break;
+        case 0x67: lane_bits = 16; mode = 0; packing = 1; break;
+        case 0x6B: lane_bits = 32; mode = 1; packing = 1; break;
         default: break;
         }
+    } else if (vex->map == 2 && vex->pp == 1 && opcode == 0x2B) {
+        lane_bits = 32; mode = 0; packing = 1; /* VPACKUSDW */
     }
-    if (high >= 0) {
+    if (mode >= 0) {
         if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
         next_rip = cpu->rip;
+        /* Require the full declared vector operand even when an unpack
+         * selects only half of its lanes; no split mapping is accepted. */
+        if (op.kind != OP_REG) {
+            uint64_t address = address_of(cpu, &op, next_rip);
+            if (find_segment(cpu, address, vex->bits / 8, XPIDER_PERM_READ) == NULL) {
+                raise_fault(cpu, XPIDER_FAULT_READ, address);
+                return 0;
+            }
+        }
         if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
             return 0;
         read_vec(cpu, (int)vex->vvvv, vex->bits, left);
         for (index = 0; index < words; index += 2) {
-            unpack_lane(&left[index], &source[index], lane_bits, high,
-                        lane_out);
+            if (packing)
+                pack_lane(&left[index], &source[index], lane_bits, mode, lane_out);
+            else
+                unpack_lane(&left[index], &source[index], lane_bits, mode, lane_out);
             result[index] = lane_out[0];
             result[index + 1] = lane_out[1];
         }
@@ -4908,25 +4928,15 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
         return 1;
     }
     if (vex.map == 2 && vex.pp == 1
-            && (opcode == 0x1C || opcode == 0x1D || opcode == 0x1E || opcode == 0x2B)) {
-        /* The remaining 0F38 map: VPABSB/W/D and VPACKUSDW. */
-        uint64_t out[2];
-        if (opcode >= 0x1C && opcode <= 0x1E && vex.vvvv != 0) return -1;
+            && (opcode == 0x1C || opcode == 0x1D || opcode == 0x1E)) {
+        /* VPABSB/W/D. */
+        if (vex.vvvv != 0) return -1;
         if (!decode_modrm(cpu, vex.rex, &reg, &op)) return 0;
         next_rip = cpu->rip;
         if (!read_vec_operand(cpu, &op, vex.bits, 0, next_rip, source)) return 0;
-        if (opcode == 0x2B) {
-            read_vec(cpu, (int)vex.vvvv, vex.bits, left);
-            for (index = 0; index < words; index += 2) {
-                pack_lane(&left[index], &source[index], 32, 0, out);
-                result[index] = out[0];
-                result[index + 1] = out[1];
-            }
-        } else {
-            unsigned lane_bits = opcode == 0x1C ? 8 : (opcode == 0x1D ? 16 : 32);
-            for (index = 0; index < words; index++)
-                result[index] = abs_lanes(source[index], lane_bits);
-        }
+        lane_bits = opcode == 0x1C ? 8 : (opcode == 0x1D ? 16 : 32);
+        for (index = 0; index < words; index++)
+            result[index] = abs_lanes(source[index], lane_bits);
         write_vec(cpu, reg, vex.bits, result);
         return 1;
     }
@@ -5183,33 +5193,6 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
                 if (matched)
                     result[index] |= mask << (lane * lane_bits);
             }
-        }
-        write_vec(cpu, reg, vex.bits, result);
-        return 1;
-    }
-    if (vex.pp == 1 && (opcode == 0x63 || opcode == 0x6B)) {
-        /* VPACKSSWB and VPACKSSDW saturate signed lanes into half the width. */
-        uint64_t out[2];
-        unsigned source_bits = opcode == 0x63 ? 16 : 32;
-        if (!read_vec_operand(cpu, &op, vex.bits, 0, next_rip, source)) return 0;
-        read_vec(cpu, (int)vex.vvvv, vex.bits, left);
-        for (index = 0; index < words; index += 2) {
-            pack_lane(&left[index], &source[index], source_bits, 1, out);
-            result[index] = out[0];
-            result[index + 1] = out[1];
-        }
-        write_vec(cpu, reg, vex.bits, result);
-        return 1;
-    }
-    if (vex.pp == 1 && opcode == 0x67) {
-        /* VPACKUSWB saturates signed words into unsigned bytes. */
-        uint64_t out[2];
-        if (!read_vec_operand(cpu, &op, vex.bits, 0, next_rip, source)) return 0;
-        read_vec(cpu, (int)vex.vvvv, vex.bits, left);
-        for (index = 0; index < words; index += 2) {
-            pack_lane(&left[index], &source[index], 16, 0, out);
-            result[index] = out[0];
-            result[index + 1] = out[1];
         }
         write_vec(cpu, reg, vex.bits, result);
         return 1;

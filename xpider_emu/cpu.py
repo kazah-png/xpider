@@ -139,6 +139,22 @@ VEX_PACKED_LANES_MAP2 = {
            (0x3C, 8, "max_s"), (0x3D, 32, "max_s"),
            (0x3E, 16, "max_u"), (0x3F, 32, "max_u"))},
 }
+# Packed narrowing and interleaving within independent 128-bit halves.
+# (opcode map, mandatory prefix, opcode) -> (source bits, operation)
+VEX_PACK_UNPACK = {
+    (1, 1, op): (width, "unpack_h" if high else "unpack_l")
+    for op, width, high in (
+        (0x60, 8, False), (0x61, 16, False), (0x62, 32, False), (0x6C, 64, False),
+        (0x68, 8, True), (0x69, 16, True), (0x6A, 32, True), (0x6D, 64, True))
+}
+VEX_PACK_UNPACK.update({
+    (1, prefix, op): (width, "unpack_h" if op == 0x15 else "unpack_l")
+    for prefix, width in ((0, 32), (1, 64)) for op in (0x14, 0x15)
+})
+VEX_PACK_UNPACK.update({
+    (1, 1, 0x63): (16, "pack_s"), (1, 1, 0x67): (16, "pack_u"),
+    (1, 1, 0x6B): (32, "pack_s"), (2, 1, 0x2B): (32, "pack_u"),
+})
 VEX_SIGN_MASK_FORMS = {(0, 0x50): 32, (1, 0x50): 64, (1, 0xD7): 8}
 VEX_SHUFFLE_FORMS = {(1, 1, 0x70): 0, (1, 2, 0x70): 1, (1, 3, 0x70): 2,
                      (1, 0, 0xC6): 3, (1, 1, 0xC6): 4, (2, 1, 0x00): 5}
@@ -2134,6 +2150,16 @@ class CPU:
                                             total_bits=bits)
         self._write_vector(reg, result, bits)
 
+    def _vex_pack_unpack(self, reg, first, operand, bits, lane_bits, operation):
+        """Narrow signed inputs or interleave raw lanes before a vector write."""
+        source = self._read_vex_operand(operand, bits, aligned=False)
+        left = self._read_vector(first, bits)
+        if operation.startswith("pack_"):
+            combine = lambda a, b: self._xmm_pack(a, b, lane_bits, operation == "pack_s")
+        else:
+            combine = lambda a, b: self._xmm_unpack(a, b, lane_bits, operation == "unpack_h")
+        self._write_vector(reg, self._lane128_binary(combine, left, source, bits), bits)
+
     def _vex_packed_fp(self, opcode, reg, first, operand, bits, lane_bits):
         """Read a complete vector before publishing the arithmetic result."""
         source = self._read_vex_operand(operand, bits, aligned=False)
@@ -2475,6 +2501,11 @@ class CPU:
             self._vex_permute(opcode, reg, vvvv, rm, bits, immediate, variable=variable)
             return
 
+        structure = VEX_PACK_UNPACK.get((map_id, prefix, opcode))
+        if structure is not None:
+            _, reg, rm = self._modrm(rex)
+            self._vex_pack_unpack(reg, vvvv, rm, bits, *structure)
+            return
         if map_id == 1 and prefix == 0 and opcode == 0x77:
             # VZEROUPPER clears the upper halves; VZEROALL clears everything.
             if bits == 256:
@@ -2711,32 +2742,6 @@ class CPU:
                                          opcode == 0x2C)
                 self._write_reg(reg, result, dest_width)
                 return
-            unpack_ops = {0x60: (8, False), 0x61: (16, False),
-                          0x62: (32, False), 0x68: (8, True),
-                          0x69: (16, True), 0x6A: (32, True),
-                          0x6C: (64, False), 0x6D: (64, True)}
-            if prefix == 1 and opcode in unpack_ops:
-                lane_bits, high = unpack_ops[opcode]
-                _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                result = self._lane128_binary(
-                    lambda dest, src: self._xmm_unpack(dest, src, lane_bits, high),
-                    left, source, bits)
-                self._write_vector(reg, result, bits)
-                return
-            pack_ops = {0x63: (16, True), 0x67: (16, False),
-                        0x6B: (32, True)}
-            if prefix == 1 and opcode in pack_ops:
-                source_bits, signed = pack_ops[opcode]
-                _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                result = self._lane128_binary(
-                    lambda dest, src: self._xmm_pack(dest, src, source_bits, signed),
-                    left, source, bits)
-                self._write_vector(reg, result, bits)
-                return
             if prefix == 1 and opcode in PACKED_COUNT_SHIFTS:
                 _, reg, rm = self._modrm(rex)
                 self._vex_count_shift(reg, vvvv, rm, bits, *PACKED_COUNT_SHIFTS[opcode])
@@ -2868,16 +2873,6 @@ class CPU:
                 if rm[0] == "reg":
                     raise UnsupportedInstruction(f"VMOVNTDQA requires memory at {start:#x}")
                 self._write_vector(reg, self._read_vex_operand(rm, bits, aligned=True), bits)
-                return
-            if opcode == 0x2B:
-                # VPACKUSDW saturates per 128-bit lane.
-                _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                result = self._lane128_binary(
-                    lambda dest, src: self._xmm_pack(dest, src, 32, False),
-                    left, source, bits)
-                self._write_vector(reg, result, bits)
                 return
             if opcode in VEX_BROADCAST_WIDTHS:
                 if (vvvv != 0 or rex & 8

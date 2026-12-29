@@ -8461,6 +8461,21 @@ the existing ASCII environment and path projections). Kernel and OS
 services advance 48% → 49%, lifting the fixed weighted estimate
 from 56.86% to 57.01%. No host locale or additional code page is modeled.
 
+### Independent packed interleaving and narrowing review
+
+Thirty-two VEX packed interleave/narrow forms now share checked
+interpreter and directly decoded Python JIT execution, including the
+first eight VUNPCKL/HPS and VUNPCKL/HPD forms. The native structural
+path preflights every complete readable vector span. Seven
+[regressions](../tests/test_vex_pack_unpack.py) cover 8,192 actual GNU
+AVX2 hardware register/memory executions with both vector widths,
+both map-1 prefix lengths, unaligned sources, signed saturation
+edges and raw floating bits, randomized inputs, aliases, exact
+RIP/SIB and rejected spans/prefixes. Emitted VEX blocks still delegate.
+This extends existing interleaving and saturation families rather
+than a new broad execution class. CPU stays 41%, weighted development
+57.01%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:
