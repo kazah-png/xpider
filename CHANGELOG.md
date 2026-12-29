@@ -90,6 +90,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Narrow a still-pending PCM region with `TrimVoiceQueuedRegion` in
+  original source coordinates. Keep the original format and extent,
+  preserve a contained finite loop by rebasing its local indices, and
+  reject expansion or a trim that cuts the loop. Six regressions cover
+  exact bounds, all source formats, mixed histories and guest imports.
+
+
 - Add the first wave32 floating-point class masks: V_CMP_CLASS_F32 and
   V_CMPX_CLASS_F32/F16 in compact and unmodified VOP3A encodings.
   Classify raw signaling/quiet NaNs, signed infinities, normal values,

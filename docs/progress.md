@@ -8319,6 +8319,18 @@ This new classification operation family closes a distinct scalar-mask
 gap: GPU 87% → 88%, weighted 56.61% → 56.86%. No driver, physical GPU
 or commercial title execution is established.
 
+### Independent pending-region trim review
+
+Pending PCM records may now be narrowed within their retained original
+coordinates, preserving a contained finite loop and its repeat count.
+Six [regressions](../tests/test_audio_queue_trim.py) cover short intervals,
+all seventeen formats, five rates and three resampling modes, 4,096
+seeded mixed-format ledger transitions, promotion and fractional
+lookahead, invalid full-width arguments and repeated authored imports
+through four engines. This extends an existing queue control family,
+not a new audio execution class. Audio stays 32%, weighted development
+56.86%. Previously discarded source bytes remain unavailable.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

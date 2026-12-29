@@ -863,6 +863,33 @@ class AudioDevice:
         voice.pending.extend(remaining[:destination] + moved + remaining[destination:])
         return True
 
+    def trim_queued_region(self, handle: int, index: int, first: int, last: int) -> bool:
+        """Narrow a still-pending record in its original source coordinates."""
+        voice = self._completion_voice(handle)
+        if (voice is None or any(type(v) is not int for v in (index, first, last))
+                or not 0 <= index < MAX_PENDING_BUFFERS
+                or not 0 <= first < last <= MAX_BUFFER_FRAMES):
+            return False
+        self.sync()
+        if index >= len(voice.pending):
+            return False
+        pcm, frames, tag, source_format, plan, play = voice.pending[index]
+        if not play.first <= first < last <= play.last:
+            return False
+        start, stop = first - play.first, last - play.first
+        if plan is not None:
+            loop_start, loop_end, repeats = plan
+            if not start <= loop_start < loop_end <= stop:
+                return False
+            plan = (loop_start - start, loop_end - start, repeats)
+        if start == 0 and stop == frames:
+            return True
+        voice.pending[index] = (
+            pcm[start * BYTES_PER_FRAME:stop * BYTES_PER_FRAME],
+            last - first, tag, source_format, plan,
+            PlayRegionInfo(tag, play.original_frames, first, last))
+        return True
+
     def set_queued_loop_plan(self, handle: int, index: int,
                              plan: tuple[int, int, int] | None) -> bool:
         """Replace only the selected still-pending buffer's finite loop."""
@@ -1278,7 +1305,7 @@ _REGION_FORMATS = frozenset(
 
 AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "QueueBuffer", "SubmitMonoBuffer", "QueueMonoBuffer",
-                 "GetVoiceLoopPlan", "SetVoiceQueuedLoopPlan", "MoveVoiceQueuedRange", "GetVoicePlayRegions", "SubmitPCMRegion", "QueuePCMRegion",
+                 "GetVoiceLoopPlan", "SetVoiceQueuedLoopPlan", "MoveVoiceQueuedRange", "TrimVoiceQueuedRegion", "GetVoicePlayRegions", "SubmitPCMRegion", "QueuePCMRegion",
                  "SubmitU8Buffer", "QueueU8Buffer", "SubmitMonoU8Buffer", "QueueMonoU8Buffer",
                  "SubmitS24Buffer", "QueueS24Buffer", "SubmitMonoS24Buffer", "QueueMonoS24Buffer",
                  "SubmitS32Buffer", "QueueS32Buffer", "SubmitMonoS32Buffer", "QueueMonoS32Buffer",
@@ -1760,6 +1787,9 @@ def audio_services(device: AudioDevice, memory):
         removed = device.cancel_queued_tag(handle, tag)
         return 0xFFFFFFFF if removed is None else removed
 
+    def trim_voice_queued_region(handle=0, index=0, first=0, last=0, *_rest):
+        return int(device.trim_queued_region(handle, index, first, last))
+
     def move_voice_queued_range(handle=0, first=0, count=0, destination=0, *_rest):
         return int(device.move_queued_range(handle, first, count, destination))
 
@@ -1787,6 +1817,7 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "GetVoiceLoopPlan"): get_voice_loop_plan,
         ("audio.dll", "SetVoiceQueuedLoopPlan"): set_voice_queued_loop_plan,
         ("audio.dll", "MoveVoiceQueuedRange"): move_voice_queued_range,
+        ("audio.dll", "TrimVoiceQueuedRegion"): trim_voice_queued_region,
         ("audio.dll", "GetVoicePlayRegions"): get_voice_play_regions,
         ("audio.dll", "SubmitPCMRegion"): region_pcm(True),
         ("audio.dll", "QueuePCMRegion"): region_pcm(False),
