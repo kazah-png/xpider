@@ -3434,6 +3434,24 @@ without exposing or enumerating another real Windows heap.
   unchanged. AMD RDNA 2 section 6.5 and the two opcode descriptions
   specify signed saturation; the pinned LLVM fixture includes
   both forms and their CLAMP bit. No physical GPU execution.
+  V_ADD_NC_U16 (771) and V_SUB_NC_U16 (772) extend the VOP3A
+  ALU with unsigned halfword addition and subtraction. OP_SEL bits
+  11, 12 and 14 select each source half and the destination half
+  independently; bit 13 and the unused third source are rejected.
+  The mathematical result wraps modulo 65536 when CLAMP is clear;
+  with CLAMP set, values outside 0..65535 saturate before reduction.
+  Only the selected half of each EXEC-active destination changes,
+  with the opposite half preserved; both inputs and the old
+  destination are snapshotted. SCC and VCC are unchanged. High
+  source halves require ordinary scalar or vector registers.
+  The existing low-half source selectors accept raw registers,
+  masks, integers and literals; float inline selectors use their
+  binary16 bits. ABS, NEG, OMOD and other unsupported modifiers
+  remain rejected. AMD RDNA 2 sections 6.2.5/6.5 and the opcode
+  descriptions, plus the pinned LLVM GFX10 instruction bytes and
+  [unsigned saturation selection patterns](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/lib/Target/AMDGPU/VOP3Instructions.td),
+  inform this bounded model. No signed short add/sub, hardware
+  execution or unverified modifier behavior is claimed.
   V_XNOR_B32 uses VOP2 opcode 30 or promoted VOP3A opcode 286.
   Four further VOP3A-only encodings construct a dword bit mask
   (V_BFM_B32, 867), add the population count of SRC0 to SRC1

@@ -58,6 +58,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Implement VOP3A unsigned short V_ADD_NC_U16 and V_SUB_NC_U16,
+  including independent source/destination half selection and optional
+  widened-result saturation. Keep the opposite destination half and
+  inactive lanes unchanged. Six regressions cover all halfword patterns,
+  modifier combinations, masks, aliases, selectors and authored textures.
+
 - Allow cancellation of an exact pending PCM interval or all queued
   records with a matching QWORD tag. Decide against the synchronized
   FIFO, leave the current record and surviving metadata intact, and

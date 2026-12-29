@@ -178,6 +178,7 @@ V_BCNT_U32_B32 = 868
 V_MBCNT_LO_U32_B32 = 869
 V_MBCNT_HI_U32_B32 = 870
 MASKED_BIT_COUNTS = frozenset((V_MBCNT_LO_U32_B32, V_MBCNT_HI_U32_B32))
+V_ADD_NC_U16, V_SUB_NC_U16 = 771, 772
 V_MUL_LO_U32 = 361
 V_MUL_HI_U32 = 362
 V_MUL_HI_I32 = 364
@@ -797,6 +798,14 @@ VOP3_SIGNED_ADD_SUB = {
 VOP3_BINARY.update({op: op for op in VOP3_SIGNED_ADD_SUB})
 BINARY_U32.update(VOP3_SIGNED_ADD_SUB)
 
+# These two unsigned short forms have an explicitly documented OP_SEL
+# field and optional saturation. No promoted VOP2 form exists.
+VOP3_SHORT_ADD_SUB = {
+    V_ADD_NC_U16: operator.add,
+    V_SUB_NC_U16: operator.sub,
+}
+VOP3_BINARY.update({op: op for op in VOP3_SHORT_ADD_SUB})
+
 # Narrow full dwords independently, saturating before packing. FP16
 # packing is a raw low-half transfer rather than an arithmetic conversion.
 VOP3_PACKS = {
@@ -1148,9 +1157,11 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                                           op, dst, src0, src1, 0, index)
                 continue
             # Most supported operations use unmodified VOP3. FMA_F16
-            # accepts OP_SEL; the two signed dword operations accept CLAMP.
-            clamp = bool(word & 0x8000) and op in VOP3_SIGNED_ADD_SUB
-            op_sel = (word >> 11) & 15 if op == V_FMA_F16 else 0
+            # accepts OP_SEL; short unsigned add/sub accept both OP_SEL
+            # and CLAMP, with no unused SRC2 half selector.
+            short = op in VOP3_SHORT_ADD_SUB
+            clamp = bool(word & 0x8000) and (short or op in VOP3_SIGNED_ADD_SUB)
+            op_sel = (word >> 11) & 15 if short or op == V_FMA_F16 else 0
             unary = op in VOP3_UNARY
             half_cmpx = op - CMPX_OPCODE_OFFSET in COMPARE_F16
             compare = op in COMPARE_OPS or half_cmpx
@@ -1168,6 +1179,7 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                  and not shift64)
                     or not valid_dest or word & (0x8000 if dual else
                                                 0x8700 if op == V_FMA_F16 else
+                                                0x2700 if short else
                                                 0x7F00 if op in VOP3_SIGNED_ADD_SUB else 0xFF00)
                     or (dual and not (sdst < SGPR_COUNT or sdst == VCC_LO))):
                 raise WaveProgramError("unsupported VOP3 operation, destination or modifier")
@@ -1201,11 +1213,12 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                 raise WaveProgramError("unsupported VOP3A source")
             # High-half selection is bounded to ordinary register sources.
             # Do not silently reinterpret typed constants, masks or literals.
-            if op == V_FMA_F16 and any(
+            if (short or op == V_FMA_F16) and any(
                     op_sel & (1 << side) and not (
                         src < SGPR_COUNT or VGPR_SELECTOR_BASE <= src < VGPR_SELECTOR_BASE + VGPR_COUNT)
                     for side, src in enumerate(selectors)):
-                raise WaveProgramError("unsupported high-half FMA source")
+                raise WaveProgramError("unsupported high-half FMA source" if op == V_FMA_F16
+                                       else "unsupported high-half short source")
             # Inline constants use no scalar read slot. At most two distinct
             # scalar register/mask/literal values can feed one instruction.
             scalar_values = {src for src in selectors
@@ -2016,7 +2029,23 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
                            for lane, (a, b) in enumerate(zip(left, registers[src1])))
         else:
             right = vector_source(src1, literal) if kind == "binary-e64" else registers[src1]
-            if op == V_PACK_B32_F16:
+            if op in VOP3_SHORT_ADD_SUB:
+                if src0 in FLOAT_INLINE:
+                    left = (single_to_half(FLOAT_INLINE[src0], 0),) * WAVE_LANES
+                if src1 in FLOAT_INLINE:
+                    right = (single_to_half(FLOAT_INLINE[src1], 0),) * WAVE_LANES
+                shift0, shift1, shiftd = (16 if op_sel & (1 << i) else 0 for i in (0, 1, 3))
+                keep = MASK32 ^ (0xffff << shiftd)
+                operation = VOP3_SHORT_ADD_SUB[op]
+                # Apply saturation in the full integer domain and then
+                # publish only the selected half of the old destination.
+                calculated = (operation((a >> shift0) & 0xffff, (b >> shift1) & 0xffff)
+                              for a, b in zip(left, right))
+                if clamp:
+                    calculated = (max(0, min(0xffff, value)) for value in calculated)
+                values = tuple((old & keep) | ((value & 0xffff) << shiftd)
+                               for old, value in zip(registers[dst], calculated))
+            elif op == V_PACK_B32_F16:
                 # Inline float selectors are encoded at source precision;
                 # ordinary words and literals retain their exact half bits.
                 if src0 in FLOAT_INLINE:

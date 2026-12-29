@@ -8078,6 +8078,21 @@ This is selective control of the existing synthetic queue, not a
 new playback model, hardware or native audio API. Audio stays 32%,
 exact weighted development stays 56.33%.
 
+### Independent unsigned halfword add/sub review
+
+Two VOP3A unsigned short arithmetic forms now use independently
+selected operand/destination halves with wrapping or saturation
+before truncation. AMD's OPSEL and CLAMP descriptions and the pinned
+LLVM GFX10 byte fixtures and unsigned-saturation selection patterns
+agree on these forms. Six [regressions](../tests/test_rdna_short_add_sub.py)
+exercise all 65,536 halfword patterns per wrapping/clamping form,
+all eight allowed selection controls with 4,096 seeded triples,
+aliases, sparse EXEC, SCC/VCC preservation, scalar/inline/literal
+sources, invalid fields and authored RGBA output through four
+CPU selections. This is additional integer arithmetic within the
+existing wave model, without physical GPU execution; GPU remains
+86%, exact weighted development stays 56.33%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:
