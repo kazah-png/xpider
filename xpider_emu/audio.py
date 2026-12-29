@@ -56,6 +56,9 @@ QUEUE_HEADER_LAYOUT = struct.Struct("<4I")
 QUEUE_BUFFER_LAYOUT = struct.Struct("<QII")
 VOICE_QUEUE_BYTES = QUEUE_HEADER_LAYOUT.size + (1 + MAX_PENDING_BUFFERS) * QUEUE_BUFFER_LAYOUT.size
 LOOP_ADMISSION_LAYOUT = struct.Struct("<Q4I")  # tag, start, end, repeats, reserved
+# Tag, original format (4 DWORDs), play start/end, relative loop
+# start/end/repeats and reserved zero.
+REGION_ADMISSION_LAYOUT = struct.Struct("<Q10I")
 LOOP_PLAN_HEADER = struct.Struct("<II")
 LOOP_PLAN_RECORD = struct.Struct("<Q4I")
 VOICE_LOOP_PLAN_BYTES = LOOP_PLAN_HEADER.size + (1 + MAX_PENDING_BUFFERS) * LOOP_PLAN_RECORD.size
@@ -683,22 +686,40 @@ class AudioDevice:
         return True
 
     def _admit(self, handle, pcm, frames, *, channels, sample_bytes, tag,
-               float32=False, float64=False, planar=False, append=False, loop=False, loop_region=None):
+               float32=False, float64=False, planar=False, append=False, loop=False,
+               loop_region=None, play_region=None):
         """Normalize before syncing, carrying one immutable original format."""
         voice = self._completion_voice(handle)
         if voice is None or type(tag) is not int or not 0 <= tag <= COUNTER_MAX:
             return False
+        if type(frames) is not int or not 1 <= frames <= MAX_BUFFER_FRAMES:
+            return False
+        if play_region is None:
+            first, last = 0, frames
+        elif (type(play_region) is tuple and len(play_region) == 2
+              and all(type(v) is int for v in play_region)
+              and 0 <= play_region[0] < play_region[1] <= frames):
+            first, last = play_region
+        else:
+            return False
+        selected = last - first
         if loop_region is not None:
-            if (loop or type(frames) is not int
+            if (loop
                     or type(loop_region) is not tuple or len(loop_region) != 3
                     or any(type(v) is not int for v in loop_region)):
                 return False
             start, end, repeats = loop_region
-            if not (0 <= start < end <= frames and 1 <= repeats < LOOP_INFINITE):
+            if not (0 <= start < end <= selected and 1 <= repeats < LOOP_INFINITE):
                 return False
         stereo = _stereo_pcm(pcm, frames, channels, sample_bytes, float32=float32, float64=float64)
         if stereo is None:
             return False
+        # Validate/normalize the entire supplied extent even when only
+        # part will play. Store a new bounded source interval with its own
+        # zero-based cursor; the old buffer/queue ABI needs no extra state.
+        if first != 0 or last != frames:
+            stereo = stereo[first*BYTES_PER_FRAME:last*BYTES_PER_FRAME]
+        frames = selected
         encoding = SOURCE_FLOAT if float32 or float64 else SOURCE_U8 if sample_bytes == 1 else SOURCE_SIGNED
         source_format = SourceFormat(channels, sample_bytes, encoding,
                                      SOURCE_PLANAR if planar else SOURCE_INTERLEAVED)
@@ -719,40 +740,45 @@ class AudioDevice:
     def submit(self, handle: int, pcm: bytes, frames: int, loop: bool = False,
                *, channels: int = CHANNELS, sample_bytes: int = 2, tag: int = 0,
                float32: bool = False, float64: bool = False,
-               loop_region: tuple[int, int, int] | None = None) -> bool:
-        """Replace current/pending PCM with an optional finite loop plan."""
+               loop_region: tuple[int, int, int] | None = None,
+               play_region: tuple[int, int] | None = None) -> bool:
+        """Replace current/pending PCM with an optional region and loop plan."""
         return self._admit(handle, pcm, frames, channels=channels, sample_bytes=sample_bytes,
                            tag=tag, float32=float32, float64=float64, loop=loop,
-                           loop_region=loop_region)
+                           loop_region=loop_region, play_region=play_region)
 
     def queue(self, handle: int, pcm: bytes, frames: int,
               *, channels: int = CHANNELS, sample_bytes: int = 2, tag: int = 0,
               float32: bool = False, float64: bool = False,
-              loop_region: tuple[int, int, int] | None = None) -> bool:
-        """Append normalized PCM and an optional immutable finite loop plan."""
+              loop_region: tuple[int, int, int] | None = None,
+              play_region: tuple[int, int] | None = None) -> bool:
+        """Append normalized PCM with optional immutable region and finite loop."""
         return self._admit(handle, pcm, frames, channels=channels, sample_bytes=sample_bytes,
-                           tag=tag, float32=float32, float64=float64, append=True, loop_region=loop_region)
+                           tag=tag, float32=float32, float64=float64, append=True,
+                           loop_region=loop_region, play_region=play_region)
 
     def submit_planar(self, handle: int, planes: tuple[bytes, ...], frames: int,
                       loop: bool = False, *, tag: int = 0,
-                      loop_region: tuple[int, int, int] | None = None) -> bool:
+                      loop_region: tuple[int, int, int] | None = None,
+                      play_region: tuple[int, int] | None = None) -> bool:
         """Submit independently stored signed-16 channel planes."""
         if self._completion_voice(handle) is None or type(tag) is not int or not 0 <= tag <= COUNTER_MAX:
             return False
         pcm = _interleave_planes(planes, frames)
         return pcm is not None and self._admit(
             handle, pcm, frames, channels=len(planes), sample_bytes=2, tag=tag,
-            planar=True, loop=loop, loop_region=loop_region)
+            planar=True, loop=loop, loop_region=loop_region, play_region=play_region)
 
     def queue_planar(self, handle: int, planes: tuple[bytes, ...], frames: int,
-                     *, tag: int = 0, loop_region: tuple[int, int, int] | None = None) -> bool:
+                     *, tag: int = 0, loop_region: tuple[int, int, int] | None = None,
+                     play_region: tuple[int, int] | None = None) -> bool:
         """Queue planar PCM through the existing normalized-stereo FIFO."""
         if self._completion_voice(handle) is None or type(tag) is not int or not 0 <= tag <= COUNTER_MAX:
             return False
         pcm = _interleave_planes(planes, frames)
         return pcm is not None and self._admit(
             handle, pcm, frames, channels=len(planes), sample_bytes=2, tag=tag,
-            planar=True, append=True, loop_region=loop_region)
+            planar=True, append=True, loop_region=loop_region, play_region=play_region)
 
     def flush_queue(self, handle: int) -> int | None:
         """Discard only buffers still pending after the current clock boundary."""
@@ -1135,9 +1161,17 @@ _PLANAR_FORMATS = (("Planar", CHANNELS), ("PlanarSurround51", SURROUND_51),
                    ("PlanarSurround71", SURROUND_71))
 
 
+# Reuse the published GetVoiceSourceFormats fields as admission selectors.
+_REGION_FORMATS = frozenset(
+    SourceFormat(ch, width, SOURCE_FLOAT if floating else SOURCE_U8 if width == 1 else SOURCE_SIGNED,
+                 SOURCE_INTERLEAVED)
+    for _, ch, width, floating in _TAGGED_FORMATS) | frozenset(
+    SourceFormat(ch, 2, SOURCE_SIGNED, SOURCE_PLANAR) for _, ch in _PLANAR_FORMATS)
+
+
 AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "QueueBuffer", "SubmitMonoBuffer", "QueueMonoBuffer",
-                 "GetVoiceLoopPlan",
+                 "GetVoiceLoopPlan", "SubmitPCMRegion", "QueuePCMRegion",
                  "SubmitU8Buffer", "QueueU8Buffer", "SubmitMonoU8Buffer", "QueueMonoU8Buffer",
                  "SubmitS24Buffer", "QueueS24Buffer", "SubmitMonoS24Buffer", "QueueMonoS24Buffer",
                  "SubmitS32Buffer", "QueueS32Buffer", "SubmitMonoS32Buffer", "QueueMonoS32Buffer",
@@ -1227,6 +1261,43 @@ def audio_services(device: AudioDevice, memory):
                 handle, pcm, frames, channels=channels, sample_bytes=sample_bytes,
                 float32=floating and sample_bytes == 4,
                 float64=floating and sample_bytes == 8, tag=tag, loop_region=plan))
+        return service
+
+    def region_pcm(submit):
+        def service(handle=0, address=0, frames=0, descriptor=0, *_rest):
+            if (memory is None or device._completion_voice(handle) is None
+                    or type(address) is not int or not 0 < address <= COUNTER_MAX
+                    or type(descriptor) is not int or not 0 < descriptor <= COUNTER_MAX
+                    or type(frames) is not int or not 1 <= frames <= MAX_BUFFER_FRAMES):
+                return 0
+            try:
+                tag, channels, width, encoding, layout, first, last, start, end, repeats, reserved = (
+                    REGION_ADMISSION_LAYOUT.unpack(memory.read(descriptor, REGION_ADMISSION_LAYOUT.size)))
+            except MemoryFault:
+                return 0
+            if (reserved or SourceFormat(channels, width, encoding, layout) not in _REGION_FORMATS
+                    or not 0 <= first < last <= frames):
+                return 0
+            if repeats:
+                if not 0 <= start < end <= last-first or repeats == LOOP_INFINITE:
+                    return 0
+                plan = (start, end, repeats)
+            else:
+                if start or end:
+                    return 0
+                plan = None
+            if layout == SOURCE_PLANAR:
+                planes = read_planes(address, frames, channels)
+                action = device.submit_planar if submit else device.queue_planar
+                return int(planes is not None and action(
+                    handle, planes, frames, tag=tag, loop_region=plan, play_region=(first, last)))
+            pcm = read_pcm(address, frames, channels, width)
+            action = device.submit if submit else device.queue
+            return int(pcm is not None and action(
+                handle, pcm, frames, channels=channels, sample_bytes=width,
+                float32=encoding == SOURCE_FLOAT and width == 4,
+                float64=encoding == SOURCE_FLOAT and width == 8,
+                tag=tag, loop_region=plan, play_region=(first, last)))
         return service
 
     def tagged_pcm(action, channels, sample_bytes, floating):
@@ -1563,6 +1634,8 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "SubmitBuffer"): submit_buffer,
         ("audio.dll", "QueueBuffer"): queue_buffer,
         ("audio.dll", "GetVoiceLoopPlan"): get_voice_loop_plan,
+        ("audio.dll", "SubmitPCMRegion"): region_pcm(True),
+        ("audio.dll", "QueuePCMRegion"): region_pcm(False),
         ("audio.dll", "FlushVoiceQueue"): flush_voice_queue,
         ("audio.dll", "StopVoice"): stop_voice,
         ("audio.dll", "SetVoicePosition"): set_voice_position,

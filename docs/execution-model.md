@@ -5582,6 +5582,34 @@ without exposing or enumerating another real Windows heap.
   unchanged. Python submit/queue (including planar) take an optional
   finite `loop_region` tuple; a submit cannot combine a finite plan
   with the legacy unbounded-loop flag.
+- `SubmitPCMRegion(handle, address, frames, descriptor)` and
+  `QueuePCMRegion` select an independent playback interval in any of
+  the seventeen supported PCM layouts. The exact 48-byte descriptor
+  (`<Q10I`) contains the QWORD tag and ten DWORDs: channels, bytes per
+  sample, encoding (1 unsigned byte, 2 signed integer, 3 finite float),
+  layout (1 interleaved, 2 planar signed-16), inclusive play start,
+  exclusive play end, relative loop start, relative loop end, future wrap
+  count and reserved zero. Only existing format combinations are valid;
+  planar addresses point to the existing complete channel-pointer table.
+  Require 0 <= play start < play end <= frames. For no loop all three
+  loop fields must be zero; otherwise require 0 <= loop start < loop end
+  <= play end - play start and 1 <= wraps < 0xffffffff. Loop positions
+  are relative to the selected interval, not the supplied source start.
+  The entire supplied PCM and every plane must be readable and valid,
+  including excluded samples and omitted LFE. Normalize before slicing
+  the owned stereo interval, before clock synchronization; no caller
+  pointer or discarded samples are retained. The selected frame count,
+  zero-based cursor/seek, queue metadata and lookahead all use the
+  interval as a new independent buffer, retaining its original channel
+  format and tag, not the original offset or discarded length. The
+  selected intro and tail play once, and each finite repeat traverses
+  only the selected loop. Success returns 1; malformed admission returns
+  0 without syncing or altering existing playback. A valid queue attempt
+  still obeys the bounded FIFO and unbounded-current rule after sync.
+  The Python interleaved and planar submit/queue methods accept optional
+  `play_region=(first,last)`; no argument preserves the old complete
+  source behavior. The existing named imports, query sizes and loop ABI
+  are unchanged. This is a synthetic playback-window facility only.
 - `GetVoiceLoopPlan(handle, output, size)` requires the exact
   low-DWORD size 128. It checks the complete writable span and
   handle before a single synchronization. The 8-byte header
