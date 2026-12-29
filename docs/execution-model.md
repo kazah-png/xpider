@@ -3120,6 +3120,19 @@ without exposing or enumerating another real Windows heap.
   VCC and inactive destinations, accept supported scalar, VGPR, inline
   and literal sources, and reject out-of-subset operands. No modifiers,
   DPP or SDWA are added.
+  All twenty ordinary vector-writing VOP1 operations now also accept
+  the unmodified promoted VOP3A encoding (VOP1 opcode + 384): move,
+  four FP32/integer conversions, two half conversions, four unsigned
+  byte-to-FP32 conversions, four FP32 rounding modes and five bit
+  operations. The two unused source selectors must be zero, and clamp,
+  ABS, NEG, OP_SEL and output modifiers remain unsupported. The e64
+  source can be an ordinary VGPR/SGPR, EXEC_LO/VCC_LO, an inline
+  constant or one trailing literal. Both encodings share the same lane
+  ALU, respecting precise source typing, destination aliases and
+  inactive lanes while preserving SCC/VCC. No promoted scalar
+  READFIRSTLANE is admitted. The eighteen newly admitted byte forms
+  are checked against [LLVM 19.1.7 GFX10 fixtures](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/test/MC/AMDGPU/gfx10_asm_vop1.s);
+  no physical GPU or programmable FP mode is exercised.
   Nineteen existing two-source operations also accept their public
   gfx1030 e64 VOP3A encodings (VOP2 opcode + 256): FP32 add, subtract,
   reverse subtract, multiply, minimum and maximum; signed/unsigned

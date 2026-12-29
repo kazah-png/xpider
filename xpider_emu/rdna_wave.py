@@ -228,7 +228,6 @@ V_CVT_U32_F32 = 7
 V_CVT_I32_F32 = 8
 V_CVT_F16_F32 = 10
 V_CVT_F32_F16 = 11
-VOP3_HALF_CONVERSIONS = {384 + op: op for op in (V_CVT_F16_F32, V_CVT_F32_F16)}
 V_CVT_F32_UBYTE0 = 17
 V_CVT_F32_UBYTE1 = 18
 V_CVT_F32_UBYTE2 = 19
@@ -722,6 +721,16 @@ UNARY_BITS = {
 }
 
 
+# Promoted GFX10 VOP1 instructions have the same single-source operation
+# in VOP3A, at opcode 384 + the compact VOP1 opcode. READFIRSTLANE has a
+# scalar destination and is not included in this vector-write family.
+UNARY_VOP1 = {V_MOV_B32: "move",
+              **dict.fromkeys(CONVERSIONS, "convert"),
+              **dict.fromkeys(FLOAT_ROUND, "float-round"),
+              **dict.fromkeys(UNARY_BITS, "unary-bits")}
+VOP3_UNARY = {384 + op: op for op in UNARY_VOP1}
+
+
 FLOAT_BINARY = {
     V_ADD_F32: operator.add,
     V_SUB_F32: operator.sub,
@@ -1064,7 +1073,7 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             # Integer and selected FP32 operations use unmodified VOP3.
             # Only FMA_F16 currently accepts OP_SEL; reject other modifiers.
             op_sel = (word >> 11) & 15 if op == V_FMA_F16 else 0
-            half_convert = op in VOP3_HALF_CONVERSIONS
+            unary = op in VOP3_UNARY
             half_cmpx = op - CMPX_OPCODE_OFFSET in COMPARE_F16
             compare = op in COMPARE_OPS or half_cmpx
             select = op == V_CNDMASK_E64
@@ -1077,7 +1086,7 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                           (dst < SGPR_COUNT or dst == VCC_LO) if compare else
                           dst + (2 if mad64 or shift64 else 1) <= VGPR_COUNT)
             if ((op not in TERNARY_U32 and op not in FLOAT_TERNARY and op not in HALF_TERNARY
-                 and op not in VOP3_BINARY and not half_convert and not compare and not select and not dual
+                 and op not in VOP3_BINARY and not unary and not compare and not select and not dual
                  and not shift64)
                     or not valid_dest or word & (0x8000 if dual else
                                                 0x8700 if op == V_FMA_F16 else 0xFF00)
@@ -1092,8 +1101,8 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             src0, src1, src2 = ((operands >> shift) & 0x1FF for shift in (0, 9, 18))
             binary = op in VOP3_BINARY
             two_sources = binary or compare or shift64 or (carry and op not in CARRY_INPUT_OPS)
-            if half_convert and (src1 or src2):
-                raise WaveProgramError("nonzero unused VOP3 conversion source")
+            if unary and (src1 or src2):
+                raise WaveProgramError("nonzero unused VOP3 unary source")
             if two_sources and src2:
                 raise WaveProgramError("nonzero unused VOP3 source")
             if (select or op in CARRY_INPUT_OPS) and not (src2 < SGPR_COUNT or src2 == VCC_LO):
@@ -1104,7 +1113,7 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                 # The bounded widening MAD accepts a complete consecutive
                 # vector accumulator pair only, not a scalar or literal qword.
                 raise WaveProgramError("unsupported VOP3 accumulator pair")
-            selectors = ((src0,) if half_convert else (src0, src1) if two_sources
+            selectors = ((src0,) if unary else (src0, src1) if two_sources
                          else (src0, src1, src2))
             if any(not (src < SGPR_COUNT or src in (EXEC_LO, VCC_LO, LITERAL)
                         or 128 <= src <= 208 or src in FLOAT_INLINE
@@ -1133,9 +1142,9 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             kind = ("compare-e64" if compare else "select-e64" if select
                     else "carry-e64" if carry else "mad64" if mad64
                     else "shift64" if shift64
-                    else "convert" if half_convert
+                    else UNARY_VOP1[VOP3_UNARY[op]] if unary
                     else "binary-e64" if binary else "ternary")
-            decoded_op = (VOP3_HALF_CONVERSIONS[op] if half_convert
+            decoded_op = (VOP3_UNARY[op] if unary
                           else VOP3_BINARY[op] if binary else op)
             result[pc] = _Instruction(kind, decoded_op,
                                       dst, src0, src1, literal, index, src2, sdst, op_sel)
@@ -1215,17 +1224,8 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                   and VGPR_SELECTOR_BASE <= src0 < VGPR_SELECTOR_BASE + VGPR_COUNT):
                 kind, op = "read-first-lane", V_READFIRSTLANE_B32
             elif (word & VOP1_MASK == VOP1_ENCODING and dst < VGPR_COUNT
-                  and src1 == V_MOV_B32):
-                kind, op = "move", V_MOV_B32
-            elif (word & VOP1_MASK == VOP1_ENCODING and dst < VGPR_COUNT
-                  and src1 in CONVERSIONS):
-                kind, op = "convert", src1
-            elif (word & VOP1_MASK == VOP1_ENCODING and dst < VGPR_COUNT
-                  and src1 in FLOAT_ROUND):
-                kind, op = "float-round", src1
-            elif (word & VOP1_MASK == VOP1_ENCODING and dst < VGPR_COUNT
-                  and src1 in UNARY_BITS):
-                kind, op = "unary-bits", src1
+                  and src1 in UNARY_VOP1):
+                kind, op = UNARY_VOP1[src1], src1
             elif 256 + vop2 in CARRY_INPUT_OPS and dst < VGPR_COUNT and src1 < VGPR_COUNT:
                 kind, op = "carry-e32", 256 + vop2
             elif vop2 in VOP2_OPS and dst < VGPR_COUNT and src1 < VGPR_COUNT:
