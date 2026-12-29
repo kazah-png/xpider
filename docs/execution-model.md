@@ -536,6 +536,20 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   require the full unaligned memory operand in a single readable mapping
   before publishing flags. VEX.vvvv must be encoded as 1111b; VEX.W is ignored for VPTEST
   but must be zero for VTESTPS/PD. See the [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+- All twenty-eight packed VEX.128/256 VADD, VSUB, VMUL, VDIV, VMIN,
+  VMAX and VSQRT PS/PD forms use full XMM/YMM operands, with an exact
+  unaligned m128 or m256 read contained in one readable mapping. Native
+  execution checks this span before reading individual words so adjacent
+  separately mapped fragments cannot masquerade as one operand. The
+  interpreter and decoded Python JIT share the same packed helper.
+  Packed SQRT is unary: encoded vvvv must be 1111b, and only its
+  register/memory operand supplies arithmetic values. The binary forms
+  snapshot both operands, including aliases. W is ignored. VEX.128
+  clears the upper YMM half; VEX.256 replaces the entire register.
+  Modeled flags and source registers remain unchanged, except for a
+  destination alias. The [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
+  informs operand widths and reserved fields. Existing floating value
+  policy and emitted delegation remain, without a new MXCSR model.
 - All fourteen scalar VEX.128 VADD, VSUB, VMUL, VDIV, VMIN, VMAX and
   VSQRT SS/SD forms compute one low floating-point lane. The second
   operand is a register or an exact unaligned m32/m64 readable span;

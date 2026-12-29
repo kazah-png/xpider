@@ -5054,9 +5054,18 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
                 || opcode == 0x5C || opcode == 0x5D || opcode == 0x5E
                 || opcode == 0x5F)) {
         lane_bits = vex.pp == 0 ? 32 : 64;
+        if (opcode == 0x51 && vex.vvvv != 0) return -1;
+        if (op.kind != OP_REG) {
+            uint64_t address = address_of(cpu, &op, next_rip);
+            if (find_segment(cpu, address, vex.bits / 8, XPIDER_PERM_READ) == NULL) {
+                raise_fault(cpu, XPIDER_FAULT_READ, address);
+                return 0;
+            }
+        }
         if (!read_vec_operand(cpu, &op, vex.bits, 0, next_rip, source))
             return 0;
-        read_vec(cpu, (int)vex.vvvv, vex.bits, left);
+        if (opcode == 0x51) memset(left, 0, sizeof left);
+        else read_vec(cpu, (int)vex.vvvv, vex.bits, left);
         packed_fp(opcode, left, source, (unsigned)words, lane_bits, result);
         write_vec(cpu, reg, vex.bits, result);
         return 1;

@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Make all twenty-eight packed AVX arithmetic forms require the complete
+  source in a single readable span, and reject reserved vvvv for packed
+  square root. Share the interpreter and decoded JIT arithmetic helper;
+  keep alias snapshots, raw source values and modeled flags. Six
+  regressions compare real AVX bytes, both widths and memory boundaries.
+
 - Correct the scalar AVX arithmetic merge, add the scalar square-root
   forms to the direct native path, and decode all fourteen SS/SD forms
   directly in Python JIT. Read exactly m32/m64, preserve the first

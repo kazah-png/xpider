@@ -796,6 +796,8 @@ def _decode_vex(window, address):
                                  next_rip), False
     if prefix in (0, 1) and opcode in (0x51, 0x58, 0x59, 0x5C, 0x5D, 0x5E,
                                        0x5F):
+        if opcode == 0x51 and vvvv != 0:
+            return None
         lane_bits = 32 if prefix == 0 else 64
         return length, _vex_fp(opcode, vvvv, reg, operand, bits, lane_bits,
                                next_rip), False
@@ -2619,18 +2621,10 @@ def _vex_scalar_fp(opcode, reg, first, operand, lane_bits, next_rip):
 
 def _vex_fp(opcode, vvvv, register, operand, bits, lane_bits, next_rip):
     """VADD/VMUL/VSUB/VDIV/VMAX/VMIN/VSQRT, packed, lane by lane."""
-    def handler(cpu, _op=opcode, _v=vvvv, _r=register, _o=operand,
-                _b=bits, _w=lane_bits, _n=next_rip):
-        cpu.rip = _n
-        source = cpu._read_vex_operand(_guest_operand(cpu, _o, _n), _b, False)
-        left = cpu._read_vector(_v, _b)
-        lane_mask = (1 << _w) - 1
-        result = 0
-        for shift in range(0, _b, _w):
-            result |= cpu._fp_operation(_op, (left >> shift) & lane_mask,
-                                        (source >> shift) & lane_mask,
-                                        _w) << shift
-        cpu._write_vector(_r, result, _b)
+    def handler(cpu):
+        cpu.rip = next_rip
+        cpu._vex_packed_fp(opcode, register, vvvv, _guest_operand(cpu, operand, next_rip),
+                           bits, lane_bits)
         return False
     return handler
 

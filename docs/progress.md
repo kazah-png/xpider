@@ -8138,6 +8138,20 @@ analog configuration family, so input moves from 27% to 28% (0.03
 weighted points); exact weighted development is 56.36%. No host input
 hooks, physical hardware or commercial titles are involved.
 
+### Independent packed AVX arithmetic review
+
+All twenty-eight packed PS/PD arithmetic forms share a decoded
+Python arithmetic helper. Native reads now require a single full
+m128/m256 readable span, and packed square root requires encoded
+vvvv=1111b with no independent first source. Exact aliases and
+upper-half retirement remain intact. Six
+[regressions](../tests/test_vex_packed_fp.py) cover 17,920 GNU x86-64
+AVX byte executions against finite values, both vector widths,
+W-ignored and short prefixes, alias snapshots, exact RIP/SIB
+operands, short/split/execute-only memory and special-value policy.
+No new configurable MXCSR or arithmetic execution class is claimed;
+CPU remains 41%, weighted development 56.36%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

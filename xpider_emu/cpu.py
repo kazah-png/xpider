@@ -2050,6 +2050,18 @@ class CPU:
             result = low | (high << 128)
         self._write_vector(reg, result, 256)
 
+    def _vex_packed_fp(self, opcode, reg, first, operand, bits, lane_bits):
+        """Read a complete vector before publishing the arithmetic result."""
+        source = self._read_vex_operand(operand, bits, aligned=False)
+        # Packed SQRT has no first register operand.
+        left = 0 if opcode == 0x51 else self._read_vector(first, bits)
+        mask = (1 << lane_bits) - 1
+        result = 0
+        for shift in range(0, bits, lane_bits):
+            result |= self._fp_operation(opcode, (left >> shift) & mask,
+                                         (source >> shift) & mask, lane_bits) << shift
+        self._write_vector(reg, result, bits)
+
     def _vex_scalar_fp(self, opcode, reg, first, operand, lane_bits):
         """One low lane from r/m, merged into the independent first source."""
         source = self._read_vex_scalar(operand, lane_bits)
@@ -2438,19 +2450,11 @@ class CPU:
                 return
             if prefix in (0, 1) and opcode in (0x51, 0x58, 0x59, 0x5C,
                                                0x5D, 0x5E, 0x5F):
-                # Packed floating-point arithmetic in 128 or 256 bits.
+                if opcode == 0x51 and vvvv != 0:
+                    raise UnsupportedInstruction(f"reserved VEX packed sqrt vvvv at {start:#x}")
                 lane_bits = 32 if prefix == 0 else 64
                 _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                lane_mask = (1 << lane_bits) - 1
-                result = 0
-                for shift in range(0, bits, lane_bits):
-                    lane = self._fp_operation(
-                        opcode, (left >> shift) & lane_mask,
-                        (source >> shift) & lane_mask, lane_bits)
-                    result |= lane << shift
-                self._write_vector(reg, result, bits)
+                self._vex_packed_fp(opcode, reg, vvvv, rm, bits, lane_bits)
                 return
             if prefix in (2, 3) and opcode in (0x51, 0x58, 0x59, 0x5C,
                                                0x5D, 0x5E, 0x5F):
