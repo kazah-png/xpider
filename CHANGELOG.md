@@ -58,6 +58,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add the VOP3A-only signed dword add/sub forms V_ADD_NC_I32
+  and V_SUB_NC_I32 with wrapping or optional signed saturation.
+  Widen before limiting the result and retain ordinary EXEC masks,
+  source snapshots, literals and SCC/VCC. Six regressions cover
+  exact encodings, overflow boundaries and authored textures.
+
+
 - Implement three unmodified VOP3A packs: unsigned and signed dword
   inputs saturate independently to 16 bits, and V_PACK_B32_F16
   copies raw halfwords without arithmetic or NaN rewriting.

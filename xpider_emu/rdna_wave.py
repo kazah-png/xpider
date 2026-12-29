@@ -194,6 +194,8 @@ V_AND_OR_B32 = 881
 V_OR3_B32 = 882
 V_MAD_U32_U16 = 883
 V_MAD_I32_I16 = 885
+V_SUB_NC_I32 = 886
+V_ADD_NC_I32 = 895
 V_MAD_I32_I24 = 322
 V_MAD_U32_U24 = 323
 V_BFE_U32 = 328
@@ -786,6 +788,15 @@ VOP3_PRODUCTS = {
 }
 VOP3_BINARY.update({op: op for op in VOP3_PRODUCTS})
 BINARY_U32.update(VOP3_PRODUCTS)
+# Full-width signed add/sub are VOP3A-only.  Their optional CLAMP
+# limits the mathematical signed result before dword reduction.
+VOP3_SIGNED_ADD_SUB = {
+    V_ADD_NC_I32: lambda a, b: _signed32(a) + _signed32(b),
+    V_SUB_NC_I32: lambda a, b: _signed32(a) - _signed32(b),
+}
+VOP3_BINARY.update({op: op for op in VOP3_SIGNED_ADD_SUB})
+BINARY_U32.update(VOP3_SIGNED_ADD_SUB)
+
 # Narrow full dwords independently, saturating before packing. FP16
 # packing is a raw low-half transfer rather than an arithmetic conversion.
 VOP3_PACKS = {
@@ -922,6 +933,7 @@ class _Instruction(NamedTuple):
     src2: int = 0
     sdst: int = 0
     op_sel: int = 0
+    clamp: bool = False
 
 
 def _valid_global_address(addr: int, saddr: int) -> bool:
@@ -1135,8 +1147,9 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                 result[pc] = _Instruction("read-lane" if read else "write-lane",
                                           op, dst, src0, src1, 0, index)
                 continue
-            # Integer and selected FP32 operations use unmodified VOP3.
-            # Only FMA_F16 currently accepts OP_SEL; reject other modifiers.
+            # Most supported operations use unmodified VOP3. FMA_F16
+            # accepts OP_SEL; the two signed dword operations accept CLAMP.
+            clamp = bool(word & 0x8000) and op in VOP3_SIGNED_ADD_SUB
             op_sel = (word >> 11) & 15 if op == V_FMA_F16 else 0
             unary = op in VOP3_UNARY
             half_cmpx = op - CMPX_OPCODE_OFFSET in COMPARE_F16
@@ -1154,7 +1167,8 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                  and op not in VOP3_BINARY and not unary and not compare and not select and not dual
                  and not shift64)
                     or not valid_dest or word & (0x8000 if dual else
-                                                0x8700 if op == V_FMA_F16 else 0xFF00)
+                                                0x8700 if op == V_FMA_F16 else
+                                                0x7F00 if op in VOP3_SIGNED_ADD_SUB else 0xFF00)
                     or (dual and not (sdst < SGPR_COUNT or sdst == VCC_LO))):
                 raise WaveProgramError("unsupported VOP3 operation, destination or modifier")
             if index == len(words):
@@ -1212,7 +1226,7 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             decoded_op = (VOP3_UNARY[op] if unary
                           else VOP3_BINARY[op] if binary else op)
             result[pc] = _Instruction(kind, decoded_op,
-                                      dst, src0, src1, literal, index, src2, sdst, op_sel)
+                                      dst, src0, src1, literal, index, src2, sdst, op_sel, clamp)
             continue
         branch = word & SOPP_MASK
         if branch in BRANCH_OPS:
@@ -1533,7 +1547,7 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
 
     for _ in range(MAX_PROGRAM_STEPS):
         pc = index
-        kind, op, dst, src0, src1, literal, index, src2, sdst, op_sel = instructions[pc]
+        kind, op, dst, src0, src1, literal, index, src2, sdst, op_sel, clamp = instructions[pc]
         if kind == "end":
             return registers[0]
         if kind == "barrier":
@@ -2036,7 +2050,13 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
                                for lane, (a, b) in enumerate(zip(left, right)))
             else:
                 operation = BINARY_U32[op]
-                values = tuple(operation(a, b) & MASK32 for a, b in zip(left, right))
+                if clamp:
+                    # Only the checked signed VOP3A add/sub forms carry
+                    # this bit. Limit the widened result, never its wrap.
+                    values = tuple(max(-(1 << 31), min((1 << 31) - 1, operation(a, b))) & MASK32
+                                   for a, b in zip(left, right))
+                else:
+                    values = tuple(operation(a, b) & MASK32 for a, b in zip(left, right))
         registers[dst] = tuple(new if exec_mask & (1 << lane) else old
                                for lane, (old, new) in enumerate(zip(registers[dst], values)))
     raise WaveProgramError("wave instruction budget exhausted")

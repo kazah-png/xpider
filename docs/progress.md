@@ -8032,6 +8032,22 @@ with the GNU x86-64 AVX oracle. Emitted blocks still delegate.
 This closes an existing path and memory-consistency gap, not a new
 CPU execution class; CPU remains 41%, weighted development 56.33%.
 
+### Independent signed dword saturation review
+
+Two VOP3A-only signed add/sub operations extend the ordinary
+integer ALU with optional widened-result saturation to the signed
+dword range. The public AMD RDNA 2 descriptions and section 6.5
+specify the signed saturation rule; exact unmodified and CLAMP
+encodings match the pinned LLVM GFX10 instruction fixture.
+Six [regressions](../tests/test_rdna_signed_clamp.py) cover 324
+directed boundary pairs and 4,096 seeded pairs per form, additional
+constructed endpoint cases, scalar and literal sources, aliases,
+EXEC/flag preservation, reserved fields and authored textures on
+four CPU selections. No physical GPU test is claimed.
+This extends existing integer arithmetic without a new resource
+or execution model; GPU remains 86%, exact weighted development
+stays 56.33%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

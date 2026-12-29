@@ -3407,6 +3407,18 @@ without exposing or enumerating another real Windows heap.
   [Mesa NIR pack semantics](https://docs.mesa3d.org/nir/alu.html)
   and its [ACO selection of the two exact opcodes](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-24.3.4/src/amd/compiler/aco_instruction_selection.cpp),
   alongside the AMD and LLVM references above; no physical GPU run.
+  V_SUB_NC_I32 (886) and V_ADD_NC_I32 (895) are two further
+  VOP3A-only dword operations. Interpret both words as signed
+  two's complement, subtract or add without a carry input or
+  output, and reduce modulo 2^32 if CLAMP is clear. With CLAMP
+  set, saturate the widened mathematical result to
+  -2147483648..2147483647 before publication. No other modifiers
+  or unused SRC2 are accepted for these forms. Ordinary sourced
+  words, inline constants, literals, aliases, scalar slots and
+  EXEC are handled by the shared vector path; SCC and VCC remain
+  unchanged. AMD RDNA 2 section 6.5 and the two opcode descriptions
+  specify signed saturation; the pinned LLVM fixture includes
+  both forms and their CLAMP bit. No physical GPU execution.
   V_XNOR_B32 uses VOP2 opcode 30 or promoted VOP3A opcode 286.
   Four further VOP3A-only encodings construct a dword bit mask
   (V_BFM_B32, 867), add the population count of SRC0 to SRC1
