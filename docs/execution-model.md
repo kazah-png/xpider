@@ -3637,6 +3637,20 @@ without exposing or enumerating another real Windows heap.
   and the six opcode descriptions plus the pinned LLVM GFX10
   instruction bytes (including OP_SEL) inform the bounded model,
   not a physical GPU test.
+  V_MAD_U16 (832) and V_MAD_I16 (862) use the same four independent
+  OP_SEL fields for three halfword sources and one destination half.
+  Their full unsigned or signed integer product plus addend is
+  calculated before any narrowing: CLAMP clear wraps modulo 65536,
+  CLAMP set limits the final result to the respective 0..65535 or
+  -32768..32767 range. The product is never separately saturated.
+  Preserve the opposite destination half and inactive lanes; read
+  sources before publication and leave SCC/VCC unchanged. High-half
+  selections require ordinary SGPR/VGPR sources; low halves accept
+  integer inline sources, masks and raw literals in the existing
+  two-scalar-source subset. Typed float inline selectors remain outside
+  the integer MAD subset, as do ABS/NEG/OMOD. Verified against AMD RDNA2
+  section 12.12 and pinned [LLVM GFX10 fixtures](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/test/MC/AMDGPU/gfx10_asm_vop3.s).
+  No physical execution is asserted.
   V_XNOR_B32 uses VOP2 opcode 30 or promoted VOP3A opcode 286.
   Four further VOP3A-only encodings construct a dword bit mask
   (V_BFM_B32, 867), add the population count of SRC0 to SRC1

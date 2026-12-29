@@ -98,6 +98,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add V_MAD_U16 and V_MAD_I16 with independent source/destination
+  halfword selection and optional final integer saturation. Use the
+  full product-plus-addend before wrapping or clamping, preserve the
+  opposite destination half and honor the active lane mask. Six
+  regressions exercise exact GFX10 encodings and both domains.
+
+
 - Add descriptive current-process GetPriorityClass and SetPriorityClass
   with six checked classes. New Toolhelp snapshots freeze the process
   base and class-relative thread base priorities; existing snapshots,

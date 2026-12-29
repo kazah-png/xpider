@@ -8358,6 +8358,20 @@ repeated authored imports through four engines with and without sync.
 This extends existing descriptive thread metadata, not a preemptive
 scheduler. Kernel remains 48%, weighted development 56.86%.
 
+### Independent short multiply-add review
+
+Two VOP3A short integer MAD instructions select each source half and the
+destination independently, with optional saturation of the widened
+sum after multiplication. Six [regressions](../tests/test_rdna_short_mad.py)
+cover every 16-bit input pattern with independently permuted partners,
+all sixteen selection controls and both clamp states, directed edges
+and 4,096 seeded triples, aliases, EXEC and SCC/VCC preservation,
+integer selectors, exact encodings and malformed modifiers, and
+authored texture output through all four guest engines. This extends
+existing integer multiply-accumulate and halfword-selection families
+rather than a new broad GPU execution class. GPU stays 88%, weighted
+development 56.86%. No hardware or commercial title execution.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

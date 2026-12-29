@@ -179,6 +179,7 @@ V_MBCNT_LO_U32_B32 = 869
 V_MBCNT_HI_U32_B32 = 870
 MASKED_BIT_COUNTS = frozenset((V_MBCNT_LO_U32_B32, V_MBCNT_HI_U32_B32))
 V_ADD_NC_U16, V_SUB_NC_U16 = 771, 772
+V_MAD_U16, V_MAD_I16 = 832, 862
 V_MIN3_I16, V_MIN3_U16 = 850, 851
 V_MAX3_I16, V_MAX3_U16 = 853, 854
 V_MED3_I16, V_MED3_U16 = 856, 857
@@ -815,6 +816,21 @@ VOP3_SHORT_EXTREMA = frozenset((V_MIN3_I16, V_MIN3_U16, V_MAX3_I16,
 VOP3_SHORT_SIGNED = frozenset((V_MIN3_I16, V_MAX3_I16, V_MED3_I16))
 
 
+VOP3_SHORT_MAD = frozenset((V_MAD_U16, V_MAD_I16))
+
+
+def _short_mad(op, a, b, c, clamp):
+    a, b, c = (value & 0xffff for value in (a, b, c))
+    signed = op == V_MAD_I16
+    if signed:
+        a, b, c = (_signed16(value) for value in (a, b, c))
+    result = a * b + c
+    if clamp:
+        low, high = (-32768, 32767) if signed else (0, 65535)
+        result = max(low, min(high, result))
+    return result & 0xffff
+
+
 def _short_extremum(op, a, b, c):
     values = tuple(value & 0xffff for value in (a, b, c))
     if op in VOP3_SHORT_SIGNED:
@@ -1212,11 +1228,13 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                 continue
             # Most supported operations use unmodified VOP3. FMA_F16
             # accepts OP_SEL; short unsigned add/sub accept both OP_SEL
-            # and CLAMP, with no unused SRC2 half selector.
+            # and CLAMP, with no unused SRC2 half selector. Short MAD
+            # accepts all three source selectors, destination and CLAMP.
             short = op in VOP3_SHORT_ADD_SUB
             short_extrema = op in VOP3_SHORT_EXTREMA
-            clamp = bool(word & 0x8000) and (short or op in VOP3_SIGNED_ADD_SUB)
-            op_sel = (word >> 11) & 15 if short or short_extrema or op == V_FMA_F16 else 0
+            short_mad = op in VOP3_SHORT_MAD
+            clamp = bool(word & 0x8000) and (short or short_mad or op in VOP3_SIGNED_ADD_SUB)
+            op_sel = (word >> 11) & 15 if short or short_extrema or short_mad or op == V_FMA_F16 else 0
             unary = op in VOP3_UNARY
             cmpx_e64 = op - CMPX_OPCODE_OFFSET in CMPX_E64_OPS
             compare = op in COMPARE_OPS or cmpx_e64
@@ -1230,9 +1248,10 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                           (dst < SGPR_COUNT or dst == VCC_LO) if compare else
                           dst + (2 if mad64 or shift64 else 1) <= VGPR_COUNT)
             if ((op not in TERNARY_U32 and op not in FLOAT_TERNARY and op not in HALF_TERNARY
-                 and not short_extrema and op not in VOP3_BINARY and not unary and not compare and not select and not dual
+                 and not short_extrema and not short_mad and op not in VOP3_BINARY and not unary and not compare and not select and not dual
                  and not shift64)
                     or not valid_dest or word & (0x8000 if dual else
+                                                0x0700 if short_mad else
                                                 0x8700 if short_extrema or op == V_FMA_F16 else
                                                 0x2700 if short else
                                                 0x7F00 if op in VOP3_SIGNED_ADD_SUB else 0xFF00)
@@ -1271,6 +1290,8 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                 # Integer short compares accept the integer inline constants
                 # and raw literals, not ambiguous typed float selectors.
                 raise WaveProgramError("unsupported float inline short integer compare source")
+            if short_mad and any(src in FLOAT_INLINE for src in selectors):
+                raise WaveProgramError("unsupported float inline short MAD source")
             if (compare and (op in COMPARE_CLASS or op - CMPX_OPCODE_OFFSET in COMPARE_CLASS)
                     and src1 in FLOAT_INLINE):
                 # The mask is a raw bit field. Keep typed floating inline
@@ -1278,7 +1299,7 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                 raise WaveProgramError("unsupported float inline class mask")
             # High-half selection is bounded to ordinary register sources.
             # Do not silently reinterpret typed constants, masks or literals.
-            if (short or short_extrema or op == V_FMA_F16) and any(
+            if (short or short_extrema or short_mad or op == V_FMA_F16) and any(
                     op_sel & (1 << side) and not (
                         src < SGPR_COUNT or VGPR_SELECTOR_BASE <= src < VGPR_SELECTOR_BASE + VGPR_COUNT)
                     for side, src in enumerate(selectors)):
@@ -2065,7 +2086,7 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
             values = tuple(_packed_short(op, raw, op_sel) for raw in zip(*sources))
         elif kind == "ternary":
             right, third = vector_source(src1, literal), vector_source(src2, literal)
-            if op in VOP3_SHORT_EXTREMA:
+            if op in VOP3_SHORT_EXTREMA or op in VOP3_SHORT_MAD:
                 if src0 in FLOAT_INLINE:
                     left = (single_to_half(FLOAT_INLINE[src0], 0),) * WAVE_LANES
                 if src1 in FLOAT_INLINE:
@@ -2075,8 +2096,10 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
                 shift0, shift1, shift2, shiftd = (
                     16 if op_sel & (1 << i) else 0 for i in range(4))
                 keep = MASK32 ^ (0xffff << shiftd)
+                operation = (lambda a, b, c: _short_mad(op, a, b, c, clamp)
+                             if op in VOP3_SHORT_MAD else _short_extremum(op, a, b, c))
                 values = tuple((old & keep) |
-                               (_short_extremum(op, a >> shift0, b >> shift1, c >> shift2) << shiftd)
+                               (operation(a >> shift0, b >> shift1, c >> shift2) << shiftd)
                                for old, a, b, c in zip(registers[dst], left, right, third))
             elif op in HALF_TERNARY:
                 if src0 in FLOAT_INLINE:
