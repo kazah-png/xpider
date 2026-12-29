@@ -8168,6 +8168,20 @@ guest calls on four CPU selections. This adds metadata within the
 existing heap model and no allocator mode, host access or page
 reservation; kernel stays 48%, weighted development 56.36%.
 
+### Independent short integer extrema review
+
+Six VOP3A signed and unsigned short min3/max3/med3 forms use
+independent source half selection and a non-destructive destination
+half write. AMD's documented opcode and OPSEL rules and the pinned
+LLVM GFX10 byte fixtures include all six. Six
+[regressions](../tests/test_rdna_short_extrema.py) cover all 65,536
+halfword patterns per form, directed rank boundaries and 4,096 seeded
+triples across all sixteen selection controls, aliases, sparse EXEC,
+flag preservation, scalar/inline/literal sources, invalid fields
+and authored RGBA output through four CPU selections. No new resource
+or execution model and no physical GPU run; GPU remains 86%, exact
+weighted development remains 56.36%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

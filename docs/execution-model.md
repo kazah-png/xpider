@@ -3527,6 +3527,22 @@ without exposing or enumerating another real Windows heap.
   [unsigned saturation selection patterns](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/lib/Target/AMDGPU/VOP3Instructions.td),
   inform this bounded model. No signed short add/sub, hardware
   execution or unverified modifier behavior is claimed.
+  Six signed/unsigned short ternary extrema (V_MIN3_I16/U16
+  850/851, V_MAX3_I16/U16 853/854 and V_MED3_I16/U16 856/857)
+  independently select three source halfwords and the destination
+  half via all four OP_SEL bits. Signed forms compare two's-complement
+  values while unsigned forms compare raw magnitudes; minimum,
+  maximum and median each select the exact halfword, including ties.
+  Only the selected active half is published. High-half selection
+  requires ordinary scalar/vector registers, while low-half inline
+  float selectors supply binary16 bits, ordinary integer selectors
+  and literals retain their low 16 raw bits. The shared two-distinct-
+  scalar-source limit, source snapshots and EXEC publication preserve
+  SCC/VCC and the opposite destination half. Other modifiers including
+  CLAMP, ABS, NEG and OMOD are rejected. AMD RDNA 2 section 6.2.5
+  and the six opcode descriptions plus the pinned LLVM GFX10
+  instruction bytes (including OP_SEL) inform the bounded model,
+  not a physical GPU test.
   V_XNOR_B32 uses VOP2 opcode 30 or promoted VOP3A opcode 286.
   Four further VOP3A-only encodings construct a dword bit mask
   (V_BFM_B32, 867), add the population count of SRC0 to SRC1

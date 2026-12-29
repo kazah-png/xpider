@@ -70,6 +70,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add six signed and unsigned 16-bit VOP3A minimum, maximum and
+  median forms with all four independent OP_SEL bits. Preserve the
+  other destination half and inactive lanes. Six regressions compare
+  full short patterns, rank ties, modifiers, aliases and authored textures.
+
 - Add descriptive HeapQueryInformation and HeapSummary for live default
   and private guest heaps. Report standard compatibility, exact size
   probes and logical/owned-backed extents without consulting host memory.
