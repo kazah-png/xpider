@@ -1,13 +1,20 @@
 """Opt-in queries of the single explicitly mapped synthetic PE module."""
 
 from functools import partial
+import struct
 
 from .memory import MemoryFault
+from .threads import CURRENT_PROCESS, ERROR_INVALID_HANDLE
 
 MODULE_PATH = "Xpider\\fixture.exe"
 MODULE_BASENAME = MODULE_PATH.rsplit("\\", 1)[-1]
 MODULE_SYMBOLS = tuple(name + suffix for suffix in ("W", "A")
                        for name in ("GetModuleHandle", "GetModuleHandleEx", "GetModuleFileName"))
+PSAPI_SYMBOLS = ("GetModuleInformation", "EnumProcessModules", "EnumProcessModulesEx")
+MODULE_KEYS = (tuple(("kernel32.dll", name) for name in MODULE_SYMBOLS)
+               + tuple(("kernel32.dll", "K32" + name) for name in PSAPI_SYMBOLS)
+               + tuple(("psapi.dll", name) for name in PSAPI_SYMBOLS))
+MODULEINFO_LAYOUT = struct.Struct("<QI4xQ")
 MAX_MODULE_NAME_UNITS = 260
 UNCHANGED_REFCOUNT = 2
 FROM_ADDRESS = 4
@@ -17,13 +24,16 @@ ERROR_MOD_NOT_FOUND = 126
 
 
 def module_service_placeholders():
-    return {("kernel32.dll", name): (lambda *_args: 0) for name in MODULE_SYMBOLS}
+    return {key: (lambda *_args: 0) for key in MODULE_KEYS}
 
 
-def module_services(memory, image_base: int, image_size: int, *, set_last_error=None):
+def module_services(memory, image_base: int, image_size: int, *, entry_rva=0,
+                    set_last_error=None):
     """Expose the main image identity only; no DLL loading or export lookup."""
     if (type(image_base) is not int or type(image_size) is not int
-            or image_base <= 0 or image_size <= 0 or image_base + image_size > 1 << 64):
+            or image_base <= 0 or not 0 < image_size <= 0xffffffff
+            or image_base + image_size > 1 << 64
+            or type(entry_rva) is not int or not 0 <= entry_rva < image_size):
         raise ValueError("invalid module extent")
     names = {MODULE_PATH.casefold(), MODULE_BASENAME.casefold()}
     ansi_names = {name.encode("ascii") for name in names}
@@ -106,9 +116,70 @@ def module_services(memory, image_base: int, image_size: int, *, set_last_error=
             return fail(ERROR_INSUFFICIENT_BUFFER, capacity)
         return copied
 
+    # These are descriptive records of the one image known at binding.
+    # No host process, module list, DLL loading or memory introspection.
+    module_info = MODULEINFO_LAYOUT.pack(
+        image_base, image_size, image_base + entry_rva if entry_rva else 0)
+    module_handle = image_base.to_bytes(8, "little")
+
+    def dword(value):
+        return value & 0xffffffff if type(value) is int and 0 <= value < 1 << 64 else None
+
+    def span(pointer, length):
+        return type(pointer) is int and 0 < pointer <= (1 << 64) - length
+
+    def get_module_information(process=0, module=0, output=0, capacity=0, *_args):
+        if type(process) is not int or process != CURRENT_PROCESS:
+            return fail(ERROR_INVALID_HANDLE)
+        if type(module) is not int or module != image_base:
+            return fail(ERROR_MOD_NOT_FOUND)
+        capacity = dword(capacity)
+        if capacity is None or not span(output, len(module_info)):
+            return fail(ERROR_INVALID_PARAMETER)
+        if capacity < len(module_info):
+            return fail(ERROR_INSUFFICIENT_BUFFER)
+        try:
+            memory.write(output, module_info)
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        return 1
+
+    def enum_process_modules_ex(process=0, output=0, capacity=0, needed=0,
+                                filter_flag=0, *_args):
+        if type(process) is not int or process != CURRENT_PROCESS:
+            return fail(ERROR_INVALID_HANDLE)
+        capacity, filter_flag = dword(capacity), dword(filter_flag)
+        if capacity is None or filter_flag not in (0, 1, 2, 3) or not span(needed, 4):
+            return fail(ERROR_INVALID_PARAMETER)
+        # DEFAULT/64BIT/ALL see the sole PE32+ image; 32BIT sees none.
+        required = 0 if filter_flag == 1 else len(module_handle)
+        publish_handle = required and capacity >= required
+        if publish_handle and (not span(output, required)
+                or output < needed + 4 and needed < output + required):
+            return fail(ERROR_INVALID_PARAMETER)
+        try:
+            memory.check_write(needed, 4)
+            if publish_handle:
+                memory.check_write(output, required)
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        if publish_handle:
+            memory.write(output, module_handle)
+        memory.write(needed, required.to_bytes(4, "little"))
+        return 1
+
+    def enum_process_modules(process=0, output=0, capacity=0, needed=0, *_args):
+        return enum_process_modules_ex(process, output, capacity, needed, 0)
+
     callbacks = (("GetModuleHandle", get_module_handle),
                  ("GetModuleHandleEx", get_module_handle_ex),
                  ("GetModuleFileName", get_module_file_name))
-    return {("kernel32.dll", name + suffix): partial(callback, wide=wide)
-            for suffix, wide in (("W", True), ("A", False))
-            for name, callback in callbacks}
+    services = {("kernel32.dll", name + suffix): partial(callback, wide=wide)
+                for suffix, wide in (("W", True), ("A", False))
+                for name, callback in callbacks}
+    for name, callback in (("GetModuleInformation", get_module_information),
+                           ("EnumProcessModules", enum_process_modules),
+                           ("EnumProcessModulesEx", enum_process_modules_ex)):
+        services["kernel32.dll", "K32" + name] = callback
+        services["psapi.dll", name] = callback
+    return services

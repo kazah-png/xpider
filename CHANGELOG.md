@@ -4,6 +4,14 @@ All notable changes to Xpider are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Expose the sole synthetic PE's relocated MODULEINFO and module
+  inventory through the three PSAPI names and their K32 aliases.
+  Require the current process pseudo-handle, bounded complete
+  outputs and checked filters; consume the fifth guest argument of
+  EnumProcessModulesEx. No host process or DLL is enumerated.
+
 ### Fixed
 
 - Route the remaining fifty VEX integer lane-table forms (products,

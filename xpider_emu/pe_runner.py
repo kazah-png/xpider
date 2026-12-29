@@ -20,7 +20,7 @@ from .input import (INPUT_SYMBOLS, XINPUT_MODULES, XINPUT_SYMBOLS,
                     input_services, input_service_placeholders)
 from .jit import BlockJit
 from .memory import Memory
-from .module_info import (MODULE_PATH, MODULE_BASENAME, MODULE_SYMBOLS,
+from .module_info import (MODULE_PATH, MODULE_BASENAME, MODULE_KEYS,
                           module_service_placeholders, module_services)
 from .seh import SEH_BASE, SEH_SIZE, dispatch_fault
 from .startup_data import encode_utf16, map_startup_data
@@ -434,9 +434,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
             if (module.name.casefold() == "kernel32.dll"
                     and symbol.name in ENVIRONMENT_SYMBOLS):
                 environment_addresses.setdefault(symbol.name, []).append(address)
-            if (module.name.casefold() == "kernel32.dll"
-                    and symbol.name in MODULE_SYMBOLS):
-                module_addresses.setdefault(symbol.name, []).append(address)
+            if key in MODULE_KEYS:
+                module_addresses.setdefault(key, []).append(address)
     if callbacks and load_base < SERVICE_BASE + SERVICE_SIZE and SERVICE_BASE < load_base + image.size_of_image:
         raise PEExecutionError("service region overlaps the image")
 
@@ -655,8 +654,11 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                 cpu.replace_service(address, callback)
     if win32_module:
         for key, callback in module_services(memory, load_base, image.size_of_image,
+                                             entry_rva=image.entry_point_rva,
                                              set_last_error=last_error_setter).items():
-            for address in module_addresses.get(key[1], ()):
+            if key[1] in ("K32EnumProcessModulesEx", "EnumProcessModulesEx"):
+                callback = StackArgumentService(callback, 1)
+            for address in module_addresses.get(key, ()):
                 cpu.replace_service(address, callback)
     file_table = VirtualFiles(files, tree=file_tree) if files is not None else None
     if win32_memory:

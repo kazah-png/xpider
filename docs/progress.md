@@ -8400,6 +8400,21 @@ spans and mandatory prefixes. Emitted VEX blocks still delegate.
 This verifies backend agreement in existing arithmetic families, not
 a new broad execution class. CPU stays 41%, weighted development 56.86%.
 
+### Independent PSAPI main-module review
+
+Three PSAPI module information/enumeration calls and three K32 aliases
+expose the same single synthetic PE identity already used by the loader
+list and Toolhelp. Six [regressions](../tests/test_psapi_module.py)
+cover exact 24-byte MODULEINFO and eight-byte module handle layouts,
+every supported filter and capacity boundary, mandatory size output,
+disjoint complete spans, invalid process/module identities, 4,096
+seeded bound image extents and entry RVAs, and actual named imports
+repeated through all four guest engines at preferred and relocated
+bases with and without the scheduler. No host or additional module
+inventory is introduced. This is a new API view of existing loader
+metadata, not a new loading mechanism. Loader stays 63%, kernel 48%,
+weighted development 56.86%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

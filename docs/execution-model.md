@@ -1724,6 +1724,34 @@ available; the runtime does not require host ADX or change CPUID.
   These are synthetic data queries only: no DLL loading, symbol resolution,
   reference counting, unloading or host paths are provided.
 
+- [GetModuleInformation](https://learn.microsoft.com/windows/win32/api/psapi/nf-psapi-getmoduleinformation)
+  and its K32 alias return one Win64 [MODULEINFO](https://learn.microsoft.com/windows/win32/api/psapi/ns-psapi-moduleinfo):
+  QWORD actual image base, DWORD PE SizeOfImage, four zero padding
+  bytes and QWORD relocated PE entry point. The current process
+  pseudo-handle and exact image-base HMODULE are the only identities
+  accepted. The low DWORD capacity must be at least 24; only the
+  actual 24-byte record is written, in one complete writable span.
+  Short capacity returns 0/122, invalid process 0/6, unknown module
+  0/126, invalid arguments or span 0/87. The record is fixed at service
+  binding, not derived from host modules or later memory contents.
+- [EnumProcessModules](https://learn.microsoft.com/windows/win32/api/psapi/nf-psapi-enumprocessmodules)
+  and [EnumProcessModulesEx](https://learn.microsoft.com/windows/win32/api/psapi/nf-psapi-enumprocessmodulesex)
+  and their K32 aliases report an inventory containing exactly that
+  PE32+ module. The Ex filter uses the fifth Win64 argument:
+  DEFAULT (0), 64BIT (2) and ALL (3) select the one module; 32BIT (1)
+  selects none. The low DWORD capacity is in bytes. The mandatory
+  four-byte required-size output receives 8 or 0; a complete
+  eight-byte HMODULE is written only if selected and capacity is at
+  least eight bytes. No partial handle or trailing bytes are written;
+  a successful size-only probe does not touch the array pointer.
+  Both output spans must be fully writable and disjoint when a handle
+  is published. Invalid filter, size or output returns 0/87 before
+  either output is written; invalid process 0/6. All successes
+  preserve optional last error. These three calls are bound under
+  psapi.dll and their named K32 counterparts under kernel32.dll,
+  without requiring the thread scheduler. Imported service stubs
+  are not mapped DLLs and do not enter the inventory.
+
 ## Explicit process environment
 
 - With `--win32-environment`, `GetCommandLineW()` returns the same
