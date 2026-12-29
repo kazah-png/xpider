@@ -787,6 +787,10 @@ class EventTable:
     def _abandoned(obj: WaitObject) -> bool:
         return isinstance(obj, Mutex) and obj.abandoned
 
+    def ordinary_handle_count(self) -> int:
+        """Count references, not distinct objects or thread registrations."""
+        return sum(not isinstance(obj, ThreadCompletion) for obj in self._objects.values())
+
     def can_add(self) -> bool:
         return len(self._objects) < MAX_OBJECTS
 

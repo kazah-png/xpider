@@ -53,6 +53,7 @@ THREAD_SYMBOLS = frozenset(("CreateThread", "GetCurrentThread", "GetCurrentThrea
                             "GetThreadId", "GetExitCodeThread", "GetThreadTimes", "ExitThread", "CloseHandle",
                             "GetLastError", "SetLastError", "GetCurrentProcess",
                             "GetCurrentProcessId", "GetProcessId", "GetProcessIdOfThread", "GetProcessTimes",
+                            "GetProcessHandleCount",
                             "GetSystemTimes",
                             "SuspendThread", "ResumeThread", "GetThreadPriority", "SetThreadPriority",
                             "GetThreadGroupAffinity", "SetThreadGroupAffinity", "SetThreadAffinityMask",
@@ -378,7 +379,8 @@ def make_create_thread(scheduler: Scheduler, peb_base: int, return_address: int,
     return create_thread
 
 
-def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
+def thread_services(scheduler=None, peb_base=0, return_address=0, events=None, *,
+                    additional_handle_count=lambda: 0):
     """Return preflight placeholders or services bound to the synthetic scheduler."""
     if scheduler is None:
         return {("kernel32.dll", name): lambda *_args: 0 for name in THREAD_SYMBOLS}
@@ -410,6 +412,25 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
             set_last_error(ERROR_INVALID_HANDLE)
             return 0
         return SYNTHETIC_PROCESS_ID
+
+    def get_process_handle_count(handle=0, output=0, *_args):
+        if type(handle) is not int or handle != CURRENT_PROCESS:
+            set_last_error(ERROR_INVALID_HANDLE)
+            return 0
+        if type(output) is not int or not 0 < output <= (1 << 64)-4:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        # The scheduler owns issued thread handles. Their wait-object
+        # registrations must not count as another reference.
+        count = len(scheduler.thread_handles) + additional_handle_count()
+        if events is not None:
+            count += events.ordinary_handle_count()
+        try:
+            scheduler.memory.write(output, count.to_bytes(4, "little"))
+        except MemoryFault:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        return 1
 
     def get_process_id_of_thread(handle, *_args):
         if thread_index(handle) is None:
@@ -665,6 +686,7 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None):
         "GetCurrentProcessId": lambda *_args: SYNTHETIC_PROCESS_ID,
         "GetProcessId": get_process_id,
         "GetProcessTimes": get_process_times,
+        "GetProcessHandleCount": get_process_handle_count,
         "GetSystemTimes": get_system_times,
         "GetProcessIdOfThread": get_process_id_of_thread,
         "SuspendThread": suspend_thread,

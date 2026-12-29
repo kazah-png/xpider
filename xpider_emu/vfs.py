@@ -227,6 +227,10 @@ class VirtualFiles:
         self._mappings: dict[int, tuple[bytes, int]] = {}
         self._views: dict[int, tuple[object, int, object, int]] = {}
 
+    def handle_count(self) -> int:
+        """Issued file, directory, mapping and search references, not views."""
+        return len(self._handles) + len(self._mappings) + len(self._searches)
+
     def _allocate_handle(self) -> int:
         # Files, mappings and searches share one non-recycling namespace, but have
         # different object tables and cannot be used interchangeably.

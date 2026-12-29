@@ -55,6 +55,9 @@ class ToolhelpTable:
         self._snapshots = {}
         self._next_handle = SNAPSHOT_HANDLE_BASE
 
+    def handle_count(self) -> int:
+        return len(self._snapshots)
+
     @staticmethod
     def in_namespace(handle):
         return type(handle) is int and SNAPSHOT_HANDLE_BASE <= handle < SNAPSHOT_HANDLE_LIMIT

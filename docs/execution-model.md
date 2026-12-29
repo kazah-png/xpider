@@ -1399,6 +1399,20 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   last termination tick. No external process, host CPU-time or
   process-access-rights query is implemented.
 - With `--win32-threads`,
+  [`GetProcessHandleCount`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesshandlecount)
+  accepts only the current-process pseudo-handle and writes exactly one
+  DWORD. It counts the live issued thread and Toolhelp snapshot references
+  plus, when enabled, ordinary synchronization references and virtual
+  file, directory, mapping and search references. Distinct aliases count
+  separately; a worker's wait registration does not count again. Exhausted
+  searches and exited workers retain their references until closed; closed
+  handles, pseudo-handles, borrowed module identities, standard-handle
+  slots, mapped view addresses, allocation pointers and device resources
+  are not additional kernel references. Invalid process handles return
+  0/error 6; null, short, split or unwritable result spans return 0/error
+  87. Success returns 1 and preserves last error. This is the synthetic
+  process's handle ledger, not the host's executive object inventory.
+- With `--win32-threads`,
   [`GetSystemTimes`](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getsystemtimes)
   accepts three independently optional eight-byte FILETIME output
   records (idle, kernel and user). The scheduler accounts for the
