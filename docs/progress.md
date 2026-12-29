@@ -8062,6 +8062,22 @@ This extends an existing synthetic data service without a native
 code page, ANSI block ownership, host access or process creation;
 kernel remains 48%, exact weighted development stays 56.33%.
 
+### Independent selective pending-buffer cancellation review
+
+Two synthetic calls cancel an exact contiguous pending range or all
+pending records matching a full-width tag. The synchronized current
+record is excluded and survivors retain PCM, format, play bounds,
+loop plan and FIFO order. Cancellation changes only future lookahead
+and admission capacity, not prior rendered frames or completions.
+Six [regressions](../tests/test_audio_selective_cancel.py) cover all
+bounded ranges and matching subsets, 4,096 seeded mixed-format
+histories against an independent retirement ledger, fractional and
+area-filter lookahead, promotion at the clock boundary, malformed
+requests, voice lifetime and repeated imports across four backends.
+This is selective control of the existing synthetic queue, not a
+new playback model, hardware or native audio API. Audio stays 32%,
+exact weighted development stays 56.33%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

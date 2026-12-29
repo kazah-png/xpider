@@ -58,6 +58,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Allow cancellation of an exact pending PCM interval or all queued
+  records with a matching QWORD tag. Decide against the synchronized
+  FIFO, leave the current record and surviving metadata intact, and
+  never fabricate completion records. Six regressions cover partial
+  cancellation, duplicate tags, mixed formats, lookahead and guest imports.
+
 - Add ASCII GetEnvironmentVariableA, ExpandEnvironmentStringsA and
   SetEnvironmentVariableA to the explicit process environment. Share
   the wide lookup, expansion and checked mutation transaction; return

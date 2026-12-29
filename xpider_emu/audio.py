@@ -808,6 +808,36 @@ class AudioDevice:
         voice.pending.clear()
         return removed
 
+    def cancel_queued_range(self, handle: int, first: int, count: int) -> int | None:
+        """Remove exactly a pending FIFO interval at the synchronized boundary."""
+        voice = self._completion_voice(handle)
+        if (voice is None or type(first) is not int or type(count) is not int
+                or not 0 <= first < MAX_PENDING_BUFFERS
+                or not 1 <= count <= MAX_PENDING_BUFFERS - first):
+            return None
+        self.sync()
+        stop = first + count
+        if stop > len(voice.pending):
+            return None
+        # The pending tuple includes the full normalized PCM and all
+        # metadata; retain surviving entries unchanged and in FIFO order.
+        retained = tuple(voice.pending)
+        voice.pending.clear()
+        voice.pending.extend(retained[:first] + retained[stop:])
+        return count
+
+    def cancel_queued_tag(self, handle: int, tag: int) -> int | None:
+        """Remove every still-pending record with this exact QWORD tag."""
+        voice = self._completion_voice(handle)
+        if voice is None or type(tag) is not int or not 0 <= tag <= COUNTER_MAX:
+            return None
+        self.sync()
+        retained = tuple(item for item in voice.pending if item[2] != tag)
+        removed = len(voice.pending) - len(retained)
+        voice.pending.clear()
+        voice.pending.extend(retained)
+        return removed
+
     def stop_voice(self, handle: int) -> bool:
         """Cancel current and pending PCM, retaining controls and history."""
         voice = self.voices.get(handle) if type(handle) is int else None
@@ -1216,7 +1246,7 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "SetVoicePaused", "SetVoiceSampleRate", "SetVoiceSampleRateRamp",
                  "SetVoiceResamplingMode", "SetVoiceLoopRegion", "SetVoiceStartDelay", "VoicePosition",
                  "FramesRendered", "GetVoiceState", "GetVoiceQueueState", "GetVoiceSourceFormats", "GetVoiceAutomationState",
-                 "ReadVoiceCompletion", "ReadVoiceCompletions", "GetVoiceCompletionStats", "FlushVoiceQueue", "StopVoice",
+                 "ReadVoiceCompletion", "ReadVoiceCompletions", "GetVoiceCompletionStats", "FlushVoiceQueue", "CancelVoiceQueuedRange", "CancelVoiceQueuedTag", "StopVoice",
                  "SetVoicePosition", "SetVoiceLoopCount", "VoiceLoopCount") + tuple(
                      f"{action}{suffix}TaggedBuffer"
                      for suffix, *_format in _TAGGED_FORMATS for action in ("Submit", "Queue")) + tuple(
@@ -1660,6 +1690,14 @@ def audio_services(device: AudioDevice, memory):
         removed = device.flush_queue(handle)
         return 0xFFFFFFFF if removed is None else removed
 
+    def cancel_voice_queued_range(handle=0, first=0, count=0, *_rest):
+        removed = device.cancel_queued_range(handle, first, count)
+        return 0xFFFFFFFF if removed is None else removed
+
+    def cancel_voice_queued_tag(handle=0, tag=0, *_rest):
+        removed = device.cancel_queued_tag(handle, tag)
+        return 0xFFFFFFFF if removed is None else removed
+
     def stop_voice(handle=0, *_rest):
         return int(device.stop_voice(handle))
 
@@ -1686,6 +1724,8 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "SubmitPCMRegion"): region_pcm(True),
         ("audio.dll", "QueuePCMRegion"): region_pcm(False),
         ("audio.dll", "FlushVoiceQueue"): flush_voice_queue,
+        ("audio.dll", "CancelVoiceQueuedRange"): cancel_voice_queued_range,
+        ("audio.dll", "CancelVoiceQueuedTag"): cancel_voice_queued_tag,
         ("audio.dll", "StopVoice"): stop_voice,
         ("audio.dll", "SetVoicePosition"): set_voice_position,
         ("audio.dll", "SetVoiceLoopCount"): set_voice_loop_count,

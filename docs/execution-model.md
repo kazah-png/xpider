@@ -5418,6 +5418,25 @@ without exposing or enumerating another real Windows heap.
   is not discarded. Removing pending data also removes future interpolation
   and area-filter lookahead into it, without changing samples already
   rendered. The current rational cursor, loop and playback controls remain.
+- `CancelVoiceQueuedRange(handle, first, count)` discards exactly a
+  contiguous interval of pending records, with a zero-based first index
+  (0 is the first record behind the current one), positive count and
+  first+count at most four. The fields are full bounded integers, not
+  truncated DWORDs. Malformed bounds or an invalid handle return
+  `0xffffffff` without synchronizing. A well-formed range is evaluated
+  after elapsed playback is synchronized; if it no longer fits, it fails
+  without removing any pending record. Success returns the removed count.
+  `CancelVoiceQueuedTag(handle, tag)` removes every still-pending record
+  whose exact unsigned QWORD tag matches, returning the removed count
+  (0–4); duplicate tags and tag zero are valid. Invalid handle or tag
+  returns `0xffffffff` without synchronizing. A matching current buffer
+  is never affected, even if it was promoted during synchronization.
+  Either operation preserves the remaining FIFO order, original format
+  and play region, finite loop plans and PCM snapshots. Future linear and
+  area lookahead bypass removed records, but earlier output, cursor,
+  controls and completion history are not rewritten. Removed records do
+  not produce completions or increment lifetime consumption counters.
+  Other voices remain unchanged apart from ordinary elapsed playback.
 - `StopVoice(handle)` synchronizes first and cancels both current and
   pending PCM, including a loop. The voice remains allocated and inactive;
   it retains the last buffer length and rational cursor for state queries,
