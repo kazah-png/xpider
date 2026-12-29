@@ -50,6 +50,11 @@ BUTTON_BITS = {
     "y": 0x8000,
 }
 XINPUT_BUTTON_MASK = sum(BUTTON_BITS.values())
+# The optional filtered view maps the standard digital bits in increasing
+# bit order. Other raw button bits remain opaque and pass through unchanged.
+_BUTTON_MAP_SOURCES = tuple(sorted(BUTTON_BITS.values()))
+_BUTTON_MAP_OUTPUTS = frozenset((0, *_BUTTON_MAP_SOURCES))
+BUTTON_MAP_BYTES = 2 * len(_BUTTON_MAP_SOURCES)
 XINPUT_STATE_BYTES = 16
 XINPUT_FLAG_GAMEPAD = 1
 # One virtual gamepad type, no optional hardware features, full raw control
@@ -253,6 +258,7 @@ class InputDevice:
         self._button_events = [deque(maxlen=MAX_BUTTON_EVENTS) for _ in range(MAX_CONTROLLERS)]
         self._button_dropped = [0] * MAX_CONTROLLERS
         self._calibrations = [_DEFAULT_CALIBRATION] * MAX_CONTROLLERS
+        self._button_maps = [_BUTTON_MAP_SOURCES] * MAX_CONTROLLERS
         self._packet_revision = [0] * MAX_CONTROLLERS
         self._xinput_revision = [0] * MAX_CONTROLLERS
         self._packet_tick = [0] * MAX_CONTROLLERS
@@ -792,6 +798,33 @@ class InputDevice:
         """Read configuration, also for disconnected slots, without polling."""
         return self._calibrations[index] if self._valid_index(index) else None
 
+    def set_button_map(self, index: int, mapping) -> bool:
+        """Replace the filtered view's fourteen independent digital routes."""
+        if (not self._valid_index(index) or not isinstance(mapping, (tuple, list))
+                or len(mapping) != len(_BUTTON_MAP_SOURCES)):
+            return False
+        snapshot = tuple(mapping)
+        if any(type(value) is not int or value not in _BUTTON_MAP_OUTPUTS
+               for value in snapshot):
+            return False
+        tick = int(self.now())
+        self._sync_to(tick)
+        previous = self._visible_filtered_packet_state(index)
+        self._button_maps[index] = snapshot
+        self._record_filtered_packet(index, previous, tick)
+        return True
+
+    def button_map(self, index: int):
+        """Read an immutable slot configuration without polling the timeline."""
+        return self._button_maps[index] if self._valid_index(index) else None
+
+    def _filtered_buttons(self, index: int, raw: int) -> int:
+        result = raw & (0xFFFFFFFF ^ XINPUT_BUTTON_MASK)
+        for source, target in zip(_BUTTON_MAP_SOURCES, self._button_maps[index]):
+            if raw & source:
+                result |= target
+        return result
+
     def filtered_state(self, index: int) -> ControllerState | None:
         """Return a separate calibrated snapshot without changing raw state."""
         if not self._valid_index(index):
@@ -806,7 +839,7 @@ class InputDevice:
         state = self.states[index]
         lt, rt, lx, ly, rx, ry = self._calibrations[index]
         return ControllerState(
-            buttons=state.buttons,
+            buttons=self._filtered_buttons(index, state.buttons),
             left_trigger=_axis_calibration(state.left_trigger, lt, TRIGGER_MAX),
             right_trigger=_axis_calibration(state.right_trigger, rt, TRIGGER_MAX),
             left_x=_stick_calibration(state.left_x, lx),
@@ -827,6 +860,7 @@ INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
                  "GetControllerVibrationEventStats",
                  "GetControllerButtonEventStats", "SetControllerDeadZones",
                  "SetControllerAxisCalibration", "GetControllerAxisCalibration",
+                 "SetControllerButtonMap", "GetControllerButtonMap",
                  "GetControllerFilteredState", "GetControllerPacket",
                  "ReadControllerPacketEvent", "GetControllerPacketEventStats",
                  "ReadControllerPacketEvents", "ReadControllerButtonEvents",
@@ -1062,6 +1096,30 @@ def input_services(device: InputDevice, memory):
             return 0
         return 1
 
+    def button_map_args(index, pointer, size):
+        return (device._valid_index(index) and type(pointer) is int
+                and 0 < pointer <= (1 << 64)-BUTTON_MAP_BYTES
+                and type(size) is int and size == BUTTON_MAP_BYTES
+                and memory is not None)
+
+    def set_button_map(index=0, pointer=0, size=0, *_rest):
+        if not button_map_args(index, pointer, size):
+            return 0
+        try:
+            mapping = struct.unpack("<14H", memory.read(pointer, BUTTON_MAP_BYTES))
+        except MemoryFault:
+            return 0
+        return int(device.set_button_map(index, mapping))
+
+    def get_button_map(index=0, pointer=0, size=0, *_rest):
+        if not button_map_args(index, pointer, size):
+            return 0
+        try:
+            memory.write(pointer, struct.pack("<14H", *device.button_map(index)))
+        except MemoryFault:
+            return 0
+        return 1
+
     def get_controller_filtered_state(index=0, pointer=0, *_rest):
         if not device._valid_index(index) or not pointer or memory is None:
             return 0
@@ -1180,6 +1238,8 @@ def input_services(device: InputDevice, memory):
         ("input.dll", "SetControllerDeadZones"): set_controller_dead_zones,
         ("input.dll", "SetControllerAxisCalibration"): set_axis_calibration,
         ("input.dll", "GetControllerAxisCalibration"): get_axis_calibration,
+        ("input.dll", "SetControllerButtonMap"): set_button_map,
+        ("input.dll", "GetControllerButtonMap"): get_button_map,
         ("input.dll", "GetControllerFilteredState"): get_controller_filtered_state,
         ("input.dll", "ReadControllerButtonEvent"): read_button_event,
         ("input.dll", "GetControllerButtonEventStats"): get_button_event_stats,

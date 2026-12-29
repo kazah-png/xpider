@@ -52,6 +52,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add per-slot SetControllerButtonMap and GetControllerButtonMap for
+  the existing synthetic filtered controller view. Fourteen checked
+  digital routes preserve opaque raw bits and merge duplicate
+  destinations; only visible filtered changes advance its revision.
+  Six regressions cover all digital combinations, independent raw
+  and XInput history, timeline ordering, exact spans and repeated imports.
+
 - Add V_PERM_B32 and V_XOR3_B32 to the unmodified VOP3A wave32
   subset. Each byte permutation selector covers all 256 values,
   including signed-halfword expansion, zero and ones. Six regressions

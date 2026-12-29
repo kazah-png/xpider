@@ -6056,7 +6056,7 @@ without exposing or enumerating another real Windows heap.
   to the full range, rounding magnitudes to the nearest integer (ties
   upward). Stick axes are independent, not radial: negative magnitudes
   use endpoint 32768 and positive magnitudes 32767; triggers use 255.
-  Zero thresholds reproduce raw state exactly. Button masks, raw
+  Zero thresholds reproduce raw axis values exactly. Button masks, raw
   `GetControllerState` results, raw packet and button queues and virtual
   motors are unchanged by calibration itself. Invalid output validation does not advance the timeline.
   These are synthetic endpoints, not hardware calibration or XInput.
@@ -6083,6 +6083,27 @@ without exposing or enumerating another real Windows heap.
   visible calibrated bytes can publish a new filtered packet; raw
   history, buttons and motors are unaffected. No radial curve or host
   calibration is provided.
+- `SetControllerButtonMap(index, pointer, size)` replaces the filtered
+  view's fourteen digital routes for one slot. The exact 28-byte
+  little-endian record contains one u16 destination bit (or zero) for
+  each source in increasing bit order: D-pad up/down/left/right,
+  Start, Back, left/right thumb, left/right shoulder, A, B, X, Y.
+  The identity map is the default. Each held source contributes its
+  destination once; several sources routed to the same destination
+  combine by OR, zero suppresses a source, and nonstandard raw bits
+  pass through unchanged. Routing is a single projection, not recursive.
+  There is no generation of button actions or change to the named
+  XInput state, key FIFO, raw button history, analog calibration or
+  motor requests. It affects only the existing synthetic filtered
+  state/packet view. A valid setter snapshots the entire record,
+  applies due script events under the previous map, then installs
+  the new map and records one filtered transition if visible bytes
+  changed. Disconnected slots retain the map without visible events
+  until connection. `GetControllerButtonMap(index, pointer, size)`
+  returns the exact configuration without advancing the timeline.
+  Both require size exactly 28 and a complete checked guest span,
+  returning 1 on success or 0 without publication for invalid arguments.
+  No host hardware or input hook is involved.
 - `GetControllerFilteredPacket(index, pointer)` returns a separate
   coherent 40-byte calibrated snapshot in the same header and payload
   layout as the raw packet. Its revision and last-change tick start at
@@ -6091,7 +6112,7 @@ without exposing or enumerating another real Windows heap.
   the raw revision; changing calibration can advance only the
   calibrated revision. Duplicate or no-effect changes and hidden
   latches do not emit events; reconnection uses the current calibration.
-  Every scripted update and valid calibration change records at most
+  Every scripted update and valid calibration or button-map change records at most
   one filtered transition at its original or current guest tick.
   `ReadControllerFilteredPacketEvent(index, pointer)`,
   `ReadControllerFilteredPacketEvents(index, pointer, capacity)` and
