@@ -96,6 +96,7 @@ TRIGGER_MAX = 0xFF
 STICK_MIN = -0x8000
 STICK_MAX = 0x7FFF
 CALIBRATION_BYTES = 24
+FILTER_PROFILE_LAYOUT = struct.Struct("<12H14H2B4bH")
 _DEFAULT_CALIBRATION = ((0, TRIGGER_MAX),) * 2 + ((0, -STICK_MIN),) * 4
 _AXES = ("lt", "rt", "lx", "ly", "rx", "ry")
 _CHANGE_KEYS = frozenset(("buttons", "connected", *_AXES))
@@ -771,31 +772,63 @@ class InputDevice:
             index, ((trigger, TRIGGER_MAX),) * 2
             + ((left, -STICK_MIN),) * 2 + ((right, -STICK_MIN),) * 2)
 
-    def set_axis_calibration(self, index: int, calibration) -> bool:
-        """Replace all six threshold/saturation pairs as one checked record."""
-        if (not self._valid_index(index) or not isinstance(calibration, (tuple, list))
-                or len(calibration) != 6):
-            return False
+    @staticmethod
+    def _calibration_snapshot(calibration):
+        if not isinstance(calibration, (tuple, list)) or len(calibration) != 6:
+            return None
         for axis, pair in enumerate(calibration):
             positive_limit = TRIGGER_MAX if axis < 2 else STICK_MAX
             maximum = TRIGGER_MAX if axis < 2 else -STICK_MIN
             if (not isinstance(pair, (tuple, list)) or len(pair) != 2
                     or any(type(v) is not int for v in pair)):
-                return False
+                return None
             threshold, saturation = pair
             if not (0 <= threshold < min(saturation, positive_limit)
                     and saturation <= maximum):
-                return False
-        snapshot = tuple(tuple(pair) for pair in calibration)
-        # Due script transitions use the calibration in force before this
-        # service. The new configuration then changes only the filtered
-        # stream at the current guest tick; hidden latches remain hidden.
+                return None
+        return tuple(tuple(pair) for pair in calibration)
+
+    @staticmethod
+    def _button_map_snapshot(mapping):
+        if not isinstance(mapping, (tuple, list)) or len(mapping) != len(_BUTTON_MAP_SOURCES):
+            return None
+        snapshot = tuple(mapping)
+        if any(type(value) is not int or value not in _BUTTON_MAP_OUTPUTS
+               for value in snapshot):
+            return None
+        return snapshot
+
+    @staticmethod
+    def _analog_map_snapshot(mapping):
+        if not isinstance(mapping, (tuple, list)) or len(mapping) != 6:
+            return None
+        snapshot = tuple(mapping)
+        if (any(type(value) is not int or not 0 <= value <= 2 for value in snapshot[:2])
+                or any(type(value) is not int or not -4 <= value <= 4 for value in snapshot[2:])):
+            return None
+        return snapshot
+
+    def _install_filter(self, index, *, calibration=None, buttons=None, analog=None):
+        # Due script transitions use the old configuration. Replace only
+        # validated fields, then publish the final filtered state once.
         tick = int(self.now())
         self._sync_to(tick)
         previous = self._visible_filtered_packet_state(index)
-        self._calibrations[index] = snapshot
+        if calibration is not None:
+            self._calibrations[index] = calibration
+        if buttons is not None:
+            self._button_maps[index] = buttons
+        if analog is not None:
+            self._analog_maps[index] = analog
         self._record_filtered_packet(index, previous, tick)
         return True
+
+    def set_axis_calibration(self, index: int, calibration) -> bool:
+        """Replace all six threshold/saturation pairs as one checked record."""
+        if not self._valid_index(index):
+            return False
+        snapshot = self._calibration_snapshot(calibration)
+        return snapshot is not None and self._install_filter(index, calibration=snapshot)
 
     def axis_calibration(self, index: int):
         """Read configuration, also for disconnected slots, without polling."""
@@ -803,19 +836,10 @@ class InputDevice:
 
     def set_button_map(self, index: int, mapping) -> bool:
         """Replace the filtered view's fourteen independent digital routes."""
-        if (not self._valid_index(index) or not isinstance(mapping, (tuple, list))
-                or len(mapping) != len(_BUTTON_MAP_SOURCES)):
+        if not self._valid_index(index):
             return False
-        snapshot = tuple(mapping)
-        if any(type(value) is not int or value not in _BUTTON_MAP_OUTPUTS
-               for value in snapshot):
-            return False
-        tick = int(self.now())
-        self._sync_to(tick)
-        previous = self._visible_filtered_packet_state(index)
-        self._button_maps[index] = snapshot
-        self._record_filtered_packet(index, previous, tick)
-        return True
+        snapshot = self._button_map_snapshot(mapping)
+        return snapshot is not None and self._install_filter(index, buttons=snapshot)
 
     def button_map(self, index: int):
         """Read an immutable slot configuration without polling the timeline."""
@@ -823,23 +847,31 @@ class InputDevice:
 
     def set_analog_map(self, index: int, mapping) -> bool:
         """Route calibrated axes to the filtered destinations only."""
-        if (not self._valid_index(index) or not isinstance(mapping, (tuple, list))
-                or len(mapping) != 6):
+        if not self._valid_index(index):
             return False
-        snapshot = tuple(mapping)
-        if (any(type(value) is not int or not 0 <= value <= 2 for value in snapshot[:2])
-                or any(type(value) is not int or not -4 <= value <= 4 for value in snapshot[2:])):
-            return False
-        tick = int(self.now())
-        self._sync_to(tick)
-        previous = self._visible_filtered_packet_state(index)
-        self._analog_maps[index] = snapshot
-        self._record_filtered_packet(index, previous, tick)
-        return True
+        snapshot = self._analog_map_snapshot(mapping)
+        return snapshot is not None and self._install_filter(index, analog=snapshot)
 
     def analog_map(self, index: int):
         """Read configuration, also for disconnected slots, without polling."""
         return self._analog_maps[index] if self._valid_index(index) else None
+
+    def set_filter_profile(self, index: int, calibration, buttons, analog) -> bool:
+        """Validate all parts before publishing at most one filtered change."""
+        if not self._valid_index(index):
+            return False
+        calibration = self._calibration_snapshot(calibration)
+        buttons = self._button_map_snapshot(buttons)
+        analog = self._analog_map_snapshot(analog)
+        if calibration is None or buttons is None or analog is None:
+            return False
+        return self._install_filter(index, calibration=calibration, buttons=buttons, analog=analog)
+
+    def filter_profile(self, index: int):
+        """Return the three immutable configuration records without polling."""
+        if not self._valid_index(index):
+            return None
+        return self._calibrations[index], self._button_maps[index], self._analog_maps[index]
 
     def _filtered_analog(self, index: int, triggers, sticks):
         left, right, *routes = self._analog_maps[index]
@@ -895,6 +927,7 @@ INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
                  "SetControllerAxisCalibration", "GetControllerAxisCalibration",
                  "SetControllerButtonMap", "GetControllerButtonMap",
                  "SetControllerAnalogMap", "GetControllerAnalogMap",
+                 "SetControllerFilterProfile", "GetControllerFilterProfile",
                  "GetControllerFilteredState", "GetControllerPacket",
                  "ReadControllerPacketEvent", "GetControllerPacketEventStats",
                  "ReadControllerPacketEvents", "ReadControllerButtonEvents",
@@ -1178,6 +1211,35 @@ def input_services(device: InputDevice, memory):
             return 0
         return 1
 
+    def filter_profile_args(index, pointer, size):
+        return (device._valid_index(index) and type(pointer) is int
+                and 0 < pointer <= (1 << 64)-FILTER_PROFILE_LAYOUT.size
+                and type(size) is int and size == FILTER_PROFILE_LAYOUT.size
+                and memory is not None)
+
+    def set_filter_profile(index=0, pointer=0, size=0, *_rest):
+        if not filter_profile_args(index, pointer, size):
+            return 0
+        try:
+            values = FILTER_PROFILE_LAYOUT.unpack(memory.read(pointer, FILTER_PROFILE_LAYOUT.size))
+        except MemoryFault:
+            return 0
+        if values[-1] != 0:
+            return 0
+        calibration = tuple((values[i], values[i+1]) for i in range(0, 12, 2))
+        return int(device.set_filter_profile(index, calibration, values[12:26], values[26:32]))
+
+    def get_filter_profile(index=0, pointer=0, size=0, *_rest):
+        if not filter_profile_args(index, pointer, size):
+            return 0
+        calibration, buttons, analog = device.filter_profile(index)
+        try:
+            memory.write(pointer, FILTER_PROFILE_LAYOUT.pack(
+                *(v for pair in calibration for v in pair), *buttons, *analog, 0))
+        except MemoryFault:
+            return 0
+        return 1
+
     def get_controller_filtered_state(index=0, pointer=0, *_rest):
         if not device._valid_index(index) or not pointer or memory is None:
             return 0
@@ -1300,6 +1362,8 @@ def input_services(device: InputDevice, memory):
         ("input.dll", "GetControllerButtonMap"): get_button_map,
         ("input.dll", "SetControllerAnalogMap"): set_analog_map,
         ("input.dll", "GetControllerAnalogMap"): get_analog_map,
+        ("input.dll", "SetControllerFilterProfile"): set_filter_profile,
+        ("input.dll", "GetControllerFilterProfile"): get_filter_profile,
         ("input.dll", "GetControllerFilteredState"): get_controller_filtered_state,
         ("input.dll", "ReadControllerButtonEvent"): read_button_event,
         ("input.dll", "GetControllerButtonEventStats"): get_button_event_stats,

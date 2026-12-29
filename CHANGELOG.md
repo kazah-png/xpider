@@ -98,6 +98,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add one checked per-slot controller filter profile containing all
+  six calibration pairs, fourteen digital routes and six analog routes.
+  Validated replacements apply due script changes under the old
+  configuration and publish only the final filtered state. Queries
+  remain independent of polling; raw state, keys and motors are untouched.
+
+
 - Add V_MAD_U16 and V_MAD_I16 with independent source/destination
   halfword selection and optional final integer saturation. Use the
   full product-plus-addend before wrapping or clamping, preserve the

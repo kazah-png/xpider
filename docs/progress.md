@@ -8372,6 +8372,19 @@ existing integer multiply-accumulate and halfword-selection families
 rather than a new broad GPU execution class. GPU stays 88%, weighted
 development 56.86%. No hardware or commercial title execution.
 
+### Independent controller filter-profile review
+
+A combined per-slot profile atomically replaces the three existing
+filter configurations at a synchronized boundary, with no intermediate
+filtered packet. Six [regressions](../tests/test_input_filter_profile.py)
+cover exact immutable records, individual API coherence, no-effect and
+changed projections, due/disconnected scripts, 4,096 seeded four-slot
+raw/filtered ledger transitions, invalid fields and spans before polling,
+and repeated authored imports through four engines. This builds on the
+existing synthetic calibration and routing family, not a new input
+execution class. Input stays 28%, weighted development 56.86%.
+No host input or action generation is introduced.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

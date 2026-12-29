@@ -6525,6 +6525,25 @@ without exposing or enumerating another real Windows heap.
   one, publishing only a change to visible filtered bytes. The raw
   packet, raw XInput thresholds and key FIFO, digital mapping and motor
   state remain unchanged. No host input control or action generation.
+- `SetControllerFilterProfile(index, pointer, size)` and
+  `GetControllerFilterProfile(index, pointer, size)` expose a combined
+  60-byte little-endian configuration record: the existing 24-byte
+  calibration, 28-byte digital route map, six-byte analog map and
+  a final zero u16 reserved field. Every constituent uses exactly
+  the constraints and default values of the individual APIs. Size
+  must be exactly 60 with no upper-bit truncation and the full span
+  accessible; invalid fields (including nonzero reserved), slots
+  or sizes return 0 without synchronizing or installing any field.
+  A valid setter snapshots the entire configuration, applies already
+  due script events under the old configuration, then replaces all
+  three constituents at once. Only a change to the final visible
+  filtered state publishes a packet; no intermediate projections
+  appear, even if sequential individual setters would have emitted
+  transitions. The getter returns a coherent immutable configuration
+  snapshot including disconnected slots without polling. Both return
+  1 on success. Existing individual setters and getters share the
+  same validators and state. No raw input, XInput key/state history
+  or virtual motor behavior changes; no host input or action generation.
 - `GetControllerFilteredPacket(index, pointer)` returns a separate
   coherent 40-byte calibrated snapshot in the same header and payload
   layout as the raw packet. Its revision and last-change tick start at
@@ -6533,7 +6552,7 @@ without exposing or enumerating another real Windows heap.
   the raw revision; changing calibration can advance only the
   calibrated revision. Duplicate or no-effect changes and hidden
   latches do not emit events; reconnection uses the current calibration.
-  Every scripted update and valid calibration, analog-map or button-map change records at most
+  Every scripted update and valid calibration, analog-map, button-map or profile change records at most
   one filtered transition at its original or current guest tick.
   `ReadControllerFilteredPacketEvent(index, pointer)`,
   `ReadControllerFilteredPacketEvents(index, pointer, capacity)` and
