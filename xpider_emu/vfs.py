@@ -24,6 +24,7 @@ MAX_TOTAL_BYTES = 64 * 1024 * 1024
 MAX_PATH_CODE_UNITS = 32767
 MAX_ANSI_PATH_BYTES = 260
 INVALID_HANDLE = 0xFFFFFFFFFFFFFFFF
+IO_COUNTER_MAX = (1 << 64) - 1
 MAX_FILE_POSITION = (1 << 63) - 1
 FILE_HANDLE_BASE = 0x20000
 FILE_ATTRIBUTE_READONLY = 1
@@ -226,6 +227,17 @@ class VirtualFiles:
         self._next_handle = FILE_HANDLE_BASE
         self._mappings: dict[int, tuple[bytes, int]] = {}
         self._views: dict[int, tuple[object, int, object, int]] = {}
+        # Lifetime counters of completed guest ReadFile calls, separate
+        # from open objects and positions. No host I/O is observed.
+        self._read_operations = self._read_transfer_bytes = 0
+
+    def record_completed_read(self, transferred: int) -> None:
+        self._read_operations = min(IO_COUNTER_MAX, self._read_operations + 1)
+        self._read_transfer_bytes = min(IO_COUNTER_MAX, self._read_transfer_bytes + transferred)
+
+    def read_io_counters(self) -> tuple[int, int]:
+        """Successful ReadFile operations and actual bytes published."""
+        return self._read_operations, self._read_transfer_bytes
 
     def handle_count(self) -> int:
         """Issued file, directory, mapping and search references, not views."""
@@ -1047,6 +1059,9 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             table.seek(handle, len(data), 1, allow_past_end=True)
         else:
             table.seek(handle, position + len(data), 0, allow_past_end=True)
+        # Only a successfully published, synchronous guest completion
+        # contributes. Preview, invalid output and explicit EOF do not.
+        table.record_completed_read(len(data))
         return 1
 
     def set_file_pointer(handle=0, offset=0, high_pointer=0, method=0, *_rest):

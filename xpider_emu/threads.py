@@ -53,7 +53,7 @@ THREAD_SYMBOLS = frozenset(("CreateThread", "GetCurrentThread", "GetCurrentThrea
                             "GetThreadId", "GetExitCodeThread", "GetThreadTimes", "ExitThread", "CloseHandle",
                             "GetLastError", "SetLastError", "GetCurrentProcess",
                             "GetCurrentProcessId", "GetProcessId", "GetProcessIdOfThread", "GetProcessTimes",
-                            "GetProcessHandleCount",
+                            "GetProcessHandleCount", "GetProcessIoCounters", "GetThreadIOPendingFlag",
                             "GetSystemTimes",
                             "SuspendThread", "ResumeThread", "GetThreadPriority", "SetThreadPriority",
                             "GetThreadGroupAffinity", "SetThreadGroupAffinity", "SetThreadAffinityMask",
@@ -380,7 +380,7 @@ def make_create_thread(scheduler: Scheduler, peb_base: int, return_address: int,
 
 
 def thread_services(scheduler=None, peb_base=0, return_address=0, events=None, *,
-                    additional_handle_count=lambda: 0):
+                    additional_handle_count=lambda: 0, read_io_counters=lambda: (0, 0)):
     """Return preflight placeholders or services bound to the synthetic scheduler."""
     if scheduler is None:
         return {("kernel32.dll", name): lambda *_args: 0 for name in THREAD_SYMBOLS}
@@ -427,6 +427,42 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None, *
             count += events.ordinary_handle_count()
         try:
             scheduler.memory.write(output, count.to_bytes(4, "little"))
+        except MemoryFault:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        return 1
+
+    def get_process_io_counters(handle=0, output=0, *_args):
+        if type(handle) is not int or handle != CURRENT_PROCESS:
+            set_last_error(ERROR_INVALID_HANDLE)
+            return 0
+        if type(output) is not int or not 0 < output <= (1 << 64)-48:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        # Only explicitly completed synchronous ReadFile requests are
+        # counted. Other, write and transfer counters stay zero; this is
+        # not host accounting or an asynchronous I/O manager.
+        operations, transferred = read_io_counters()
+        record = b"".join(v.to_bytes(8, "little")
+                          for v in (operations, 0, 0, transferred, 0, 0))
+        try:
+            scheduler.memory.write(output, record)
+        except MemoryFault:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        return 1
+
+    def get_thread_io_pending(handle=0, output=0, *_args):
+        if type(handle) is not int or thread_index(handle) is None:
+            set_last_error(ERROR_INVALID_HANDLE)
+            return 0
+        if type(output) is not int or not 0 < output <= (1 << 64)-4:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        # A checked explicit-position read still completes synchronously.
+        # Sleeping or waiting on a synthetic object is not I/O pending.
+        try:
+            scheduler.memory.write(output, bytes(4))
         except MemoryFault:
             set_last_error(ERROR_INVALID_PARAMETER)
             return 0
@@ -687,6 +723,8 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None, *
         "GetProcessId": get_process_id,
         "GetProcessTimes": get_process_times,
         "GetProcessHandleCount": get_process_handle_count,
+        "GetProcessIoCounters": get_process_io_counters,
+        "GetThreadIOPendingFlag": get_thread_io_pending,
         "GetSystemTimes": get_system_times,
         "GetProcessIdOfThread": get_process_id_of_thread,
         "SuspendThread": suspend_thread,

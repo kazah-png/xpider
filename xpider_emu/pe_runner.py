@@ -578,7 +578,9 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
 
             thread_callbacks = thread_services(
                 scheduler, PEB_BASE, THREAD_EXIT_ADDRESS, event_table,
-                additional_handle_count=additional_handle_count)
+                additional_handle_count=additional_handle_count,
+                read_io_counters=lambda: (file_table.read_io_counters()
+                                          if file_table is not None else (0, 0)))
             last_error_setter = thread_callbacks[("kernel32.dll", "SetLastError")]
             thread_callbacks.update(toolhelp_services(cpu.toolhelp, set_last_error=last_error_setter))
             for key, callback in thread_callbacks.items():

@@ -1436,6 +1436,32 @@ for the public encodings.
   87. Success returns 1 and preserves last error. This is the synthetic
   process's handle ledger, not the host's executive object inventory.
 - With `--win32-threads`,
+  [`GetProcessIoCounters`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getprocessiocounters)
+  recognizes only the current-process pseudo-handle and publishes an exact
+  48-byte [IO_COUNTERS](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-io_counters)
+  record: six unsigned QWORDs in SDK order, read/write/other operation
+  counts followed by read/write/other byte counts. With an explicit
+  virtual file table, each successfully published synchronous ReadFile
+  call increments its read-operation count once and adds the actual
+  transferred byte count. Successful zero-length and sequential EOF
+  completions count as operations with zero bytes; rejected explicit
+  EOF, malformed/overlapping spans and other failures do not count.
+  Positioned reads and aliases share the process ledger; closure, seek,
+  reopen and thread exit do not erase it. Read previews, direct Python
+  table access, file queries, directory search and mapped views are not
+  ReadFile completions. No write or other I/O categories are modelled
+  here; those fields are zero, as is the whole record without a file
+  table. Counts saturate independently at uint64. Invalid handles return
+  0/error 6; invalid exact output spans return 0/error 87 without
+  publication; success returns 1 and preserves last error.
+  [`GetThreadIOPendingFlag`](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadiopendingflag)
+  accepts a current-thread pseudo-handle or issued unclosed worker handle
+  and writes one DWORD zero (FALSE). Even the positioned ReadFile path
+  completes synchronously. An ordinary wait, suspension or retained
+  exited worker is not pending I/O. It follows the same handle/output
+  validation and last-error convention. No host or asynchronous I/O
+  manager is consulted.
+- With `--win32-threads`,
   [`GetSystemTimes`](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getsystemtimes)
   accepts three independently optional eight-byte FILETIME output
   records (idle, kernel and user). The scheduler accounts for the
