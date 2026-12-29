@@ -8331,6 +8331,20 @@ through four engines. This extends an existing queue control family,
 not a new audio execution class. Audio stays 32%, weighted development
 56.86%. Previously discarded source bytes remain unavailable.
 
+### Independent packed saturation and average review
+
+Twenty VEX.66 forms for signed and unsigned saturated addition and
+subtraction and upward-rounded unsigned averages now use direct decoded
+Python execution; native integer lane-table memory operands require the
+complete vector and the correct mandatory prefix. Seven
+[regressions](../tests/test_vex_saturating_lanes.py) cover 5,120 actual GNU
+AVX2 hardware register/memory executions, both vector widths and prefix
+lengths, byte and word boundaries, randomized input, aliasing, exact
+unaligned RIP/SIB sources, split spans throughout the native lane-table
+inventory and invalid prefixes. This improves backend agreement in
+existing arithmetic families rather than adding a broad execution class.
+CPU remains 41%, weighted development 56.86%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

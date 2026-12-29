@@ -97,12 +97,17 @@ VEX_PACKED_MOVES.update({
     (p, op): (p == 1, op == 0x6F)
     for p in (1, 2) for op in (0x6F, 0x7F)
 })
-# Map-1 packed wrapping arithmetic, comparisons and raw bitwise operations.
+# Map-1 packed arithmetic, comparisons and raw bitwise operations.
 VEX_PACKED_LANES = {
     (1, op): (width, kind)
     for kind, ops, widths in (
         ("add", (0xFC, 0xFD, 0xFE, 0xD4), (8, 16, 32, 64)),
         ("sub", (0xF8, 0xF9, 0xFA, 0xFB), (8, 16, 32, 64)),
+        ("sat_add", (0xEC, 0xED), (8, 16)),
+        ("sat_addu", (0xDC, 0xDD), (8, 16)),
+        ("sat_sub", (0xE8, 0xE9), (8, 16)),
+        ("sat_subu", (0xD8, 0xD9), (8, 16)),
+        ("avg", (0xE0, 0xE3), (8, 16)),
         ("eq", (0x74, 0x75, 0x76), (8, 16, 32)),
         ("gt", (0x64, 0x65, 0x66), (8, 16, 32)),
         ("and", (0xDB,), (128,)), ("andn", (0xDF,), (128,)),
@@ -2079,8 +2084,16 @@ class CPU:
     def _vex_packed_lane(self, reg, first, operand, bits, lane_bits, operation):
         source = self._read_vex_operand(operand, bits, aligned=False)
         left = self._read_vector(first, bits)
-        result = self._xmm_lane_combine(left, source, lane_bits, operation,
-                                        total_bits=bits)
+        if operation.startswith("sat_"):
+            result = self._lane128_binary(
+                lambda a, b: self._xmm_lane_saturate(a, b, lane_bits, operation[4:]),
+                left, source, bits)
+        elif operation == "avg":
+            result = self._lane128_binary(
+                lambda a, b: self._xmm_average(a, b, lane_bits), left, source, bits)
+        else:
+            result = self._xmm_lane_combine(left, source, lane_bits, operation,
+                                            total_bits=bits)
         self._write_vector(reg, result, bits)
 
     def _vex_packed_fp(self, opcode, reg, first, operand, bits, lane_bits):
@@ -2514,33 +2527,6 @@ class CPU:
                 lane_mask = (1 << lane_bits) - 1
                 merged = (self.xmm[f"xmm{reg}"] & ~lane_mask) | (left ^ source)
                 self._write_vector(reg, merged, 128)
-                return
-            if prefix == 1 and opcode in (0xEC, 0xED, 0xDC, 0xDD,
-                                          0xE8, 0xE9, 0xD8, 0xD9):
-                # VPADDSB/W, VPADDUSB/W, VPSUBSB/W and VPSUBUSB/W saturate.
-                lane_bits = 8 if opcode in (0xEC, 0xDC, 0xE8, 0xD8) else 16
-                operation = {0xEC: "add", 0xED: "add", 0xDC: "addu",
-                             0xDD: "addu", 0xE8: "sub", 0xE9: "sub",
-                             0xD8: "subu", 0xD9: "subu"}[opcode]
-                _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                result = self._lane128_binary(
-                    lambda dest, src: self._xmm_lane_saturate(
-                        dest, src, lane_bits, operation),
-                    left, source, bits)
-                self._write_vector(reg, result, bits)
-                return
-            if prefix == 1 and opcode in (0xE0, 0xE3):
-                # VPAVGB/PAVGW round lane averages up.
-                lane_bits = 8 if opcode == 0xE0 else 16
-                _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                result = self._lane128_binary(
-                    lambda dest, src: self._xmm_average(dest, src, lane_bits),
-                    left, source, bits)
-                self._write_vector(reg, result, bits)
                 return
             if prefix == 1 and opcode in (0xF5, 0xF4):
                 # VPMADDWD multiplies signed words in pairs; VPMULUDQ widens

@@ -643,6 +643,17 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   publication, flags are unchanged, and VEX.128 clears the upper YMM
   half. Emitted blocks delegate these forms. See the
   [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+- The map-1 VEX.66 signed and unsigned saturating add/subtract
+  (VPADDSB/W, VPADDUSB/W, VPSUBSB/W, VPSUBUSB/W) and unsigned
+  rounded-average (VPAVGB/W) forms execute directly in decoded Python
+  JIT, sharing the interpreter's lane operations. Eight- and sixteen-bit
+  lanes saturate at their signed or unsigned limits; averages round
+  toward the larger integer after widening the sum. Both widths use
+  WIG, snapshot aliases, preserve flags, and clear the upper YMM half
+  for VEX.128. The native integer lane table requires the 66 prefix
+  and a complete readable m128 or m256 span for every memory operand,
+  including widening products. Emitted blocks still delegate.
+  See the [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 - VEX bitwise operations cover VANDPS/PD, VANDNPS/PD, VORPS/PD, VXORPS/PD
   and the scalar VXORSS/VXORSD merge forms, and VMOVD/VMOVQ move one integer
   or qword between a GPR or memory and the low end of an XMM register.

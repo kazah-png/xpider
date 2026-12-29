@@ -6,6 +6,14 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Decode all twenty VEX signed/unsigned saturating add/subtract and
+  rounded unsigned average forms directly in Python JIT, using the
+  existing interpreter helpers. Native integer lane-table forms now
+  require the mandatory prefix and a complete readable vector span,
+  including widening products. Seven regressions compare real AVX2
+  guest bytes, aliasing, exact spans, and invalid prefixes.
+
+
 - Route all fifty-two map-1 packed wrapping arithmetic, equality, signed
   greater-than and logical VEX forms through shared interpreter and
   decoded Python JIT semantics. Add the packed-double bitwise forms to

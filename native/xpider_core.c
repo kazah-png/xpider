@@ -4530,6 +4530,7 @@ static int run_vex_lane_form(xpider_cpu *cpu, struct vex_prefix *vex,
     uint64_t next_rip, words, left[4], source[4], result[4];
     unsigned index;
     int reg;
+    if (vex->pp != 1) return -2;
     for (index = 0; index < sizeof(LANE_FORMS) / sizeof(LANE_FORMS[0]);
          index++) {
         const struct lane_form *form = &LANE_FORMS[index];
@@ -4539,6 +4540,15 @@ static int run_vex_lane_form(xpider_cpu *cpu, struct vex_prefix *vex,
         if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
         next_rip = cpu->rip;
         words = vex->bits / 64;
+        /* Every form in this inventory reads the complete vector,
+         * including widening products that use only some input lanes. */
+        if (op.kind != OP_REG) {
+            uint64_t address = address_of(cpu, &op, next_rip);
+            if (find_segment(cpu, address, vex->bits / 8, XPIDER_PERM_READ) == NULL) {
+                raise_fault(cpu, XPIDER_FAULT_READ, address);
+                return 0;
+            }
+        }
         if (form->operation == LANE_MULUDQ) {
             /* Only the low dword of each qword lane takes part. */
             if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
