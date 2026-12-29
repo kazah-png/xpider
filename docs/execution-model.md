@@ -6263,6 +6263,23 @@ without exposing or enumerating another real Windows heap.
   Both require size exactly 28 and a complete checked guest span,
   returning 1 on success or 0 without publication for invalid arguments.
   No host hardware or input hook is involved.
+- `SetControllerAnalogMap(index, pointer, size)` installs a six-byte
+  `<2B4b` per-slot filtered analog map. The two unsigned selectors
+  choose the calibrated input triggers LT=1, RT=2 or disabled=0.
+  The four signed selectors independently choose calibrated LX=1,
+  LY=2, RX=3, RY=4, with zero disabling an output. A negative stick
+  selector negates that selected value, saturating -32768 to +32767
+  instead of wrapping. Each mapped destination reads the same source
+  snapshot after source-specific calibration, so duplication, swapping
+  and crossing stick axes do not feed back into other routes. Identity
+  (1,2,1,2,3,4) is the default. `GetControllerAnalogMap` reads the
+  immutable record without polling, even while disconnected. Both
+  require the whole checked span and size exactly six; malformed
+  records, sizes or slots fail without synchronizing. A valid setter
+  applies due script events under the old map before installing the new
+  one, publishing only a change to visible filtered bytes. The raw
+  packet, raw XInput thresholds and key FIFO, digital mapping and motor
+  state remain unchanged. No host input control or action generation.
 - `GetControllerFilteredPacket(index, pointer)` returns a separate
   coherent 40-byte calibrated snapshot in the same header and payload
   layout as the raw packet. Its revision and last-change tick start at
@@ -6271,7 +6288,7 @@ without exposing or enumerating another real Windows heap.
   the raw revision; changing calibration can advance only the
   calibrated revision. Duplicate or no-effect changes and hidden
   latches do not emit events; reconnection uses the current calibration.
-  Every scripted update and valid calibration or button-map change records at most
+  Every scripted update and valid calibration, analog-map or button-map change records at most
   one filtered transition at its original or current guest tick.
   `ReadControllerFilteredPacketEvent(index, pointer)`,
   `ReadControllerFilteredPacketEvents(index, pointer, capacity)` and

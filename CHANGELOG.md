@@ -64,6 +64,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add per-slot filtered analog routing after calibration, with exact
+  six-byte Set/GetControllerAnalogMap records. Allow trigger selection,
+  signed stick routing, suppression and duplication with saturating
+  inversion. Six regressions cover all configuration combinations,
+  complete signed inversion, timeline histories and guest imports.
+
 - Supply GetLongPathNameA/W and GetShortPathNameA/W for the explicit
   immutable tree. In the absence of an alias table, preserve the
   spelling of an existing name with exact bounded output. Six tests

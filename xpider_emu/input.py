@@ -55,6 +55,8 @@ XINPUT_BUTTON_MASK = sum(BUTTON_BITS.values())
 _BUTTON_MAP_SOURCES = tuple(sorted(BUTTON_BITS.values()))
 _BUTTON_MAP_OUTPUTS = frozenset((0, *_BUTTON_MAP_SOURCES))
 BUTTON_MAP_BYTES = 2 * len(_BUTTON_MAP_SOURCES)
+ANALOG_MAP_LAYOUT = struct.Struct("<2B4b")
+_DEFAULT_ANALOG_MAP = (1, 2, 1, 2, 3, 4)
 XINPUT_STATE_BYTES = 16
 XINPUT_FLAG_GAMEPAD = 1
 # One virtual gamepad type, no optional hardware features, full raw control
@@ -259,6 +261,7 @@ class InputDevice:
         self._button_dropped = [0] * MAX_CONTROLLERS
         self._calibrations = [_DEFAULT_CALIBRATION] * MAX_CONTROLLERS
         self._button_maps = [_BUTTON_MAP_SOURCES] * MAX_CONTROLLERS
+        self._analog_maps = [_DEFAULT_ANALOG_MAP] * MAX_CONTROLLERS
         self._packet_revision = [0] * MAX_CONTROLLERS
         self._xinput_revision = [0] * MAX_CONTROLLERS
         self._packet_tick = [0] * MAX_CONTROLLERS
@@ -818,6 +821,38 @@ class InputDevice:
         """Read an immutable slot configuration without polling the timeline."""
         return self._button_maps[index] if self._valid_index(index) else None
 
+    def set_analog_map(self, index: int, mapping) -> bool:
+        """Route calibrated axes to the filtered destinations only."""
+        if (not self._valid_index(index) or not isinstance(mapping, (tuple, list))
+                or len(mapping) != 6):
+            return False
+        snapshot = tuple(mapping)
+        if (any(type(value) is not int or not 0 <= value <= 2 for value in snapshot[:2])
+                or any(type(value) is not int or not -4 <= value <= 4 for value in snapshot[2:])):
+            return False
+        tick = int(self.now())
+        self._sync_to(tick)
+        previous = self._visible_filtered_packet_state(index)
+        self._analog_maps[index] = snapshot
+        self._record_filtered_packet(index, previous, tick)
+        return True
+
+    def analog_map(self, index: int):
+        """Read configuration, also for disconnected slots, without polling."""
+        return self._analog_maps[index] if self._valid_index(index) else None
+
+    def _filtered_analog(self, index: int, triggers, sticks):
+        left, right, *routes = self._analog_maps[index]
+        # All routes read the same already-calibrated sources. Repeated
+        # selectors duplicate a value; zero disables that output.
+        mapped_triggers = tuple(triggers[route-1] if route else 0 for route in (left, right))
+        mapped_sticks = []
+        for route in routes:
+            value = sticks[abs(route)-1] if route else 0
+            # Saturating negation of the asymmetric signed short endpoint.
+            mapped_sticks.append(min(STICK_MAX, -value) if route < 0 else value)
+        return (*mapped_triggers, *mapped_sticks)
+
     def _filtered_buttons(self, index: int, raw: int) -> int:
         result = raw & (0xFFFFFFFF ^ XINPUT_BUTTON_MASK)
         for source, target in zip(_BUTTON_MAP_SOURCES, self._button_maps[index]):
@@ -838,15 +873,13 @@ class InputDevice:
             return None
         state = self.states[index]
         lt, rt, lx, ly, rx, ry = self._calibrations[index]
-        return ControllerState(
-            buttons=self._filtered_buttons(index, state.buttons),
-            left_trigger=_axis_calibration(state.left_trigger, lt, TRIGGER_MAX),
-            right_trigger=_axis_calibration(state.right_trigger, rt, TRIGGER_MAX),
-            left_x=_stick_calibration(state.left_x, lx),
-            left_y=_stick_calibration(state.left_y, ly),
-            right_x=_stick_calibration(state.right_x, rx),
-            right_y=_stick_calibration(state.right_y, ry),
-        )
+        values = self._filtered_analog(
+            index,
+            (_axis_calibration(state.left_trigger, lt, TRIGGER_MAX),
+             _axis_calibration(state.right_trigger, rt, TRIGGER_MAX)),
+            (_stick_calibration(state.left_x, lx), _stick_calibration(state.left_y, ly),
+             _stick_calibration(state.right_x, rx), _stick_calibration(state.right_y, ry)))
+        return ControllerState(self._filtered_buttons(index, state.buttons), *values)
 
     def packed(self, index: int):
         state = self.state(index)
@@ -861,6 +894,7 @@ INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
                  "GetControllerButtonEventStats", "SetControllerDeadZones",
                  "SetControllerAxisCalibration", "GetControllerAxisCalibration",
                  "SetControllerButtonMap", "GetControllerButtonMap",
+                 "SetControllerAnalogMap", "GetControllerAnalogMap",
                  "GetControllerFilteredState", "GetControllerPacket",
                  "ReadControllerPacketEvent", "GetControllerPacketEventStats",
                  "ReadControllerPacketEvents", "ReadControllerButtonEvents",
@@ -1120,6 +1154,30 @@ def input_services(device: InputDevice, memory):
             return 0
         return 1
 
+    def analog_map_args(index, pointer, size):
+        return (device._valid_index(index) and type(pointer) is int
+                and 0 < pointer <= (1 << 64)-ANALOG_MAP_LAYOUT.size
+                and type(size) is int and size == ANALOG_MAP_LAYOUT.size
+                and memory is not None)
+
+    def set_analog_map(index=0, pointer=0, size=0, *_rest):
+        if not analog_map_args(index, pointer, size):
+            return 0
+        try:
+            mapping = ANALOG_MAP_LAYOUT.unpack(memory.read(pointer, ANALOG_MAP_LAYOUT.size))
+        except MemoryFault:
+            return 0
+        return int(device.set_analog_map(index, mapping))
+
+    def get_analog_map(index=0, pointer=0, size=0, *_rest):
+        if not analog_map_args(index, pointer, size):
+            return 0
+        try:
+            memory.write(pointer, ANALOG_MAP_LAYOUT.pack(*device.analog_map(index)))
+        except MemoryFault:
+            return 0
+        return 1
+
     def get_controller_filtered_state(index=0, pointer=0, *_rest):
         if not device._valid_index(index) or not pointer or memory is None:
             return 0
@@ -1240,6 +1298,8 @@ def input_services(device: InputDevice, memory):
         ("input.dll", "GetControllerAxisCalibration"): get_axis_calibration,
         ("input.dll", "SetControllerButtonMap"): set_button_map,
         ("input.dll", "GetControllerButtonMap"): get_button_map,
+        ("input.dll", "SetControllerAnalogMap"): set_analog_map,
+        ("input.dll", "GetControllerAnalogMap"): get_analog_map,
         ("input.dll", "GetControllerFilteredState"): get_controller_filtered_state,
         ("input.dll", "ReadControllerButtonEvent"): read_button_event,
         ("input.dll", "GetControllerButtonEventStats"): get_button_event_stats,
