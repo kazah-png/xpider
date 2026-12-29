@@ -82,6 +82,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Relocate a contiguous still-pending PCM interval with
+  `MoveVoiceQueuedRange`, interpreting the destination after removal.
+  Check the full bounded arguments before synchronization and the
+  actual pending indices afterwards. Move complete records without
+  editing current playback or fabricating completions. Six regressions
+  cover FIFO permutations, mixed source formats, loops and lookahead.
+
 - Add the twelve signed and unsigned short relational predicates in
   GFX10 VOPC and unmodified VOP3A (including both CMPX encodings).
   Interpret only the low 16 input bits, snapshot aliased scalar sources,

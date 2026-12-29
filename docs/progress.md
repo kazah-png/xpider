@@ -8265,6 +8265,20 @@ the short extrema, saturation and pack work: GPU 86% → 87%, weighted
 development 56.36% → 56.61%. No real shader driver or commercial title
 execution is established.
 
+### Independent pending interval relocation review
+
+A synthetic pending-only relocation permutes complete buffer records at
+the synchronized boundary. Destination is the index in the remaining
+FIFO after removal; original format, selected play geometry, finite loops
+and tags travel with their PCM. Six
+[regressions](../tests/test_audio_queue_move.py) cover all small ranges
+and destinations, 4,096 seeded mixed-format histories with an independent
+duration/completion ledger, five rates and three resampling modes against
+independently preordered admissions, fractional lookahead after rendering,
+promotion and repeated authored guest imports. This is a bounded queue
+control, not a new audio execution class or physical output. Audio remains
+32%, weighted development 56.61%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:
