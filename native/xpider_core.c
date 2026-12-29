@@ -3233,25 +3233,6 @@ static int run_lane_transfer_3a(xpider_cpu *cpu, unsigned rex, int first,
     return 1;
 }
 
-/* Each 128-bit lane is independent. VPSHUFD selects across its four
- * dwords; VPSHUFHW/LW select within the high/low qword and copy the other. */
-static int run_vex_shuffle(xpider_cpu *cpu, const struct vex_prefix *vex) {
-    struct operand op;
-    uint64_t immediate, result[4], source[4];
-    unsigned index;
-    int reg;
-    /* Encoded VEX.vvvv must be 1111b, which decodes to zero. */
-    if (vex->vvvv != 0) return -1;
-    if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
-    if (!fetch_n(cpu, 1, &immediate)) return 0;
-    if (!read_vec_operand(cpu, &op, vex->bits, 0, cpu->rip, source)) return 0;
-    for (index = 0; index < vex->bits / 64; index += 2)
-        shuffle_lane(source[index], source[index + 1], vex->pp - 1,
-                     (unsigned)immediate, &result[index], &result[index + 1]);
-    write_vec(cpu, reg, vex->bits, result);
-    return 1;
-}
-
 /* Byte shuffle, absolute value and the packing forms, all inside one 128-bit
  * lane so the 256-bit versions reuse the 128-bit rules. */
 static void pshufb_lane(uint64_t source_low, uint64_t source_high,
@@ -3275,6 +3256,49 @@ static void pshufb_lane(uint64_t source_low, uint64_t source_high,
     }
     *out_low = result[0];
     *out_high = result[1];
+}
+
+/* All twelve VEX packed shuffle forms, independent 128-bit groups.
+ * The W field is ignored; the three unary forms reserve encoded vvvv.
+ * Validate the complete unaligned source before any retirement. */
+static int run_vex_shuffle(xpider_cpu *cpu, const struct vex_prefix *vex,
+                           unsigned opcode) {
+    struct operand op;
+    uint64_t immediate = 0, result[4] = {0, 0, 0, 0}, source[4], left[4];
+    unsigned kind, index;
+    int reg;
+    if (vex->map == 1 && opcode == 0x70 && vex->pp >= 1)
+        kind = vex->pp - 1;
+    else if (vex->map == 1 && opcode == 0xC6 && vex->pp <= 1)
+        kind = 3 + vex->pp;
+    else if (vex->map == 2 && opcode == 0x00 && vex->pp == 1)
+        kind = 5;
+    else return -2;
+    if (kind < 3 && vex->vvvv != 0) return -1;
+    if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
+    if (kind != 5 && !fetch_n(cpu, 1, &immediate)) return 0;
+    if (op.kind != OP_REG) {
+        uint64_t address = address_of(cpu, &op, cpu->rip);
+        if (find_segment(cpu, address, vex->bits / 8, XPIDER_PERM_READ) == NULL) {
+            raise_fault(cpu, XPIDER_FAULT_READ, address);
+            return 0;
+        }
+    }
+    if (!read_vec_operand(cpu, &op, vex->bits, 0, cpu->rip, source)) return 0;
+    if (kind >= 3) read_vec(cpu, (int)vex->vvvv, vex->bits, left);
+    for (index = 0; index < vex->bits / 64; index += 2) {
+        if (kind < 3)
+            shuffle_lane(source[index], source[index + 1], kind,
+                         (unsigned)immediate, &result[index], &result[index + 1]);
+        else if (kind == 5)
+            pshufb_lane(left[index], left[index + 1], source[index], source[index + 1],
+                        &result[index], &result[index + 1]);
+        else
+            shuffle_fp_lane(&left[index], &source[index], kind == 3 ? 32 : 64,
+                            (unsigned)immediate >> (kind == 4 ? index : 0), &result[index]);
+    }
+    write_vec(cpu, reg, vex->bits, result);
+    return 1;
 }
 
 static uint64_t abs_lanes(uint64_t value, unsigned lane_bits) {
@@ -4662,6 +4686,8 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
         if (handled != -2) return handled;
         handled = run_vex_permute(cpu, &vex, opcode);
         if (handled != -2) return handled;
+        handled = run_vex_shuffle(cpu, &vex, opcode);
+        if (handled != -2) return handled;
     }
     words = vex.bits / 64;
     if (vex.map == 1 && vex.pp == 0 && opcode == 0x77) {
@@ -4680,8 +4706,6 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
         if (vex.bits != 128 || (opcode < 0x20 && vex.vvvv != 0)) return -1;
         return run_lane_transfer_3a(cpu, vex.rex, (int)vex.vvvv, opcode);
     }
-    if (vex.map == 1 && opcode == 0x70 && vex.pp >= 1)
-        return run_vex_shuffle(cpu, &vex);
     if (vex.map == 2 && vex.pp == 1
             && (opcode == 0x0E || opcode == 0x0F || opcode == 0x17)) {
         /* VPTEST checks all bits; VTESTPS/PD check only lane signs.
@@ -4786,23 +4810,14 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
         return 1;
     }
     if (vex.map == 2 && vex.pp == 1
-            && (opcode == 0x00 || opcode == 0x1C || opcode == 0x1D
-                || opcode == 0x1E || opcode == 0x2B)) {
-        /* The 0F38 map: VPSHUFB, VPABSB/W/D and VPACKUSDW. */
+            && (opcode == 0x1C || opcode == 0x1D || opcode == 0x1E || opcode == 0x2B)) {
+        /* The remaining 0F38 map: VPABSB/W/D and VPACKUSDW. */
         uint64_t out[2];
         if (opcode >= 0x1C && opcode <= 0x1E && vex.vvvv != 0) return -1;
         if (!decode_modrm(cpu, vex.rex, &reg, &op)) return 0;
         next_rip = cpu->rip;
         if (!read_vec_operand(cpu, &op, vex.bits, 0, next_rip, source)) return 0;
-        if (opcode == 0x00) {
-            read_vec(cpu, (int)vex.vvvv, vex.bits, left);
-            for (index = 0; index < words; index += 2) {
-                pshufb_lane(left[index], left[index + 1], source[index],
-                            source[index + 1], &out[0], &out[1]);
-                result[index] = out[0];
-                result[index + 1] = out[1];
-            }
-        } else if (opcode == 0x2B) {
+        if (opcode == 0x2B) {
             read_vec(cpu, (int)vex.vvvv, vex.bits, left);
             for (index = 0; index < words; index += 2) {
                 pack_lane(&left[index], &source[index], 32, 0, out);
@@ -5186,27 +5201,6 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
                                         extension == 2 ? 0
                                         : (extension == 4 ? 1 : 2));
         write_vec(cpu, (int)vex.vvvv, vex.bits, result);
-        return 1;
-    }
-    if ((vex.pp == 0 || vex.pp == 1) && opcode == 0xC6) {
-        /* VSHUFPS/VSHUFPD select lanes within each 128-bit lane. */
-        uint64_t immediate;
-        unsigned lane_bits = vex.pp == 0 ? 32 : 64;
-        if (!fetch_n(cpu, 1, &immediate)) return 0;
-        if (!read_vec_operand(cpu, &op, vex.bits, 0, cpu->rip, source)) return 0;
-        read_vec(cpu, (int)vex.vvvv, vex.bits, left);
-        for (index = 0; index < words; index += 2) {
-            uint64_t first[2], second[2], out[2] = {0, 0};
-            first[0] = left[index];
-            first[1] = left[index + 1];
-            second[0] = source[index];
-            second[1] = source[index + 1];
-            shuffle_fp_lane(first, second, lane_bits,
-                            (unsigned)immediate >> (lane_bits == 64 ? index : 0), out);
-            result[index] = out[0];
-            result[index + 1] = out[1];
-        }
-        write_vec(cpu, reg, vex.bits, result);
         return 1;
     }
     return -1;

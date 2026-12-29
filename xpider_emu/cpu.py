@@ -86,6 +86,12 @@ PACKED_COUNT_SHIFTS = {
 }
 
 
+# Packed shuffles with the same two independent 128-bit groups.
+# The numbered unary kinds use an imm8 and reserved encoded vvvv.
+VEX_SHUFFLE_FORMS = {(1, 1, 0x70): 0, (1, 2, 0x70): 1, (1, 3, 0x70): 2,
+                     (1, 0, 0xC6): 3, (1, 1, 0xC6): 4, (2, 1, 0x00): 5}
+
+
 # Scalar and 128-bit memory-tuple broadcasts on the VEX.66.0F38 map.
 VEX_BROADCAST_WIDTHS = {0x18: 32, 0x19: 64, 0x1A: 128,
                         0x78: 8, 0x79: 16, 0x58: 32, 0x59: 64, 0x5A: 128}
@@ -1913,6 +1919,29 @@ class CPU:
                 f"unaligned {bits}-bit vector operand at {address:#x}")
         self.memory.write(address, value.to_bytes(bits // 8, "little"))
 
+    def _vex_shuffle(self, kind, reg, first, operand, bits, immediate):
+        """Raw lane-local shuffles with one exact source snapshot."""
+        source = self._read_vex_operand(operand, bits, aligned=False)
+        if kind == 0:
+            result = self._lane128_binary(
+                lambda _, src: self._xmm_shuffle_dwords(src, immediate), source, source, bits)
+        elif kind in (1, 2):
+            result = self._lane128_binary(
+                lambda _, src: self._xmm_shuffle_words(src, immediate, high=kind == 1),
+                source, source, bits)
+        else:
+            left = self._read_vector(first, bits)
+            if kind == 3:
+                result = self._lane128_binary(
+                    lambda dest, src: self._shuffle_ps(dest, src, immediate), left, source, bits)
+            elif kind == 4:
+                result = self._shuffle_pd(left, source, immediate)
+                if bits == 256:
+                    result |= self._shuffle_pd(left >> 128, source >> 128, immediate >> 2) << 128
+            else:
+                result = self._lane128_binary(self._xmm_pshufb, left, source, bits)
+        self._write_vector(reg, result, bits)
+
     def _vex_broadcast(self, reg, operand, bits, lane_bits):
         """Replicate the exact low scalar or complete 128-bit memory tuple."""
         value = self._read_vex_scalar(operand, lane_bits)
@@ -2265,6 +2294,14 @@ class CPU:
             bits = 256 if second & 4 else 128
             prefix = second & 3
         opcode = self._fetch(1)
+        shuffle = VEX_SHUFFLE_FORMS.get((map_id, prefix, opcode))
+        if shuffle is not None:
+            if shuffle < 3 and vvvv != 0:
+                raise UnsupportedInstruction(f"reserved VEX shuffle vvvv at {start:#x}")
+            _, reg, rm = self._modrm(rex)
+            immediate = self._fetch(1) if shuffle != 5 else 0
+            self._vex_shuffle(shuffle, reg, vvvv, rm, bits, immediate)
+            return
         if prefix == 1 and ((map_id == 3 and opcode in (0, 1, 4, 5))
                             or (map_id == 2 and opcode in (0x0C, 0x0D, 0x16, 0x36))):
             variable = map_id == 2
@@ -2641,40 +2678,6 @@ class CPU:
                     signed=opcode != 0xE4, total_bits=bits)
                 self._write_vector(reg, result, bits)
                 return
-            if prefix in (1, 2, 3) and opcode == 0x70:
-                # VPSHUFD permutes dwords; VPSHUFHW/LW permute only the
-                # selected half of each 128-bit lane. Encoded vvvv is reserved.
-                if vvvv != 0:
-                    raise UnsupportedInstruction(
-                        f"VPSHUF requires encoded VEX.vvvv=1111 at {start:#x}")
-                _, reg, rm = self._modrm(rex)
-                immediate = self._fetch(1)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                if prefix == 1:
-                    shuffle = lambda dest, src: self._xmm_shuffle_dwords(src, immediate)
-                else:
-                    shuffle = lambda dest, src: self._xmm_shuffle_words(
-                        src, immediate, high=prefix == 2)
-                result = self._lane128_binary(shuffle, source, source, bits)
-                self._write_vector(reg, result, bits)
-                return
-            if prefix in (0, 1) and opcode == 0xC6:
-                # VSHUFPS/VSHUFPD select lanes within each 128-bit lane.
-                _, reg, rm = self._modrm(rex)
-                immediate = self._fetch(1)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                if prefix == 0:
-                    result = self._lane128_binary(
-                        lambda dest, src: self._shuffle_ps(dest, src, immediate),
-                        left, source, bits)
-                else:
-                    result = self._shuffle_pd(left, source, immediate)
-                    if bits == 256:
-                        result |= self._shuffle_pd(left >> 128, source >> 128,
-                                                   immediate >> 2) << 128
-                self._write_vector(reg, result, bits)
-                return
             unpack_ops = {0x60: (8, False), 0x61: (16, False),
                           0x62: (32, False), 0x68: (8, True),
                           0x69: (16, True), 0x6A: (32, True),
@@ -2763,14 +2766,6 @@ class CPU:
                     raise UnsupportedInstruction(f"reserved VCVTPH2PS encoding at {start:#x}")
                 _, reg, rm = self._modrm(rex)
                 self._vex_half_to_single(reg, rm, bits)
-                return
-            if opcode == 0x00:
-                # VPSHUFB shuffles bytes within each 128-bit lane.
-                _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                result = self._lane128_binary(self._xmm_pshufb, left, source, bits)
-                self._write_vector(reg, result, bits)
                 return
             if opcode in (0x01, 0x02, 0x03, 0x05, 0x06, 0x07):
                 # VPHADD/VPHSUB halve each 128-bit lane horizontally.

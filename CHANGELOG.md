@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Route all twelve packed VEX shuffles (VPSHUFD/HW/LW, VSHUFPS/PD
+  and VPSHUFB at both vector widths) through decoded Python JIT and
+  a single native handler. Require a complete readable vector span
+  in one mapping, keep ignored W/control bits and operand aliases,
+  and preserve flags. Six regressions compare actual AVX2 bytes.
+
 - Route all thirteen scalar and 128-bit tuple AVX/AVX2 broadcasts
   through decoded JIT and direct native execution, including the
   missing VBROADCASTI128. Check exact operand widths before retirement,

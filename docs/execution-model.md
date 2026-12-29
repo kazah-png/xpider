@@ -480,8 +480,14 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   retain the other qword. All three support register and unaligned memory
   sources, both vector lengths, and the complete 8-bit control. The
   encoded VEX.vvvv must be 1111b; invalid encodings are rejected before
-  reading memory. VEX.W is ignored. The result never changes flags and
-  128-bit forms clear the upper YMM half.
+  reading memory. VPSHUFB selects bytes from the first source within
+  each 128-bit group, using the low four control bits and zeroing
+  when control bit 7 is set; bits 4 through 6 are ignored. All twelve
+  VEX shuffle encodings share complete m128/m256 readable-span checks
+  (no combining adjacent mappings), source snapshots and decoded Python
+  JIT/direct native execution. VEX.W is ignored in every form.
+  The result never changes flags and 128-bit forms clear the upper YMM
+  half. Emitted blocks may delegate. See the [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 - VEX 0F 38/3A additions include VPMOVSX/ZX, VPABS, VPMIN/MAX, VPMULDQ,
   VPMULLD, VPCMPEQQ/GTQ, VPACKUSDW, VROUNDPS/PD/SS/SD, VPEXTR/VPINSR,
   VPERMIL and VPERM2F128, plus the is4 variable blends.

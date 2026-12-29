@@ -20,7 +20,7 @@ bytes were overwritten.
 """
 
 from .cpu import (BMI2_NEUTRAL_FORMS, BMI_FLAG_FORMS, BMI_FLAG_GROUP, DivideError, PACKED_COUNT_SHIFTS, PACKED_WIDEN_SIZES, REGISTERS,
-                  VEX_BROADCAST_WIDTHS, VEX_IMMEDIATE_SHIFTS, VEX_VARIABLE_SHIFTS)
+                  VEX_BROADCAST_WIDTHS, VEX_IMMEDIATE_SHIFTS, VEX_SHUFFLE_FORMS, VEX_VARIABLE_SHIFTS)
 from .memory import MemoryFault
 
 
@@ -636,6 +636,14 @@ def _decode_vex(window, address):
             next_rip += 1
         return length, _bmi2_neutral(bmi2, reg, vvvv, operand, width,
                                      immediate, next_rip), False
+    shuffle = VEX_SHUFFLE_FORMS.get((map_id, prefix, opcode))
+    if shuffle is not None:
+        extra = 0 if shuffle == 5 else 1
+        if (shuffle < 3 and vvvv != 0) or length + extra > len(window):
+            return None
+        return length + extra, _vex_shuffle(shuffle, reg, vvvv, operand, bits,
+                                            window[length] if extra else 0,
+                                            next_rip + extra), False
     if prefix == 1 and ((map_id == 3 and opcode in (0, 1, 4, 5))
                         or (map_id == 2 and opcode in (0x0C, 0x0D, 0x16, 0x36))):
         variable = map_id == 2
@@ -2109,6 +2117,16 @@ def _sse_string_compare(opcode, reg, operand, immediate, width, next_rip, *, vex
         cpu.rip = next_rip
         cpu._packed_string_compare(opcode, reg, _guest_operand(cpu, operand, next_rip),
                                     immediate, width, vex=vex)
+        return False
+
+    return handler
+
+
+def _vex_shuffle(kind, reg, first, operand, bits, immediate, next_rip):
+    def handler(cpu):
+        cpu.rip = next_rip
+        cpu._vex_shuffle(kind, reg, first, _guest_operand(cpu, operand, next_rip),
+                         bits, immediate)
         return False
 
     return handler

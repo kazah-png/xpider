@@ -7757,6 +7757,24 @@ audio pipeline stage. Audio remains 31%; exact weighted development remains
 55.75%. No codecs, sound hardware, native audio or commercial titles are
 demonstrated.
 
+### Packed VEX shuffle span and backend review
+
+The twelve packed VEX shuffle forms now share one direct decoded
+Python JIT operation and a single native dispatcher. Native memory
+sources require a complete m128/m256 span in one readable mapping,
+rather than accepting qwords from distinct adjacent mappings.
+Raw selection, independent 128-bit groups, reserved unary vvvv,
+ignored W, upper-half clearing and source aliases remain explicit.
+Six [regressions](../tests/test_vex_shuffle_exact.py) cover all
+256 control patterns and 64 seeded cases per form, register/memory
+routes, raw floating special values, high registers, direct JIT
+execution without re-decoding, exact unaligned RIP/SIB and invalid
+short/split/execute-only operands. The same bytes executed 7,680
+shuffle instructions on GNU x86-64 AVX2 hardware; targeted UBSan
+also passed. This improves backend and memory semantics inside
+an existing vector layout family, not a new ISA stage. CPU remains
+40%; exact weighted development stays 55.75%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:
