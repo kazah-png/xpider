@@ -3391,6 +3391,21 @@ without exposing or enumerating another real Windows heap.
   EXEC-masked publication, literals and scalar-slot checks; neither
   changes SCC or VCC. See the [AMD RDNA 2 reference, VOP3](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content)
   and [LLVM 19.1.7 GFX10 instruction bytes](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/test/MC/AMDGPU/gfx10_asm_vop3.s).
+  Three additional unmodified VOP3A-only packs combine SRC0 into
+  the low halfword and SRC1 into the high halfword. V_CVT_PK_U16_U32
+  (874) saturates each complete unsigned input to 0..65535 before
+  packing; V_CVT_PK_I16_I32 (875) interprets each input as signed
+  two's complement and saturates to -32768..32767. V_PACK_B32_F16
+  (785) transfers the raw low half of each source, including NaN
+  payload and signed-zero bits, without floating-point arithmetic.
+  FP inline constants for the latter are interpreted at binary16
+  precision; ordinary registers and literals are treated as raw
+  words. No output modifiers or nonzero unused SRC2 are accepted.
+  The shared snapshot, EXEC and scalar-slot rules preserve inactive
+  lanes, SCC and VCC. Integer saturation is triangulated by the
+  [Mesa NIR pack semantics](https://docs.mesa3d.org/nir/alu.html)
+  and its [ACO selection of the two exact opcodes](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-24.3.4/src/amd/compiler/aco_instruction_selection.cpp),
+  alongside the AMD and LLVM references above; no physical GPU run.
   V_XNOR_B32 uses VOP2 opcode 30 or promoted VOP3A opcode 286.
   Four further VOP3A-only encodings construct a dword bit mask
   (V_BFM_B32, 867), add the population count of SRC0 to SRC1

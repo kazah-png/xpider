@@ -8002,6 +8002,22 @@ scheduler state and repeated named imports across four CPU selections.
 There is no dynamic priority policy or scheduling change; kernel
 remains 48%, exact weighted development stays 56.33%.
 
+### Independent narrow conversion and raw halfword pack review
+
+Three more ordinary GFX10 VOP3A forms pack two full dwords to
+saturated signed or unsigned shorts, or transfer two raw halfwords
+without arithmetic. The integer conversion rule is consistent with
+Mesa's documented NIR clamping and its pinned ACO selection, in
+addition to AMD RDNA 2 and LLVM machine encodings. Six
+[regressions](../tests/test_rdna_narrow_packs.py) cover all 65,536
+representable patterns per form, boundary and 4,096 seeded pairs,
+typed constants, literal and register aliases, masked retirement,
+invalid encodings and three authored textures across four CPU
+selections. No physical GPU execution is claimed. This extends
+existing conversion and lane-packing behavior without a new
+resource or execution model; GPU stays 86%, exact weighted
+development stays 56.33%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

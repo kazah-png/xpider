@@ -182,6 +182,9 @@ V_MUL_LO_U32 = 361
 V_MUL_HI_U32 = 362
 V_MUL_HI_I32 = 364
 V_XOR3_B32 = 376
+V_PACK_B32_F16 = 785
+V_CVT_PK_U16_U32 = 874
+V_CVT_PK_I16_I32 = 875
 V_PERM_B32 = 836
 V_LSHL_ADD_U32 = 838
 V_ADD_LSHL_U32 = 839
@@ -783,6 +786,17 @@ VOP3_PRODUCTS = {
 }
 VOP3_BINARY.update({op: op for op in VOP3_PRODUCTS})
 BINARY_U32.update(VOP3_PRODUCTS)
+# Narrow full dwords independently, saturating before packing. FP16
+# packing is a raw low-half transfer rather than an arithmetic conversion.
+VOP3_PACKS = {
+    V_CVT_PK_U16_U32: lambda a, b: min(a, 0xffff) | (min(b, 0xffff) << 16),
+    V_CVT_PK_I16_I32: lambda a, b: ((max(-32768, min(32767, _signed32(a))) & 0xffff)
+                                   | ((max(-32768, min(32767, _signed32(b))) & 0xffff) << 16)),
+    V_PACK_B32_F16: lambda a, b: (a & 0xffff) | ((b & 0xffff) << 16),
+}
+VOP3_BINARY.update({op: op for op in VOP3_PACKS})
+BINARY_U32.update(VOP3_PACKS)
+
 # Bit count and mask construction are ordinary binary operations. The
 # masked count forms additionally depend on the physical wave32 lane ID.
 VOP3_BINARY.update({op: op for op in (V_BFM_B32, V_BCNT_U32_B32, *MASKED_BIT_COUNTS)})
@@ -1988,7 +2002,15 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
                            for lane, (a, b) in enumerate(zip(left, registers[src1])))
         else:
             right = vector_source(src1, literal) if kind == "binary-e64" else registers[src1]
-            if op in HALF_BINARY:
+            if op == V_PACK_B32_F16:
+                # Inline float selectors are encoded at source precision;
+                # ordinary words and literals retain their exact half bits.
+                if src0 in FLOAT_INLINE:
+                    left = (single_to_half(FLOAT_INLINE[src0], 0),) * WAVE_LANES
+                if src1 in FLOAT_INLINE:
+                    right = (single_to_half(FLOAT_INLINE[src1], 0),) * WAVE_LANES
+                values = tuple(VOP3_PACKS[op](a, b) for a, b in zip(left, right))
+            elif op in HALF_BINARY:
                 if src0 in FLOAT_INLINE:
                     left = (single_to_half(FLOAT_INLINE[src0], 0),) * WAVE_LANES
                 if kind == "binary-e64" and src1 in FLOAT_INLINE:

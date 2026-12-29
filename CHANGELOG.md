@@ -52,6 +52,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Implement three unmodified VOP3A packs: unsigned and signed dword
+  inputs saturate independently to 16 bits, and V_PACK_B32_F16
+  copies raw halfwords without arithmetic or NaN rewriting.
+  Six regressions cover all representable short/half patterns,
+  out-of-range values, typed inline constants, aliases, masks,
+  reserved encodings and authored RGBA output.
+
 - Add four descriptive process/thread priority-boost controls. A process
   update replaces live thread flags and sets the default for new workers;
   thread-specific overrides do not change the process default. Exact
