@@ -46,6 +46,10 @@ RESAMPLE_BOX = 2
 VOICE_ACTIVE, VOICE_PAUSED, VOICE_LOOPING, VOICE_DELAYED = (1, 2, 4, 8)
 VOICE_STATE_LAYOUT = struct.Struct("<8I2Q")
 VOICE_STATE_BYTES = VOICE_STATE_LAYOUT.size
+# Output boundary, flags, pending count, fractional source numerator,
+# denominator, whole remaining source frames, remaining output frames.
+VOICE_HORIZON_LAYOUT = struct.Struct("<Q4I2Q")
+HORIZON_SOURCE_UNBOUNDED, HORIZON_OUTPUT_UNBOUNDED = 16, 32
 COUNTER_MAX = (1 << 64) - 1
 LOOP_INFINITE = 0xFFFFFFFF
 MAX_COMPLETIONS = 256
@@ -89,6 +93,18 @@ class VoiceState(NamedTuple):
     resampling: int
     consumed_frames: int
     completed_buffers: int
+
+
+class VoicePlaybackHorizon(NamedTuple):
+    """Remaining distance under the currently admitted buffers and controls."""
+
+    frame: int
+    flags: int
+    pending: int
+    source_fraction: int
+    denominator: int
+    source_frames: int
+    output_frames: int
 
 
 class VoiceQueueState(NamedTuple):
@@ -347,6 +363,16 @@ def _loop_position(position: int, voice: AudioVoice) -> tuple[int, int]:
     if not voice.loop:
         return position, 0
     return _project_loop(position, voice.loop_start, voice.loop_end, voice.loop_remaining)
+
+
+def _remaining_source_frames(voice: AudioVoice) -> int | None:
+    """Whole-frame boundaries remaining in the current buffer, before phase."""
+    remaining = voice.frames - voice.position
+    if voice.loop:
+        if voice.loop_remaining is None:
+            return None
+        remaining += voice.loop_remaining * (voice.loop_end - voice.loop_start)
+    return remaining
 
 
 def _source_frame(voice: AudioVoice, delta: int = 0) -> tuple[int, int]:
@@ -1027,10 +1053,8 @@ class AudioDevice:
         # arithmetically, including those promoted from the pending FIFO.
         crossed = 0
         while True:
-            remaining = voice.frames - voice.position
-            if voice.loop and voice.loop_remaining is not None:
-                remaining += voice.loop_remaining * (voice.loop_end - voice.loop_start)
-            if (voice.loop and voice.loop_remaining is None) or frames < remaining:
+            remaining = _remaining_source_frames(voice)
+            if remaining is None or frames < remaining:
                 position, wraps = _loop_position(voice.position + frames, voice)
                 if voice.loop_remaining is not None:
                     voice.loop_remaining -= wraps
@@ -1205,6 +1229,62 @@ class AudioDevice:
                         for _, frames, tag, _, region, _play in voice.pending)
         return VoiceLoopPlan(current, pending)
 
+    def voice_playback_horizon(self, handle: int) -> VoicePlaybackHorizon | None:
+        """Observe the drain boundary if the captured playback controls persist.
+
+        Source distance is rational in source frames even across queued
+        loops. The output distance includes the current start gate and
+        the rest of the output-clock rate ramp, but not a future edit.
+        No timeline or buffer is advanced beyond the synchronized instant.
+        """
+        voice = self._completion_voice(handle)
+        if voice is None:
+            return None
+        self.sync()
+        flags = ((VOICE_ACTIVE if voice.active else 0)
+                 | (VOICE_PAUSED if voice.paused else 0)
+                 | (VOICE_LOOPING if voice.loop else 0)
+                 | (VOICE_DELAYED if voice.start_delay else 0))
+        frame = self.rendered
+        pending = len(voice.pending)
+        if not voice.active:
+            return VoicePlaybackHorizon(frame, flags, pending, 0, SAMPLE_RATE, 0, 0)
+        remaining = _remaining_source_frames(voice)
+        if remaining is None:
+            return VoicePlaybackHorizon(
+                frame, flags | HORIZON_SOURCE_UNBOUNDED | HORIZON_OUTPUT_UNBOUNDED,
+                pending, 0, SAMPLE_RATE, COUNTER_MAX, COUNTER_MAX)
+        for _, length, _tag, _format, plan, _play in voice.pending:
+            remaining += length
+            if plan is not None:
+                start, end, repeats = plan
+                remaining += (end - start) * repeats
+        units = remaining * SAMPLE_RATE - voice.phase
+        whole, fraction = divmod(units, SAMPLE_RATE)
+        if voice.paused:
+            return VoicePlaybackHorizon(
+                frame, flags | HORIZON_OUTPUT_UNBOUNDED, pending,
+                fraction, SAMPLE_RATE, whole, COUNTER_MAX)
+        # Every admitted rate is at least MIN_SOURCE_RATE, so this is a
+        # finite inclusive bound even for a maximum-length repeated queue.
+        # Locate the earliest positive output interval that consumes the
+        # remaining rational distance, with the ramp advanced during delay.
+        delay = voice.start_delay
+        rate, ramp = voice.source_rate, voice.source_rate_ramp
+        if ramp is None:
+            elapsed = (units + rate - 1) // rate
+        else:
+            left, right = 1, (units + MIN_SOURCE_RATE - 1) // MIN_SOURCE_RATE
+            while left < right:
+                middle = (left + right) // 2
+                if _rate_units(rate, ramp, delay, middle) >= units:
+                    right = middle
+                else:
+                    left = middle + 1
+            elapsed = left
+        return VoicePlaybackHorizon(frame, flags, pending, fraction, SAMPLE_RATE, whole,
+                                    delay + elapsed)
+
     def voice_automation_state(self, handle: int) -> VoiceAutomationState | None:
         """Take one coherent snapshot of the four independent voice ramps."""
         voice = self._completion_voice(handle)
@@ -1320,7 +1400,7 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "SetVoiceOutputMatrixRamp",
                  "SetVoicePaused", "SetVoiceSampleRate", "SetVoiceSampleRateRamp",
                  "SetVoiceResamplingMode", "SetVoiceLoopRegion", "SetVoiceStartDelay", "VoicePosition",
-                 "FramesRendered", "GetVoiceState", "GetVoiceQueueState", "GetVoiceSourceFormats", "GetVoiceAutomationState",
+                 "FramesRendered", "GetVoiceState", "GetVoiceQueueState", "GetVoiceSourceFormats", "GetVoiceAutomationState", "GetVoicePlaybackHorizon",
                  "ReadVoiceCompletion", "ReadVoiceCompletions", "GetVoiceCompletionStats", "FlushVoiceQueue", "CancelVoiceQueuedRange", "CancelVoiceQueuedTag", "StopVoice",
                  "SetVoicePosition", "SetVoiceLoopCount", "VoiceLoopCount") + tuple(
                      f"{action}{suffix}TaggedBuffer"
@@ -1671,6 +1751,21 @@ def audio_services(device: AudioDevice, memory):
         memory.write(pointer, data)
         return 1
 
+    def get_voice_playback_horizon(handle=0, pointer=0, size=0, *_rest):
+        if (memory is None or device._completion_voice(handle) is None
+                or type(pointer) is not int or not 0 < pointer <= (1 << 64)-VOICE_HORIZON_LAYOUT.size
+                or type(size) is not int or size != VOICE_HORIZON_LAYOUT.size):
+            return 0
+        try:
+            memory.check_write(pointer, VOICE_HORIZON_LAYOUT.size)
+        except MemoryFault:
+            return 0
+        state = device.voice_playback_horizon(handle)
+        if state.frame > COUNTER_MAX:
+            return 0
+        memory.write(pointer, VOICE_HORIZON_LAYOUT.pack(*state))
+        return 1
+
     def get_voice_source_formats(handle=0, pointer=0, size=0, *_rest):
         if (memory is None or device._completion_voice(handle) is None
                 or type(pointer) is not int or pointer <= 0
@@ -1881,6 +1976,7 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "GetVoiceState"): get_voice_state,
         ("audio.dll", "GetVoiceQueueState"): get_voice_queue_state,
         ("audio.dll", "GetVoiceSourceFormats"): get_voice_source_formats,
+        ("audio.dll", "GetVoicePlaybackHorizon"): get_voice_playback_horizon,
         ("audio.dll", "GetVoiceAutomationState"): get_voice_automation_state,
         **{("audio.dll", f"{name}{suffix}{tagged}Buffer"):
            planar_pcm(name == "Submit", channels, bool(tagged))

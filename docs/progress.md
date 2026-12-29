@@ -8415,6 +8415,21 @@ inventory is introduced. This is a new API view of existing loader
 metadata, not a new loading mechanism. Loader stays 63%, kernel 48%,
 weighted development 56.86%.
 
+### Independent PCM playback-horizon review
+
+A non-consuming snapshot provides the exact remaining rational source
+distance and earliest output-clock drain boundary with current controls,
+including the current cursor phase, finite queued loops, start gate and
+quantized rate ramp. Paused and infinite outputs are explicitly unbounded.
+Six [regressions](../tests/test_audio_playback_horizon.py) cover 1,024 seeded
+mixed-format histories with independently integrated rate sequences and
+actual terminal boundaries, maximum finite repeated queues whose source
+units exceed a QWORD, idle/paused/infinite/fractional cases, edits of live
+pending metadata, complete output spans and repeated authored imports
+through four engines. This is a new observation of the existing synthetic
+PCM playback model, not codec or native device support. Audio remains
+32%, weighted development 56.86%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

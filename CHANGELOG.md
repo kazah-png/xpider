@@ -6,6 +6,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add a checked non-consuming GetVoicePlaybackHorizon snapshot for
+  finite and unbounded PCM playback. Report exact rational remaining
+  source distance across admitted loops and pending buffers, and the
+  earliest output-frame drain boundary with the current gate and
+  remaining rate ramp. Paused and infinite voices use explicit
+  unbounded-output markers; no future controls or host time are assumed.
+
+
 - Expose the sole synthetic PE's relocated MODULEINFO and module
   inventory through the three PSAPI names and their K32 aliases.
   Require the current process pseudo-handle, bounded complete

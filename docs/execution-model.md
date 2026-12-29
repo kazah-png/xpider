@@ -6205,6 +6205,35 @@ without exposing or enumerating another real Windows heap.
   remaining output frames as three DWORDs. Gains and coefficients
   retain their Q16.16 units, rates are in Hz. Inactive envelopes
   report target equal to current and zero remaining frames.
+- `GetVoicePlaybackHorizon(handle, output, size)` observes the
+  complete admitted current/pending source distance and the earliest
+  drain boundary if the captured playback controls remain unchanged.
+  The size is exactly 40 bytes (full-width argument). The little-endian
+  layout is QWORD next output-frame index, DWORD flags (bits 0–3 as
+  in VoiceState: active, paused, looping, delayed; bit 4 = unbounded
+  source, bit 5 = unbounded output), DWORD pending count, DWORD
+  fractional remaining-source numerator, DWORD denominator (48000),
+  QWORD whole remaining source frames, QWORD remaining output frames.
+  Subtract the current rational cursor from the retained play length,
+  add each finite future loop traversal and entire pending interval
+  including its loop plan. An idle/stopped voice reports zero
+  distances regardless of retained controls. Infinite current loops
+  report all-one QWORD source and output distances and zero fractional
+  numerator; a paused active finite voice reports its exact source
+  distance but an all-one output distance. Finite source distance is
+  split into quotient/remainder rather than packed into a potentially
+  overflowing source-unit QWORD. The finite output distance includes
+  the remaining start gate and integrates the quantized rate ramp
+  as it elapses during that gate. An arithmetic upper bound and
+  monotone search find the first sufficient interval, even for maximum
+  finite repeat counts; no simulation of future PCM is performed.
+  Validate the handle, exact size and complete nonwrapping writable
+  span before synchronizing once. Return 1 without consuming completion
+  records, 0 on invalid arguments without sync, or 0 without publication
+  if the synchronized frame index is outside the QWORD domain. The
+  prediction is relative to that instant, not an absolute deadline
+  across future queue edits, seeks, pauses or rate changes. No host
+  audio or wall-clock data is used.
 - `GetDeviceAutomationState(output, size)` returns a 24-byte record:
   QWORD output boundary, DWORD current gain, target gain, remaining
   output frames and reserved zero DWORD. It works even with no
