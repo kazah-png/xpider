@@ -1309,8 +1309,27 @@ available; the runtime does not require host ADX or change CPUID.
   0x7fffffff; the setter returns zero on failure and one on success.
   Successful calls preserve last error. Changes affect neither runnable
   state, virtual clocks, quantum nor round-robin order. No native
-  priority, dynamic boost, background mode or process class change is
-  implemented.
+  priority, actual dynamic boosting, background mode or process class
+  change is implemented.
+- With `--win32-threads`, the four priority-boost control calls
+  [GetThreadPriorityBoost](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadpriorityboost),
+  [SetThreadPriorityBoost](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setthreadpriorityboost),
+  [GetProcessPriorityBoost](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesspriorityboost)
+  and [SetProcessPriorityBoost](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setprocesspriorityboost)
+  expose descriptive disable-boost flags. Both start false. A process
+  setter accepts only the current-process pseudo handle and sets the
+  default for new workers while replacing every existing live thread's
+  flag, even suspended or without an open reference. A thread setter
+  affects only its target, without changing the process default;
+  a subsequent process setter replaces the override. Exited workers'
+  flags remain frozen and readable through retained handles; closed
+  handles cannot query them. Setters interpret a nonzero low DWORD as
+  disabled, ignoring upper bits; getters write exactly one DWORD BOOL
+  (0 or 1) to a complete writable span and preserve adjacent bytes.
+  Invalid handles fail with error 6, invalid arguments or spans with 87.
+  All four return 1 on success, 0 on failure; success preserves last
+  error. No dynamic priority calculation, runnable-state, clock,
+  accounting or schedule change, and no host priority interfaces.
 - With `--win32-threads`,
   [GetThreadGroupAffinity](https://learn.microsoft.com/windows/win32/api/processtopologyapi/nf-processtopologyapi-getthreadgroupaffinity),
   [SetThreadGroupAffinity](https://learn.microsoft.com/windows/win32/api/processtopologyapi/nf-processtopologyapi-setthreadgroupaffinity)

@@ -56,6 +56,8 @@ THREAD_SYMBOLS = frozenset(("CreateThread", "GetCurrentThread", "GetCurrentThrea
                             "GetProcessHandleCount", "GetProcessIoCounters", "GetThreadIOPendingFlag",
                             "GetSystemTimes", "QueryProcessCycleTime", "QueryThreadCycleTime",
                             "SuspendThread", "ResumeThread", "GetThreadPriority", "SetThreadPriority",
+                            "GetThreadPriorityBoost", "SetThreadPriorityBoost",
+                            "GetProcessPriorityBoost", "SetProcessPriorityBoost",
                             "GetThreadGroupAffinity", "SetThreadGroupAffinity", "SetThreadAffinityMask",
                             "GetThreadIdealProcessorEx", "SetThreadIdealProcessorEx",
                             "SetThreadIdealProcessor"))
@@ -90,6 +92,7 @@ class ThreadState:
         self.exit_tick: int | None = None
         self.execution_ticks = 0
         self.priority = 0  # normal relative priority, not inherited from the creator
+        self.priority_boost_disabled = False
         self.description = b""  # guest WCHAR units, independently assigned
 
     @property
@@ -137,11 +140,13 @@ class Scheduler:
         self.thread_handles: dict[int, int] = {}
         self._yield_requested = False
         self.idle_ticks = 0
+        self.priority_boost_disabled = False
         self.adopt_current()
 
     def adopt_current(self) -> None:
         """Record the running CPU as the first thread."""
         thread = ThreadState()
+        thread.priority_boost_disabled = self.priority_boost_disabled
         thread.capture(self.cpu)
         thread.creation_tick = self.cpu.tsc
         self.threads.append(thread)
@@ -159,6 +164,7 @@ class Scheduler:
         self.memory.map(teb, THREAD_TEB_SIZE, "rw")
 
         thread = ThreadState()
+        thread.priority_boost_disabled = self.priority_boost_disabled
         thread.capture(self.cpu)          # inherit the current register file
         thread.creation_tick = self.cpu.tsc
         thread.regs["rcx"] = parameter & ((1 << 64) - 1)
@@ -523,6 +529,67 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None, *
         scheduler.threads[index].priority = priority
         return 1
 
+    def boost_target(handle, *, mutating=False):
+        index = thread_index(handle) if type(handle) is int else None
+        if index is None or (mutating and (scheduler.cpu.halted if index == scheduler.index
+                                           else scheduler.threads[index].halted)):
+            set_last_error(ERROR_INVALID_HANDLE)
+            return None
+        return scheduler.threads[index]
+
+    def write_boost(output, disabled):
+        if type(output) is not int or not 0 < output <= (1 << 64)-4:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        try:
+            scheduler.memory.write(output, int(disabled).to_bytes(4, "little"))
+        except MemoryFault:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        return 1
+
+    def boost_value(value):
+        if type(value) is not int or not 0 <= value < 1 << 64:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return None
+        return bool(value & 0xFFFFFFFF)
+
+    def get_thread_priority_boost(handle=0, output=0, *_args):
+        thread = boost_target(handle)
+        return 0 if thread is None else write_boost(output, thread.priority_boost_disabled)
+
+    def set_thread_priority_boost(handle=0, disable=0, *_args):
+        thread = boost_target(handle, mutating=True)
+        if thread is None:
+            return 0
+        disabled = boost_value(disable)
+        if disabled is None:
+            return 0
+        thread.priority_boost_disabled = disabled
+        return 1
+
+    def get_process_priority_boost(handle=0, output=0, *_args):
+        if type(handle) is not int or handle != CURRENT_PROCESS:
+            set_last_error(ERROR_INVALID_HANDLE)
+            return 0
+        return write_boost(output, scheduler.priority_boost_disabled)
+
+    def set_process_priority_boost(handle=0, disable=0, *_args):
+        if type(handle) is not int or handle != CURRENT_PROCESS:
+            set_last_error(ERROR_INVALID_HANDLE)
+            return 0
+        disabled = boost_value(disable)
+        if disabled is None:
+            return 0
+        # The process setting becomes the default for future workers and
+        # resets every live thread's override, including suspended workers
+        # or those whose reference has been closed. Do not edit history.
+        scheduler.priority_boost_disabled = disabled
+        for index, thread in enumerate(scheduler.threads):
+            if not (scheduler.cpu.halted if index == scheduler.index else thread.halted):
+                thread.priority_boost_disabled = disabled
+        return 1
+
     def affinity_target(handle, *, mutating=False):
         index = thread_index(handle)
         if index is None or (mutating and (scheduler.cpu.halted if index == scheduler.index
@@ -762,6 +829,10 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None, *
         "GetThreadTimes": get_thread_times,
         "GetThreadPriority": get_thread_priority,
         "SetThreadPriority": set_thread_priority,
+        "GetThreadPriorityBoost": get_thread_priority_boost,
+        "SetThreadPriorityBoost": set_thread_priority_boost,
+        "GetProcessPriorityBoost": get_process_priority_boost,
+        "SetProcessPriorityBoost": set_process_priority_boost,
         "GetThreadGroupAffinity": get_thread_group_affinity,
         "SetThreadGroupAffinity": set_thread_group_affinity,
         "SetThreadAffinityMask": set_thread_affinity_mask,

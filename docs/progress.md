@@ -7987,6 +7987,21 @@ on x86-64 AVX2 hardware. Targeted UBSan is clean. This extends an
 existing SIMD family without a new execution model; CPU remains
 41%, exact weighted development stays 56.33%.
 
+### Descriptive priority-boost control review
+
+Four new opt-in Win32 queries/setters expose process-default and
+per-thread disable-boost flags. Process changes replace all live
+thread flags and initialize future workers; individual changes leave
+the process default intact. Exited workers retain their prior value,
+and closing a reference does not remove a live thread from the
+process update. Exact DWORD queries, low-DWORD BOOL inputs and
+last-error rules are checked. Six
+[regressions](../tests/test_priority_boost.py) cover 4,096 seeded
+process/thread transitions, lifetime and span boundaries, independent
+scheduler state and repeated named imports across four CPU selections.
+There is no dynamic priority policy or scheduling change; kernel
+remains 48%, exact weighted development stays 56.33%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

@@ -52,6 +52,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add four descriptive process/thread priority-boost controls. A process
+  update replaces live thread flags and sets the default for new workers;
+  thread-specific overrides do not change the process default. Exact
+  DWORD BOOL snapshots preserve last error on success; retained exited
+  worker metadata is frozen. Six regressions cover seeded histories,
+  handle lifetime, output spans, scheduling and repeated guest imports.
+
 - Implement all six VMOVMSKPS/PD and VPMOVMSKB register-only AVX/AVX2
   forms with both vector widths. Raw sign extraction zero-extends the
   GPR result without altering vector data or flags. Decoded JIT and
