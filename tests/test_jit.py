@@ -1062,7 +1062,7 @@ class JitMemoryTests(unittest.TestCase):
         self.assertGreater(fast.native_runner.executed, 0)
 
     def test_scalar_vex_forms_match_the_interpreter(self):
-        # vmovss/vaddss through the delegate path, then a 128-bit vmovups.
+        # VMOVSS delegates, VADDSS decodes directly; then a 128-bit VMOVUPS.
         data = bytes(range(0x20))
         code = (bytes.fromhex("c5fa100424")            # vmovss xmm0,[rsp]
                 + bytes.fromhex("c5fa104c2404")        # vmovss xmm1,[rsp+4]

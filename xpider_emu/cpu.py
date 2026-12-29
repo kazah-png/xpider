@@ -2050,6 +2050,14 @@ class CPU:
             result = low | (high << 128)
         self._write_vector(reg, result, 256)
 
+    def _vex_scalar_fp(self, opcode, reg, first, operand, lane_bits):
+        """One low lane from r/m, merged into the independent first source."""
+        source = self._read_vex_scalar(operand, lane_bits)
+        left = self.xmm[f"xmm{first}"]
+        mask = (1 << lane_bits) - 1
+        value = self._fp_operation(opcode, left & mask, source, lane_bits)
+        self._write_vector(reg, (left & ~mask) | value, 128)
+
     def _read_vex_scalar(self, operand: tuple[str, int], bits: int) -> int:
         if operand[0] == "reg":
             return self.xmm[f"xmm{operand[1]}"] & ((1 << bits) - 1)
@@ -2446,16 +2454,12 @@ class CPU:
                 return
             if prefix in (2, 3) and opcode in (0x51, 0x58, 0x59, 0x5C,
                                                0x5D, 0x5E, 0x5F):
-                # Scalar single/double arithmetic clears the upper bits.
                 if bits != 128:
                     raise UnsupportedInstruction(
                         f"unsupported 256-bit scalar VEX op at {start:#x}")
                 lane_bits = 32 if prefix == 2 else 64
                 _, reg, rm = self._modrm(rex)
-                left = self.xmm[f"xmm{vvvv}"] & ((1 << lane_bits) - 1)
-                source = self._read_vex_scalar(rm, lane_bits)
-                result = self._fp_operation(opcode, left, source, lane_bits)
-                self._write_vector(reg, result, 128)
+                self._vex_scalar_fp(opcode, reg, vvvv, rm, lane_bits)
                 return
             if prefix in (0, 1) and opcode in (0x54, 0x55, 0x56, 0x57):
                 # Bitwise packed logical operations across the whole register.

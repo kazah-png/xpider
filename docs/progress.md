@@ -8093,6 +8093,20 @@ CPU selections. This is additional integer arithmetic within the
 existing wave model, without physical GPU execution; GPU remains
 86%, exact weighted development stays 56.33%.
 
+### Independent scalar AVX arithmetic review
+
+All fourteen scalar SS/SD arithmetic and square-root forms now use
+the vvvv source's remaining XMM bits, and exact m32/m64 reads before
+retirement rather than a full native vector read. Native scalar
+square root and direct decoded JIT are included. Six
+[regressions](../tests/test_vex_scalar_fp.py) cover 8,960 GNU x86-64
+AVX byte executions against finite value and raw merge witnesses,
+register aliases, exact unaligned RIP/SIB reads, missing/split/execute-
+only spans, special-value policy, reserved length and preserved flags.
+The existing deterministic arithmetic policy and emitted delegation
+remain; no MXCSR model is added. This closes a correctness gap in
+an existing CPU class, so CPU remains 41%, weighted development 56.33%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

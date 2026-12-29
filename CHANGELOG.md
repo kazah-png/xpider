@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Correct the scalar AVX arithmetic merge, add the scalar square-root
+  forms to the direct native path, and decode all fourteen SS/SD forms
+  directly in Python JIT. Read exactly m32/m64, preserve the first
+  source's unused XMM bits and clear only the upper YMM half. Six
+  regressions compare real AVX bytes, aliases and fault boundaries.
+
 - Route all six VPTEST/VTESTPS/VTESTPD forms through decoded Python
   JIT, and require a single full readable native vector span before
   changing flags. Preserve DF and both entire vector registers.

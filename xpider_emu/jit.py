@@ -799,6 +799,11 @@ def _decode_vex(window, address):
         lane_bits = 32 if prefix == 0 else 64
         return length, _vex_fp(opcode, vvvv, reg, operand, bits, lane_bits,
                                next_rip), False
+    if prefix in (2, 3) and opcode in (0x51, 0x58, 0x59, 0x5C, 0x5D, 0x5E, 0x5F):
+        if bits != 128:
+            return None
+        return length, _vex_scalar_fp(opcode, reg, vvvv, operand,
+                                      32 if prefix == 2 else 64, next_rip), False
     lane_ops = {0xFC: (8, "add"), 0xFD: (16, "add"), 0xFE: (32, "add"),
                 0xD4: (64, "add"), 0xF8: (8, "sub"), 0xF9: (16, "sub"),
                 0xFA: (32, "sub"), 0xFB: (64, "sub"), 0x74: (8, "eq"),
@@ -2599,6 +2604,15 @@ def _vex_half_to_single(reg, operand, bits, next_rip):
     def handler(cpu):
         cpu.rip = next_rip
         cpu._vex_half_to_single(reg, _guest_operand(cpu, operand, next_rip), bits)
+        return False
+    return handler
+
+
+def _vex_scalar_fp(opcode, reg, first, operand, lane_bits, next_rip):
+    def handler(cpu):
+        cpu.rip = next_rip
+        cpu._vex_scalar_fp(opcode, reg, first,
+                           _guest_operand(cpu, operand, next_rip), lane_bits)
         return False
     return handler
 

@@ -4555,12 +4555,12 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.xmm["xmm0"], pack64(2.0, 2.75))
         self.assertEqual(cpu.ymm_high[0], pack64(3.625, 4.5625))
 
-        # VADDSS xmm0, xmm1, xmm2 zeroes the destination upper bits.
+        # VADDSS xmm0, xmm1, xmm2 copies upper XMM bits from xmm1.
         cpu = cpu_for(bytes.fromhex("c5 f2 58 c2 f4"))
-        cpu.xmm.update({"xmm1": f32(1.5), "xmm2": f32(2.25)})
+        cpu.xmm.update({"xmm1": pack32(1.5, 2.0, 3.0, 4.0), "xmm2": f32(2.25)})
         cpu.ymm_high[0] = 0x1234
         cpu.run()
-        self.assertEqual(cpu.xmm["xmm0"], f32(3.75))
+        self.assertEqual(cpu.xmm["xmm0"], pack32(3.75, 2.0, 3.0, 4.0))
         self.assertEqual(cpu.ymm_high[0], 0)
 
         # VSQRTPS ymm0, ymm2 takes the square root of each source lane.

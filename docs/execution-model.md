@@ -536,8 +536,21 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   require the full unaligned memory operand in a single readable mapping
   before publishing flags. VEX.vvvv must be encoded as 1111b; VEX.W is ignored for VPTEST
   but must be zero for VTESTPS/PD. See the [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
-- VEX scalar arithmetic clears the unused destination bits, while VMOVSS/SD
-  and the scalar conversions copy their upper bits from the vvvv source.
+- All fourteen scalar VEX.128 VADD, VSUB, VMUL, VDIV, VMIN, VMAX and
+  VSQRT SS/SD forms compute one low floating-point lane. The second
+  operand is a register or an exact unaligned m32/m64 readable span;
+  the remaining XMM bits come from the independent first (vvvv) source,
+  and the upper YMM half is zeroed, rather than clearing the whole
+  unused XMM portion. Both sources are snapshotted before retirement,
+  including aliases. W is ignored, the bounded decoder rejects L=1,
+  scalar flags/DF remain unchanged. VSQRT reads only the low second
+  source for arithmetic but still merges with the first source.
+  Interpreter, decoded Python JIT and direct native execution share
+  the existing deterministic floating value policy; emitted blocks
+  delegate these forms. The [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
+  defines the merge and memory widths; no new MXCSR state, configurable
+  rounding/DAZ/FTZ or exception-flag behavior is modeled. VMOVSS/SD
+  and scalar conversions follow their separate existing paths.
 - VZEROUPPER clears every upper half; VZEROALL clears the complete YMM
   registers.
 - [VBROADCASTSS/SD/F128 and VPBROADCASTB/W/D/Q, VBROADCASTI128](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)

@@ -5033,15 +5033,19 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
                        source[0] & lane_mask) ? 1 : 0;
     }
     if ((vex.pp == 2 || vex.pp == 3)
-            && (opcode == 0x58 || opcode == 0x59 || opcode == 0x5C
-                || opcode == 0x5D || opcode == 0x5E || opcode == 0x5F)) {
-        /* Scalar arithmetic keeps one lane and clears the rest. */
+            && (opcode == 0x51 || opcode == 0x58 || opcode == 0x59
+                || opcode == 0x5C || opcode == 0x5D || opcode == 0x5E
+                || opcode == 0x5F)) {
+        /* Scalar VEX reads exactly m32/m64 or the low register lane,
+         * and merges with the independent first source. */
         unsigned lane_bits = vex.pp == 2 ? 32 : 64;
+        uint64_t scalar, mask = width_mask(lane_bits);
         if (vex.bits != 128) return -1;
-        if (!read_vec_operand(cpu, &op, 128, 0, next_rip, source)) return 0;
+        if (!read_vec_scalar(cpu, &op, lane_bits, next_rip, &scalar)) return 0;
         read_vec(cpu, (int)vex.vvvv, 128, left);
-        result[0] = fp_operation(opcode, left[0], source[0], lane_bits);
-        result[1] = 0;
+        result[0] = (left[0] & ~mask) |
+            (fp_operation(opcode, left[0] & mask, scalar, lane_bits) & mask);
+        result[1] = left[1];
         write_vec(cpu, reg, 128, result);
         return 1;
     }
