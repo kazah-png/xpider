@@ -8385,6 +8385,21 @@ existing synthetic calibration and routing family, not a new input
 execution class. Input stays 28%, weighted development 56.86%.
 No host input or action generation is introduced.
 
+### Independent packed integer product and extremum review
+
+Fifty VEX.66 forms for packed low/high/rounded and widening products,
+signed word multiply-add, extrema, sign application and qword masks
+now use direct decoded Python execution with shared interpreter helpers.
+Native signed high-word multiplication extracts the product bits
+without a signed right shift. Seven
+[regressions](../tests/test_vex_products_extrema.py) cover 12,800 actual
+GNU AVX2 hardware register/memory executions, both vector widths,
+both map-1 prefix lengths, signed extrema and wrapping boundaries,
+seeded inputs, aliases, exact unaligned RIP/SIB operands, rejected
+spans and mandatory prefixes. Emitted VEX blocks still delegate.
+This verifies backend agreement in existing arithmetic families, not
+a new broad execution class. CPU stays 41%, weighted development 56.86%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

@@ -20,7 +20,7 @@ bytes were overwritten.
 """
 
 from .cpu import (BMI2_NEUTRAL_FORMS, BMI_FLAG_FORMS, BMI_FLAG_GROUP, DivideError, PACKED_COUNT_SHIFTS, PACKED_WIDEN_SIZES, REGISTERS,
-                  VEX_BROADCAST_WIDTHS, VEX_IMMEDIATE_SHIFTS, VEX_PACKED_MOVES, VEX_PACKED_LANES, VEX_SIGN_MASK_FORMS, VEX_SHUFFLE_FORMS, VEX_VARIABLE_SHIFTS)
+                  VEX_BROADCAST_WIDTHS, VEX_IMMEDIATE_SHIFTS, VEX_PACKED_MOVES, VEX_PACKED_LANES, VEX_PACKED_LANES_MAP2, VEX_SIGN_MASK_FORMS, VEX_SHUFFLE_FORMS, VEX_VARIABLE_SHIFTS)
 from .memory import MemoryFault
 
 
@@ -775,6 +775,11 @@ def _decode_vex(window, address):
         if shift is not None:
             return length, _vex_variable_shift(reg, vvvv, operand, bits,
                                                *shift, next_rip), False
+    lane = VEX_PACKED_LANES_MAP2.get((prefix, opcode)) if map_id == 2 else None
+    if lane is not None:
+        lane_bits, operation = lane
+        return length, _vex_lane(lane_bits, operation, vvvv, reg, operand,
+                                 bits, next_rip), False
     if map_id != 1:
         return None
     if opcode == 0xC2:

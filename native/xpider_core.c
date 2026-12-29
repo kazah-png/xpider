@@ -3547,7 +3547,8 @@ static uint64_t lane_op(uint64_t a, uint64_t b, unsigned bits, int operation) {
     switch (operation) {
     case LANE_MUL_LO: return (a * b) & mask;
     case LANE_MUL_HI_S:
-        return (uint64_t)((sa * sb) >> bits) & mask;
+        /* Extract the high product bits without a signed right shift. */
+        return ((uint64_t)(sa * sb) >> bits) & mask;
     case LANE_MUL_HI_U:
         return (uint64_t)((a * b) >> bits) & mask;
     case LANE_MULHRSW:

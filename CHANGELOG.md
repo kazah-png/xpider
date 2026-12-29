@@ -6,6 +6,14 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Route the remaining fifty VEX integer lane-table forms (products,
+  multiply-add, signed/unsigned extrema, signs and qword comparisons)
+  through direct decoded Python JIT and shared interpreter semantics.
+  Extract high signed product bits in native C without implementation-
+  defined signed shifts. Seven regressions compare real AVX2 guest
+  bytes, exact spans, aliases, wrapping edges and rejected prefixes.
+
+
 - Decode all twenty VEX signed/unsigned saturating add/subtract and
   rounded unsigned average forms directly in Python JIT, using the
   existing interpreter helpers. Native integer lane-table forms now

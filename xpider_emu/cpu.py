@@ -119,6 +119,26 @@ VEX_PACKED_LANES.update({
     for op, kind in zip((0x54, 0x55, 0x56, 0x57),
                         ("and", "andn", "or", "xor"))
 })
+# Remaining binary native lane-table forms, with mandatory 66.
+VEX_PACKED_LANES.update({
+    (1, 0xD5): (16, "mul"), (1, 0xE4): (16, "mul_hi_u"),
+    (1, 0xE5): (16, "mul_hi_s"), (1, 0xF5): (16, "maddwd"),
+    (1, 0xF4): (32, "muludq"),
+    (1, 0xDA): (8, "min_u"), (1, 0xDE): (8, "max_u"),
+    (1, 0xEA): (16, "min_s"), (1, 0xEE): (16, "max_s"),
+})
+VEX_PACKED_LANES_MAP2 = {
+    (1, 0x08): (8, "sign"), (1, 0x09): (16, "sign"),
+    (1, 0x0A): (32, "sign"), (1, 0x0B): (16, "mulhrsw"),
+    (1, 0x28): (64, "muldq"), (1, 0x29): (64, "eq"),
+    (1, 0x37): (64, "gt"), (1, 0x40): (32, "mul"),
+    **{(1, op): (width, kind)
+       for op, width, kind in (
+           (0x38, 8, "min_s"), (0x39, 32, "min_s"),
+           (0x3A, 16, "min_u"), (0x3B, 32, "min_u"),
+           (0x3C, 8, "max_s"), (0x3D, 32, "max_s"),
+           (0x3E, 16, "max_u"), (0x3F, 32, "max_u"))},
+}
 VEX_SIGN_MASK_FORMS = {(0, 0x50): 32, (1, 0x50): 64, (1, 0xD7): 8}
 VEX_SHUFFLE_FORMS = {(1, 1, 0x70): 0, (1, 2, 0x70): 1, (1, 3, 0x70): 2,
                      (1, 0, 0xC6): 3, (1, 1, 0xC6): 4, (2, 1, 0x00): 5}
@@ -2091,6 +2111,24 @@ class CPU:
         elif operation == "avg":
             result = self._lane128_binary(
                 lambda a, b: self._xmm_average(a, b, lane_bits), left, source, bits)
+        elif operation in ("min_s", "max_s", "min_u", "max_u"):
+            result = self._xmm_lane_minmax(
+                left, source, lane_bits, operation.endswith("_s"),
+                operation.startswith("max"), total_bits=bits)
+        elif operation in ("mul_hi_s", "mul_hi_u"):
+            result = self._xmm_multiply_words(
+                left, source, high=True, signed=operation == "mul_hi_s",
+                total_bits=bits)
+        elif operation == "muldq":
+            result = self._xmm_multiply_signed_dwords(left, source, bits)
+        elif operation in ("maddwd", "muludq", "mulhrsw"):
+            combine = {"maddwd": self._xmm_madd_words,
+                       "muludq": self._xmm_multiply_unsigned_dwords,
+                       "mulhrsw": self._xmm_pmulhrsw}[operation]
+            result = self._lane128_binary(combine, left, source, bits)
+        elif operation == "sign":
+            result = self._lane128_binary(
+                lambda a, b: self._xmm_psign(a, b, lane_bits), left, source, bits)
         else:
             result = self._xmm_lane_combine(left, source, lane_bits, operation,
                                             total_bits=bits)
@@ -2528,17 +2566,6 @@ class CPU:
                 merged = (self.xmm[f"xmm{reg}"] & ~lane_mask) | (left ^ source)
                 self._write_vector(reg, merged, 128)
                 return
-            if prefix == 1 and opcode in (0xF5, 0xF4):
-                # VPMADDWD multiplies signed words in pairs; VPMULUDQ widens
-                # the low dword of each qword lane.
-                _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                combine = (self._xmm_madd_words if opcode == 0xF5
-                           else self._xmm_multiply_unsigned_dwords)
-                result = self._lane128_binary(combine, left, source, bits)
-                self._write_vector(reg, result, bits)
-                return
             if opcode == 0x5B and prefix in (0, 1, 2):
                 # VCVTDQ2PS, VCVTPS2DQ and VCVTTPS2DQ convert dword lanes.
                 _, reg, rm = self._modrm(rex)
@@ -2684,26 +2711,6 @@ class CPU:
                                          opcode == 0x2C)
                 self._write_reg(reg, result, dest_width)
                 return
-            minmax_ops = {0xDA: (8, False, False), 0xDE: (8, False, True),
-                          0xEA: (16, True, False), 0xEE: (16, True, True)}
-            if prefix == 1 and opcode in minmax_ops:
-                lane_bits, signed, maximum = minmax_ops[opcode]
-                _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                result = self._xmm_lane_minmax(left, source, lane_bits, signed,
-                                               maximum, total_bits=bits)
-                self._write_vector(reg, result, bits)
-                return
-            if prefix == 1 and opcode in (0xD5, 0xE4, 0xE5):
-                _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                result = self._xmm_multiply_words(
-                    left, source, high=opcode != 0xD5,
-                    signed=opcode != 0xE4, total_bits=bits)
-                self._write_vector(reg, result, bits)
-                return
             unpack_ops = {0x60: (8, False), 0x61: (16, False),
                           0x62: (32, False), 0x68: (8, True),
                           0x69: (16, True), 0x6A: (32, True),
@@ -2786,6 +2793,11 @@ class CPU:
         if map_id == 2 and opcode in (0xF5, 0xF6) and prefix in (1, 2, 3):
             raise UnsupportedInstruction(f"reserved BMI2 prefix at {start:#x}")
         if map_id == 2 and prefix == 1:
+            lane = VEX_PACKED_LANES_MAP2.get((prefix, opcode))
+            if lane is not None:
+                _, reg, rm = self._modrm(rex)
+                self._vex_packed_lane(reg, vvvv, rm, bits, *lane)
+                return
             if opcode == 0x13:
                 # VCVTPH2PS consumes m64/m128 or the low XMM lanes.
                 if vvvv != 0 or rex & 8:
@@ -2808,25 +2820,11 @@ class CPU:
                     left, source, bits)
                 self._write_vector(reg, result, bits)
                 return
-            if opcode in (0x04, 0x0B):
-                # Both packed products operate within each 128-bit lane.
+            if opcode == 0x04:
                 _, reg, rm = self._modrm(rex)
                 source = self._read_vex_operand(rm, bits, aligned=False)
                 left = self._read_vector(vvvv, bits)
-                operation = (self._xmm_pmaddubsw if opcode == 0x04
-                             else self._xmm_pmulhrsw)
-                result = self._lane128_binary(operation, left, source, bits)
-                self._write_vector(reg, result, bits)
-                return
-            if opcode in (0x08, 0x09, 0x0A):
-                # VPSIGNB/W/D apply the source lane sign to each lane.
-                lane_bits = {0x08: 8, 0x09: 16, 0x0A: 32}[opcode]
-                _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                result = self._lane128_binary(
-                    lambda dest, src: self._xmm_psign(dest, src, lane_bits),
-                    left, source, bits)
+                result = self._lane128_binary(self._xmm_pmaddubsw, left, source, bits)
                 self._write_vector(reg, result, bits)
                 return
             if opcode in (0x0E, 0x0F, 0x17):
@@ -2871,22 +2869,6 @@ class CPU:
                     raise UnsupportedInstruction(f"VMOVNTDQA requires memory at {start:#x}")
                 self._write_vector(reg, self._read_vex_operand(rm, bits, aligned=True), bits)
                 return
-            if opcode == 0x28:
-                # VPMULDQ multiplies signed dwords 0, 2, 4 and 6.
-                _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                result = self._xmm_multiply_signed_dwords(left, source, bits)
-                self._write_vector(reg, result, bits)
-                return
-            if opcode == 0x29:
-                # VPCMPEQQ produces qword equality masks.
-                _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                result = self._xmm_lane_combine(left, source, 64, "eq", bits)
-                self._write_vector(reg, result, bits)
-                return
             if opcode == 0x2B:
                 # VPACKUSDW saturates per 128-bit lane.
                 _, reg, rm = self._modrm(rex)
@@ -2895,36 +2877,6 @@ class CPU:
                 result = self._lane128_binary(
                     lambda dest, src: self._xmm_pack(dest, src, 32, False),
                     left, source, bits)
-                self._write_vector(reg, result, bits)
-                return
-            if opcode == 0x37:
-                # VPCMPGTQ compares signed qword lanes.
-                _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                result = self._xmm_lane_combine(left, source, 64, "gt", bits)
-                self._write_vector(reg, result, bits)
-                return
-            if 0x38 <= opcode <= 0x3F:
-                bits_lane, signed = {0x38: (8, True), 0x39: (32, True),
-                                     0x3A: (16, False), 0x3B: (32, False),
-                                     0x3C: (8, True), 0x3D: (32, True),
-                                     0x3E: (16, False), 0x3F: (32, False)}[opcode]
-                _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                result = self._xmm_lane_minmax(
-                    left, source, bits_lane, signed, maximum=opcode >= 0x3C,
-                    total_bits=bits)
-                self._write_vector(reg, result, bits)
-                return
-            if opcode == 0x40:
-                # VPMULLD multiplies dword lanes, keeping the low halves.
-                _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                result = self._xmm_lane_combine(left, source, 32, "mul",
-                                                total_bits=bits)
                 self._write_vector(reg, result, bits)
                 return
             if opcode in VEX_BROADCAST_WIDTHS:

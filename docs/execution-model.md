@@ -294,6 +294,17 @@ are unchanged and REX.W is ignored. The native VEX forms share the
 same arithmetic, including newly direct VPMINUW and VPMAXUW in both
 widths, with the usual upper-half clearing for 128-bit VEX. See
 [Intel SDM, packed integer MIN/MAX and PMULLD](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+All fifty remaining binary integer lane-table VEX forms at 128 and
+256 bits now also use the shared interpreter and direct decoded Python
+JIT path: word low/high and rounded products, low dword products,
+signed/unsigned widening products, paired signed word multiply-add,
+signed/unsigned extrema, signed-or-zero lane projection, and qword
+equality/greater-than. The native high signed word product extracts
+bits from the unsigned representation of the exact signed product;
+all forms require the complete readable memory operand before publishing.
+The upper YMM half clears at 128 bits, and modeled flags are unchanged.
+The emitted engine delegates these VEX operations, rather than claiming
+independent native emission.
 Legacy PMULDQ, PCMPEQQ and PACKUSDW (SSE4.1), and PCMPGTQ
 (SSE4.2), join those compiled forms at 66 0F 38 28/29/2B/37.
 PMULDQ multiplies the signed low dword of each qword into a full
