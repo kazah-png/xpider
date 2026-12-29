@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Correct both VMOVSS/SD register encodings to use the independent
+  merge source and zero the unused XMM bits on memory loads. Require
+  reserved vvvv on memory forms, preserve exact scalar store spans
+  and decode the four opcode/prefix combinations directly in Python
+  JIT. Six regressions compare real AVX bytes and fault boundaries.
+
 - Make all twenty-eight packed AVX arithmetic forms require the complete
   source in a single readable span, and reject reserved vvvv for packed
   square root. Share the interpreter and decoded JIT arithmetic helper;

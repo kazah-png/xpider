@@ -4999,11 +4999,11 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
     }
     if ((vex.pp == 2 || vex.pp == 3) && (opcode == 0x10 || opcode == 0x11)) {
         /* VMOVSS/VMOVSD: a memory operand replaces the low lane and zeroes the
-         * rest, a register operand merges into vvvv, as the interpreter does. */
+         * rest; register forms use vvvv as their independent merge source. */
         unsigned lane_bits = vex.pp == 2 ? 32 : 64;
         uint64_t lane_mask;
         uint64_t value;
-        if (vex.bits != 128) return -1;
+        if (vex.bits != 128 || (op.kind != OP_REG && vex.vvvv != 0)) return -1;
         lane_mask = lane_bits == 32 ? 0xFFFFFFFFu : ~(uint64_t)0;
         if (opcode == 0x10) {
             if (op.kind == OP_REG) {
@@ -5023,7 +5023,7 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
         }
         read_vec(cpu, reg, 128, source);
         if (op.kind == OP_REG) {
-            read_vec(cpu, op.reg, 128, left);
+            read_vec(cpu, (int)vex.vvvv, 128, left);
             result[0] = (left[0] & ~lane_mask) | (source[0] & lane_mask);
             result[1] = left[1];
             write_vec(cpu, op.reg, 128, result);

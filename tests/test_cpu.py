@@ -4474,14 +4474,14 @@ class CPUTests(unittest.TestCase):
         self.assertEqual(cpu.xmm["xmm0"],
                          0xAAAAAAAAAAAAAAAA1122334455667788)
 
-        # Store forms update only the low lane of a register destination.
+        # Register 11 /r merges with vvvv, not the old destination.
         cpu = cpu_for(bytes.fromhex("c5 fa 11 c1 f4"))
         cpu.xmm.update({"xmm0": 0x1122334455667788,
                         "xmm1": 0xAAAAAAAAAAAAAAAA0000000000000000})
         cpu.ymm_high[1] = 0x1234
         cpu.run()
         self.assertEqual(cpu.xmm["xmm1"],
-                         0xAAAAAAAAAAAAAAAA0000000055667788)
+                         0x00000000000000001122334455667788)
         self.assertEqual(cpu.ymm_high[1], 0)
 
         cpu = cpu_for(bytes.fromhex("c5 fa 11 03 f4"))

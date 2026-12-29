@@ -8182,6 +8182,19 @@ and authored RGBA output through four CPU selections. No new resource
 or execution model and no physical GPU run; GPU remains 86%, exact
 weighted development remains 56.36%.
 
+### Independent scalar move review
+
+Four scalar AVX opcode/prefix combinations cover register merge
+in both encoding directions and exact m32/m64 loads and stores.
+The independent merge source is used for both register forms; memory
+loads clear all higher bits and memory forms reject reserved vvvv.
+Six [regressions](../tests/test_vex_scalar_move.py) compare 2,560
+raw transfers against exact GNU AVX guest bytes, including independent
+sources, aliases, RIP/SIB addresses and short/split/permission spans.
+Decoded Python JIT now handles these directly. No new instruction
+class, resource or hardware model is claimed: CPU remains 41% and
+weighted development remains 56.36%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

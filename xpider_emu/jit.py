@@ -794,6 +794,11 @@ def _decode_vex(window, address):
         load = opcode == 0x6F
         return length, _vex_move(reg, operand, bits, prefix == 1, load,
                                  next_rip), False
+    if prefix in (2, 3) and opcode in (0x10, 0x11):
+        if bits != 128 or (operand[0] != "reg" and vvvv != 0):
+            return None
+        return length, _vex_scalar_move(opcode, reg, vvvv, operand,
+                                        32 if prefix == 2 else 64, next_rip), False
     if prefix in (0, 1) and opcode in (0x51, 0x58, 0x59, 0x5C, 0x5D, 0x5E,
                                        0x5F):
         if opcode == 0x51 and vvvv != 0:
@@ -2606,6 +2611,15 @@ def _vex_half_to_single(reg, operand, bits, next_rip):
     def handler(cpu):
         cpu.rip = next_rip
         cpu._vex_half_to_single(reg, _guest_operand(cpu, operand, next_rip), bits)
+        return False
+    return handler
+
+
+def _vex_scalar_move(opcode, reg, first, operand, lane_bits, next_rip):
+    def handler(cpu):
+        cpu.rip = next_rip
+        cpu._vex_scalar_move(opcode, reg, first,
+                             _guest_operand(cpu, operand, next_rip), lane_bits)
         return False
     return handler
 

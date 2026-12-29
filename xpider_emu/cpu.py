@@ -2062,6 +2062,24 @@ class CPU:
                                          (source >> shift) & mask, lane_bits) << shift
         self._write_vector(reg, result, bits)
 
+    def _vex_scalar_move(self, opcode, reg, first, operand, lane_bits):
+        """Scalar AVX register merge or exact-width memory transfer."""
+        mask = (1 << lane_bits) - 1
+        if operand[0] != "reg" and first != 0:
+            raise UnsupportedInstruction("reserved scalar VEX move vvvv")
+        if opcode == 0x10:
+            value = self._read_vex_scalar(operand, lane_bits)
+            upper = self.xmm[f"xmm{first}"] & ~mask if operand[0] == "reg" else 0
+            self._write_vector(reg, upper | value, 128)
+        else:
+            value = self.xmm[f"xmm{reg}"] & mask
+            if operand[0] == "reg":
+                upper = self.xmm[f"xmm{first}"] & ~mask
+                self._write_vector(operand[1], upper | value, 128)
+            else:
+                self.memory.write(self._operand_address(operand),
+                                  value.to_bytes(lane_bits // 8, "little"))
+
     def _vex_scalar_fp(self, opcode, reg, first, operand, lane_bits):
         """One low lane from r/m, merged into the independent first source."""
         source = self._read_vex_scalar(operand, lane_bits)
@@ -2431,22 +2449,9 @@ class CPU:
                 if bits != 128:
                     raise UnsupportedInstruction(
                         f"unsupported 256-bit scalar VEX move at {start:#x}")
-                scalar_bits = 32 if prefix == 2 else 64
                 _, reg, rm = self._modrm(rex)
-                if opcode == 0x10:
-                    value = self._read_vex_scalar(rm, scalar_bits)
-                    merged = (self.xmm[f"xmm{vvvv}"]
-                              & ~((1 << scalar_bits) - 1)) | value
-                    self._write_vector(reg, merged, 128)
-                else:
-                    value = self.xmm[f"xmm{reg}"] & ((1 << scalar_bits) - 1)
-                    if rm[0] == "reg":
-                        merged = (self.xmm[f"xmm{rm[1]}"]
-                                  & ~((1 << scalar_bits) - 1)) | value
-                        self._write_vector(rm[1], merged, 128)
-                    else:
-                        self.memory.write(self._operand_address(rm),
-                                          value.to_bytes(scalar_bits // 8, "little"))
+                self._vex_scalar_move(opcode, reg, vvvv, rm,
+                                      32 if prefix == 2 else 64)
                 return
             if prefix in (0, 1) and opcode in (0x51, 0x58, 0x59, 0x5C,
                                                0x5D, 0x5E, 0x5F):

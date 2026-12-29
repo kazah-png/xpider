@@ -563,8 +563,16 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   the existing deterministic floating value policy; emitted blocks
   delegate these forms. The [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
   defines the merge and memory widths; no new MXCSR state, configurable
-  rounding/DAZ/FTZ or exception-flag behavior is modeled. VMOVSS/SD
-  and scalar conversions follow their separate existing paths.
+  rounding/DAZ/FTZ or exception-flag behavior is modeled.
+- VMOVSS/SD register forms (both 10 and 11 /r) merge the raw low
+  dword/qword of the second source into the independent vvvv first
+  source, including aliases; upper YMM bits clear. A memory load
+  reads exactly m32/m64 and zeros every higher bit; a memory store
+  writes only that span and leaves all vector registers untouched.
+  Memory forms require encoded vvvv=1111b, W is ignored, and this
+  bounded decoder accepts L=0 only. No floating conversion or flags
+  change. Interpreter, decoded Python JIT and direct native paths
+  match the Intel SDM; emitted blocks delegate these forms.
 - VZEROUPPER clears every upper half; VZEROALL clears the complete YMM
   registers.
 - [VBROADCASTSS/SD/F128 and VPBROADCASTB/W/D/Q, VBROADCASTI128](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
