@@ -2315,6 +2315,26 @@ without exposing or enumerating another real Windows heap.
   short-name substitution or host directory state are modeled.
   See [GetFullPathNameA](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfullpathnamea)
   and [GetFinalPathNameByHandleA](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfinalpathnamebyhandlea).
+- The tree-only [GetLongPathNameW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getlongpathnamew)
+  and [GetShortPathNameW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getshortpathnamew),
+  plus their A counterparts, validate an existing file or inferred
+  directory using the same immutable name lookup. This tree has no
+  generated short names or alternate long-name aliases, so both calls
+  return the supplied spelling unchanged (including relative/rooted
+  form, case and slash spelling), not the canonical absolute path.
+  They match the documented no-alias fallback, not an NTFS 8.3
+  implementation. A literal name containing a tilde is only an
+  ordinary name; no alias is synthesized. The checked input is
+  at most 260 UTF-16 code units or 260 ASCII bytes including NUL.
+  A short low-DWORD capacity returns required units including NUL,
+  without touching the output. Success returns units excluding NUL,
+  preserves last error and writes only the complete string; exact
+  in-place or overlapping destinations are allowed after snapshotting
+  the input. Missing leaf/parent report 2/3 respectively, malformed
+  paths or invalid spans report 87. No host paths, directory changes,
+  handle creation, alias generation or file cursor changes occur.
+  An ASCII relative name stays ASCII even within a wide-only directory,
+  unlike an absolute canonical-output query.
 - [`kernel32!CreateFileW`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)
   resolves a guest path to its base name (full canonical relative path
   in tree mode) and reads all seven Win64

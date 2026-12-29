@@ -64,6 +64,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Supply GetLongPathNameA/W and GetShortPathNameA/W for the explicit
+  immutable tree. In the absence of an alias table, preserve the
+  spelling of an existing name with exact bounded output. Six tests
+  cover case/relative paths, Unicode, missing names, aliases, sizes
+  and repeated imported calls.
+
 - Implement VOP3A unsigned short V_ADD_NC_U16 and V_SUB_NC_U16,
   including independent source/destination half selection and optional
   widened-result saturation. Keep the opposite destination half and

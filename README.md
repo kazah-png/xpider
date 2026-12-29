@@ -129,7 +129,9 @@ In tree mode, GetCurrentDirectoryW and SetCurrentDirectoryW query or change
 the process's inferred directory within `C:\Xpider`, with consistent relative
 path lookup and PEB metadata. GetFullPathNameW resolves those same canonical
 paths (including missing leaves) with checked UTF-16 output and an optional
-file-part pointer. GetFinalPathNameByHandleW returns the normalized synthetic path
+file-part pointer. GetLongPathNameA/W and GetShortPathNameA/W check existing
+names and retain their supplied spelling (no generated 8.3 aliases).
+GetFinalPathNameByHandleW returns the normalized synthetic path
 of a live file or directory independently of the current directory; the
 default form begins with `\\?\C:\Xpider` and can be reopened in the same
 tree, and VOLUME_NAME_NONE returns the driveless form. Only these two

@@ -8107,6 +8107,20 @@ The existing deterministic arithmetic policy and emitted delegation
 remain; no MXCSR model is added. This closes a correctness gap in
 an existing CPU class, so CPU remains 41%, weighted development 56.33%.
 
+### Independent no-alias path-name query review
+
+Four A/W long/short name queries validate an existing virtual tree
+identity and return its supplied spelling; no 8.3 aliases are made.
+The documented no-alias fallback uses bounded exact byte/code-unit
+counts, preserving directory context, cursors and handle inventory.
+Six [regressions](../tests/test_vfs_path_names.py) cover 4,096 seeded
+relative/rooted/current-directory lookups, Unicode and literal tilde
+names, missing leaves/parents, malformed namespaces, exact output
+spans and overlapping inputs, and repeated authored imports across
+four CPU selections. This is further naming metadata in the existing
+read-only tree, not additional storage allocation or native filesystem
+behavior. Kernel stays 48%, storage 5%, weighted development 56.33%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

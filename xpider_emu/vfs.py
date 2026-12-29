@@ -1400,6 +1400,35 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             return fail(error)
         return publish_path(data, offset, capacity, output, file_part, wide=wide)
 
+    def get_existing_path_name(pointer=0, output=0, capacity=0, *_rest, wide=True):
+        # The tree contains only ordinary names: no 8.3 alias table is
+        # generated and there is no alternate long-name spelling. Both
+        # name conversions return the supplied spelling of an existing
+        # identity, preserving absolute/relative syntax, case and separators.
+        if (type(pointer) is not int or not 0 < pointer < 1 << 64
+                or type(capacity) is not int or not 0 <= capacity < 1 << 64):
+            return fail(ERROR_INVALID_PARAMETER)
+        name = (_read_utf16(memory, pointer, CURRENT_DIRECTORY_UNITS)
+                if wide else _read_ascii_path(memory, pointer))
+        if name is None:
+            return fail(ERROR_INVALID_PARAMETER)
+        _, error = table.named_information(name)
+        if error:
+            return fail(error)
+        data = name.encode("utf-16-le" if wide else "ascii") + bytes(2 if wide else 1)
+        units = len(data) // (2 if wide else 1)
+        if (capacity & 0xFFFFFFFF) < units:
+            return units
+        if type(output) is not int or not 0 < output < 1 << 64:
+            return fail(ERROR_INVALID_PARAMETER)
+        # Input is captured before publishing; in-place and other
+        # overlapping destinations cannot change name resolution.
+        try:
+            memory.write(output, data)
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        return units - 1
+
     def get_final_path_name(handle=0, output=0, capacity=0, flags=0, *_rest, wide=True):
         data, error = table.final_path(handle, flags & 0xFFFFFFFF)
         if error:
@@ -1632,6 +1661,10 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             ("kernel32.dll", "GetCurrentDirectoryA"): partial(get_current_directory, wide=False),
             ("kernel32.dll", "SetCurrentDirectoryA"): partial(set_current_directory, wide=False),
             ("kernel32.dll", "GetFullPathNameA"): partial(get_full_path_name, wide=False),
+            ("kernel32.dll", "GetLongPathNameW"): get_existing_path_name,
+            ("kernel32.dll", "GetLongPathNameA"): partial(get_existing_path_name, wide=False),
+            ("kernel32.dll", "GetShortPathNameW"): get_existing_path_name,
+            ("kernel32.dll", "GetShortPathNameA"): partial(get_existing_path_name, wide=False),
             ("kernel32.dll", "SearchPathW"): search_path,
             ("kernel32.dll", "SearchPathA"): partial(search_path, wide=False),
             ("kernel32.dll", "GetFinalPathNameByHandleA"): partial(get_final_path_name, wide=False),
@@ -1654,6 +1687,7 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
 FILE_TREE_SYMBOLS = ("GetCurrentDirectoryW", "SetCurrentDirectoryW", "GetFullPathNameW",
                      "GetFinalPathNameByHandleW", "GetCurrentDirectoryA", "SetCurrentDirectoryA",
                      "GetFullPathNameA", "GetFinalPathNameByHandleA", "SearchPathW", "SearchPathA",
+                     "GetLongPathNameW", "GetLongPathNameA", "GetShortPathNameW", "GetShortPathNameA",
                      "GetLogicalDrives", "GetLogicalDriveStringsW",
                      "GetDriveTypeW", "GetVolumeInformationW", "GetVolumeInformationByHandleW",
                      "GetLogicalDriveStringsA", "GetDriveTypeA", "GetVolumeInformationA",
