@@ -8018,6 +8018,20 @@ existing conversion and lane-packing behavior without a new
 resource or execution model; GPU stays 86%, exact weighted
 development stays 56.33%.
 
+### Independent VEX bit-test execution review
+
+All six VPTEST/VTESTPS/VTESTPD forms now share a decoded Python
+JIT reduction with the interpreter. Native memory reads preflight
+the entire m128/m256 in one readable mapping. Both complete vectors
+and DF are unchanged; flags retire only after a checked read.
+Six additional [regressions](../tests/test_vex_test.py) cover exact
+register and memory encodings, both widths, aliases, flag consumers,
+every physical bit, seeded operands, and short, split and
+execute-only spans. The same 3,840 instruction encodings are exercised
+with the GNU x86-64 AVX oracle. Emitted blocks still delegate.
+This closes an existing path and memory-consistency gap, not a new
+CPU execution class; CPU remains 41%, weighted development 56.33%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

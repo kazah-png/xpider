@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Route all six VPTEST/VTESTPS/VTESTPD forms through decoded Python
+  JIT, and require a single full readable native vector span before
+  changing flags. Preserve DF and both entire vector registers.
+  Six additional regressions exercise exact bytes, flag consumers,
+  unaligned RIP/SIB operands and fault atomicity.
+
 - Route all twelve packed VEX shuffles (VPSHUFD/HW/LW, VSHUFPS/PD
   and VPSHUFB at both vector widths) through decoded Python JIT and
   a single native handler. Require a complete readable vector span

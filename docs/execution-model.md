@@ -532,8 +532,9 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   sign bit of each 32-bit or 64-bit lane; payloads are not interpreted as
   floating-point numbers. All three clear the modeled PF, SF and OF,
   preserve both complete vector registers (including the high halves for
-  VEX.128), and check the full unaligned memory operand before publishing
-  flags. VEX.vvvv must be encoded as 1111b; VEX.W is ignored for VPTEST
+  VEX.128) and DF. Interpreter, decoded JIT and direct native execution
+  require the full unaligned memory operand in a single readable mapping
+  before publishing flags. VEX.vvvv must be encoded as 1111b; VEX.W is ignored for VPTEST
   but must be zero for VTESTPS/PD. See the [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 - VEX scalar arithmetic clears the unused destination bits, while VMOVSS/SD
   and the scalar conversions copy their upper bits from the vvvv source.

@@ -199,9 +199,9 @@ pre-instruction flags.
 VPTEST, VTESTPS and VTESTPD now run directly in the native core, at
 both vector lengths. They reduce independent qwords into two accumulated
 bitwise tests (all bits or the lane sign mask), publish the five modeled
-flags only after the full source read, and never write either vector.
-The Python block and emitted block engines still use their fallback
-boundary for these flag-setting VEX instructions.
+flags only after the full source read in a single readable mapping,
+and never write either vector. The decoded Python block handler shares
+the interpreter reduction; emitted blocks delegate these VEX forms.
 
 The seven flag-neutral scalar BMI2 forms (SHLX/SARX/SHRX, PEXT/PDEP,
 MULX and RORX) now execute directly in the native core, rather than

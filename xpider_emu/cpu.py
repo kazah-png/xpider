@@ -1932,6 +1932,18 @@ class CPU:
                 f"unaligned {bits}-bit vector operand at {address:#x}")
         self.memory.write(address, value.to_bytes(bits // 8, "little"))
 
+    def _vex_test_flags(self, opcode, reg, operand, bits):
+        """Reduce one complete pair of raw vectors before publishing flags."""
+        source = self._read_vex_operand(operand, bits, aligned=False)
+        destination = self._read_vector(reg, bits)
+        if opcode != 0x17:
+            lane_bits = 32 if opcode == 0x0E else 64
+            source &= sum(1 << (i + lane_bits - 1)
+                          for i in range(0, bits, lane_bits))
+        self.flags["zf"] = (destination & source) == 0
+        self.flags["cf"] = (source & ~destination) == 0
+        self.flags["pf"] = self.flags["sf"] = self.flags["of"] = False
+
     def _vex_sign_mask(self, reg, source, bits, lane_bits):
         """Collect raw lane sign bits into a zero-extended DWORD."""
         value = self._read_vector(source, bits)
@@ -2836,15 +2848,7 @@ class CPU:
                 if vvvv != 0 or (opcode != 0x17 and rex & 8):
                     raise UnsupportedInstruction(f"reserved vector test encoding at {start:#x}")
                 _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                destination = self._read_vector(reg, bits)
-                if opcode != 0x17:
-                    lane_bits = 32 if opcode == 0x0E else 64
-                    source &= sum(1 << (i + lane_bits - 1)
-                                  for i in range(0, bits, lane_bits))
-                self.flags["zf"] = (destination & source) == 0
-                self.flags["cf"] = (source & ~destination) == 0
-                self.flags["pf"] = self.flags["sf"] = self.flags["of"] = False
+                self._vex_test_flags(opcode, reg, rm, bits)
                 return
             if opcode in (0x1C, 0x1D, 0x1E):
                 # Encoded VEX.vvvv must be all ones for this unary input.

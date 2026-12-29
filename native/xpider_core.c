@@ -4796,6 +4796,13 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
                         : UINT64_MAX;
         if (vex.vvvv != 0 || (opcode != 0x17 && (vex.rex & 8))) return -1;
         if (!decode_modrm(cpu, vex.rex, &reg, &op)) return 0;
+        if (op.kind != OP_REG) {
+            uint64_t address = address_of(cpu, &op, cpu->rip);
+            if (find_segment(cpu, address, vex.bits / 8, XPIDER_PERM_READ) == NULL) {
+                raise_fault(cpu, XPIDER_FAULT_READ, address);
+                return 0;
+            }
+        }
         if (!read_vec_operand(cpu, &op, vex.bits, 0, cpu->rip, source)) return 0;
         read_vec(cpu, reg, vex.bits, left);
         for (index = 0; index < words; index++) {
