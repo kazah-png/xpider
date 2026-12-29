@@ -20,7 +20,7 @@ bytes were overwritten.
 """
 
 from .cpu import (BMI2_NEUTRAL_FORMS, BMI_FLAG_FORMS, BMI_FLAG_GROUP, DivideError, PACKED_COUNT_SHIFTS, PACKED_WIDEN_SIZES, REGISTERS,
-                  VEX_BROADCAST_WIDTHS, VEX_IMMEDIATE_SHIFTS, VEX_SHUFFLE_FORMS, VEX_VARIABLE_SHIFTS)
+                  VEX_BROADCAST_WIDTHS, VEX_IMMEDIATE_SHIFTS, VEX_SIGN_MASK_FORMS, VEX_SHUFFLE_FORMS, VEX_VARIABLE_SHIFTS)
 from .memory import MemoryFault
 
 
@@ -668,6 +668,11 @@ def _decode_vex(window, address):
             next_rip += 1
         return length, _bmi2_neutral(bmi2, reg, vvvv, operand, width,
                                      immediate, next_rip), False
+    sign_mask = VEX_SIGN_MASK_FORMS.get((prefix, opcode)) if map_id == 1 else None
+    if sign_mask is not None:
+        if vvvv != 0 or operand[0] != "reg":
+            return None
+        return length, _vex_sign_mask(reg, operand[1], bits, sign_mask, next_rip), False
     shuffle = VEX_SHUFFLE_FORMS.get((map_id, prefix, opcode))
     if shuffle is not None:
         extra = 0 if shuffle == 5 else 1
@@ -2184,6 +2189,15 @@ def _sse_string_compare(opcode, reg, operand, immediate, width, next_rip, *, vex
         cpu.rip = next_rip
         cpu._packed_string_compare(opcode, reg, _guest_operand(cpu, operand, next_rip),
                                     immediate, width, vex=vex)
+        return False
+
+    return handler
+
+
+def _vex_sign_mask(reg, source, bits, lane_bits, next_rip):
+    def handler(cpu):
+        cpu.rip = next_rip
+        cpu._vex_sign_mask(reg, source, bits, lane_bits)
         return False
 
     return handler

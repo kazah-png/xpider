@@ -516,6 +516,16 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   to 16 bytes (Intel SDM Type 4 exception rules); misalignment or a
   short/inaccessible span faults before any flag update. REX.W is
   ignored; both Python and native block engines compile this form.
+- VMOVMSKPS, VMOVMSKPD and VPMOVMSKB extract raw sign bits from
+  register-only XMM/YMM sources at both vector widths, in increasing
+  lane order. The four/eight dword, two/four qword or sixteen/thirty-two
+  byte signs form a zero-extended DWORD in the general register
+  destination; the entire source register and all modeled flags are
+  preserved (including the upper YMM half for VEX.128). Both prefix
+  lengths are accepted where encodable, W is ignored, encoded vvvv
+  must be 1111b, and memory forms are rejected before accessing data.
+  The Python JIT decodes all six forms directly; the native core runs
+  the same register-only subset, without claiming AVX/AVX2 CPUID support.
 - VPTEST (128 and 256 bits) reduces the entire pair of source vectors
   into ZF (no intersecting bits) and CF (second source is a subset of the
   first). VTESTPS and VTESTPD perform the same reductions over just the

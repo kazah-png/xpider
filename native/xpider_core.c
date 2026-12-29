@@ -4753,6 +4753,23 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
         if (handled != -2) return handled;
     }
     words = vex.bits / 64;
+    if (vex.map == 1 &&
+            ((opcode == 0x50 && vex.pp <= 1) || (opcode == 0xD7 && vex.pp == 1))) {
+        /* VMOVMSKPS/PD and VPMOVMSKB: WIG, register-only, reserved vvvv.
+         * All six forms write a zero-extended DWORD and keep the vector. */
+        uint64_t mask = 0;
+        if (vex.vvvv != 0) return -1;
+        if (!decode_modrm(cpu, vex.rex, &reg, &op)) return 0;
+        if (op.kind != OP_REG) return -1;
+        lane_bits = opcode == 0xD7 ? 8u : vex.pp == 1 ? 64u : 32u;
+        read_vec(cpu, op.reg, vex.bits, source);
+        for (index = 0; index < vex.bits / lane_bits; index++) {
+            unsigned bit = index * lane_bits + lane_bits - 1;
+            mask |= ((source[bit / 64] >> (bit % 64)) & 1u) << index;
+        }
+        write_reg(cpu, reg, mask, 32);
+        return 1;
+    }
     if (vex.map == 1 && vex.pp == 0 && opcode == 0x77) {
         for (index = 0; index < 16; index++) {
             if (vex.bits == 256) {

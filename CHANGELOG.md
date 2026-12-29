@@ -52,6 +52,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Implement all six VMOVMSKPS/PD and VPMOVMSKB register-only AVX/AVX2
+  forms with both vector widths. Raw sign extraction zero-extends the
+  GPR result without altering vector data or flags. Decoded JIT and
+  direct native execution reserve vvvv and ignore W. Six regressions
+  cover every physical source bit, raw floating encodings, extended
+  registers, rejected forms and actual hardware byte execution.
+
 - Retain the original supplied frame extent and selected half-open
   play bounds for every admitted PCM buffer. GetVoicePlayRegions
   exposes the current and pending regions in an exact 128-byte

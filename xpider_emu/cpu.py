@@ -88,6 +88,7 @@ PACKED_COUNT_SHIFTS = {
 
 # Packed shuffles with the same two independent 128-bit groups.
 # The numbered unary kinds use an imm8 and reserved encoded vvvv.
+VEX_SIGN_MASK_FORMS = {(0, 0x50): 32, (1, 0x50): 64, (1, 0xD7): 8}
 VEX_SHUFFLE_FORMS = {(1, 1, 0x70): 0, (1, 2, 0x70): 1, (1, 3, 0x70): 2,
                      (1, 0, 0xC6): 3, (1, 1, 0xC6): 4, (2, 1, 0x00): 5}
 
@@ -1931,6 +1932,11 @@ class CPU:
                 f"unaligned {bits}-bit vector operand at {address:#x}")
         self.memory.write(address, value.to_bytes(bits // 8, "little"))
 
+    def _vex_sign_mask(self, reg, source, bits, lane_bits):
+        """Collect raw lane sign bits into a zero-extended DWORD."""
+        value = self._read_vector(source, bits)
+        self._write_reg(reg, self._xmm_sign_mask(value, bits // lane_bits, lane_bits), 32)
+
     def _vex_shuffle(self, kind, reg, first, operand, bits, immediate):
         """Raw lane-local shuffles with one exact source snapshot."""
         source = self._read_vex_operand(operand, bits, aligned=False)
@@ -2306,6 +2312,15 @@ class CPU:
             bits = 256 if second & 4 else 128
             prefix = second & 3
         opcode = self._fetch(1)
+        sign_mask = VEX_SIGN_MASK_FORMS.get((prefix, opcode)) if map_id == 1 else None
+        if sign_mask is not None:
+            if vvvv != 0:
+                raise UnsupportedInstruction(f"reserved VEX sign mask vvvv at {start:#x}")
+            _, reg, rm = self._modrm(rex)
+            if rm[0] != "reg":
+                raise UnsupportedInstruction(f"VEX sign mask requires a vector register at {start:#x}")
+            self._vex_sign_mask(reg, rm[1], bits, sign_mask)
+            return
         shuffle = VEX_SHUFFLE_FORMS.get((map_id, prefix, opcode))
         if shuffle is not None:
             if shuffle < 3 and vvvv != 0:
