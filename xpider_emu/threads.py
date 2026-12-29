@@ -54,7 +54,7 @@ THREAD_SYMBOLS = frozenset(("CreateThread", "GetCurrentThread", "GetCurrentThrea
                             "GetLastError", "SetLastError", "GetCurrentProcess",
                             "GetCurrentProcessId", "GetProcessId", "GetProcessIdOfThread", "GetProcessTimes",
                             "GetProcessHandleCount", "GetProcessIoCounters", "GetThreadIOPendingFlag",
-                            "GetSystemTimes",
+                            "GetSystemTimes", "QueryProcessCycleTime", "QueryThreadCycleTime",
                             "SuspendThread", "ResumeThread", "GetThreadPriority", "SetThreadPriority",
                             "GetThreadGroupAffinity", "SetThreadGroupAffinity", "SetThreadAffinityMask",
                             "GetThreadIdealProcessorEx", "SetThreadIdealProcessorEx",
@@ -684,6 +684,33 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None, *
         return write_times((created, exited, kernel, user), threads[0].creation_tick,
                            exit_tick, sum(t.execution_ticks for t in threads))
 
+    def write_cycle_time(output, ticks):
+        # A cycle here is one recorded synthetic dispatch, not a host CPU
+        # counter or the elapsed virtual clock. Saturate the raw count,
+        # independently of the FILETIME conversion used by Get*Times.
+        if type(output) is not int or not 0 < output <= (1 << 64)-8:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        try:
+            scheduler.memory.write(output, min(FILETIME_MAX, ticks).to_bytes(8, "little"))
+        except MemoryFault:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        return 1
+
+    def query_thread_cycle_time(handle=0, output=0, *_args):
+        index = thread_index(handle) if type(handle) is int else None
+        if index is None:
+            set_last_error(ERROR_INVALID_HANDLE)
+            return 0
+        return write_cycle_time(output, scheduler.threads[index].execution_ticks)
+
+    def query_process_cycle_time(handle=0, output=0, *_args):
+        if type(handle) is not int or handle != CURRENT_PROCESS:
+            set_last_error(ERROR_INVALID_HANDLE)
+            return 0
+        return write_cycle_time(output, sum(t.execution_ticks for t in scheduler.threads))
+
     def get_system_times(idle=0, kernel=0, user=0, *_args):
         # Windows permits any of the three outputs to be omitted. In
         # this one-processor synthetic system no kernel instructions or
@@ -726,6 +753,8 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None, *
         "GetProcessIoCounters": get_process_io_counters,
         "GetThreadIOPendingFlag": get_thread_io_pending,
         "GetSystemTimes": get_system_times,
+        "QueryProcessCycleTime": query_process_cycle_time,
+        "QueryThreadCycleTime": query_thread_cycle_time,
         "GetProcessIdOfThread": get_process_id_of_thread,
         "SuspendThread": suspend_thread,
         "ResumeThread": resume_thread,

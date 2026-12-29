@@ -1481,6 +1481,22 @@ available; the runtime does not require host ADX or change CPUID.
   validation and last-error convention. No host or asynchronous I/O
   manager is consulted.
 - With `--win32-threads`,
+  [`QueryThreadCycleTime`](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-querythreadcycletime)
+  accepts a current-thread pseudo-handle or issued unclosed worker
+  handle, including a retained exited worker.
+  [`QueryProcessCycleTime`](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryprocesscycletime)
+  accepts only the current-process pseudo-handle. Both write exactly
+  one unsigned QWORD. The synthetic cycle unit is one recorded guest
+  dispatch, including the query's dispatch when called from guest code;
+  the process sum retains closed-worker history. Idle jumps, time spent
+  blocked while another thread runs and external clock edits do not
+  add cycles to that thread. The raw count saturates at uint64
+  independently of FILETIME scaling. Invalid handles return 0/error 6;
+  invalid exact output spans return 0/error 87 without writing the
+  output. Success returns 1 and preserves last error. These are not
+  physical CPU counters or an elapsed-time conversion; no host sampling
+  or separate kernel execution occurs.
+- With `--win32-threads`,
   [`GetSystemTimes`](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getsystemtimes)
   accepts three independently optional eight-byte FILETIME output
   records (idle, kernel and user). The scheduler accounts for the

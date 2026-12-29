@@ -52,6 +52,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Expose QueryThreadCycleTime and QueryProcessCycleTime as checked
+  QWORD snapshots of raw synthetic dispatch counts, independent of
+  FILETIME scaling and idle clock jumps. Retained exited workers are
+  queryable and the total includes closed workers. Six regressions
+  cover seeded scheduling history, saturation, exact spans, lifetime
+  and repeated Win64 imports.
+
 - Admit finite loop descriptors when replacing or appending any of the
   seventeen supported PCM source formats, including planar surround.
   Reuse exact interleaved/plane snapshot and normalization checks;
