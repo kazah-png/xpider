@@ -13,7 +13,8 @@ ENVIRONMENT_SYMBOLS = ("GetCommandLineW", "GetEnvironmentVariableW",
                        "GetStartupInfoW", "GetStartupInfoA", "GetStdHandle",
                        "SetStdHandle", "SetStdHandleEx",
                        "GetEnvironmentVariableA", "ExpandEnvironmentStringsA",
-                       "SetEnvironmentVariableA")
+                       "SetEnvironmentVariableA", "GetEnvironmentStringsA",
+                       "FreeEnvironmentStringsA")
 MAX_STRING_BYTES = MAX_ENVIRONMENT_BYTES
 # Separate from the bounded file-view, heap, and VRAM arenas.
 ENVIRONMENT_COPY_BASE = 0x7FF700000000
@@ -244,28 +245,38 @@ def environment_services(memory, startup, environment, *, set_last_error=None,
         return store(output, capacity, payload, include_nul=True, source=(source, size),
                      unit=1 if ansi else 2)
 
-    def get_strings(*_args):
+    def get_strings(*_args, ansi=False):
+        # Both encodings share the same bounded ownership budget. Project
+        # the full immutable current snapshot before allocating any slot.
+        payload = block
+        if ansi:
+            try:
+                payload = block.decode("utf-16-le").encode("ascii")
+            except UnicodeEncodeError:
+                return fail(ERROR_NO_UNICODE_TRANSLATION)
         # Distinct bounded slots; only the exact byte extent is mapped.
         for slot in range(MAX_ENVIRONMENT_COPIES):
             address = ENVIRONMENT_COPY_BASE + slot * MAX_ENVIRONMENT_BYTES
             if address in copies:
                 continue
-            if any(start < address + len(block) and address < stop
+            if any(start < address + len(payload) and address < stop
                    for start, stop in memory.mapped_ranges()):
                 continue
             try:
-                token = memory.map(address, len(block), "r", block)
+                token = memory.map(address, len(payload), "r", payload)
             except MemoryError:
                 return fail(ERROR_NOT_ENOUGH_MEMORY)
-            copies[address] = (len(block), token)
+            copies[address] = (len(payload), token, ansi)
             return address
         return fail(ERROR_NOT_ENOUGH_MEMORY)
 
-    def free_strings(address=0, *_args):
+    def free_strings(address=0, *_args, ansi=False):
         if type(address) is not int or address not in copies:
             return fail(ERROR_INVALID_PARAMETER)
         try:
-            size, token = copies[address]
+            size, token, owned_ansi = copies[address]
+            if owned_ansi != ansi:
+                return fail(ERROR_INVALID_PARAMETER)
             memory.unmap(address, size, token=token)
         except ValueError:
             # Never free an unrelated replacement at the same address.
@@ -342,7 +353,9 @@ def environment_services(memory, startup, environment, *, set_last_error=None,
                               set_standard_handle_ex,
                               lambda *args: get_variable(*args, ansi=True),
                               lambda *args: expand_variables(*args, ansi=True),
-                              lambda *args: set_variable(*args, ansi=True)))}
+                              lambda *args: set_variable(*args, ansi=True),
+                              lambda *args: get_strings(*args, ansi=True),
+                              lambda *args: free_strings(*args, ansi=True)))}
 
 
 def environment_service_placeholders():

@@ -76,6 +76,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add GetEnvironmentStringsA and FreeEnvironmentStringsA over the
+  same explicit environment as their wide counterparts. Exact read-only
+  ASCII snapshots share the existing 32-slot quota and require their
+  matching release function; non-ASCII entries fail without allocating.
+  Six regressions cover mixed mutations, lifetimes and guest imports.
+
+
 - Add six signed and unsigned 16-bit VOP3A minimum, maximum and
   median forms with all four independent OP_SEL bits. Preserve the
   other destination half and inactive lanes. Six regressions compare

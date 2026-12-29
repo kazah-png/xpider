@@ -8195,6 +8195,20 @@ Decoded Python JIT now handles these directly. No new instruction
 class, resource or hardware model is claimed: CPU remains 41% and
 weighted development remains 56.36%.
 
+### Independent ASCII environment enumeration review
+
+Two additional environment imports allocate and release exact,
+read-only ASCII snapshots of the same live explicit environment.
+All names and values must be representable, including for empty
+blocks with two terminal bytes. The encoding-specific release
+checks and existing 32-slot quota are shared with the wide copies.
+Six [regressions](../tests/test_environment_copy_ansi.py) cover
+129 block sizes, 2,048 mixed A/W mutations and a retained independent
+snapshot ledger, full quotas, mapping replacement, invalid frees and
+repeated authored imports on four CPU selections. No OEM code-page,
+host environment or process behavior is added. Kernel remains 48%;
+weighted development remains 56.36%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

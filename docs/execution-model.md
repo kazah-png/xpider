@@ -1695,12 +1695,18 @@ available; the runtime does not require host ADX or change CPUID.
   APIs inform the bounded ABI. `GetEnvironmentStringsW()` allocates a
   separate exact read-only, non-executable copy of the same key-sorted
   UTF-16 block, including two terminating NUL code units even when empty.
-  Up to 32 live copies occupy distinct slots in a synthetic 2 MiB arena
+  `GetEnvironmentStringsA()` projects the entire current block into
+  strict ASCII, including the double byte NUL. Unlike Windows' OEM code
+  page, this deterministic subset returns 0/error 1113 if any name or
+  value is unrepresentable, before allocating a slot.
+  Up to 32 live copies across both encodings occupy distinct slots in a synthetic 2 MiB arena
   (base `0x7FF700000000`); each slot is 64 KiB, but only the actual content
   is mapped. Occupied spans are skipped and the guest memory quota applies.
-  `FreeEnvironmentStringsW(pointer)` accepts only a live exact copy base;
+  `FreeEnvironmentStringsA/W(pointer)` accepts only a live exact copy base
+  with the matching encoding;
   it releases that mapping, not the PEB buffer or any other copy. Addresses
   may be reused after release. Mapping ownership is checked before unmapping.
+  Earlier snapshots survive mutations, including changes to non-ASCII values.
   Exhaustion returns 0/error 8; an invalid free returns 0/error 87; both
   successful operations preserve optional thread last error. See the public
   [enumeration](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-getenvironmentstringsw)
