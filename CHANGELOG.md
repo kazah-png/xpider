@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Complete the twenty-four packed VEX move forms, including the missing
+  VMOVUPD/APD load and store encodings at both widths. Reserve vvvv on
+  all packed moves and preflight complete native spans before reads or
+  stores. Preserve raw bits, alignment checks, flags and alias behavior.
+  Six regressions compare actual guest bytes against AVX hardware.
+
 - Correct both VMOVSS/SD register encodings to use the independent
   merge source and zero the unused XMM bits on memory loads. Require
   reserved vvvv on memory forms, preserve exact scalar store spans

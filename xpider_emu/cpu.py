@@ -88,6 +88,15 @@ PACKED_COUNT_SHIFTS = {
 
 # Packed shuffles with the same two independent 128-bit groups.
 # The numbered unary kinds use an imm8 and reserved encoded vvvv.
+# (mandatory prefix, opcode) -> (aligned, load direction)
+VEX_PACKED_MOVES = {
+    (p, op): (op in (0x28, 0x29), op in (0x10, 0x28))
+    for p in (0, 1) for op in (0x10, 0x11, 0x28, 0x29)
+}
+VEX_PACKED_MOVES.update({
+    (p, op): (p == 1, op == 0x6F)
+    for p in (1, 2) for op in (0x6F, 0x7F)
+})
 VEX_SIGN_MASK_FORMS = {(0, 0x50): 32, (1, 0x50): 64, (1, 0xD7): 8}
 VEX_SHUFFLE_FORMS = {(1, 1, 0x70): 0, (1, 2, 0x70): 1, (1, 3, 0x70): 2,
                      (1, 0, 0xC6): 3, (1, 1, 0xC6): 4, (2, 1, 0x00): 5}
@@ -2402,11 +2411,15 @@ class CPU:
                     self.ymm_high[index] = 0
             return
         if map_id == 1:
-            if prefix == 0 and opcode in (0x10, 0x11, 0x28, 0x29):
-                # VMOVUPS/VMOVAPS in 128- or 256-bit form.
-                aligned = opcode in (0x28, 0x29)
+            move = VEX_PACKED_MOVES.get((prefix, opcode))
+            if move is not None:
+                # All packed moves reserve vvvv; W is ignored, and register
+                # forms have no alignment restriction.
+                if vvvv != 0:
+                    raise UnsupportedInstruction(f"reserved VEX move vvvv at {start:#x}")
+                aligned, load = move
                 _, reg, rm = self._modrm(rex)
-                if opcode in (0x10, 0x28):
+                if load:
                     self._write_vector(reg, self._read_vex_operand(rm, bits, aligned), bits)
                 else:
                     self._write_vex_operand(rm, self._read_vector(reg, bits),
@@ -2433,16 +2446,6 @@ class CPU:
                         f"VMOVQ requires 128 bits at {start:#x}")
                 _, reg, rm = self._modrm(rex)
                 self._write_vector(reg, self._read_vex_scalar(rm, 64), 128)
-                return
-            if prefix in (1, 2) and opcode in (0x6F, 0x7F):
-                # VMOVDQA (66) and VMOVDQU (F3).
-                aligned = prefix == 1
-                _, reg, rm = self._modrm(rex)
-                if opcode == 0x6F:
-                    self._write_vector(reg, self._read_vex_operand(rm, bits, aligned), bits)
-                else:
-                    self._write_vex_operand(rm, self._read_vector(reg, bits),
-                                            bits, aligned)
                 return
             if prefix in (2, 3) and opcode in (0x10, 0x11):
                 # VMOVSS (F3) and VMOVSD (F2); scalar forms are 128-bit only.

@@ -8236,6 +8236,19 @@ Kernel stays at 48%: this is another bounded process-data query, not
 broader process creation or execution. Weighted development remains
 56.36%.
 
+### Independent packed VEX move review
+
+Twenty-four packed move encodings now share the checked vector transfer
+rules, adding the eight VMOVUPD/APD forms. The native engine preflights
+one complete memory span before any qword transfers; all three engines
+reject nonreserved vvvv. Six [regressions](../tests/test_vex_packed_moves.py)
+cover 15,360 raw register/memory cases against independently expected
+bytes and the same GNU AVX hardware instruction streams, alignment,
+aliases, exact RIP/SIB spans, short and split mappings and unchanged
+state on faults. CPU remains 41%, weighted development 56.36%: this
+completes and corrects an existing instruction family, not a new
+execution class.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

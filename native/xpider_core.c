@@ -4972,24 +4972,26 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
     if (vex.map != 1) return -1;
     if (!decode_modrm(cpu, vex.rex, &reg, &op)) return 0;
     next_rip = cpu->rip;
-    if (vex.pp == 0 && (opcode == 0x10 || opcode == 0x28)) {
-        aligned = opcode == 0x28;
-        if (!read_vec_operand(cpu, &op, vex.bits, aligned, next_rip, source))
-            return 0;
-        write_vec(cpu, reg, vex.bits, source);
-        return 1;
-    }
-    if (vex.pp == 0 && (opcode == 0x11 || opcode == 0x29)) {
-        aligned = opcode == 0x29;
-        read_vec(cpu, reg, vex.bits, source);
-        return write_vec_operand(cpu, &op, vex.bits, aligned, next_rip,
-                                 source) ? 1 : 0;
-    }
-    if ((vex.pp == 1 || vex.pp == 2) && (opcode == 0x6F || opcode == 0x7F)) {
-        aligned = vex.pp == 1;
-        if (opcode == 0x6F) {
-            if (!read_vec_operand(cpu, &op, vex.bits, aligned, next_rip,
-                                  source)) return 0;
+    if (((vex.pp == 0 || vex.pp == 1)
+            && (opcode == 0x10 || opcode == 0x11 || opcode == 0x28 || opcode == 0x29))
+            || ((vex.pp == 1 || vex.pp == 2) && (opcode == 0x6F || opcode == 0x7F))) {
+        int load = opcode == 0x10 || opcode == 0x28 || opcode == 0x6F;
+        aligned = opcode == 0x28 || opcode == 0x29
+                  || ((opcode == 0x6F || opcode == 0x7F) && vex.pp == 1);
+        if (vex.vvvv != 0) return -1;
+        if (op.kind != OP_REG) {
+            uint64_t address = address_of(cpu, &op, next_rip);
+            unsigned permission = load ? XPIDER_PERM_READ : XPIDER_PERM_WRITE;
+            /* Preflight the full vector before a single qword is transferred.
+             * The bounded memory model does not combine adjacent mappings. */
+            if (find_segment(cpu, address, vex.bits / 8, permission) == NULL) {
+                raise_fault(cpu, load ? XPIDER_FAULT_READ : XPIDER_FAULT_WRITE, address);
+                return 0;
+            }
+        }
+        if (load) {
+            if (!read_vec_operand(cpu, &op, vex.bits, aligned, next_rip, source))
+                return 0;
             write_vec(cpu, reg, vex.bits, source);
             return 1;
         }

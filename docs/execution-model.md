@@ -444,11 +444,21 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
 - XMM registers hold the low 128 bits and the upper YMM halves are stored
   separately. Legacy SSE writes preserve the upper halves, VEX.128 writes
   clear them, and VEX.256 writes both.
-- The supported VEX subset uses the 0F map: VMOVAPS/UPS, VMOVDQA/DQU,
+- The supported VEX subset uses the 0F map: VMOVAPS/UPS, VMOVAPD/UPD, VMOVDQA/DQU,
   VMOVSS/SD, packed and scalar ADD/SUB/MUL/DIV/SQRT/MIN/MAX for single and
   double precision, VCMPPS/PD/SS/SD, VCOMISS/SD, integer conversions,
   CVTSS2SD/CVTSD2SS and packed integer add/sub/compare/logic/min/max/multiply
   for 128- and 256-bit operands.
+- All twenty-four packed VEX move forms (VMOVUPS/UPD, VMOVAPS/APD,
+  VMOVDQU/DQA, both directions and vector widths) preserve raw bits.
+  Loads and register moves clear the upper YMM half for VEX.128;
+  stores do not change source registers. The aligned memory forms
+  require natural vector alignment. All memory transfers require one
+  exact readable/writable span even in native execution, with stores
+  checked before publication; W is ignored, but encoded vvvv must be
+  1111 in register and memory forms. Flags are unchanged. The Python
+  JIT decodes all forms; emitted blocks may delegate. See
+  [Intel SDM, MOVAPD/UPD/APS/UPS and MOVDQA/DQU](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 - CMPPS/PD and CMPSS/SD use the legacy three-bit immediate comparison
   table. VCMPPS/PD and VCMPSS/SD use all five predicate bits: sixteen
   value-level relations, each with a quiet/signaling variant. Ordered
@@ -852,7 +862,7 @@ available; the runtime does not require host ADX or change CPUID.
   element, and a differential test compares the two engines step for step.
 - VEX is compiled too. The recompiler decodes the `C5`/`C4` prefixes, builds
   direct handlers for the hot forms (256- and 128-bit `VMOVUPS`/`VMOVAPS`/
-  `VMOVDQU`/`VMOVDQA`, the packed `VADD`/`VSUB`/`VMUL`/`VDIV`/`VMAX`/`VMIN`/
+  `VMOVUPD`/`VMOVAPD`/`VMOVDQU`/`VMOVDQA`, the packed `VADD`/`VSUB`/`VMUL`/`VDIV`/`VMAX`/`VMIN`/
   `VSQRT` forms, the integer lanes and `VZEROUPPER`/`VZEROALL`), and delegates
   everything else in the `0F` and `0F 3A` maps to `CPU._step_vex`. Delegating
   instead of re-implementing is deliberate: the interpreter already implements

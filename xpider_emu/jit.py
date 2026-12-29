@@ -20,7 +20,7 @@ bytes were overwritten.
 """
 
 from .cpu import (BMI2_NEUTRAL_FORMS, BMI_FLAG_FORMS, BMI_FLAG_GROUP, DivideError, PACKED_COUNT_SHIFTS, PACKED_WIDEN_SIZES, REGISTERS,
-                  VEX_BROADCAST_WIDTHS, VEX_IMMEDIATE_SHIFTS, VEX_SIGN_MASK_FORMS, VEX_SHUFFLE_FORMS, VEX_VARIABLE_SHIFTS)
+                  VEX_BROADCAST_WIDTHS, VEX_IMMEDIATE_SHIFTS, VEX_PACKED_MOVES, VEX_SIGN_MASK_FORMS, VEX_SHUFFLE_FORMS, VEX_VARIABLE_SHIFTS)
 from .memory import MemoryFault
 
 
@@ -784,15 +784,12 @@ def _decode_vex(window, address):
         return length + 1, _fp_mask_compare(reg, vvvv, operand, bits,
                                               64 if prefix in (1, 3) else 32,
                                               window[length], scalar, next_rip + 1), False
-    if prefix == 0 and opcode in (0x10, 0x28):
-        return length, _vex_move(reg, operand, bits, opcode == 0x28, True,
-                                 next_rip), False
-    if prefix == 0 and opcode in (0x11, 0x29):
-        return length, _vex_move(reg, operand, bits, opcode == 0x29, False,
-                                 next_rip), False
-    if prefix in (1, 2) and opcode in (0x6F, 0x7F):
-        load = opcode == 0x6F
-        return length, _vex_move(reg, operand, bits, prefix == 1, load,
+    move = VEX_PACKED_MOVES.get((prefix, opcode))
+    if move is not None:
+        if vvvv != 0:
+            return None
+        aligned, load = move
+        return length, _vex_move(reg, operand, bits, aligned, load,
                                  next_rip), False
     if prefix in (2, 3) and opcode in (0x10, 0x11):
         if bits != 128 or (operand[0] != "reg" and vvvv != 0):
@@ -2586,7 +2583,7 @@ def _vex_zero(bits):
 
 
 def _vex_move(register, operand, bits, aligned, load, next_rip):
-    """VMOVUPS/VMOVAPS/VMOVDQU/VMOVDQA, 128 or 256 bits."""
+    """Packed VEX moves, 128 or 256 bits."""
     def handler(cpu, _r=register, _o=operand, _b=bits, _a=aligned,
                 _l=load, _n=next_rip):
         cpu.rip = _n
