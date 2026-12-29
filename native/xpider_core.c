@@ -5075,12 +5075,19 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
     if (vex.pp == 1 && (opcode == 0xFC || opcode == 0xFD || opcode == 0xFE
                         || opcode == 0xD4 || opcode == 0xF8 || opcode == 0xF9
                         || opcode == 0xFA || opcode == 0xFB)) {
-        /* VPADD/VPUSB and VPSUB in byte, word, dword and qword lanes. */
+        /* VPADD and VPSUB in byte, word, dword and qword lanes. */
         unsigned lane_bits = opcode == 0xFC || opcode == 0xF8 ? 8
                              : (opcode == 0xFD || opcode == 0xF9 ? 16
                                 : (opcode == 0xD4 || opcode == 0xFB ? 64 : 32));
         int subtract = opcode == 0xF8 || opcode == 0xF9
                        || opcode == 0xFA || opcode == 0xFB;
+        if (op.kind != OP_REG) {
+            uint64_t address = address_of(cpu, &op, next_rip);
+            if (find_segment(cpu, address, vex.bits / 8, XPIDER_PERM_READ) == NULL) {
+                raise_fault(cpu, XPIDER_FAULT_READ, address);
+                return 0;
+            }
+        }
         if (!read_vec_operand(cpu, &op, vex.bits, 0, next_rip, source))
             return 0;
         read_vec(cpu, (int)vex.vvvv, vex.bits, left);
@@ -5107,10 +5114,17 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
         write_vec(cpu, reg, 128, result);
         return 1;
     }
-    if ((vex.pp == 0 && (opcode == 0x54 || opcode == 0x55
+    if (((vex.pp == 0 || vex.pp == 1) && (opcode == 0x54 || opcode == 0x55
                          || opcode == 0x56 || opcode == 0x57))
             || (vex.pp == 1 && (opcode == 0xDB || opcode == 0xDF
                                 || opcode == 0xEB || opcode == 0xEF))) {
+        if (op.kind != OP_REG) {
+            uint64_t address = address_of(cpu, &op, next_rip);
+            if (find_segment(cpu, address, vex.bits / 8, XPIDER_PERM_READ) == NULL) {
+                raise_fault(cpu, XPIDER_FAULT_READ, address);
+                return 0;
+            }
+        }
         if (!read_vec_operand(cpu, &op, vex.bits, 0, next_rip, source))
             return 0;
         read_vec(cpu, (int)vex.vvvv, vex.bits, left);
@@ -5135,6 +5149,13 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
         uint64_t mask = width_mask(lane_bits);
         uint64_t sign = (uint64_t)1 << (lane_bits - 1);
         unsigned lane;
+        if (op.kind != OP_REG) {
+            uint64_t address = address_of(cpu, &op, next_rip);
+            if (find_segment(cpu, address, vex.bits / 8, XPIDER_PERM_READ) == NULL) {
+                raise_fault(cpu, XPIDER_FAULT_READ, address);
+                return 0;
+            }
+        }
         if (!read_vec_operand(cpu, &op, vex.bits, 0, next_rip, source)) return 0;
         read_vec(cpu, (int)vex.vvvv, vex.bits, left);
         for (index = 0; index < words; index++) {
@@ -5146,9 +5167,7 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
                 if (equal) {
                     matched = a == b;
                 } else {
-                    int64_t sa = (a & sign) ? (int64_t)(a | ~mask) : (int64_t)a;
-                    int64_t sb = (b & sign) ? (int64_t)(b | ~mask) : (int64_t)b;
-                    matched = sa > sb;
+                    matched = (a ^ sign) > (b ^ sign);
                 }
                 if (matched)
                     result[index] |= mask << (lane * lane_bits);

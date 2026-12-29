@@ -97,6 +97,23 @@ VEX_PACKED_MOVES.update({
     (p, op): (p == 1, op == 0x6F)
     for p in (1, 2) for op in (0x6F, 0x7F)
 })
+# Map-1 packed wrapping arithmetic, comparisons and raw bitwise operations.
+VEX_PACKED_LANES = {
+    (1, op): (width, kind)
+    for kind, ops, widths in (
+        ("add", (0xFC, 0xFD, 0xFE, 0xD4), (8, 16, 32, 64)),
+        ("sub", (0xF8, 0xF9, 0xFA, 0xFB), (8, 16, 32, 64)),
+        ("eq", (0x74, 0x75, 0x76), (8, 16, 32)),
+        ("gt", (0x64, 0x65, 0x66), (8, 16, 32)),
+        ("and", (0xDB,), (128,)), ("andn", (0xDF,), (128,)),
+        ("or", (0xEB,), (128,)), ("xor", (0xEF,), (128,)),
+    ) for op, width in zip(ops, widths)
+}
+VEX_PACKED_LANES.update({
+    (prefix, op): (128, kind) for prefix in (0, 1)
+    for op, kind in zip((0x54, 0x55, 0x56, 0x57),
+                        ("and", "andn", "or", "xor"))
+})
 VEX_SIGN_MASK_FORMS = {(0, 0x50): 32, (1, 0x50): 64, (1, 0xD7): 8}
 VEX_SHUFFLE_FORMS = {(1, 1, 0x70): 0, (1, 2, 0x70): 1, (1, 3, 0x70): 2,
                      (1, 0, 0xC6): 3, (1, 1, 0xC6): 4, (2, 1, 0x00): 5}
@@ -2059,6 +2076,13 @@ class CPU:
             result = low | (high << 128)
         self._write_vector(reg, result, 256)
 
+    def _vex_packed_lane(self, reg, first, operand, bits, lane_bits, operation):
+        source = self._read_vex_operand(operand, bits, aligned=False)
+        left = self._read_vector(first, bits)
+        result = self._xmm_lane_combine(left, source, lane_bits, operation,
+                                        total_bits=bits)
+        self._write_vector(reg, result, bits)
+
     def _vex_packed_fp(self, opcode, reg, first, operand, bits, lane_bits):
         """Read a complete vector before publishing the arithmetic result."""
         source = self._read_vex_operand(operand, bits, aligned=False)
@@ -2473,20 +2497,10 @@ class CPU:
                 _, reg, rm = self._modrm(rex)
                 self._vex_scalar_fp(opcode, reg, vvvv, rm, lane_bits)
                 return
-            if prefix in (0, 1) and opcode in (0x54, 0x55, 0x56, 0x57):
-                # Bitwise packed logical operations across the whole register.
+            lane = VEX_PACKED_LANES.get((prefix, opcode))
+            if lane is not None:
                 _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                if opcode == 0x54:
-                    result = left & source
-                elif opcode == 0x55:
-                    result = (~left) & source & ((1 << bits) - 1)
-                elif opcode == 0x56:
-                    result = left | source
-                else:
-                    result = left ^ source
-                self._write_vector(reg, result, bits)
+                self._vex_packed_lane(reg, vvvv, rm, bits, *lane)
                 return
             if prefix in (2, 3) and opcode == 0x57:
                 # VXORSS/VXORSD merge the low lane with the destination.
@@ -2500,18 +2514,6 @@ class CPU:
                 lane_mask = (1 << lane_bits) - 1
                 merged = (self.xmm[f"xmm{reg}"] & ~lane_mask) | (left ^ source)
                 self._write_vector(reg, merged, 128)
-                return
-            if prefix == 1 and opcode in (0x64, 0x65, 0x66):
-                # VPCMPGT compares signed lanes and produces all-ones masks.
-                lane_bits = {0x64: 8, 0x65: 16, 0x66: 32}[opcode]
-                _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                result = self._lane128_binary(
-                    lambda dest, src: self._xmm_lane_compare(
-                        dest, src, lane_bits, "gt"),
-                    left, source, bits)
-                self._write_vector(reg, result, bits)
                 return
             if prefix == 1 and opcode in (0xEC, 0xED, 0xDC, 0xDD,
                                           0xE8, 0xE9, 0xD8, 0xD9):
@@ -2695,23 +2697,6 @@ class CPU:
                 result = self._fp_to_int(source, lane_bits, dest_width,
                                          opcode == 0x2C)
                 self._write_reg(reg, result, dest_width)
-                return
-            lane_ops = {0xFC: (8, "add"), 0xFD: (16, "add"),
-                        0xFE: (32, "add"), 0xD4: (64, "add"),
-                        0xF8: (8, "sub"), 0xF9: (16, "sub"),
-                        0xFA: (32, "sub"), 0xFB: (64, "sub"),
-                        0x74: (8, "eq"), 0x75: (16, "eq"),
-                        0x76: (32, "eq"), 0xDB: (128, "and"),
-                        0xDF: (128, "andn"), 0xEB: (128, "or"),
-                        0xEF: (128, "xor")}
-            if prefix == 1 and opcode in lane_ops:
-                lane_bits, operation = lane_ops[opcode]
-                _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                result = self._xmm_lane_combine(left, source, lane_bits,
-                                                operation, total_bits=bits)
-                self._write_vector(reg, result, bits)
                 return
             minmax_ops = {0xDA: (8, False, False), 0xDE: (8, False, True),
                           0xEA: (16, True, False), 0xEE: (16, True, True)}

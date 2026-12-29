@@ -6,6 +6,14 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Route all fifty-two map-1 packed wrapping arithmetic, equality, signed
+  greater-than and logical VEX forms through shared interpreter and
+  decoded Python JIT semantics. Add the packed-double bitwise forms to
+  the native path and preflight full native source spans. Preserve
+  aliases, flags and inactive upper halves as specified by vector width.
+  Six regressions compare real AVX2 bytes and exact memory boundaries.
+
+
 - Complete the twenty-four packed VEX move forms, including the missing
   VMOVUPD/APD load and store encodings at both widths. Reserve vvvv on
   all packed moves and preflight complete native spans before reads or

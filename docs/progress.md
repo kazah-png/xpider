@@ -8279,6 +8279,18 @@ promotion and repeated authored guest imports. This is a bounded queue
 control, not a new audio execution class or physical output. Audio remains
 32%, weighted development 56.61%.
 
+### Independent packed wrapping and logical lane review
+
+Fifty-two map-1 VEX forms at 128 and 256 bits share decoded Python
+semantics, with native packed-double logical operations and complete
+source-span preflight added. Six
+[regressions](../tests/test_vex_packed_lanes.py) check 6,656 actual GNU
+AVX2 hardware register/memory executions, wrapping and signed lane
+comparisons, aliases, both prefix lengths, exact unaligned RIP/SIB
+sources, rejected split spans and unchanged flags. This strengthens
+existing vector families and backend agreement rather than a new broad
+execution class. CPU stays at 41%, weighted development 56.61%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

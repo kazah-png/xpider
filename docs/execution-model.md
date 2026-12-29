@@ -635,6 +635,14 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
 - FMA3 scalar and packed MADD/MSUB/NMADD/NMSUB plus the packed ADDSUB/SUBADD
   lane variants use exact rational arithmetic so the result is rounded only
   once.
+- The map-1 packed wrapping VPADD/VPSUB (8/16/32/64 bits),
+  VPCMPEQ/VPCMPGT (8/16/32 bits) and PS/PD/integer AND/ANDN/OR/XOR
+  forms share the same decoded interpreter/JIT helper and native
+  semantics at both vector widths. Unaligned sources must occupy one
+  complete readable vector span; all operands are snapshotted before
+  publication, flags are unchanged, and VEX.128 clears the upper YMM
+  half. Emitted blocks delegate these forms. See the
+  [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 - VEX bitwise operations cover VANDPS/PD, VANDNPS/PD, VORPS/PD, VXORPS/PD
   and the scalar VXORSS/VXORSD merge forms, and VMOVD/VMOVQ move one integer
   or qword between a GPR or memory and the low end of an XMM register.

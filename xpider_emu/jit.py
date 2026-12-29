@@ -20,7 +20,7 @@ bytes were overwritten.
 """
 
 from .cpu import (BMI2_NEUTRAL_FORMS, BMI_FLAG_FORMS, BMI_FLAG_GROUP, DivideError, PACKED_COUNT_SHIFTS, PACKED_WIDEN_SIZES, REGISTERS,
-                  VEX_BROADCAST_WIDTHS, VEX_IMMEDIATE_SHIFTS, VEX_PACKED_MOVES, VEX_SIGN_MASK_FORMS, VEX_SHUFFLE_FORMS, VEX_VARIABLE_SHIFTS)
+                  VEX_BROADCAST_WIDTHS, VEX_IMMEDIATE_SHIFTS, VEX_PACKED_MOVES, VEX_PACKED_LANES, VEX_SIGN_MASK_FORMS, VEX_SHUFFLE_FORMS, VEX_VARIABLE_SHIFTS)
 from .memory import MemoryFault
 
 
@@ -808,13 +808,9 @@ def _decode_vex(window, address):
             return None
         return length, _vex_scalar_fp(opcode, reg, vvvv, operand,
                                       32 if prefix == 2 else 64, next_rip), False
-    lane_ops = {0xFC: (8, "add"), 0xFD: (16, "add"), 0xFE: (32, "add"),
-                0xD4: (64, "add"), 0xF8: (8, "sub"), 0xF9: (16, "sub"),
-                0xFA: (32, "sub"), 0xFB: (64, "sub"), 0x74: (8, "eq"),
-                0x75: (16, "eq"), 0x76: (32, "eq"), 0xDB: (128, "and"),
-                0xDF: (128, "andn"), 0xEB: (128, "or"), 0xEF: (128, "xor")}
-    if prefix == 1 and opcode in lane_ops:
-        lane_bits, operation = lane_ops[opcode]
+    lane = VEX_PACKED_LANES.get((prefix, opcode))
+    if lane is not None:
+        lane_bits, operation = lane
         return length, _vex_lane(lane_bits, operation, vvvv, reg, operand,
                                  bits, next_rip), False
     if prefix == 1 and opcode in PACKED_COUNT_SHIFTS:
@@ -2645,10 +2641,8 @@ def _vex_lane(lane_bits, operation, vvvv, register, operand, bits, next_rip):
     def handler(cpu, _k=operation, _v=vvvv, _r=register, _o=operand,
                 _b=bits, _w=lane_bits, _n=next_rip):
         cpu.rip = _n
-        source = cpu._read_vex_operand(_guest_operand(cpu, _o, _n), _b, False)
-        result = cpu._xmm_lane_combine(cpu._read_vector(_v, _b), source, _w,
-                                       _k, total_bits=_b)
-        cpu._write_vector(_r, result, _b)
+        cpu._vex_packed_lane(_r, _v, _guest_operand(cpu, _o, _n),
+                              _b, _w, _k)
         return False
     return handler
 

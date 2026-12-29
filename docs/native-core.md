@@ -114,7 +114,7 @@ VEX is in as well. The core decodes the `C5` and `C4` prefixes, keeps the
 - the packed and scalar floating-point arithmetic, now including `SQRT`,
   `MIN` and `MAX` with the interpreter's NaN and signed-zero rules, which the
   core did not have before;
-- the bitwise forms (`VANDPS`/`VANDNPS`/`VORPS`/`VXORPS` and
+- the bitwise forms (`VANDPS/PD`/`VANDNPS/PD`/`VORPS/PD`/`VXORPS/PD` and
   `VPAND`/`VPANDN`/`VPOR`/`VPXOR`), the integer lanes
   (`VPADDD`/`VPADDQ`/`VPSUBD`/`VPSUBQ`), the shift-immediate group,
   `VSHUFPS`/`VSHUFPD`, `VPSHUFD`/`VPSHUFHW`/`VPSHUFLW` (all immediate
