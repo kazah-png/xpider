@@ -3351,6 +3351,17 @@ without exposing or enumerating another real Windows heap.
   output. Only unmodified encodings are accepted. The shared
   source snapshot, literal, scalar-slot and EXEC publication
   rules apply, preserving SCC and VCC and inactive lanes.
+  V_XOR3_B32 (376) computes the bitwise parity of three dwords.
+  V_PERM_B32 (836) chooses each output byte independently from
+  {SRC0,SRC1}, least-significant SRC1 byte first, using the full
+  corresponding byte of SRC2. Selectors 0–7 choose the eight
+  source bytes, 8–11 expand the sign of consecutive low-to-high
+  signed halfwords, 12 produces zero, and every selector 13–255
+  produces all ones. It does not truncate selectors to four bits.
+  Both are unmodified VOP3A forms with the shared source snapshot,
+  EXEC-masked publication, literals and scalar-slot checks; neither
+  changes SCC or VCC. See the [AMD RDNA 2 reference, VOP3](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content)
+  and [LLVM 19.1.7 GFX10 instruction bytes](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/test/MC/AMDGPU/gfx10_asm_vop3.s).
   V_XNOR_B32 uses VOP2 opcode 30 or promoted VOP3A opcode 286.
   Four further VOP3A-only encodings construct a dword bit mask
   (V_BFM_B32, 867), add the population count of SRC0 to SRC1

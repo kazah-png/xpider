@@ -181,6 +181,8 @@ MASKED_BIT_COUNTS = frozenset((V_MBCNT_LO_U32_B32, V_MBCNT_HI_U32_B32))
 V_MUL_LO_U32 = 361
 V_MUL_HI_U32 = 362
 V_MUL_HI_I32 = 364
+V_XOR3_B32 = 376
+V_PERM_B32 = 836
 V_LSHL_ADD_U32 = 838
 V_ADD_LSHL_U32 = 839
 V_ADD3_U32 = 877
@@ -809,7 +811,27 @@ def _sad_lanes(a: int, b: int, width: int) -> int:
                for shift in range(0, 32, width))
 
 
+def _permute_bytes(a: int, b: int, control: int) -> int:
+    # V_PERM_B32 selects from {S0,S1}, least-significant byte first.
+    # Controls 8..11 expand the sign of each consecutive halfword;
+    # 12 produces zero and every remaining byte control produces ones.
+    source = (a << 32) | b
+    result = 0
+    for shift in range(0, 32, 8):
+        sel = (control >> shift) & 255
+        if sel < 8:
+            value = (source >> (8 * sel)) & 255
+        elif sel < 12:
+            value = 255 * ((source >> (16 * (sel - 8) + 15)) & 1)
+        else:
+            value = 0 if sel == 12 else 255
+        result |= value << shift
+    return result
+
+
 TERNARY_U32 = {
+    V_XOR3_B32: lambda a, b, c: a ^ b ^ c,
+    V_PERM_B32: _permute_bytes,
     V_LSHL_ADD_U32: lambda a, b, c: (a << (b & 31)) + c,
     V_ADD_LSHL_U32: lambda a, b, c: (a + b) << (c & 31),
     V_ADD3_U32: lambda a, b, c: a + b + c,

@@ -52,6 +52,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add V_PERM_B32 and V_XOR3_B32 to the unmodified VOP3A wave32
+  subset. Each byte permutation selector covers all 256 values,
+  including signed-halfword expansion, zero and ones. Six regressions
+  cover complete selector/sign classes, independent parity, aliases,
+  sparse EXEC and a guest-rendered channel-reordering texture.
+
 - Expose QueryThreadCycleTime and QueryProcessCycleTime as checked
   QWORD snapshots of raw synthetic dispatch counts, independent of
   FILETIME scaling and idle clock jumps. Retained exited workers are
