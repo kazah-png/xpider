@@ -6,6 +6,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Decode signed and unsigned 24-bit low/high product operations in both
+  ordinary GFX10 VOP2 and unmodified promoted VOP3A forms, plus the
+  compact signed-byte V_DOT4C_I32_I8 accumulator. Read the old vector
+  destination before writing the dot result; preserve inactive lanes
+  and scalar masks. Six regressions cover independent integer products,
+  packed signed bytes, exact encodings and authored texture output.
+
+
 - Add a checked non-consuming GetVoicePlaybackHorizon snapshot for
   finite and unbounded PCM playback. Report exact rational remaining
   source distance across admitted loops and pending buffers, and the

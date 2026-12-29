@@ -8430,6 +8430,21 @@ through four engines. This is a new observation of the existing synthetic
 PCM playback model, not codec or native device support. Audio remains
 32%, weighted development 56.86%.
 
+### Independent narrow product and compact accumulator review
+
+Eight signed/unsigned low/high 24-bit product encodings and the
+compact signed-byte dot accumulator extend the existing integer
+lane ALU. Six [regressions](../tests/test_rdna_product24.py) cover
+65,536 low-half patterns with independently varying upper input
+bits in each product form, every ordered byte pair in the signed
+dot accumulator, 4,096 seeded full-word triples, exact encodings,
+integer selectors and raw literals, destination aliases and
+EXEC/SCC/VCC preservation, malformed modifiers and instruction
+boundaries, and authored textures across all four guest engines.
+This extends existing integer multiply and packed-lane arithmetic,
+not a broad new GPU execution class; GPU stays 88%, weighted
+development 56.86%. No hardware or commercial titles ran.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

@@ -3594,6 +3594,29 @@ without exposing or enumerating another real Windows heap.
   Three VOP3A-only full-width products (361/362/364) select the
   unsigned low/high or signed high dword of the exact 64-bit product.
   These are not promoted VOP2 encodings and require unused SRC2 zero.
+  Four [RDNA 2 VOP2 product operations](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=140)
+  V_MUL_I32_I24, V_MUL_HI_I32_I24, V_MUL_U32_U24 and
+  V_MUL_HI_U32_U24 (9–12, promoted VOP3A 265–268) use only the
+  low 24 bits of each source, treated as signed or unsigned as
+  indicated. They return the low dword or the high dword of the
+  widened product, sign-extending the high signed product; the
+  high source byte does not contribute. The compact-only
+  V_DOT4C_I32_I8 (13) multiplies the four corresponding signed
+  bytes and adds their sum to the prior destination dword,
+  wrapping modulo 2^32. No promoted dot accumulator is accepted.
+  The compact first source supports the modeled SGPR/VGPR,
+  EXEC_LO/VCC_LO, integer inline and raw literal selectors, with
+  the second source an ordinary VGPR. Promoted products allow
+  independently selected sources, the shared literal and scalar-slot
+  rules, and require unused SRC2 zero. Typed floating inline selectors,
+  CLAMP, OP_SEL and operand modifiers are excluded for these integer
+  forms. Both sources and the accumulator are read before any write,
+  which is masked by EXEC; SCC and VCC remain independent.
+  The eight product encodings match the pinned
+  [LLVM GFX10 assembler fixtures](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/test/MC/AMDGPU/gfx10_asm_vop2.s);
+  the dot instruction's compact-only encoding is defined in
+  [LLVM's GFX10 VOP2 table](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/lib/Target/AMDGPU/VOP2Instructions.td).
+  No physical GPU execution is claimed.
   Eight additional three-source integer encodings include
   V_LSHL_ADD_U32 (838), V_ADD_LSHL_U32 (839), V_ADD3_U32 (877),
   V_LSHL_OR_B32 (879), V_AND_OR_B32 (881), V_OR3_B32 (882),

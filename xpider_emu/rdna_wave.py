@@ -258,6 +258,9 @@ V_ADD_F32 = 3
 V_SUB_F32 = 4
 V_SUBREV_F32 = 5
 V_MUL_F32 = 8
+V_MUL_I32_I24, V_MUL_HI_I32_I24 = 9, 10
+V_MUL_U32_U24, V_MUL_HI_U32_U24 = 11, 12
+V_DOT4C_I32_I8 = 13
 V_MIN_F32 = 15
 V_MAX_F32 = 16
 V_MIN_I32 = 17
@@ -754,8 +757,27 @@ FLOAT_INLINE = {240 + index: _float_bits(value) for index, value in
                 enumerate((0.5, -0.5, 1.0, -1.0, 2.0, -2.0, 4.0, -4.0))}
 
 
+# The four ordinary multiply forms use only the low 24 source bits,
+# with a full-width result word. The high signed product is sign-extended.
+PRODUCT24 = {
+    V_MUL_I32_I24: lambda a, b: _signed24(a) * _signed24(b),
+    V_MUL_HI_I32_I24: lambda a, b: (_signed24(a) * _signed24(b)) >> 32,
+    V_MUL_U32_U24: lambda a, b: (a & 0xffffff) * (b & 0xffffff),
+    V_MUL_HI_U32_U24: lambda a, b: ((a & 0xffffff) * (b & 0xffffff)) >> 32,
+}
+
+
+def _dot4c_i8(a: int, b: int, previous: int) -> int:
+    """Four signed byte products plus the old dword destination, wrapping."""
+    def byte(value, shift):
+        return (((value >> shift) & 255) ^ 128) - 128
+    return (previous + sum(byte(a, shift) * byte(b, shift)
+                           for shift in range(0, 32, 8))) & MASK32
+
+
 # Reverse shifts take the count from the first source, independently per lane.
 BINARY_U32 = {
+    **PRODUCT24,
     V_MIN_I32: lambda a, b: min(_signed32(a), _signed32(b)),
     V_MAX_I32: lambda a, b: max(_signed32(a), _signed32(b)),
     V_MIN_U32: min,
@@ -773,11 +795,12 @@ BINARY_U32 = {
     V_CVT_PKRTZ_F16_F32: lambda a, b: (_wave_single_to_half(a, 3) |
                                       (_wave_single_to_half(b, 3) << 16)),
 }
-VOP2_OPS = frozenset((V_CNDMASK_B32, *BINARY_U32, *FLOAT_BINARY, *FLOAT_SELECTION, *HALF_BINARY))
+VOP2_OPS = frozenset((V_CNDMASK_B32, V_DOT4C_I32_I8, *BINARY_U32, *FLOAT_BINARY, *FLOAT_SELECTION, *HALF_BINARY))
 # gfx1030 promotes these VOP2 opcodes by 256 in VOP3A. CNDMASK
 # uses an explicit third mask source and follows its own decode path.
 VOP3_BINARY = {256 + op: op for op in (
     V_ADD_F32, V_SUB_F32, V_SUBREV_F32, V_MUL_F32, V_MIN_F32, V_MAX_F32,
+    *PRODUCT24,
     V_MIN_I32, V_MAX_I32, V_MIN_U32, V_MAX_U32,
     V_LSHRREV_B32, V_ASHRREV_I32, V_LSHLREV_B32,
     V_AND_B32, V_OR_B32, V_XOR_B32, V_XNOR_B32, V_ADD_NC_U32, V_SUB_NC_U32, V_SUBREV_NC_U32,
@@ -1290,6 +1313,9 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                 # Integer short compares accept the integer inline constants
                 # and raw literals, not ambiguous typed float selectors.
                 raise WaveProgramError("unsupported float inline short integer compare source")
+            if op - 256 in PRODUCT24 and any(
+                    src in FLOAT_INLINE for src in selectors):
+                raise WaveProgramError("unsupported float inline 24-bit product source")
             if short_mad and any(src in FLOAT_INLINE for src in selectors):
                 raise WaveProgramError("unsupported float inline short MAD source")
             if (compare and (op in COMPARE_CLASS or op - CMPX_OPCODE_OFFSET in COMPARE_CLASS)
@@ -1412,6 +1438,12 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                 raise WaveProgramError(f"unsupported vector word {word:#010x}")
             register_source = (src0 < SGPR_COUNT
                                or VGPR_SELECTOR_BASE <= src0 < VGPR_SELECTOR_BASE + VGPR_COUNT)
+        if kind == "binary" and (op in PRODUCT24 or op == V_DOT4C_I32_I8):
+            # Ordinary compact VOP2 sources, including the two modeled
+            # named mask words. Integer inline and raw literal data only.
+            register_source = register_source or src0 in (EXEC_LO, VCC_LO)
+            if src0 in FLOAT_INLINE:
+                raise WaveProgramError("unsupported float inline packed integer source")
         if (kind == "compare" and
                 (op in COMPARE_SHORT_INT or op - CMPX_OPCODE_OFFSET in COMPARE_SHORT_INT)
                 and src0 in FLOAT_INLINE):
@@ -2134,7 +2166,12 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
                            for lane, (a, b) in enumerate(zip(left, registers[src1])))
         else:
             right = vector_source(src1, literal) if kind == "binary-e64" else registers[src1]
-            if op in VOP3_SHORT_ADD_SUB:
+            if op == V_DOT4C_I32_I8:
+                # The compact accumulator reads the old destination
+                # as its third source, before any active lane writes.
+                values = tuple(_dot4c_i8(a, b, old)
+                               for a, b, old in zip(left, right, registers[dst]))
+            elif op in VOP3_SHORT_ADD_SUB:
                 if src0 in FLOAT_INLINE:
                     left = (single_to_half(FLOAT_INLINE[src0], 0),) * WAVE_LANES
                 if src1 in FLOAT_INLINE:
