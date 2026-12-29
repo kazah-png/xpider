@@ -1310,7 +1310,8 @@ static int packed_widen_kind(unsigned opcode) {
 }
 
 static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
-                       unsigned mandatory, unsigned operand16, unsigned repeat) {
+                       unsigned mandatory, unsigned operand16, unsigned repeat,
+                       unsigned lock) {
     struct operand op;
     uint64_t next_rip, value, source;
     int64_t offset;
@@ -1360,10 +1361,32 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
         if (third != 0x42) return -1;
         return run_mpsad(cpu, rex, 128, -1);
     }
-    if (second == 0x38 && (mandatory == 0 || mandatory == 0x66 || repeat == 0xF2)) {
+    if (second == 0x38 &&
+            (mandatory == 0 || mandatory == 0x66 || repeat == 0xF2 || repeat == 0xF3)) {
         uint8_t third;
         int kind;
         if (!fetch8(cpu, &third)) return 0;
+        if (third == 0xF6) {
+            unsigned scalar_width = (rex & 8) ? 64 : 32;
+            unsigned flag;
+            uint64_t mask, left, partial, result;
+            int carry, incoming;
+            if (lock || !((operand16 && repeat == 0) || (!operand16 && repeat == 0xF3)))
+                return -1;
+            flag = operand16 ? XPIDER_FLAG_CF : XPIDER_FLAG_OF;
+            if (!decode_modrm(cpu, rex, &reg, &op) ||
+                    !read_operand(cpu, &op, scalar_width, cpu->rip, &source)) return 0;
+            mask = width_mask(scalar_width);
+            left = cpu->regs[reg] & mask;
+            incoming = (cpu->flags & flag) != 0;
+            partial = (left + source) & mask;
+            carry = partial < left;
+            result = (partial + (unsigned)incoming) & mask;
+            carry |= result < partial;
+            write_reg(cpu, reg, result, scalar_width);
+            set_flag(cpu, flag, carry);
+            return 1;
+        }
         if ((third == 0xF0 || third == 0xF1) && repeat != 0xF3) {
             unsigned scalar_width = (rex & 8) ? 64 : operand16 ? 16 : 32;
             unsigned bytes, i;
@@ -5485,7 +5508,7 @@ static int run_one(xpider_cpu *cpu) {
     uint64_t start = cpu->rip;
     uint64_t next_rip, value, left, result, target;
     uint8_t opcode;
-    unsigned rex = 0, width = 32, mandatory = 0, operand16 = 0, repeat = 0;
+    unsigned rex = 0, width = 32, mandatory = 0, operand16 = 0, repeat = 0, lock = 0;
     int reg;
     int64_t offset;
     struct operand op;
@@ -5513,8 +5536,8 @@ static int run_one(xpider_cpu *cpu) {
                 blocking = 1;
                 continue;
             }
-            if (byte == 0xF0 || byte == 0x2E || byte == 0x36 || byte == 0x3E
-                    || byte == 0x26) continue;
+            if (byte == 0xF0) { lock = 1; continue; }
+            if (byte == 0x2E || byte == 0x36 || byte == 0x3E || byte == 0x26) continue;
             opcode = byte;
             break;
         }
@@ -5589,7 +5612,7 @@ static int run_one(xpider_cpu *cpu) {
         return 1;
     }
     if (opcode == 0xC4 || opcode == 0xC5) return run_vex(cpu, opcode);
-    if (opcode == 0x0F) return run_escaped(cpu, rex, width, mandatory, operand16, repeat);
+    if (opcode == 0x0F) return run_escaped(cpu, rex, width, mandatory, operand16, repeat, lock);
     if (opcode == 0xA4 || opcode == 0xA5 || opcode == 0xA6
             || opcode == 0xA7 || opcode == 0xAA || opcode == 0xAB
             || opcode == 0xAC || opcode == 0xAD || opcode == 0xAE

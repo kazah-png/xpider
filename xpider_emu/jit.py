@@ -422,6 +422,7 @@ def _decode(window, address):
     mandatory = 0
     operand16 = False
     repeat = 0
+    lock = False
     blocking = False
     if window and window[0] in (0xC4, 0xC5):
         return _decode_vex(window, address)
@@ -441,6 +442,7 @@ def _decode(window, address):
             blocking = True
             length += 1
         elif byte in IGNORED_PREFIXES:
+            lock = lock or byte == 0xF0
             length += 1
         else:
             break
@@ -460,6 +462,15 @@ def _decode(window, address):
                 return None
             return decoded[0], _nop, False
         return None
+    if opcode == 0x0F and window[length:length+2] == b"\x38\xf6":
+        if lock or not ((operand16 and repeat == 0) or (not operand16 and repeat == 0xF3)):
+            return None
+        decoded = _decode_modrm(window, length+2, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        return length, _adx_scalar(reg, operand, 64 if rex & 8 else 32,
+                                   "cf" if operand16 else "of", address+length), False
     if (opcode == 0x0F and length + 1 < len(window)
             and window[length] == 0x38 and window[length+1] in (0xF0, 0xF1)
             and repeat != 0xF3):
@@ -1211,6 +1222,17 @@ def _write_byte(cpu, operand, value, rex, next_rip):
         cpu._write_byte_reg(operand[1], value, rex)
         return
     cpu.memory.write(_address(cpu, operand, next_rip), bytes((value & 0xFF,)))
+
+
+def _adx_scalar(reg, operand, width, flag, next_rip):
+    def handler(cpu):
+        cpu.rip = next_rip
+        source = _read(cpu, operand, width, next_rip)
+        total = cpu._read_reg(reg, width) + source + int(cpu.flags[flag])
+        cpu._write_reg(reg, total & ((1 << width)-1), width)
+        cpu.flags[flag] = bool(total >> width)
+        return False
+    return handler
 
 
 def _movbe(reg, operand, width, load, next_rip):

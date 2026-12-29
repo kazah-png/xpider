@@ -663,6 +663,25 @@ The emitted block engine delegates these forms. No new CPUID claim is
 made. See the [Intel instruction descriptions](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2a-manual.pdf)
 for the public encodings.
 
+## ADX independent carry chains
+
+The public [ADCX and ADOX instructions](https://cdrdv2-public.intel.com/789575/253666-sdm-vol-2a.pdf)
+use the 66 and F3 0F 38 F6 encodings respectively, with 32-bit
+register destinations/sources or REX.W 64-bit operands and exact
+unaligned memory sources. For ADCX, 66 selects the opcode, not a
+16-bit operand size. Both sum the unsigned destination, operand and
+incoming carry, reduce modulo their operand width and replace just
+the respective carry flag: CF for ADCX, OF for ADOX (not signed
+overflow). The other modeled flags and DF are preserved, so the two
+chains can be interleaved independently. A 32-bit destination clears
+its high half; aliasing sees the old register value. Failed memory
+reads leave the destination and flags unchanged. LOCK, missing or
+conflicting mandatory prefixes are rejected in this subset. The
+Python JIT and native dispatcher execute decoded operands directly;
+the emitted path delegates the operation. Tests compare results and
+flags with exact ADX instructions executed on GNU x86-64 where
+available; the runtime does not require host ADX or change CPUID.
+
 ## BMI1 and BMI2 scalar forms
 
 - BMI1 adds ANDN, BEXTR and BLSI/BLSMSK/BLSR; BMI2 adds BZHI, SHLX/SARX/SHRX,

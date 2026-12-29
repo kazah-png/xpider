@@ -2,7 +2,7 @@
 
 Supports NOP (including 0F 1F /0), HLT, MOV, LEA, ADD, ADC, SUB, SBB, INC, DEC, AND, OR, XOR, CMP, TEST, SHL, SHR, SAR,
 CMOVcc, MUL, IMUL, DIV, IDIV, CMPXCHG, CMPXCHG8B/16B, XADD, MOVNTI,
-BSF, BSR, BSWAP, POPCNT,
+BSF, BSR, BSWAP, POPCNT, ADCX, ADOX,
 TZCNT, LZCNT, BT, BTS, BTR, BTC, and the VEX-encoded BMI1/BMI2 scalar forms
 (ANDN, BEXTR, BLSI, BLSMSK, BLSR, BZHI, SHLX, SARX, SHRX, PEXT, PDEP, MULX,
 RORX),
@@ -1158,6 +1158,17 @@ class CPU:
                               value.to_bytes(size, "little"))
         # CRC32 always produces a 32-bit value, zero-extended into r64.
         self._write_reg(reg, result, 32)
+
+    def _adx(self, rex: int, flag: str) -> None:
+        _, reg, rm = self._modrm(rex)
+        width = 64 if rex & 8 else 32
+        # The mandatory 66 is an opcode selector here, not a word width.
+        # Both forms compute unsigned carries; ADOX uses OF rather than
+        # interpreting it as the signed-overflow bit of ADD.
+        source = self._read_operand(rm, width)
+        total = self._read_reg(reg, width) + source + int(self.flags[flag])
+        self._write_reg(reg, total & ((1 << width)-1), width)
+        self.flags[flag] = bool(total >> width)
 
     def _sse_three_byte(self, map_byte: int, opcode: int, rex: int,
                         start: int, prefix: int) -> None:
@@ -3160,6 +3171,7 @@ class CPU:
         mandatory_prefix = 0
         operand16 = False
         repeat_prefix = 0
+        lock_prefix = False
         prefix_count = 0
         while opcode in LEGACY_PREFIXES:
             if opcode == 0x67:
@@ -3171,6 +3183,8 @@ class CPU:
                     operand16 = True
                 else:
                     repeat_prefix = opcode
+            elif opcode == 0xF0:
+                lock_prefix = True
             elif opcode in (0x64, 0x65):
                 # In 64-bit mode only FS and GS carry a usable base; the DS,
                 # ES, SS and CS prefixes are accepted and ignored.
@@ -3219,10 +3233,22 @@ class CPU:
                             return
                         raise UnsupportedInstruction(
                             f"unsupported opcode f2 0f 38 {third:02x} at {start:#x}")
+                    if second == 0x38 and mandatory_prefix == 0xF3:
+                        third = self._fetch(1)
+                        if third == 0xF6 and not operand16 and not lock_prefix:
+                            self._adx(rex, "of")
+                            return
+                        raise UnsupportedInstruction(
+                            f"unsupported opcode f3 0f 38 {third:02x} at {start:#x}")
                     if mandatory_prefix != 0x66:
                         raise UnsupportedInstruction(
                             f"unsupported opcode 0f {second:02x} at {start:#x}")
                     third = self._fetch(1)
+                    if second == 0x38 and third == 0xF6:
+                        if repeat_prefix or lock_prefix:
+                            raise UnsupportedInstruction(f"unsupported ADCX prefix at {start:#x}")
+                        self._adx(rex, "cf")
+                        return
                     self._sse_three_byte(second, third, rex, start, mandatory_prefix)
                     return
                 if ((mandatory_prefix, second) in
