@@ -8223,6 +8223,19 @@ This extends existing finite-loop controls, not a new audio execution
 class, codec or physical output. Audio remains 32%, weighted development
 56.36%.
 
+### Independent ASCII command-line review
+
+The explicit process creation string has a separate permanent ASCII
+projection, mapped lazily at its own exact read-only address. It never
+uses a host code page, reparses the command line or consumes environment
+copy slots. Six [regressions](../tests/test_command_line_ansi.py) cover
+1,024 seeded strings, all nonzero ASCII bytes, the maximum bound, Unicode
+rejection, quota and mapping ownership failures, unchanged environment
+and PEB state and repeated authored imports across four CPU selections.
+Kernel stays at 48%: this is another bounded process-data query, not
+broader process creation or execution. Weighted development remains
+56.36%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

@@ -1668,7 +1668,20 @@ available; the runtime does not require host ADX or change CPUID.
 ## Explicit process environment
 
 - With `--win32-environment`, `GetCommandLineW()` returns the same
-  read-only UTF-16LE address exposed through ProcessParameters. Initial
+  read-only UTF-16LE address exposed through ProcessParameters.
+  `GetCommandLineA()` returns a distinct permanent read-only ASCII
+  projection of the explicit creation string, with one terminating byte.
+  It is mapped on first successful request at `0x7FF700220000`, covering
+  only the actual content; all later calls reuse the same owned mapping.
+  A nonrepresentable string returns 0/error 1113 without allocating
+  or substituting characters. Occupied spans or quota exhaustion return
+  0/error 8; detection of a removed or replaced owned mapping returns
+  0/error 87. The wide address, PEB and environment copies remain
+  independent; neither free-environment API accepts this pointer.
+  Success preserves last error. This is a deterministic subset of the
+  [public command-line API](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-getcommandlinea),
+  not an ANSI code-page converter or command-line parser.
+  Initial
   variables are explicit, copied at setup and sorted in the existing
   double-NUL-terminated PEB buffer. Command line and environment together
   must initially fit the reserved 4 KiB process-string region. Duplicate names under

@@ -76,6 +76,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Expose the explicit creation string through `GetCommandLineA` as a
+  permanent exact ASCII projection, independent of the wide PEB string
+  and owned environment copies. Map only on demand, refuse unrepresentable
+  text and check ownership on repeated calls. Six regressions cover
+  exact bytes, quotas, mutation isolation and repeated guest imports.
+
 - Allow a finite loop plan to be replaced or cleared for one pending
   PCM record after synchronizing the output clock. Validate the exact
   descriptor and selected play extent, preserve the current buffer,

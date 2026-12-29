@@ -3,7 +3,7 @@ from collections.abc import Mapping
 import re
 
 from .memory import MemoryFault
-from .startup_data import (MAX_ENVIRONMENT_BYTES, MAX_ENVIRONMENT_ENTRIES,
+from .startup_data import (MAX_COMMAND_LINE_BYTES, MAX_ENVIRONMENT_BYTES, MAX_ENVIRONMENT_ENTRIES,
                            encode_environment_block, encode_utf16)
 
 
@@ -14,13 +14,15 @@ ENVIRONMENT_SYMBOLS = ("GetCommandLineW", "GetEnvironmentVariableW",
                        "SetStdHandle", "SetStdHandleEx",
                        "GetEnvironmentVariableA", "ExpandEnvironmentStringsA",
                        "SetEnvironmentVariableA", "GetEnvironmentStringsA",
-                       "FreeEnvironmentStringsA")
+                       "FreeEnvironmentStringsA", "GetCommandLineA")
 MAX_STRING_BYTES = MAX_ENVIRONMENT_BYTES
 # Separate from the bounded file-view, heap, and VRAM arenas.
 ENVIRONMENT_COPY_BASE = 0x7FF700000000
 MAX_ENVIRONMENT_COPIES = 32
 # Two alternating exact current-block mappings, separate from owned copies.
 ENVIRONMENT_CURRENT_BASE = ENVIRONMENT_COPY_BASE + MAX_ENVIRONMENT_COPIES * MAX_ENVIRONMENT_BYTES
+# A separate permanent process string, outside both environment arenas.
+COMMAND_LINE_ANSI_BASE = ENVIRONMENT_CURRENT_BASE + 2 * MAX_ENVIRONMENT_BYTES
 ERROR_INVALID_PARAMETER = 87
 ERROR_ENVVAR_NOT_FOUND = 203
 ERROR_NOT_ENOUGH_MEMORY = 8
@@ -117,6 +119,24 @@ def environment_services(memory, startup, environment, *, set_last_error=None,
     copies = {}
     current_address = startup.environment_address
     current_token = None
+    # Capture the supplied creation string once; a later environment update,
+    # guest process-parameter edit or unrelated mapping is not its source.
+    command_ascii = None
+    command_error = ERROR_INVALID_PARAMETER
+    command_token = None
+    if (type(startup.command_line_size) is int
+            and 2 <= startup.command_line_size <= MAX_COMMAND_LINE_BYTES
+            and startup.command_line_size % 2 == 0):
+        try:
+            text = memory.read(startup.command_line_address,
+                               startup.command_line_size).decode("utf-16-le")
+            if text.endswith("\0") and "\0" not in text[:-1]:
+                try:
+                    command_ascii = text.encode("ascii")
+                except UnicodeEncodeError:
+                    command_error = ERROR_NO_UNICODE_TRANSLATION
+        except (MemoryFault, UnicodeDecodeError):
+            pass
 
     def fail(code):
         if set_last_error is not None:
@@ -183,6 +203,23 @@ def environment_services(memory, startup, environment, *, set_last_error=None,
 
     def get_command_line(*_args):
         return startup.command_line_address
+
+    def get_command_line_a(*_args):
+        nonlocal command_token
+        if command_ascii is None:
+            return fail(command_error)
+        address = COMMAND_LINE_ANSI_BASE
+        size = len(command_ascii)
+        if command_token is not None:
+            if (not memory.owns_mapping(address, size, command_token)
+                    or memory.permissions_at(address) != "r"):
+                return fail(ERROR_INVALID_PARAMETER)
+            return address
+        try:
+            command_token = memory.map(address, size, "r", command_ascii)
+        except (ValueError, MemoryError):
+            return fail(ERROR_NOT_ENOUGH_MEMORY)
+        return address
 
     def store(pointer, capacity, payload, *, include_nul, source=None, unit=2):
         if type(capacity) is not int:
@@ -355,7 +392,8 @@ def environment_services(memory, startup, environment, *, set_last_error=None,
                               lambda *args: expand_variables(*args, ansi=True),
                               lambda *args: set_variable(*args, ansi=True),
                               lambda *args: get_strings(*args, ansi=True),
-                              lambda *args: free_strings(*args, ansi=True)))}
+                              lambda *args: free_strings(*args, ansi=True),
+                              get_command_line_a))}
 
 
 def environment_service_placeholders():
