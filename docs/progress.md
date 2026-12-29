@@ -8152,6 +8152,22 @@ operands, short/split/execute-only memory and special-value policy.
 No new configurable MXCSR or arithmetic execution class is claimed;
 CPU remains 41%, weighted development 56.36%.
 
+### Independent heap metadata review
+
+Two Win32-shaped heap queries now expose descriptive standard-mode
+information and exact Win64 summary records. The summary distinguishes
+logical requested bytes from the actual owned padded backing; only
+mapped backing counts as reserved in this synthetic arena. It is not
+native page commitment. Corrupt ownership is rejected and the length
+probe uses the real fifth guest argument. Six
+[regressions](../tests/test_process_heap_summary.py) cover 2,048
+seeded allocation/reallocation/free transitions across three heaps,
+independent caps, zero-size allocations, retained shrink capacity,
+bad record sizes and exact disjoint spans, stale ownership and repeated
+guest calls on four CPU selections. This adds metadata within the
+existing heap model and no allocator mode, host access or page
+reservation; kernel stays 48%, weighted development 56.36%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

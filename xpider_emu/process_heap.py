@@ -24,10 +24,14 @@ HEAP_PAGE_SIZE = 0x1000
 HEAP_ZERO_MEMORY = 8
 HEAP_REALLOC_IN_PLACE_ONLY = 16
 SIZE_FAILURE = (1 << 64) - 1
+ERROR_INVALID_HANDLE = 6
 ERROR_INVALID_PARAMETER = 87
+ERROR_INSUFFICIENT_BUFFER = 122
 ERROR_INVALID_DATA = 13
 ERROR_NO_MORE_ITEMS = 259
 PROCESS_HEAP_ENTRY_BUSY = 4
+HEAP_COMPATIBILITY_INFORMATION = 0
+HEAP_SUMMARY_LAYOUT = struct.Struct("<I4x4Q")
 HEAP_ENTRY_LAYOUT = struct.Struct("<QIBBH24x")  # Win64 PROCESS_HEAP_ENTRY, busy only
 
 
@@ -37,6 +41,7 @@ class ProcessHeap:
     def __init__(self, memory, *, base=PROCESS_HEAP_BASE, size=PROCESS_HEAP_SIZE) -> None:
         self.memory = memory
         self.max_block = min(size, PROCESS_HEAP_MAX_BLOCK)
+        self.capacity_limit = size
         self.arena = GuestArena(memory, base, size,
                                 max_allocation=self.max_block,
                                 max_allocations=PROCESS_HEAP_MAX_BLOCKS)
@@ -81,6 +86,17 @@ class ProcessHeap:
             return self._checked_block(address) is not None
         return (len(self._sizes) == self.arena.allocation_count
                 and all(self._checked_block(at) is not None for at in self._sizes))
+
+    def summary(self) -> bytes | None:
+        """Describe only owned guest mappings, excluding foreign arena gaps."""
+        if not self.validate():
+            return None
+        # The arena does not reserve address space ahead of allocation.
+        # Its reserved extent in this model is the actually mapped
+        # backing, and its maximum is the configured descriptive cap.
+        committed = self.arena.used_bytes
+        return HEAP_SUMMARY_LAYOUT.pack(HEAP_SUMMARY_LAYOUT.size, sum(self._sizes.values()),
+                                        committed, committed, self.capacity_limit)
 
     def busy_entries(self) -> tuple[bytes, ...] | None:
         """Live allocated blocks only, in address order; no host or free metadata."""
@@ -200,7 +216,8 @@ class ProcessHeapTable:
 
 
 PROCESS_HEAP_SYMBOLS = ("GetProcessHeap", "HeapAlloc", "HeapReAlloc", "HeapSize", "HeapFree",
-                        "HeapCreate", "HeapDestroy", "GetProcessHeaps", "HeapValidate", "HeapWalk")
+                        "HeapCreate", "HeapDestroy", "GetProcessHeaps", "HeapValidate", "HeapWalk",
+                        "HeapQueryInformation", "HeapSummary")
 
 
 def process_heap_services(heap: ProcessHeap | ProcessHeapTable, *, set_last_error=None):
@@ -275,6 +292,57 @@ def process_heap_services(heap: ProcessHeap | ProcessHeapTable, *, set_last_erro
         return int(selected is not None and dword(flags) == 0
                    and selected.validate(address))
 
+    def u64(value):
+        return type(value) is int and 0 <= value < 1 << 64
+
+    def heap_query_information(handle=0, info_class=0, output=0, capacity=0,
+                               returned_length=0, *_rest):
+        if table.lookup(handle) is None:
+            return fail(ERROR_INVALID_HANDLE)
+        if (dword(info_class) != HEAP_COMPATIBILITY_INFORMATION
+                or not u64(capacity) or not u64(returned_length)):
+            return fail()
+        extent = min(capacity, 4)
+        if (extent and u64(output) and output and returned_length
+                and output < returned_length + 8 and returned_length < output + extent):
+            return fail()
+        # The heap is the synthetic standard allocation family, never
+        # LFH or a native heap. Short probes can report the required size
+        # without touching the payload.
+        try:
+            if returned_length:
+                table.memory.check_write(returned_length, 8)
+            if capacity >= 4:
+                if not u64(output) or not output:
+                    return fail()
+                table.memory.check_write(output, 4)
+        except MemoryFault:
+            return fail()
+        if returned_length:
+            table.memory.write(returned_length, (4).to_bytes(8, "little"))
+        if capacity < 4:
+            return fail(ERROR_INSUFFICIENT_BUFFER)
+        table.memory.write(output, bytes(4))
+        return 1
+
+    def heap_summary(handle=0, flags=0, pointer=0, *_rest):
+        selected = table.lookup(handle)
+        if selected is None:
+            return fail(ERROR_INVALID_HANDLE)
+        if dword(flags) != 0 or not u64(pointer) or not pointer:
+            return fail()
+        try:
+            if int.from_bytes(table.memory.read(pointer, 4), "little") != HEAP_SUMMARY_LAYOUT.size:
+                return fail()
+            table.memory.check_write(pointer, HEAP_SUMMARY_LAYOUT.size)
+        except MemoryFault:
+            return fail()
+        record = selected.summary()
+        if record is None:
+            return fail(ERROR_INVALID_DATA)
+        table.memory.write(pointer, record)
+        return 1
+
     def heap_walk(handle=0, pointer=0, *_rest):
         selected = table.lookup(handle)
         if selected is None or type(pointer) is not int or pointer <= 0:
@@ -312,4 +380,6 @@ def process_heap_services(heap: ProcessHeap | ProcessHeapTable, *, set_last_erro
         ("kernel32.dll", "GetProcessHeaps"): get_process_heaps,
         ("kernel32.dll", "HeapValidate"): heap_validate,
         ("kernel32.dll", "HeapWalk"): heap_walk,
+        ("kernel32.dll", "HeapQueryInformation"): heap_query_information,
+        ("kernel32.dll", "HeapSummary"): heap_summary,
     }

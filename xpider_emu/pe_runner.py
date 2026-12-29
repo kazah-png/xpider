@@ -675,6 +675,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                                                local_memory=cpu.local_memory,
                                                global_memory=cpu.global_memory,
                                                file_table=file_table).items():
+            if key[1] == "HeapQueryInformation":
+                callback = StackArgumentService(callback, 1)
             for address in memory_addresses.get(key[1], ()):
                 cpu.replace_service(address, callback)
     file_close = None

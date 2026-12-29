@@ -2143,6 +2143,34 @@ also describe explicitly supplied file views as documented above.
   equal reused numeric addresses cannot distinguish generations.
   No free/region records, native HeapLock or serialization are modeled.
 
+- [HeapQueryInformation](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapqueryinformation)
+  supports the standard compatibility class (low DWORD 0) for a live
+  default or private heap. It reports DWORD zero, not a native
+  look-aside list or LFH. The capacity and optional fifth-argument
+  ReturnLength are full-width SIZE_T/QWORD fields. With an insufficient
+  capacity it returns 0/error 122 and writes 4 to a supplied valid
+  length pointer, without accessing the payload. On success it writes
+  exactly four zero bytes and, optionally, the eight-byte length 4.
+  Requested output spans must be disjoint; malformed arguments or
+  pointers fail with 87, invalid heap references with 6, success
+  preserves last error. No heap modes are changed.
+- [HeapSummary](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapsummary)
+  accepts a live heap, zero low-DWORD flags, and a complete writable
+  40-byte Win64 HEAP_SUMMARY whose initial DWORD cb must be 40.
+  The four padding bytes are zero, followed by QWORD requested
+  logical bytes, owned mapped backing bytes including padding,
+  the same mapped bytes as the synthetic reserved extent, and
+  the configured arena size as the maximum extent. Shrinking a
+  block retains backing capacity; a zero-sized busy block still owns
+  its minimum padded mapping. No unrelated mappings, local/global
+  memory objects, other heaps or VirtualAlloc regions are included.
+  The arena does not actually reserve its unbacked address range;
+  these are descriptive guest ledger totals, not native page
+  commitment or host memory accounting. A damaged ownership ledger
+  returns 0/error 13 without publishing a partial record. Invalid
+  handle returns 6; bad flags, size or span return 87. Success
+  returns 1 and preserves last error.
+
   No real heap headers, exceptions, executable memory, serialization
   flags, page commitment for private heaps or host memory APIs are
   implemented.

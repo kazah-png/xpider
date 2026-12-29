@@ -70,6 +70,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add descriptive HeapQueryInformation and HeapSummary for live default
+  and private guest heaps. Report standard compatibility, exact size
+  probes and logical/owned-backed extents without consulting host memory.
+  Six regressions cover independent heaps, retained capacity, exact span
+  checks, seeded allocation histories and the fifth guest argument.
+
 - Add per-slot filtered analog routing after calibration, with exact
   six-byte Set/GetControllerAnalogMap records. Allow trigger selection,
   signed stick routing, suppression and duplication with saturating
