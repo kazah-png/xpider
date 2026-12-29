@@ -1310,7 +1310,7 @@ static int packed_widen_kind(unsigned opcode) {
 }
 
 static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
-                       unsigned mandatory) {
+                       unsigned mandatory, unsigned operand16, unsigned repeat) {
     struct operand op;
     uint64_t next_rip, value, source;
     int64_t offset;
@@ -1360,10 +1360,50 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
         if (third != 0x42) return -1;
         return run_mpsad(cpu, rex, 128, -1);
     }
-    if (second == 0x38 && mandatory == 0x66) {
+    if (second == 0x38 && (mandatory == 0 || mandatory == 0x66 || repeat == 0xF2)) {
         uint8_t third;
         int kind;
         if (!fetch8(cpu, &third)) return 0;
+        if ((third == 0xF0 || third == 0xF1) && repeat != 0xF3) {
+            unsigned scalar_width = (rex & 8) ? 64 : operand16 ? 16 : 32;
+            unsigned bytes, i;
+            uint64_t reversed = 0;
+            if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+            if (repeat == 0xF2) {
+                uint32_t crc = (uint32_t)cpu->regs[reg];
+                if (third == 0xF0) {
+                    unsigned byte;
+                    if (!read_byte_operand(cpu, &op, rex, cpu->rip, &byte)) return 0;
+                    source = byte;
+                    bytes = 1;
+                } else {
+                    if (!read_operand(cpu, &op, scalar_width, cpu->rip, &source)) return 0;
+                    bytes = scalar_width / 8;
+                }
+                /* The instruction takes and returns the raw accumulator. */
+                for (i = 0; i < bytes; ++i) {
+                    unsigned bit;
+                    crc ^= (uint32_t)((source >> (i * 8)) & 0xFFu);
+                    for (bit = 0; bit < 8; ++bit)
+                        crc = (crc >> 1) ^ ((crc & 1u) ? 0x82F63B78u : 0u);
+                }
+                write_reg(cpu, reg, crc, 32);
+                return 1;
+            }
+            if (op.kind == OP_REG) return -1;
+            bytes = scalar_width / 8;
+            if (third == 0xF0) {
+                if (!read_operand(cpu, &op, scalar_width, cpu->rip, &source)) return 0;
+            } else source = cpu->regs[reg] & width_mask(scalar_width);
+            for (i = 0; i < bytes; ++i)
+                reversed = (reversed << 8) | ((source >> (8 * i)) & 0xFFu);
+            if (third == 0xF0) {
+                write_reg(cpu, reg, reversed, scalar_width);
+                return 1;
+            }
+            return write_operand(cpu, &op, scalar_width, cpu->rip, reversed);
+        }
+        if (mandatory != 0x66 || repeat == 0xF2) return -1;
         if (third == 0x10 || third == 0x14 || third == 0x15) {
             unsigned blend_kind = third == 0x10 ? 3u : third == 0x14 ? 4u : 5u;
             if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
@@ -5445,7 +5485,7 @@ static int run_one(xpider_cpu *cpu) {
     uint64_t start = cpu->rip;
     uint64_t next_rip, value, left, result, target;
     uint8_t opcode;
-    unsigned rex = 0, width = 32, mandatory = 0;
+    unsigned rex = 0, width = 32, mandatory = 0, operand16 = 0, repeat = 0;
     int reg;
     int64_t offset;
     struct operand op;
@@ -5465,6 +5505,8 @@ static int run_one(xpider_cpu *cpu) {
             }
             if (byte == 0x66 || byte == 0xF2 || byte == 0xF3) {
                 mandatory = byte;
+                if (byte == 0x66) operand16 = 1;
+                else repeat = byte;
                 continue;
             }
             if (byte == 0x64 || byte == 0x65 || byte == 0x67) {
@@ -5547,7 +5589,7 @@ static int run_one(xpider_cpu *cpu) {
         return 1;
     }
     if (opcode == 0xC4 || opcode == 0xC5) return run_vex(cpu, opcode);
-    if (opcode == 0x0F) return run_escaped(cpu, rex, width, mandatory);
+    if (opcode == 0x0F) return run_escaped(cpu, rex, width, mandatory, operand16, repeat);
     if (opcode == 0xA4 || opcode == 0xA5 || opcode == 0xA6
             || opcode == 0xA7 || opcode == 0xAA || opcode == 0xAB
             || opcode == 0xAC || opcode == 0xAD || opcode == 0xAE

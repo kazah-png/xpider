@@ -4299,14 +4299,14 @@ class CPUTests(unittest.TestCase):
         cpu.regs["rbx"] = 0x2000
         cpu.memory.write(0x2000, b"123456789")
         cpu.run()
-        self.assertEqual(cpu.regs["rax"], 0xE3069283)
+        self.assertEqual(cpu.regs["rax"], 0x58E3FA20)
 
         # The 64-bit source form processes eight bytes per instruction.
         cpu = cpu_for(bytes.fromhex("f2 48 0f 38 f1 03 f4"))
         cpu.regs["rbx"] = 0x2000
         cpu.memory.write(0x2000, b"12345678")
         cpu.run()
-        self.assertEqual(cpu.regs["rax"], 0x6087809A)
+        self.assertEqual(cpu.regs["rax"], 0xECAF3210)
 
         # Other F2 0F 38 entries are still rejected.
         cpu = cpu_for(bytes.fromhex("f2 0f 38 00 c1"))

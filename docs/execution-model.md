@@ -640,6 +640,29 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   MXCSR exception/status changes, configurable DAZ/FTZ or EVEX.
 - CPUID does not advertise AVX, AVX2, F16C, BMI1 or BMI2.
 
+## Scalar byte order and CRC accumulator
+
+The shared 0F 38 F0/F1 map accepts ordinary register/memory MOVBE
+loads and stores at 16, 32 and 64 bits (memory only, unaligned exact
+spans). The 16-bit form preserves the high register bits, the 32-bit
+load clears the upper dword, and the 64-bit form replaces the complete
+register. F2 instead selects the CRC32 instruction: byte, word,
+dword and qword sources feed the raw reflected Castagnoli accumulator
+in the low destination dword. The word source accepts the independent
+66 operand-size override in either order with F2; REX.W selects the
+qword source for F1. The F0 source is a byte regardless of REX.W,
+including AH..BH without REX and the low byte register with REX.
+The result always clears the upper destination dword. The instruction
+itself neither complements the seed nor complements the result;
+software computing a conventional wire CRC supplies those operations
+outside the instruction. Both families preserve flags, snapshot aliases
+and use exact checked source or destination spans and final RIP-relative
+addresses. The Python JIT decodes them directly and the native scalar
+dispatcher executes them without requiring host MOVBE or SSE4.2.
+The emitted block engine delegates these forms. No new CPUID claim is
+made. See the [Intel instruction descriptions](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2a-manual.pdf)
+for the public encodings.
+
 ## BMI1 and BMI2 scalar forms
 
 - BMI1 adds ANDN, BEXTR and BLSI/BLSMSK/BLSR; BMI2 adds BZHI, SHLX/SARX/SHRX,

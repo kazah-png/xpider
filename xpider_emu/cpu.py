@@ -1141,18 +1141,19 @@ class CPU:
 
     @staticmethod
     def _crc32c(crc: int, data: bytes) -> int:
-        """CRC-32C (Castagnoli) as used by the CRC32 instruction."""
-        crc ^= 0xFFFFFFFF
+        """Raw reflected CRC-32C accumulator, without seed/final complements."""
+        crc &= 0xFFFFFFFF
         for byte in data:
             crc ^= byte
             for _ in range(8):
                 crc = (crc >> 1) ^ (0x82F63B78 if crc & 1 else 0)
-        return crc ^ 0xFFFFFFFF
+        return crc
 
-    def _crc32(self, opcode: int, rex: int) -> None:
+    def _crc32(self, opcode: int, rex: int, operand16: bool = False) -> None:
         _, reg, rm = self._modrm(rex)
-        size = 1 if opcode == 0xF0 else (8 if rex & 8 else 4)
-        value = self._read_operand(rm, size * 8)
+        size = 1 if opcode == 0xF0 else (8 if rex & 8 else 2 if operand16 else 4)
+        value = (self._read_byte_operand(rm, rex) if size == 1
+                 else self._read_operand(rm, size * 8))
         result = self._crc32c(self._read_reg(reg, 32),
                               value.to_bytes(size, "little"))
         # CRC32 always produces a 32-bit value, zero-extended into r64.
@@ -1177,7 +1178,7 @@ class CPU:
                 raise UnsupportedInstruction(
                     f"MOVBE requires memory at {start:#x}")
             address = self._operand_address(rm)
-            size = 8 if rex & 8 else 4
+            size = 8 if rex & 8 else (2 if prefix == 0x66 else 4)
             if opcode == 0xF0:
                 raw = self.memory.read(address, size)
                 self._write_reg(reg, int.from_bytes(raw[::-1], "little"), size * 8)
@@ -3157,6 +3158,8 @@ class CPU:
         # interpreter; address-size overrides would change addressing and are
         # rejected instead of being silently misdecoded.
         mandatory_prefix = 0
+        operand16 = False
+        repeat_prefix = 0
         prefix_count = 0
         while opcode in LEGACY_PREFIXES:
             if opcode == 0x67:
@@ -3164,6 +3167,10 @@ class CPU:
                     f"address-size override is not supported at {start:#x}")
             if opcode in (0x66, 0xF2, 0xF3):
                 mandatory_prefix = opcode
+                if opcode == 0x66:
+                    operand16 = True
+                else:
+                    repeat_prefix = opcode
             elif opcode in (0x64, 0x65):
                 # In 64-bit mode only FS and GS carry a usable base; the DS,
                 # ES, SS and CS prefixes are accepted and ignored.
@@ -3205,10 +3212,10 @@ class CPU:
             else:
                 second = self._fetch(1)
                 if second in (0x38, 0x3A):
-                    if mandatory_prefix == 0xF2 and second == 0x38:
+                    if repeat_prefix == 0xF2 and second == 0x38:
                         third = self._fetch(1)
                         if third in (0xF0, 0xF1):
-                            self._crc32(third, rex)
+                            self._crc32(third, rex, operand16)
                             return
                         raise UnsupportedInstruction(
                             f"unsupported opcode f2 0f 38 {third:02x} at {start:#x}")

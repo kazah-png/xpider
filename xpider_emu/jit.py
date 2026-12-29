@@ -420,6 +420,8 @@ def _decode(window, address):
     length = 0
     rex = 0
     mandatory = 0
+    operand16 = False
+    repeat = 0
     blocking = False
     if window and window[0] in (0xC4, 0xC5):
         return _decode_vex(window, address)
@@ -430,6 +432,10 @@ def _decode(window, address):
             length += 1
         elif byte in MANDATORY_PREFIXES:
             mandatory = byte
+            if byte == 0x66:
+                operand16 = True
+            else:
+                repeat = byte
             length += 1
         elif byte in ADDRESSING_PREFIXES:
             blocking = True
@@ -454,6 +460,21 @@ def _decode(window, address):
                 return None
             return decoded[0], _nop, False
         return None
+    if (opcode == 0x0F and length + 1 < len(window)
+            and window[length] == 0x38 and window[length+1] in (0xF0, 0xF1)
+            and repeat != 0xF3):
+        third = window[length+1]
+        decoded = _decode_modrm(window, length+2, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        size = 64 if rex & 8 else 16 if operand16 else 32
+        if repeat == 0xF2:
+            return length, _crc_scalar(reg, operand, 8 if third == 0xF0 else size,
+                                       rex, address+length), False
+        if operand[0] == "reg":
+            return None
+        return length, _movbe(reg, operand, size, third == 0xF0, address+length), False
     if mandatory and opcode not in (0x0F, 0x90):
         # The string instructions are the only non-0F opcodes that carry a
         # meaningful legacy prefix: REP, REPE and REPNE.
@@ -1190,6 +1211,30 @@ def _write_byte(cpu, operand, value, rex, next_rip):
         cpu._write_byte_reg(operand[1], value, rex)
         return
     cpu.memory.write(_address(cpu, operand, next_rip), bytes((value & 0xFF,)))
+
+
+def _movbe(reg, operand, width, load, next_rip):
+    def handler(cpu):
+        cpu.rip = next_rip
+        size = width // 8
+        address = _address(cpu, operand, next_rip)
+        if load:
+            cpu._write_reg(reg, int.from_bytes(cpu.memory.read(address, size), "big"), width)
+        else:
+            cpu.memory.write(address, cpu._read_reg(reg, width).to_bytes(size, "big"))
+        return False
+    return handler
+
+
+def _crc_scalar(reg, operand, width, rex, next_rip):
+    def handler(cpu):
+        cpu.rip = next_rip
+        source = (_read_byte(cpu, operand, rex, next_rip) if width == 8
+                  else _read(cpu, operand, width, next_rip))
+        result = cpu._crc32c(cpu._read_reg(reg, 32), source.to_bytes(width // 8, "little"))
+        cpu._write_reg(reg, result, 32)
+        return False
+    return handler
 
 
 def _guard_write(cpu, operand, width, next_rip):
