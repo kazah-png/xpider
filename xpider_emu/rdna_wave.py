@@ -917,8 +917,14 @@ TERNARY_U32 = {
 COMPARE_F32 = range(16)
 COMPARE_I32 = range(128, 136)
 COMPARE_U32 = range(192, 200)
+# GFX10's short integer ranges contain six relational predicates each,
+# not the adjacent CLASS/reserved encodings.
+COMPARE_I16 = range(137, 143)
+COMPARE_U16 = range(169, 175)
+COMPARE_SHORT_INT = frozenset((*COMPARE_I16, *COMPARE_U16))
 COMPARE_F16 = frozenset((*range(200, 208), *range(232, 240)))
-COMPARE_OPS = frozenset((*COMPARE_F32, *COMPARE_I32, *COMPARE_U32)) | COMPARE_F16
+COMPARE_SHORT = COMPARE_F16 | COMPARE_SHORT_INT
+COMPARE_OPS = frozenset((*COMPARE_F32, *COMPARE_I32, *COMPARE_U32)) | COMPARE_SHORT
 
 
 def _compare(op: int, a: int, b: int) -> bool:
@@ -942,6 +948,10 @@ def _compare(op: int, a: int, b: int) -> bool:
             return bool(op & 8)
     elif op in COMPARE_I32:
         a, b = _signed32(a), _signed32(b)
+    elif op in COMPARE_SHORT_INT:
+        a, b = a & 0xffff, b & 0xffff
+        if op in COMPARE_I16:
+            a, b = _signed16(a), _signed16(b)
     outcome = 1 if a < b else 2 if a == b else 4
     return bool(op & outcome)
 
@@ -1183,15 +1193,15 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             clamp = bool(word & 0x8000) and (short or op in VOP3_SIGNED_ADD_SUB)
             op_sel = (word >> 11) & 15 if short or short_extrema or op == V_FMA_F16 else 0
             unary = op in VOP3_UNARY
-            half_cmpx = op - CMPX_OPCODE_OFFSET in COMPARE_F16
-            compare = op in COMPARE_OPS or half_cmpx
+            short_cmpx = op - CMPX_OPCODE_OFFSET in COMPARE_SHORT
+            compare = op in COMPARE_OPS or short_cmpx
             select = op == V_CNDMASK_E64
             carry = op in CARRY_OPS
             mad64 = op in MAD64_OPS
             shift64 = op in SHIFT64_OPS
             dual = carry or mad64
             sdst = (word >> 8) & 0x7f if dual else 0
-            valid_dest = (dst == EXEC_LO if half_cmpx else
+            valid_dest = (dst == EXEC_LO if short_cmpx else
                           (dst < SGPR_COUNT or dst == VCC_LO) if compare else
                           dst + (2 if mad64 or shift64 else 1) <= VGPR_COUNT)
             if ((op not in TERNARY_U32 and op not in FLOAT_TERNARY and op not in HALF_TERNARY
@@ -1231,6 +1241,11 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                         or VGPR_SELECTOR_BASE <= src < VGPR_SELECTOR_BASE + VGPR_COUNT)
                    for src in selectors):
                 raise WaveProgramError("unsupported VOP3A source")
+            if ((op in COMPARE_SHORT_INT or op - CMPX_OPCODE_OFFSET in COMPARE_SHORT_INT)
+                    and any(src in FLOAT_INLINE for src in selectors)):
+                # Integer short compares accept the integer inline constants
+                # and raw literals, not ambiguous typed float selectors.
+                raise WaveProgramError("unsupported float inline short integer compare source")
             # High-half selection is bounded to ordinary register sources.
             # Do not silently reinterpret typed constants, masks or literals.
             if (short or short_extrema or op == V_FMA_F16) and any(
@@ -1346,6 +1361,10 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                 raise WaveProgramError(f"unsupported vector word {word:#010x}")
             register_source = (src0 < SGPR_COUNT
                                or VGPR_SELECTOR_BASE <= src0 < VGPR_SELECTOR_BASE + VGPR_COUNT)
+        if (kind == "compare" and
+                (op in COMPARE_SHORT_INT or op - CMPX_OPCODE_OFFSET in COMPARE_SHORT_INT)
+                and src0 in FLOAT_INLINE):
+            raise WaveProgramError("unsupported float inline short integer compare source")
         literal = 0
         if src0 == LITERAL:
             if index == len(words):
@@ -1911,7 +1930,7 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
         if kind in ("compare", "compare-e64"):
             wide = kind == "compare-e64"
             updates_exec = op - CMPX_OPCODE_OFFSET in (
-                COMPARE_F16 if wide else COMPARE_OPS)
+                COMPARE_SHORT if wide else COMPARE_OPS)
             predicate = op - CMPX_OPCODE_OFFSET if updates_exec else op
             right = vector_source(src1, literal) if wide else registers[src1]
             if predicate in COMPARE_F16:

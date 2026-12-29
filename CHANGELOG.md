@@ -82,6 +82,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add the twelve signed and unsigned short relational predicates in
+  GFX10 VOPC and unmodified VOP3A (including both CMPX encodings).
+  Interpret only the low 16 input bits, snapshot aliased scalar sources,
+  respect EXEC and keep SCC unchanged. Refuse adjacent CLASS/reserved
+  opcodes and float inline selectors for this integer subset. Six
+  regressions cover all short patterns, explicit predicates and masks.
+
 - Expose the explicit creation string through `GetCommandLineA` as a
   permanent exact ASCII projection, independent of the wide PEB string
   and owned environment copies. Map only on demand, refuse unrepresentable

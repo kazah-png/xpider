@@ -3408,7 +3408,7 @@ without exposing or enumerating another real Windows heap.
   The destination is a supported SGPR or VCC_LO, not a vector register:
   the new 32-bit mask contains only matching **active** lanes and clears
   inactive bits. A compare writing an SGPR preserves VCC, EXEC and SCC;
-  an explicit VCC destination replaces VCC only. FP16 CMPX e64 also
+  an explicit VCC destination replaces VCC only. FP16 and short integer CMPX e64 also
   accepts the exact EXEC_LO destination as described below; other
   CMPX e64 forms, other EXEC destinations and all comparison
   modifiers remain outside this subset.
@@ -3754,6 +3754,21 @@ without exposing or enumerating another real Windows heap.
   unsupported opcodes (including dot/mixed precision), SDWA/DPP and
   hardware mode or exception-state semantics. No physical GPU
   execution is established.
+  Twelve [short integer relational predicates](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=164)
+  (LT/EQ/LE/GT/NE/GE for I16 and U16) use VOPC and unmodified
+  VOP3A opcodes 137–142/169–174, with CMPX 153–158/185–190.
+  The low 16 raw bits are compared after signed or unsigned
+  interpretation, independent of the high word. Integer inline
+  constants, ordinary registers and full raw literals retain the
+  existing checked selector semantics; floating inline selectors
+  are deliberately not accepted for short integer compares.
+  No adjacent CLASS/reserved opcode is claimed. Explicit e64
+  comparison destinations are ordinary SGPRs or VCC_LO, while
+  CMPX e64 requires EXEC_LO and intersects the previous EXEC;
+  no modifier, unused third source, VCC modification by CMPX or
+  SCC change is allowed. All 48 encodings are checked against the
+  pinned LLVM fixtures below. A synthetic texture distinguishes
+  signed negative and unsigned small values.
   The VOPC opcode selects the comparison outcomes: less, equal, greater
   (and unordered for FP32/FP16). Signed I32 compares the interpreted signed
   values, not the raw dwords. FP32 equality includes either signed zero,
