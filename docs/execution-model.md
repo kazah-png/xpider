@@ -3151,6 +3151,23 @@ without exposing or enumerating another real Windows heap.
   lowest active lane from a VGPR to an SGPR, or lane zero when EXEC is
   empty. Vector instructions with a general first source can broadcast an
   SGPR to all lanes; the VOP2 second source is still a VGPR.
+  The first explicit register-lane transfers use the public RDNA 2
+  [VOP3A READLANE/WRITELANE opcodes 864/865](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=191).
+  READLANE copies one ordinary VGPR's selected lane to an ordinary SGPR;
+  WRITELANE replaces exactly one lane of the destination VGPR with a
+  uniform scalar value. Both use the low five bits of the uniform selector
+  (wave32 modulo 32), ignore EXEC even when it is empty, and preserve
+  EXEC, VCC and SCC themselves. Read snapshots its selector before
+  overwriting an aliased SGPR; write leaves every other lane unchanged,
+  even those active in EXEC. The bounded unmodified two-word subset
+  accepts ordinary SGPR, VCC_LO and existing inline selectors for the
+  lane index; write data also accepts EXEC_LO. Read's source must be an
+  ordinary VGPR. Unused SRC2, modifiers, trailing literals, M0/LDS-direct,
+  special destinations and other unsupported registers are rejected.
+  The two opcodes and published ordinary/inline/mask examples match
+  [LLVM 19.1.7 GFX10 assembly bytes](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/test/MC/AMDGPU/gfx10_asm_vop3.s).
+  Each synthetic workgroup wave retains its private register transfers
+  across barriers; this does not add wave64 or inter-wave register access.
   `V_AND_B32`, `V_OR_B32`, `V_XOR_B32`, `V_XNOR_B32`, `V_LSHLREV_B32`, `V_LSHRREV_B32`
   and `V_ASHRREV_I32` operate independently on active lanes without changing
   VCC. The reverse shifts take the low five bits of their first source as

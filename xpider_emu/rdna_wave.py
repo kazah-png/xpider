@@ -171,7 +171,8 @@ PACKED_SIGNED_CLAMP = frozenset((V_PK_MAD_I16, V_PK_ADD_I16, V_PK_SUB_I16))
 PACKED_UNSIGNED_CLAMP = frozenset((V_PK_MAD_U16, V_PK_ADD_U16, V_PK_SUB_U16))
 PACKED_CLAMP = PACKED_SIGNED_CLAMP | PACKED_UNSIGNED_CLAMP
 PACKED_CLAMP_CONTROL = 1 << 12  # internal bit after selectors and sign masks
-# Unmodified full-dword products and mixed integer operations (gfx1030).
+# Explicit register-lane transfers and full-dword integer operations (gfx1030).
+V_READLANE_B32, V_WRITELANE_B32 = 864, 865
 V_BFM_B32 = 867
 V_BCNT_U32_B32 = 868
 V_MBCNT_LO_U32_B32 = 869
@@ -1070,6 +1071,34 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             continue
         if word & VOP3A_MASK == VOP3A_ENCODING:
             op, dst = (word >> 16) & 0x3FF, word & 0xFF
+            if op in (V_READLANE_B32, V_WRITELANE_B32):
+                # These are neither lane ALU operations nor EXEC
+                # predicates. S1 is a uniform register/inline selector,
+                # and read's scalar destination has a different range.
+                read = op == V_READLANE_B32
+                if word & 0xFF00 or dst >= (SGPR_COUNT if read else VGPR_COUNT):
+                    raise WaveProgramError("unsupported lane transfer destination or modifier")
+                if index == len(words):
+                    raise WaveProgramError("missing lane transfer operand word")
+                operands = words[index]
+                index += 1
+                src0, src1 = operands & 511, (operands >> 9) & 511
+                if operands & 0xFFFC0000:
+                    raise WaveProgramError("nonzero unused lane transfer source or modifier")
+                if not (src1 < SGPR_COUNT or src1 == VCC_LO
+                        or 128 <= src1 <= 208 or src1 in FLOAT_INLINE):
+                    raise WaveProgramError("unsupported lane selector")
+                if read:
+                    if not VGPR_SELECTOR_BASE <= src0 < VGPR_SELECTOR_BASE + VGPR_COUNT:
+                        raise WaveProgramError("unsupported readlane vector source")
+                elif not (src0 < SGPR_COUNT or src0 in (VCC_LO, EXEC_LO)
+                          or 128 <= src0 <= 208 or src0 in FLOAT_INLINE):
+                    raise WaveProgramError("unsupported writelane data source")
+                # No literal, M0/LDS-direct or other special-register
+                # sources in this subset. The instruction is two words.
+                result[pc] = _Instruction("read-lane" if read else "write-lane",
+                                          op, dst, src0, src1, 0, index)
+                continue
             # Integer and selected FP32 operations use unmodified VOP3.
             # Only FMA_F16 currently accepts OP_SEL; reject other modifiers.
             op_sel = (word >> 11) & 15 if op == V_FMA_F16 else 0
@@ -1775,6 +1804,19 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
                     scalar_registers[dst], scc = binary_scalar(op, a, b, scc)
                 except ScalarProgramError as exc:
                     raise WaveProgramError(str(exc)) from exc
+            continue
+        if kind in ("read-lane", "write-lane"):
+            # Explicit transfers ignore EXEC, even when every lane is
+            # inactive. Snapshot the selector before an aliased scalar
+            # destination can replace it. Wave32 uses the low five bits.
+            lane = scalar_source(src1, literal) & (WAVE_LANES - 1)
+            if kind == "read-lane":
+                scalar_registers[dst] = registers[src0 - VGPR_SELECTOR_BASE][lane]
+            else:
+                value = scalar_source(src0, literal)
+                output = list(registers[dst])
+                output[lane] = value
+                registers[dst] = tuple(output)
             continue
         if kind == "read-first-lane":
             # READFIRSTLANE ignores the mask for the access itself. When EXEC
