@@ -838,6 +838,29 @@ class AudioDevice:
         voice.pending.extend(retained)
         return removed
 
+    def set_queued_loop_plan(self, handle: int, index: int,
+                             plan: tuple[int, int, int] | None) -> bool:
+        """Replace only the selected still-pending buffer's finite loop."""
+        voice = self._completion_voice(handle)
+        if voice is None or type(index) is not int or not 0 <= index < MAX_PENDING_BUFFERS:
+            return False
+        if plan is not None:
+            if type(plan) is not tuple or len(plan) != 3 or any(type(v) is not int for v in plan):
+                return False
+            start, end, repeats = plan
+            if not (0 <= start < end <= MAX_BUFFER_FRAMES and 1 <= repeats < LOOP_INFINITE):
+                return False
+        self.sync()
+        if index >= len(voice.pending):
+            return False
+        pcm, frames, tag, source_format, _, play = voice.pending[index]
+        # The loop is relative to the retained play interval, not the
+        # original supplied extent. Never modify a promoted current buffer.
+        if plan is not None and plan[1] > frames:
+            return False
+        voice.pending[index] = (pcm, frames, tag, source_format, plan, play)
+        return True
+
     def stop_voice(self, handle: int) -> bool:
         """Cancel current and pending PCM, retaining controls and history."""
         voice = self.voices.get(handle) if type(handle) is int else None
@@ -1230,7 +1253,7 @@ _REGION_FORMATS = frozenset(
 
 AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "QueueBuffer", "SubmitMonoBuffer", "QueueMonoBuffer",
-                 "GetVoiceLoopPlan", "GetVoicePlayRegions", "SubmitPCMRegion", "QueuePCMRegion",
+                 "GetVoiceLoopPlan", "SetVoiceQueuedLoopPlan", "GetVoicePlayRegions", "SubmitPCMRegion", "QueuePCMRegion",
                  "SubmitU8Buffer", "QueueU8Buffer", "SubmitMonoU8Buffer", "QueueMonoU8Buffer",
                  "SubmitS24Buffer", "QueueS24Buffer", "SubmitMonoS24Buffer", "QueueMonoS24Buffer",
                  "SubmitS32Buffer", "QueueS32Buffer", "SubmitMonoS32Buffer", "QueueMonoS32Buffer",
@@ -1635,6 +1658,20 @@ def audio_services(device: AudioDevice, memory):
         memory.write(pointer, data)
         return 1
 
+    def set_voice_queued_loop_plan(handle=0, index=0, pointer=0, *_rest):
+        if (memory is None or device._completion_voice(handle) is None
+                or type(index) is not int or not 0 <= index < MAX_PENDING_BUFFERS
+                or type(pointer) is not int or not 0 < pointer <= COUNTER_MAX):
+            return 0
+        try:
+            start, end, repeats, reserved = struct.unpack("<4I", memory.read(pointer, 16))
+        except MemoryFault:
+            return 0
+        if reserved or (repeats == 0 and (start or end)):
+            return 0
+        return int(device.set_queued_loop_plan(
+            handle, index, (start, end, repeats) if repeats else None))
+
     def get_voice_loop_plan(handle=0, pointer=0, size=0, *_rest):
         if (memory is None or device._completion_voice(handle) is None
                 or type(pointer) is not int or pointer <= 0
@@ -1720,6 +1757,7 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "SubmitBuffer"): submit_buffer,
         ("audio.dll", "QueueBuffer"): queue_buffer,
         ("audio.dll", "GetVoiceLoopPlan"): get_voice_loop_plan,
+        ("audio.dll", "SetVoiceQueuedLoopPlan"): set_voice_queued_loop_plan,
         ("audio.dll", "GetVoicePlayRegions"): get_voice_play_regions,
         ("audio.dll", "SubmitPCMRegion"): region_pcm(True),
         ("audio.dll", "QueuePCMRegion"): region_pcm(False),

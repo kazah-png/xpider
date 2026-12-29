@@ -8209,6 +8209,20 @@ repeated authored imports on four CPU selections. No OEM code-page,
 host environment or process behavior is added. Kernel remains 48%;
 weighted development remains 56.36%.
 
+### Independent pending loop edit review
+
+A synthetic pending-only loop edit accepts a finite plan or clears it
+using an exact descriptor. Selection follows synchronization and is
+relative to the retained trimmed play interval; current playback and
+other buffer metadata are not overwritten. Six
+[regressions](../tests/test_audio_loop_edit.py) cover 4,096 mixed-format
+FIFO transitions with an independent duration/completion ledger, all
+short-range boundaries, exact descriptor failures, promotion and
+inert numeric resampling against independently expanded sample vectors.
+This extends existing finite-loop controls, not a new audio execution
+class, codec or physical output. Audio remains 32%, weighted development
+56.36%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

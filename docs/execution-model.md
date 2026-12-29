@@ -5941,6 +5941,23 @@ without exposing or enumerating another real Windows heap.
   This neither changes playback nor consumes completion records.
   The older queue and source-format snapshot layouts are unchanged.
 
+- `SetVoiceQueuedLoopPlan(handle, index, descriptor)` edits just one
+  zero-based pending record at the synchronized output-clock boundary.
+  The descriptor is an exact readable 16-byte `<4I` record: relative
+  loop start, exclusive end, finite additional wraps and reserved zero.
+  All three loop fields zero clear the plan; otherwise start < end,
+  end within the retained selected frame extent, and wraps 1..0xfffffffe
+  are required. The index is a full-width value 0..3, not a byte or
+  DWORD truncation. Invalid handles, descriptors, reserved values and
+  syntactically invalid plans do not synchronize. A valid syntax
+  synchronizes once, then checks the exact pending index and its
+  selected length; failure after synchronization leaves all remaining
+  records unchanged. A record already promoted to current is never
+  edited. Normalized PCM, tag, original format and play region, order,
+  active playback controls and completion history are preserved except
+  for ordinary elapsed playback. Future lookahead uses the edited plan;
+  return 1 for success or 0 for failure. This is a synthetic queue API.
+
 - `GetVoiceQueueState(handle, output, size)` synchronizes once and
   returns a non-consuming, fixed 96-byte metadata snapshot. The low
   DWORD of size must be 96. The complete writable range and voice handle

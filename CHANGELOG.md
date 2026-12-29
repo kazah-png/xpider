@@ -76,6 +76,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Allow a finite loop plan to be replaced or cleared for one pending
+  PCM record after synchronizing the output clock. Validate the exact
+  descriptor and selected play extent, preserve the current buffer,
+  retained metadata and FIFO order. Six regressions cover mixed queues,
+  edited lookahead, promotions and checked guest imports.
+
 - Add GetEnvironmentStringsA and FreeEnvironmentStringsA over the
   same explicit environment as their wide counterparts. Exact read-only
   ASCII snapshots share the existing 32-slot quota and require their
