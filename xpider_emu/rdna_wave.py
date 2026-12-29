@@ -924,10 +924,35 @@ COMPARE_U16 = range(169, 175)
 COMPARE_SHORT_INT = frozenset((*COMPARE_I16, *COMPARE_U16))
 COMPARE_F16 = frozenset((*range(200, 208), *range(232, 240)))
 COMPARE_SHORT = COMPARE_F16 | COMPARE_SHORT_INT
-COMPARE_OPS = frozenset((*COMPARE_F32, *COMPARE_I32, *COMPARE_U32)) | COMPARE_SHORT
+CLASS_F32, CLASS_F16 = 136, 143
+COMPARE_CLASS = frozenset((CLASS_F32, CLASS_F16))
+# The pinned GFX10 wave32 assembler confirms ordinary CLASS_F32 and
+# both CMPX widths. Ordinary CLASS_F16 uses a wave64 destination in
+# that fixture; do not extend the wave32 ordinary destination model.
+COMPARE_OPS = frozenset((*COMPARE_F32, *COMPARE_I32, *COMPARE_U32, CLASS_F32)) | COMPARE_SHORT
+CMPX_OPS = COMPARE_OPS | COMPARE_CLASS
+CMPX_E64_OPS = COMPARE_SHORT | COMPARE_CLASS
+
+
+def _float_class(value, width):
+    fraction_bits, exponent_bits = (10, 5) if width == 16 else (23, 8)
+    fraction = value & ((1 << fraction_bits) - 1)
+    exponent = (value >> fraction_bits) & ((1 << exponent_bits) - 1)
+    negative = bool(value & (1 << (width - 1)))
+    if exponent == (1 << exponent_bits) - 1:
+        if fraction:
+            return 1 if fraction & (1 << (fraction_bits - 1)) else 0
+        return 2 if negative else 9
+    if exponent == 0:
+        if fraction:
+            return 4 if negative else 7
+        return 5 if negative else 6
+    return 3 if negative else 8
 
 
 def _compare(op: int, a: int, b: int) -> bool:
+    if op in COMPARE_CLASS:
+        return bool(b & (1 << _float_class(a, 16 if op == CLASS_F16 else 32)))
     if op in COMPARE_F16:
         predicate = op - (200 if op < 208 else 224)
         a, b = a & 0xffff, b & 0xffff
@@ -1193,15 +1218,15 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             clamp = bool(word & 0x8000) and (short or op in VOP3_SIGNED_ADD_SUB)
             op_sel = (word >> 11) & 15 if short or short_extrema or op == V_FMA_F16 else 0
             unary = op in VOP3_UNARY
-            short_cmpx = op - CMPX_OPCODE_OFFSET in COMPARE_SHORT
-            compare = op in COMPARE_OPS or short_cmpx
+            cmpx_e64 = op - CMPX_OPCODE_OFFSET in CMPX_E64_OPS
+            compare = op in COMPARE_OPS or cmpx_e64
             select = op == V_CNDMASK_E64
             carry = op in CARRY_OPS
             mad64 = op in MAD64_OPS
             shift64 = op in SHIFT64_OPS
             dual = carry or mad64
             sdst = (word >> 8) & 0x7f if dual else 0
-            valid_dest = (dst == EXEC_LO if short_cmpx else
+            valid_dest = (dst == EXEC_LO if cmpx_e64 else
                           (dst < SGPR_COUNT or dst == VCC_LO) if compare else
                           dst + (2 if mad64 or shift64 else 1) <= VGPR_COUNT)
             if ((op not in TERNARY_U32 and op not in FLOAT_TERNARY and op not in HALF_TERNARY
@@ -1246,6 +1271,11 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                 # Integer short compares accept the integer inline constants
                 # and raw literals, not ambiguous typed float selectors.
                 raise WaveProgramError("unsupported float inline short integer compare source")
+            if (compare and (op in COMPARE_CLASS or op - CMPX_OPCODE_OFFSET in COMPARE_CLASS)
+                    and src1 in FLOAT_INLINE):
+                # The mask is a raw bit field. Keep typed floating inline
+                # selectors on the value side only.
+                raise WaveProgramError("unsupported float inline class mask")
             # High-half selection is bounded to ordinary register sources.
             # Do not silently reinterpret typed constants, masks or literals.
             if (short or short_extrema or op == V_FMA_F16) and any(
@@ -1344,7 +1374,7 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             dst, src0, src1 = (word >> 17) & 0xFF, word & 0x1FF, (word >> 9) & 0xFF
             vop2 = word >> 25
             if (word & VOPC_MASK == VOPC_ENCODING and src1 < VGPR_COUNT
-                    and (dst in COMPARE_OPS or dst - CMPX_OPCODE_OFFSET in COMPARE_OPS)):
+                    and (dst in COMPARE_OPS or dst - CMPX_OPCODE_OFFSET in CMPX_OPS)):
                 kind, op = "compare", dst
             elif (word & VOP1_MASK == VOP1_ENCODING and src1 == V_READFIRSTLANE_B32
                   and dst < SGPR_COUNT
@@ -1930,13 +1960,13 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
         if kind in ("compare", "compare-e64"):
             wide = kind == "compare-e64"
             updates_exec = op - CMPX_OPCODE_OFFSET in (
-                COMPARE_SHORT if wide else COMPARE_OPS)
+                CMPX_E64_OPS if wide else CMPX_OPS)
             predicate = op - CMPX_OPCODE_OFFSET if updates_exec else op
             right = vector_source(src1, literal) if wide else registers[src1]
-            if predicate in COMPARE_F16:
+            if predicate in COMPARE_F16 or predicate == CLASS_F16:
                 if src0 in FLOAT_INLINE:
                     left = (single_to_half(FLOAT_INLINE[src0], 0),) * WAVE_LANES
-                if wide and src1 in FLOAT_INLINE:
+                if predicate in COMPARE_F16 and wide and src1 in FLOAT_INLINE:
                     right = (single_to_half(FLOAT_INLINE[src1], 0),) * WAVE_LANES
             mask = sum(1 << lane for lane, (a, b) in enumerate(zip(left, right))
                        if exec_mask & (1 << lane) and _compare(predicate, a, b))

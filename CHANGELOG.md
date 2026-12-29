@@ -90,6 +90,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add the first wave32 floating-point class masks: V_CMP_CLASS_F32 and
+  V_CMPX_CLASS_F32/F16 in compact and unmodified VOP3A encodings.
+  Classify raw signaling/quiet NaNs, signed infinities, normal values,
+  subnormals and zeros without conversion, and intersect EXEC only for
+  CMPX. Keep ordinary F16 destinations and ambiguous typed mask inline
+  selectors outside this verified subset.
+
+
 - Add the opt-in GlobalMemoryStatusEx query: the 64-byte x64 record
   describes the configured guest backing budget and the union of mapped
   and reserved virtual addresses. Reserve/commit/decommit transitions,

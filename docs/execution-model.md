@@ -3781,6 +3781,23 @@ without exposing or enumerating another real Windows heap.
   unsupported opcodes (including dot/mixed precision), SDWA/DPP and
   hardware mode or exception-state semantics. No physical GPU
   execution is established.
+  The first wave32 [floating class predicates](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=164)
+  use V_CMP_CLASS_F32 (136) and V_CMPX_CLASS_F32/F16 (152/159),
+  in compact VOPC and unmodified VOP3A encodings. Interpret the raw
+  value (low 16 bits for F16), not host floating arithmetic: mask
+  bits 0..9 select signaling NaN, quiet NaN, negative infinity,
+  negative normal, negative subnormal, negative zero, positive zero,
+  positive subnormal, positive normal and positive infinity respectively.
+  The other mask bits have no effect. Integer inline and raw literal
+  masks are accepted in supported source positions; typed floating
+  inline constants are accepted on the value side only. Ordinary F32
+  writes the complete active VCC/SGPR mask; CMPX intersects EXEC and
+  preserves VCC and SCC, with exact EXEC_LO destination for e64.
+  Ordinary F16 class destinations remain outside this subset because
+  the pinned LLVM GFX10 fixtures confirm only the wave64 ordinary
+  encoding, whereas both CMPX widths are confirmed in wave32.
+  No modifiers, FP64 classes, MODE/denormal flush control or hardware
+  exception behavior are implied.
   Twelve [short integer relational predicates](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=164)
   (LT/EQ/LE/GT/NE/GE for I16 and U16) use VOPC and unmodified
   VOP3A opcodes 137–142/169–174, with CMPX 153–158/185–190.
