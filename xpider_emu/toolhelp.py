@@ -6,7 +6,8 @@ import struct
 from .memory import MemoryFault
 from .module_info import MODULE_BASENAME, MODULE_PATH
 from .threads import (MAIN_THREAD_ID, SYNTHETIC_PROCESS_ID,
-                      ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER)
+                      ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER,
+                      PROCESS_PRIORITY_BASE, NORMAL_PRIORITY_CLASS)
 
 # Below the file namespace (0x20000) and above all worker handles.
 SNAPSHOT_HANDLE_BASE = 0x11000
@@ -19,7 +20,7 @@ PROCESS_ENTRY_A_SIZE, PROCESS_ENTRY_W_SIZE = 304, 568
 MODULE_ENTRY_A_SIZE, MODULE_ENTRY_W_SIZE = 568, 1080
 ERROR_NOT_ENOUGH_MEMORY = 8
 ERROR_NO_MORE_FILES = 18
-BASE_PRIORITY = 8  # descriptive only; no priority scheduling
+BASE_PRIORITY = PROCESS_PRIORITY_BASE[NORMAL_PRIORITY_CLASS]  # default metadata
 
 TOOLHELP_SYMBOLS = ("CreateToolhelp32Snapshot", "Thread32First", "Thread32Next",
                     "Process32First", "Process32Next", "Process32FirstW", "Process32NextW")
@@ -31,6 +32,7 @@ class Snapshot:
     flags: int
     threads: tuple[tuple[int, int], ...]
     module: tuple[int, int] | None = None
+    process_base_priority: int = BASE_PRIORITY
     module_cursor: int = -1
     thread_cursor: int = -1
     process_cursor: int = -1
@@ -79,11 +81,15 @@ class ToolhelpTable:
         # other threads are captured at the cooperative switch boundary.
         # A suspended/blocked thread is still alive, even if its handle closed.
         scheduler = self.scheduler
-        threads = tuple((i+MAIN_THREAD_ID, t.base_priority) for i, t in enumerate(scheduler.threads)
-                    if not (scheduler.cpu.halted if i == scheduler.index else t.halted))
+        priority_class = scheduler.priority_class
+        threads = tuple((i+MAIN_THREAD_ID, t.base_priority(priority_class))
+                        for i, t in enumerate(scheduler.threads)
+                        if not (scheduler.cpu.halted if i == scheduler.index else t.halted))
         handle = self._next_handle
         self._next_handle += 1
-        self._snapshots[handle] = Snapshot(flags, threads, self.module if flags & SNAP_MODULE else None)
+        self._snapshots[handle] = Snapshot(
+            flags, threads, self.module if flags & SNAP_MODULE else None,
+            process_base_priority=PROCESS_PRIORITY_BASE[priority_class])
         return handle, 0
 
     @staticmethod
@@ -92,14 +98,14 @@ class ToolhelpTable:
                            SYNTHETIC_PROCESS_ID, base_priority, 0, 0)
 
     @staticmethod
-    def process_record(thread_count, wide):
+    def process_record(thread_count, wide, base_priority=BASE_PRIORITY):
         size = PROCESS_ENTRY_W_SIZE if wide else PROCESS_ENTRY_A_SIZE
         name = MODULE_BASENAME.encode("utf-16-le" if wide else "ascii")
         # x64 PROCESSENTRY32: DWORDs, aligned ULONG_PTR, DWORDs/LONG,
         # then MAX_PATH characters and any trailing ABI alignment padding.
         record = bytearray(size)
         struct.pack_into("<III4xQIIIiI", record, 0, size, 0, SYNTHETIC_PROCESS_ID,
-                         0, 0, thread_count, 0, BASE_PRIORITY, 0)
+                         0, 0, thread_count, 0, base_priority, 0)
         record[44:44+len(name)] = name
         return bytes(record)
 
@@ -142,7 +148,7 @@ class ToolhelpTable:
             memory.check_write(pointer, size)
             record = (self.module_record(snapshot.module, wide) if module else
                       self.thread_record(*snapshot.threads[index]) if thread else
-                      self.process_record(len(snapshot.threads), wide))
+                      self.process_record(len(snapshot.threads), wide, snapshot.process_base_priority))
             memory.write(pointer, record)
         except MemoryFault:
             return ERROR_INVALID_PARAMETER

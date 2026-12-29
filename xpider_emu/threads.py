@@ -34,9 +34,14 @@ RESUME_FAILED = 0xFFFFFFFF
 LAST_ERROR_OFFSET = 0x68  # DWORD in the synthetic TEB
 ERROR_INVALID_HANDLE = 6
 ERROR_INVALID_PARAMETER = 87
-# The process stays in the synthetic normal priority class. These values
-# describe guest threads; the scheduler never uses them to choose a thread.
-THREAD_PRIORITIES = {-15: 1, -2: 6, -1: 7, 0: 8, 1: 9, 2: 10, 15: 15}
+# Descriptive process class and conventional thread-relative priority.
+# These values never participate in cooperative scheduling.
+NORMAL_PRIORITY_CLASS = 0x20
+REALTIME_PRIORITY_CLASS = 0x100
+PROCESS_PRIORITY_BASE = {0x40: 4, 0x4000: 6, NORMAL_PRIORITY_CLASS: 8,
+                         0x8000: 10, 0x80: 13, REALTIME_PRIORITY_CLASS: 24}
+THREAD_PRIORITIES = frozenset((-15, -2, -1, 0, 1, 2, 15))
+
 THREAD_PRIORITY_ERROR_RETURN = 0x7FFFFFFF
 # The only valid affinity in the single-logical-processor guest.
 THREAD_AFFINITY_MASK = (1 << SYNTHETIC_LOGICAL_PROCESSORS) - 1
@@ -58,9 +63,18 @@ THREAD_SYMBOLS = frozenset(("CreateThread", "GetCurrentThread", "GetCurrentThrea
                             "SuspendThread", "ResumeThread", "GetThreadPriority", "SetThreadPriority",
                             "GetThreadPriorityBoost", "SetThreadPriorityBoost",
                             "GetProcessPriorityBoost", "SetProcessPriorityBoost",
+                            "GetPriorityClass", "SetPriorityClass",
                             "GetThreadGroupAffinity", "SetThreadGroupAffinity", "SetThreadAffinityMask",
                             "GetThreadIdealProcessorEx", "SetThreadIdealProcessorEx",
                             "SetThreadIdealProcessor"))
+
+
+def thread_base_priority(priority_class: int, relative: int) -> int:
+    if relative == -15:
+        return 16 if priority_class == REALTIME_PRIORITY_CLASS else 1
+    if relative == 15:
+        return 31 if priority_class == REALTIME_PRIORITY_CLASS else 15
+    return PROCESS_PRIORITY_BASE[priority_class] + relative
 
 
 class ThreadExit(Exception):
@@ -95,9 +109,8 @@ class ThreadState:
         self.priority_boost_disabled = False
         self.description = b""  # guest WCHAR units, independently assigned
 
-    @property
-    def base_priority(self) -> int:
-        return THREAD_PRIORITIES[self.priority]
+    def base_priority(self, priority_class: int) -> int:
+        return thread_base_priority(priority_class, self.priority)
 
     @property
     def runnable(self) -> bool:
@@ -140,6 +153,7 @@ class Scheduler:
         self.thread_handles: dict[int, int] = {}
         self._yield_requested = False
         self.idle_ticks = 0
+        self.priority_class = NORMAL_PRIORITY_CLASS
         self.priority_boost_disabled = False
         self.adopt_current()
 
@@ -529,6 +543,26 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None, *
         scheduler.threads[index].priority = priority
         return 1
 
+    def get_priority_class(handle=0, *_args):
+        if type(handle) is not int or handle != CURRENT_PROCESS:
+            set_last_error(ERROR_INVALID_HANDLE)
+            return 0
+        return scheduler.priority_class
+
+    def set_priority_class(handle=0, priority=0, *_args):
+        if type(handle) is not int or handle != CURRENT_PROCESS:
+            set_last_error(ERROR_INVALID_HANDLE)
+            return 0
+        if type(priority) is not int or not 0 <= priority < 1 << 64:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        priority &= 0xFFFFFFFF
+        if priority not in PROCESS_PRIORITY_BASE:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        scheduler.priority_class = priority
+        return 1
+
     def boost_target(handle, *, mutating=False):
         index = thread_index(handle) if type(handle) is int else None
         if index is None or (mutating and (scheduler.cpu.halted if index == scheduler.index
@@ -829,6 +863,8 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None, *
         "GetThreadTimes": get_thread_times,
         "GetThreadPriority": get_thread_priority,
         "SetThreadPriority": set_thread_priority,
+        "GetPriorityClass": get_priority_class,
+        "SetPriorityClass": set_priority_class,
         "GetThreadPriorityBoost": get_thread_priority_boost,
         "SetThreadPriorityBoost": set_thread_priority_boost,
         "GetProcessPriorityBoost": get_process_priority_boost,

@@ -8345,6 +8345,19 @@ inventory and invalid prefixes. This improves backend agreement in
 existing arithmetic families rather than adding a broad execution class.
 CPU remains 41%, weighted development 56.86%.
 
+### Independent process-class metadata review
+
+The current synthetic process can select six descriptive priority
+classes. Toolhelp snapshots freeze the class base and each live thread's
+base derived from its conventional relative level. Six
+[regressions](../tests/test_process_priority_class.py) cover all 42
+class/relative pairs, 4,096 seeded class and thread transitions, frozen
+ANSI/W and thread records, closed/suspended/exited workers, rejected
+arguments, independent processes, unchanged round-robin scheduling and
+repeated authored imports through four engines with and without sync.
+This extends existing descriptive thread metadata, not a preemptive
+scheduler. Kernel remains 48%, weighted development 56.86%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

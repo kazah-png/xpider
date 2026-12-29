@@ -98,6 +98,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add descriptive current-process GetPriorityClass and SetPriorityClass
+  with six checked classes. New Toolhelp snapshots freeze the process
+  base and class-relative thread base priorities; existing snapshots,
+  independent thread levels and boost flags stay unchanged. No native
+  priority, scheduler or background resource modes are introduced.
+
+
 - Narrow a still-pending PCM region with `TrimVoiceQueuedRegion` in
   original source coordinates. Keep the original format and extent,
   preserve a contained finite loop by rebasing its local indices, and

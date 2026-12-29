@@ -1361,11 +1361,11 @@ available; the runtime does not require host ADX or change CPUID.
 - With `--win32-threads`,
   [GetThreadPriority](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadpriority)
   and [SetThreadPriority](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-setthreadpriority)
-  expose per-thread relative-priority metadata for the fixed normal
+  expose per-thread relative-priority metadata within the current
   process class. Every new thread starts at zero independently of its
   creator. The setter consumes a signed low DWORD and accepts only
   -15, -2, -1, 0, 1, 2 and 15, with respective descriptive base priorities
-  1, 6, 7, 8, 9, 10 and 15. The getter returns the relative priority in
+  1, 6, 7, 8, 9, 10 and 15 in the normal process class. The getter returns the relative priority in
   the low DWORD. Current-thread and issued unclosed worker handles
   are accepted, including blocked and suspended workers; an exited
   worker retains queryable metadata but cannot be changed. Invalid
@@ -1374,8 +1374,27 @@ available; the runtime does not require host ADX or change CPUID.
   0x7fffffff; the setter returns zero on failure and one on success.
   Successful calls preserve last error. Changes affect neither runnable
   state, virtual clocks, quantum nor round-robin order. No native
-  priority, actual dynamic boosting, background mode or process class
-  change is implemented.
+  priority, actual dynamic boosting, background mode or extended
+  realtime relative-priority levels are implemented.
+- [GetPriorityClass](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getpriorityclass)
+  and [SetPriorityClass](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setpriorityclass)
+  with the same opt-in expose one process-local class. Initial normal
+  is 0x20. The checked low DWORD accepts idle (0x40), below normal
+  (0x4000), normal, above normal (0x8000), high (0x80) and realtime
+  (0x100), as descriptive metadata only. Their ordinary base levels
+  are 4, 6, 8, 10, 13 and 24. The conventional relative levels remain
+  separate: idle and time-critical map to 1 and 15 (16 and 31 in
+  realtime), while the five middle levels add their signed offsets.
+  This matches the bounded portion of the
+  [documented base-priority table](https://learn.microsoft.com/en-us/windows/win32/procthread/scheduling-priorities).
+  Only the exact current-process pseudo handle is valid, errors 6
+  (wrong handle) or 87 (unsupported class/argument); zero means failure,
+  the getter returns the class and the setter one on success, preserving
+  last error. Background resource modes and extended realtime thread
+  levels stay outside the subset. No dynamic priority, host privilege,
+  scheduling, boost flag, clock, accounting or runnable-state change.
+  New Toolhelp process and thread records capture the class-derived
+  base priorities; existing snapshots retain their earlier values.
 - With `--win32-threads`, the four priority-boost control calls
   [GetThreadPriorityBoost](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadpriorityboost),
   [SetThreadPriorityBoost](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setthreadpriorityboost),
@@ -1450,7 +1469,7 @@ available; the runtime does not require host ADX or change CPUID.
   [Process32First/Next](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/ns-tlhelp32-processentry32)
   and their W forms write exact 304-byte ANSI or 568-byte UTF-16
   x64 records respectively. The sole process has the existing synthetic
-  PID, captured live-thread count, descriptive base priority 8,
+  PID, captured live-thread count and process-class base priority,
   zero parent/obsolete fields and the fixed module basename fixture.exe
   with a terminated zero-padded name. No real process, module, heap or
   host inventory is exposed and no priority scheduler is added.
