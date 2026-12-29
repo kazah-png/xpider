@@ -1934,6 +1934,25 @@ interval 0x10000..0x7FFFFFFFFFFF is descriptive, not a promise that
 the address is mapped or allocatable. VirtualAlloc is still bounded
 to its explicit arena.
 
+[GlobalMemoryStatusEx](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-globalmemorystatusex)
+requires a readable DWORD length of exactly 64 and a complete writable
+[MEMORYSTATUSEX](https://learn.microsoft.com/windows/win32/api/sysinfoapi/ns-sysinfoapi-memorystatusex)
+record. Its nominal physical total and commit limit are both the
+configured synthetic mapped-byte quota (clamped to UINT64_MAX);
+available backing is quota minus all currently mapped guest bytes.
+Load is the integer percentage of backing in use. There is no separate
+pagefile, demand paging, host RAM or working-set measurement. The
+nominal virtual total is the application-address interval above;
+available virtual bytes subtract the union of mapped ranges and live
+VirtualAlloc reservations clipped to that interval. Committed
+reservations are not counted twice, decommitted reservations still
+occupy addresses, and mappings outside the interval count only against
+the backing budget. Extended virtual availability is zero. This is
+descriptive accounting, not an assurance of contiguous allocatable
+space or any change to the allocator's individual arena limits.
+Malformed length or spans return zero and error 87 without writing;
+success returns one and preserves last error.
+
 GetActiveProcessorCount/GetMaximumProcessorCount accept the low WORD
 group 0 or ALL_PROCESSOR_GROUPS (0xFFFF), returning 1; other group
 numbers fail with zero and optional last error 87. The active and

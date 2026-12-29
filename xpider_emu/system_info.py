@@ -3,6 +3,7 @@
 The runtime has one logical processor, one core/package, one processor
 group and a nominal single NUMA node. Threads are cooperative, and no
 host topology, affinity, CPU feature or physical memory data are queried.
+Memory status describes the synthetic backing budget and address inventory.
 The application-address interval is descriptive rather than an allocation
 or mapping guarantee; allocation remains restricted to the guest arenas.
 """
@@ -22,6 +23,7 @@ ALL_PROCESSOR_GROUPS = 0xFFFF
 ERROR_INSUFFICIENT_BUFFER = 122
 
 SYSTEM_INFO_LAYOUT = struct.Struct("<HHIQQQIIIHH")
+MEMORY_STATUS_LAYOUT = struct.Struct("<II7Q")
 PROCESSOR_NUMBER_LAYOUT = struct.Struct("<HBB")
 GROUP_AFFINITY_LAYOUT = struct.Struct("<QH6x")
 RELATION_PROCESSOR_CORE = 0
@@ -37,7 +39,7 @@ SYSTEM_SYMBOLS = ("GetSystemInfo", "GetNativeSystemInfo", "GetActiveProcessorCou
                   "GetLogicalProcessorInformationEx", "GetLogicalProcessorInformation",
                   "GetProcessGroupAffinity", "GetNumaHighestNodeNumber",
                   "GetNumaNodeProcessorMask", "GetNumaNodeProcessorMaskEx",
-                  "GetNumaProcessorNode", "GetNumaProcessorNodeEx")
+                  "GetNumaProcessorNode", "GetNumaProcessorNodeEx", "GlobalMemoryStatusEx")
 
 
 def system_info_record(page_size, granularity):
@@ -71,7 +73,21 @@ def _relationship_records():
     return records
 
 
-def system_services(memory, *, page_size, granularity, set_last_error=None):
+def _available_address_bytes(mapped, reserved):
+    """Count the union of occupied byte ranges clipped to the app interval."""
+    low, high = MIN_APPLICATION_ADDRESS, MAX_APPLICATION_ADDRESS + 1
+    occupied = 0
+    cursor = low
+    for start, end in sorted((*mapped, *reserved)):
+        first, last = max(start, cursor), min(end, high)
+        if last > first:
+            occupied += last - first
+            cursor = last
+    return high - low - occupied
+
+
+def system_services(memory, *, page_size, granularity, set_last_error=None,
+                    reservation_ranges=None):
     """Checked read-only system queries behind the Win32 memory opt-in."""
     info = system_info_record(page_size, granularity)
     number = PROCESSOR_NUMBER_LAYOUT.pack(0, 0, 0)
@@ -106,6 +122,30 @@ def system_services(memory, *, page_size, granularity, set_last_error=None):
         except MemoryFault:
             return fail()
         return result  # Zero for the VOID queries, one for BOOL success.
+
+    def global_memory_status(output=0, *_rest):
+        if not pointer(output):
+            return fail()
+        try:
+            if memory.read(output, 4) != struct.pack("<I", MEMORY_STATUS_LAYOUT.size):
+                return fail()
+            memory.check_write(output, MEMORY_STATUS_LAYOUT.size)
+        except MemoryFault:
+            return fail()
+        # With no pagefile or demand paging, the configured backing
+        # budget models both nominal physical capacity and commit limit.
+        total = min(memory.mapped_limit, (1 << 64) - 1)
+        used = min(memory.mapped_size, total)
+        available = total - used
+        total_virtual = MAX_APPLICATION_ADDRESS - MIN_APPLICATION_ADDRESS + 1
+        available_virtual = _available_address_bytes(
+            memory.mapped_ranges(),
+            reservation_ranges() if reservation_ranges is not None else ())
+        record = MEMORY_STATUS_LAYOUT.pack(
+            MEMORY_STATUS_LAYOUT.size, 100 * used // total, total, available,
+            total, available, total_virtual, available_virtual, 0)
+        memory.write(output, record)
+        return 1
 
     def get_system_info(output=0, *_rest):
         return write_record(output, info)
@@ -218,6 +258,7 @@ def system_services(memory, *, page_size, granularity, set_last_error=None):
 
     return {
         ("kernel32.dll", "GetSystemInfo"): get_system_info,
+        ("kernel32.dll", "GlobalMemoryStatusEx"): global_memory_status,
         ("kernel32.dll", "GetNativeSystemInfo"): get_system_info,
         ("kernel32.dll", "GetActiveProcessorCount"): get_processor_count,
         ("kernel32.dll", "GetMaximumProcessorCount"): get_processor_count,

@@ -48,6 +48,11 @@ class GuestHeap:
     def live_regions(self) -> tuple[int, ...]:
         return tuple(sorted(self._live))
 
+    def reserved_ranges(self) -> tuple[tuple[int, int], ...]:
+        """Every live address reservation, including already committed ones."""
+        return tuple(sorted((base, base + size)
+                            for base, (size, _) in self._live.items()))
+
     @staticmethod
     def _rounded_size(size):
         if type(size) is not int or not 0 <= size <= HEAP_SIZE:
@@ -303,7 +308,8 @@ def memory_services(heap: GuestHeap, *, set_last_error=None, process_heap=None, 
         global_memory = GlobalMemory(heap.memory)
     callbacks.update(global_memory_services(global_memory, set_last_error=set_last_error))
     callbacks.update(system_services(heap.memory, page_size=QUERY_PAGE_SIZE,
-                                     granularity=GRANULARITY, set_last_error=set_last_error))
+                                     granularity=GRANULARITY, set_last_error=set_last_error,
+                                     reservation_ranges=heap.reserved_ranges))
     return callbacks
 
 

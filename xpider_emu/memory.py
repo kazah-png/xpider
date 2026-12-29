@@ -54,6 +54,11 @@ class Memory:
         return self._mapped_size
 
     @property
+    def mapped_limit(self) -> int:
+        """Configured guest backing quota, not host physical memory."""
+        return self._max_total_size
+
+    @property
     def mapping_revision(self) -> int:
         """Monotonic identity for mapping and permission changes, not writes."""
         return self._mapping_revision

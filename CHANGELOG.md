@@ -90,6 +90,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add the opt-in GlobalMemoryStatusEx query: the 64-byte x64 record
+  describes the configured guest backing budget and the union of mapped
+  and reserved virtual addresses. Reserve/commit/decommit transitions,
+  other memory arenas and clipped address boundaries remain distinct.
+  No host memory, paging or allocation guarantee is inferred.
+
+
 - Relocate a contiguous still-pending PCM interval with
   `MoveVoiceQueuedRange`, interpreting the destination after removal.
   Check the full bounded arguments before synchronization and the

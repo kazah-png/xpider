@@ -8291,6 +8291,19 @@ sources, rejected split spans and unchanged flags. This strengthens
 existing vector families and backend agreement rather than a new broad
 execution class. CPU stays at 41%, weighted development 56.61%.
 
+### Independent synthetic memory status review
+
+GlobalMemoryStatusEx now reports the bounded guest backing budget and
+the clipped union of the mapped and reserved virtual-address inventory
+as separate quantities. Six
+[regressions](../tests/test_memory_status.py) cover exact 64-byte output,
+full and very large configured quotas, 2,048 seeded reservation/mapping
+ledger transitions, reserve/commit/decommit/release, clipped and
+overlapping extents, padded heap/global/local backing and repeated
+authored imports through all four engines. This is one descriptive
+query within an existing service family; kernel stays 48%, weighted
+development 56.61%. No physical memory or paging is emulated.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:
