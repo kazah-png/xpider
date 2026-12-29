@@ -11,7 +11,9 @@ ENVIRONMENT_SYMBOLS = ("GetCommandLineW", "GetEnvironmentVariableW",
                        "ExpandEnvironmentStringsW", "GetEnvironmentStringsW",
                        "FreeEnvironmentStringsW", "SetEnvironmentVariableW",
                        "GetStartupInfoW", "GetStartupInfoA", "GetStdHandle",
-                       "SetStdHandle", "SetStdHandleEx")
+                       "SetStdHandle", "SetStdHandleEx",
+                       "GetEnvironmentVariableA", "ExpandEnvironmentStringsA",
+                       "SetEnvironmentVariableA")
 MAX_STRING_BYTES = MAX_ENVIRONMENT_BYTES
 # Separate from the bounded file-view, heap, and VRAM arenas.
 ENVIRONMENT_COPY_BASE = 0x7FF700000000
@@ -21,6 +23,7 @@ ENVIRONMENT_CURRENT_BASE = ENVIRONMENT_COPY_BASE + MAX_ENVIRONMENT_COPIES * MAX_
 ERROR_INVALID_PARAMETER = 87
 ERROR_ENVVAR_NOT_FOUND = 203
 ERROR_NOT_ENOUGH_MEMORY = 8
+ERROR_NO_UNICODE_TRANSLATION = 1113
 INVALID_HANDLE_VALUE = (1 << 64) - 1
 # STD_INPUT_HANDLE, STD_OUTPUT_HANDLE and STD_ERROR_HANDLE are DWORDs.
 STANDARD_HANDLE_OFFSETS = {0xFFFFFFF6: 0, 0xFFFFFFF5: 8, 0xFFFFFFF4: 16}
@@ -66,6 +69,20 @@ def _read_wide(memory, pointer):
         chunk = memory.read(pointer + offset, 2)
         if chunk == b"\0\0":
             return raw.decode("utf-16-le"), len(raw) + 2
+        raw += chunk
+    raise ValueError("unterminated input string")
+
+
+def _read_ascii(memory, pointer):
+    # The A projection uses ASCII, not a host-dependent ANSI code page.
+    # Its character budget matches the existing UTF-16 code-unit budget.
+    if type(pointer) is not int or not 0 < pointer < 1 << 64:
+        raise ValueError("invalid input pointer")
+    raw = bytearray()
+    for offset in range(MAX_STRING_BYTES // 2):
+        chunk = memory.read(pointer + offset, 1)
+        if chunk == b"\0":
+            return raw.decode("ascii"), len(raw) + 1
         raw += chunk
     raise ValueError("unterminated input string")
 
@@ -166,12 +183,12 @@ def environment_services(memory, startup, environment, *, set_last_error=None,
     def get_command_line(*_args):
         return startup.command_line_address
 
-    def store(pointer, capacity, payload, *, include_nul, source=None):
+    def store(pointer, capacity, payload, *, include_nul, source=None, unit=2):
         if type(capacity) is not int:
             return fail(ERROR_INVALID_PARAMETER)
         # Win64 DWORD size is the low half of the ABI argument slot.
         capacity &= 0xffffffff
-        required = len(payload) // 2
+        required = len(payload) // unit
         if capacity < required:
             return required
         if type(pointer) is not int or pointer <= 0:
@@ -191,9 +208,10 @@ def environment_services(memory, startup, environment, *, set_last_error=None,
             set_last_error(0)
         return result
 
-    def get_variable(name_pointer, output, capacity, *_args):
+    def get_variable(name_pointer, output, capacity, *_args, ansi=False):
+        reader = _read_ascii if ansi else _read_wide
         try:
-            name, _ = _read_wide(memory, name_pointer)
+            name, _ = reader(memory, name_pointer)
         except (MemoryFault, ValueError):
             return fail(ERROR_INVALID_PARAMETER)
         if not name or "=" in name:
@@ -201,17 +219,30 @@ def environment_services(memory, startup, environment, *, set_last_error=None,
         key = name.casefold()
         if key not in values:
             return fail(ERROR_ENVVAR_NOT_FOUND)
-        return store(output, capacity, values[key] + bytes(2), include_nul=False)
+        payload = values[key] + bytes(2)
+        if ansi:
+            try:
+                payload = payload.decode("utf-16-le").encode("ascii")
+            except UnicodeEncodeError:
+                return fail(ERROR_NO_UNICODE_TRANSLATION)
+        return store(output, capacity, payload, include_nul=False, unit=1 if ansi else 2)
 
-    def expand_variables(source, output, capacity, *_args):
+    def expand_variables(source, output, capacity, *_args, ansi=False):
+        reader = _read_ascii if ansi else _read_wide
         try:
-            text, size = _read_wide(memory, source)
+            text, size = reader(memory, source)
             payload = _expand(text, values)
         except (MemoryFault, ValueError):
             return fail(ERROR_INVALID_PARAMETER)
         except OverflowError:
             return fail(ERROR_NOT_ENOUGH_MEMORY)
-        return store(output, capacity, payload, include_nul=True, source=(source, size))
+        if ansi:
+            try:
+                payload = payload.decode("utf-16-le").encode("ascii")
+            except UnicodeEncodeError:
+                return fail(ERROR_NO_UNICODE_TRANSLATION)
+        return store(output, capacity, payload, include_nul=True, source=(source, size),
+                     unit=1 if ansi else 2)
 
     def get_strings(*_args):
         # Distinct bounded slots; only the exact byte extent is mapped.
@@ -242,14 +273,15 @@ def environment_services(memory, startup, environment, *, set_last_error=None,
         del copies[address]
         return 1
 
-    def set_variable(name_pointer, value_pointer, *_args):
+    def set_variable(name_pointer, value_pointer, *_args, ansi=False):
         nonlocal environment, values, block, current_address, current_token
         # This operation requires a checked binding to ProcessParameters.
+        reader = _read_ascii if ansi else _read_wide
         try:
-            name, _ = _read_wide(memory, name_pointer)
+            name, _ = reader(memory, name_pointer)
             if not name or "=" in name or type(value_pointer) is not int:
                 return fail(ERROR_INVALID_PARAMETER)
-            value = None if value_pointer == 0 else _read_wide(memory, value_pointer)[0]
+            value = None if value_pointer == 0 else reader(memory, value_pointer)[0]
             if (environment_pointer is None
                     or int.from_bytes(memory.read(environment_pointer, 8), "little") != current_address):
                 return fail(ERROR_INVALID_PARAMETER)
@@ -307,7 +339,10 @@ def environment_services(memory, startup, environment, *, set_last_error=None,
         ENVIRONMENT_SYMBOLS, (get_command_line, get_variable, expand_variables,
                               get_strings, free_strings, set_variable, get_startup_info,
                               get_startup_info, get_standard_handle, set_standard_handle,
-                              set_standard_handle_ex))}
+                              set_standard_handle_ex,
+                              lambda *args: get_variable(*args, ansi=True),
+                              lambda *args: expand_variables(*args, ansi=True),
+                              lambda *args: set_variable(*args, ansi=True)))}
 
 
 def environment_service_placeholders():

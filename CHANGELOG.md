@@ -58,6 +58,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add ASCII GetEnvironmentVariableA, ExpandEnvironmentStringsA and
+  SetEnvironmentVariableA to the explicit process environment. Share
+  the wide lookup, expansion and checked mutation transaction; return
+  byte counts and reject unrepresentable output without publishing.
+  Six regressions cover mixed A/W state, bounded spans, immutable wide
+  snapshots and repeated named imports.
+
 - Add the VOP3A-only signed dword add/sub forms V_ADD_NC_I32
   and V_SUB_NC_I32 with wrapping or optional signed saturation.
   Widen before limiting the result and retain ordinary EXEC masks,

@@ -8048,6 +8048,20 @@ This extends existing integer arithmetic without a new resource
 or execution model; GPU remains 86%, exact weighted development
 stays 56.33%.
 
+### Independent ASCII environment projection review
+
+Three A-suffixed environment calls now share the opt-in synthetic
+wide environment. Strict ASCII input and output use byte counts;
+unrepresentable results fail rather than replacing characters.
+The same current-block transaction and earlier wide-copy lifetime
+rules apply to both setters. Six [regressions](../tests/test_environment_ansi.py)
+cover 2,048 seeded mixed A/W mutations, 1,024 seeded expansions,
+exact byte spans and probes, invalid inputs, quota and pointer checks,
+and repeated named imports across four CPU selections.
+This extends an existing synthetic data service without a native
+code page, ANSI block ownership, host access or process creation;
+kernel remains 48%, exact weighted development stays 56.33%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

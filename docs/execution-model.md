@@ -1690,8 +1690,23 @@ available; the runtime does not require host ADX or change CPUID.
   return 0/error 87; exhaustion returns 0/error 8. Success returns 1 and
   preserves optional thread last error. See the public
   [setter](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-setenvironmentvariablew).
-  No ANSI environment variant, shell evaluation, other process, host variable
-  access or general Windows process environment is modeled.
+  The [A query](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-getenvironmentvariablea),
+  [A expansion](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-expandenvironmentstringsa)
+  and [A setter](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-setenvironmentvariablea)
+  use the same live environment and mutation transaction, with a strict
+  ASCII projection rather than Windows code-page conversion. Inputs and
+  output are bounded to 32,768 bytes including NUL, matching the wide
+  code-unit budget. Capacities and successful return counts are bytes:
+  query excludes its terminator, expansion includes it, and both short
+  probes include it without writing. Non-ASCII input fails with error 87;
+  a non-ASCII selected value or expanded result fails with error 1113
+  even on a size probe. No replacement characters or partial output are
+  written. An unknown name follows the existing missing/literal policy.
+  The A setter uses the same unicode case folding, UTF-16 block, quota,
+  pointer binding and snapshot ownership as its W counterpart. Wide
+  lookup, expansion and older wide copies remain unchanged. No ANSI
+  command-line or environment-block allocation, host code page, shell
+  evaluation, other process or host variable access is modeled.
 - The same opt-in adds [GetStartupInfoW](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getstartupinfow)
   and its A form. Each writes the exact 104-byte x64 creation record:
   cb=104, other fields and padding zero. This headless synthetic process
