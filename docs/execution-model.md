@@ -5831,10 +5831,11 @@ without exposing or enumerating another real Windows heap.
   ramp duration is the low DWORD in 0..480,000 output frames. Invalid
   duration returns zero before synchronizing. A valid setter returns
   one; the query synchronizes and returns the gain of the next frame.
-  After each voice has been routed and rounded, the mixer sums the
-  still-unclipped contributions, multiplies both sums by the device
-  gain and divides by 65536 with signed nearest rounding, ties away
-  from zero. Only then does it saturate to s16, so attenuation can
+  After each voice has been routed and rounded, the mixer sums
+  still-unclipped contributions within their mix buses, applies each
+  bus gain and sums those results. It multiplies both final sums by
+  the device gain and divides by 65536 with signed nearest rounding,
+  ties away from zero. Only then does it saturate to s16, so attenuation can
   prevent clipping rather than merely reduce clipped samples. Unity
   leaves the earlier mixing path unchanged. The ramp uses the same
   endpoint interpolation as a voice gain, advances with the output
@@ -5844,6 +5845,38 @@ without exposing or enumerating another real Windows heap.
   source consumption or completions depend on device gain, and it
   survives voice release/reuse. These are synthetic imports, not
   control over the host audio endpoint.
+- Four fixed synthetic stereo mix buses (indices 0–3) start with
+  unity gain. Each new voice routes to bus 0; `SetVoiceBus(handle, bus)`
+  assigns one bus after synchronizing all elapsed frames under the
+  old route. This assignment persists through replacement, queued
+  buffers, pause, delay and stop; release removes it and reuse starts
+  at bus 0. No cursor, loop, delay, completion or voice envelope
+  changes as a result of routing. `GetVoiceBus(handle)` synchronizes
+  and returns the bus index, or QWORD all-ones for an invalid handle.
+  `SetMixBusVolume(bus, target)` and
+  `SetMixBusVolumeRamp(bus, target, frames)` adjust each bus's
+  independent Q16 gain, with the low DWORD target clamped to
+  0..65536 and duration bounded to 0..480,000 output frames.
+  Retarget at the reached gain; a zero duration or equal target
+  settles immediately. Bus envelopes follow the output-frame
+  clock even without assigned or active voices, including skipped
+  capture frames, and neither voice release nor a silent bus resets
+  them. Bus selection, gain and duration use checked low DWORDs.
+  Invalid handles, indices or durations fail before synchronization.
+  At each frame, route and round each voice using the existing
+  master/channel/matrix equation; sum its routed samples in the
+  assigned bus without saturation. Apply its bus gain to the
+  sum once (nearest, ties away from zero), sum all unclipped bus
+  results, then apply device gain and saturate once to s16.
+  Unity on every bus is bit-exact with the previous mixer.
+  `GetMixBusState(bus, address, size)` checks the complete writable
+  24-byte record before synchronization. Its exact layout is a
+  QWORD absolute frame boundary and four DWORDs: next-frame gain,
+  target gain, remaining ramp frames and live assigned voice count
+  (including idle and paused voices). Do not publish a boundary
+  outside QWORD range. Valid setters and snapshot return 1, invalid
+  return 0. This introduces a single bounded submix layer, not
+  arbitrary routing graphs, effects, native XAudio2 or host output.
 - `SetVoiceVolumeRamp(handle, target, frames)` schedules one linear
   master-gain transition over 0..480,000 output frames (up to ten seconds).
   Target and duration use the low DWORD; the target is clamped as for

@@ -6,6 +6,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Route synthetic voices to four fixed stereo mix buses with
+  independent output-clock Q16 gain ramps. Sum routed voice
+  contributions per bus without clipping, apply the bus gain once,
+  sum bus outputs, then apply device gain and final saturation.
+  Publish route and exact bus-envelope/assignment snapshots; retain
+  source cursors, queues and completions through route changes.
+
+
 - Expose bounded lstrlenA/W, CompareStringOrdinal and FindStringOrdinal
   under the explicit guest environment opt-in. Preserve raw WCHAR
   ordering and indexes, counted NULs and exact readable spans; limit
