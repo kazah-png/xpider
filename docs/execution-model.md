@@ -5901,7 +5901,7 @@ without exposing or enumerating another real Windows heap.
   one; the query synchronizes and returns the gain of the next frame.
   After each voice has been routed and rounded, the mixer sums
   still-unclipped contributions within their mix buses, applies each
-  bus gain and sums those results. It multiplies both final sums by
+  bus matrix and gain before one rounding, and sums those results. It multiplies both final sums by
   the device gain and divides by 65536 with signed nearest rounding,
   ties away from zero. Only then does it saturate to s16, so attenuation can
   prevent clipping rather than merely reduce clipped samples. Unity
@@ -5933,10 +5933,11 @@ without exposing or enumerating another real Windows heap.
   Invalid handles, indices or durations fail before synchronization.
   At each frame, route and round each voice using the existing
   master/channel/matrix equation; sum its routed samples in the
-  assigned bus without saturation. Apply its bus gain to the
-  sum once (nearest, ties away from zero), sum all unclipped bus
-  results, then apply device gain and saturate once to s16.
-  Unity on every bus is bit-exact with the previous mixer.
+  assigned bus without saturation. Apply its bus matrix and gain
+  before one rounding (nearest, ties away from zero), sum all
+  unclipped bus results, then apply device gain and saturate once to
+  s16. Identity matrices and unity bus gains are bit-exact with the
+  previous mixer.
   `GetMixBusState(bus, address, size)` checks the complete writable
   24-byte record before synchronization. Its exact layout is a
   QWORD absolute frame boundary and four DWORDs: next-frame gain,
@@ -5945,6 +5946,31 @@ without exposing or enumerating another real Windows heap.
   outside QWORD range. Valid setters and snapshot return 1, invalid
   return 0. This introduces a single bounded submix layer, not
   arbitrary routing graphs, effects, native XAudio2 or host output.
+- Each bus starts with its own signed Q16.16 identity stereo
+  matrix. `SetMixBusMatrix(bus, address, size)` and
+  `SetMixBusMatrixRamp(bus, address, size, frames)` read exactly
+  sixteen bytes as four signed DWORDs LL/LR/RL/RR, each in
+  -65536..65536. Durations use the low DWORD, 0..480,000 frames.
+  Valid calls synchronize prior frames and then settle or retarget
+  from the reached coefficients; invalid source spans, values,
+  bus or duration fail before synchronization. Signed interpolation
+  uses the original endpoints, nearest with ties away from zero.
+  The sum of already-rounded routed voices in each bus is transformed
+  by its matrix and bus gain together: for left output,
+  round((sumL*LL + sumR*LR)*gain/65536²), and analogously for right,
+  without intermediate rounding or clipping. Identity matrices
+  exactly preserve the existing bus-gain computation. The four
+  matrices and gain envelopes advance even when buses are empty,
+  including skipped capture frames and after voice release.
+  `GetMixBusAutomationState(bus, address, size)` checks the exact
+  writable 60-byte record before synchronization; little-endian
+  layout is QWORD frame, three DWORDs next/target/remaining gain,
+  four signed next matrix coefficients, four signed target
+  coefficients, DWORD remaining matrix frames and DWORD assigned
+  voice count. It rejects a frame beyond QWORD and preserves the
+  separate 24-byte GetMixBusState layout. Matrix setters and
+  snapshot return one on success, zero on failure. There is no
+  change to source consumption, voice controls or device state.
 - `SetVoiceVolumeRamp(handle, target, frames)` schedules one linear
   master-gain transition over 0..480,000 output frames (up to ten seconds).
   Target and duration use the low DWORD; the target is clamped as for

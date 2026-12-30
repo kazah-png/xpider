@@ -6,6 +6,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Give each synthetic stereo mix bus an independent signed 2×2
+  matrix and output-clock ramp. Apply the matrix and bus gain to
+  the unclipped sum with one rounded result per channel; retain
+  identity-matrix compatibility. Publish a checked combined gain,
+  matrix and assignment snapshot without changing the existing
+  bus-state record.
+
+
 - Add bounded SystemTimeToTzSpecificLocalTime and
   TzSpecificLocalTimeToSystemTime conversions for explicit fixed
   minute biases or the null synthetic UTC zone. Require disabled
