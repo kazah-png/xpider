@@ -6,6 +6,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Decode six register-only GFX10 VOP3P signed and unsigned 16-, 8-
+  and 4-bit dot products with explicit dword addends, wrapping or
+  optional final signed/unsigned dword saturation. Require canonical
+  selection fields and preserve EXEC/VCC/SCC, aliases and inactive
+  lanes. Six regressions compare independently unpacked products,
+  exact assembler bytes and authored texture output.
+
+
 - Add FindFirstStreamW and FindNextStreamW for the sole immutable
   unnamed data stream in the explicit virtual file store. Publish the
   fixed 600-byte stream record, distinguish directory/stream exhaustion

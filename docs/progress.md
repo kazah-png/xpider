@@ -8507,6 +8507,23 @@ verification within existing arithmetic families, not a new
 broad execution class. CPU stays 41%, weighted development 57.01%.
 
 
+### Independent packed integer dot-product review
+
+Six VOP3P signed/unsigned dot reductions at 16-, 8- and 4-bit
+element widths use explicit dword addends and optional final dword
+saturation, with canonical packed selectors. Six
+[regressions](../tests/test_rdna_integer_dot.py) cover 65,536 short
+patterns with varying partners, every ordered byte pair and every
+ordered nibble pair at every nibble position, 4,096 seeded triples,
+wide accumulation/cancellation, alias and EXEC/SCC/VCC behavior,
+ordinary register slots, rejected modifiers and instruction
+boundaries, and authored textures across all four guest engines.
+This broadens the existing integer product/accumulator family,
+not hardware execution or a new GPU subsystem. GPU stays 88%;
+weighted development stays 57.01%. No physical GPU or commercial
+title ran.
+
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

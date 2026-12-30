@@ -165,7 +165,16 @@ V_PK_MIN_F16 = 17
 V_PK_MAX_F16 = 18
 PACKED_INTEGER = frozenset(range(V_PK_MAD_I16, V_PK_MIN_U16 + 1))
 PACKED_FLOAT = frozenset(range(V_PK_FMA_F16, V_PK_MAX_F16 + 1))
-PACKED_OPS = PACKED_INTEGER | PACKED_FLOAT
+# These VOP3P reductions produce a single dword, not two short results.
+V_DOT2_I32_I16, V_DOT2_U32_U16 = 20, 21
+V_DOT4_I32_I8, V_DOT4_U32_U8 = 22, 23
+V_DOT8_I32_I4, V_DOT8_U32_U4 = 24, 25
+PACKED_DOT = {
+    V_DOT2_I32_I16: (16, True), V_DOT2_U32_U16: (16, False),
+    V_DOT4_I32_I8: (8, True), V_DOT4_U32_U8: (8, False),
+    V_DOT8_I32_I4: (4, True), V_DOT8_U32_U4: (4, False),
+}
+PACKED_OPS = PACKED_INTEGER | PACKED_FLOAT | frozenset(PACKED_DOT)
 PACKED_TERNARY = frozenset((V_PK_MAD_I16, V_PK_MAD_U16, V_PK_FMA_F16))
 PACKED_SIGNED_CLAMP = frozenset((V_PK_MAD_I16, V_PK_ADD_I16, V_PK_SUB_I16))
 PACKED_UNSIGNED_CLAMP = frozenset((V_PK_MAD_U16, V_PK_ADD_U16, V_PK_SUB_U16))
@@ -767,12 +776,26 @@ PRODUCT24 = {
 }
 
 
+def _integer_dot(a: int, b: int, accumulator: int, width: int,
+                 signed: bool, clamp: bool = False) -> int:
+    """Reduce all subwords and the dword addend before wrapping or clamping."""
+    mask, sign = (1 << width) - 1, 1 << (width - 1)
+    def element(word, shift):
+        field = (word >> shift) & mask
+        return (field ^ sign) - sign if signed else field
+
+    value = (_signed32(accumulator) if signed else accumulator)
+    value += sum(element(a, shift) * element(b, shift)
+                 for shift in range(0, 32, width))
+    if clamp:
+        minimum, maximum = (-(1 << 31), (1 << 31) - 1) if signed else (0, MASK32)
+        value = max(minimum, min(maximum, value))
+    return value & MASK32
+
+
 def _dot4c_i8(a: int, b: int, previous: int) -> int:
     """Four signed byte products plus the old dword destination, wrapping."""
-    def byte(value, shift):
-        return (((value >> shift) & 255) ^ 128) - 128
-    return (previous + sum(byte(a, shift) * byte(b, shift)
-                           for shift in range(0, 32, 8))) & MASK32
+    return _integer_dot(a, b, previous, 8, True)
 
 
 # Reverse shifts take the count from the first source, independently per lane.
@@ -1186,14 +1209,16 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
         if word & VOP3P_MASK == VOP3P_ENCODING:
             op, dst = (word >> 16) & 127, word & 255
             clamp = bool(word & 0x8000)
-            if op not in PACKED_OPS or dst >= VGPR_COUNT or (clamp and op not in PACKED_CLAMP):
+            dot = op in PACKED_DOT
+            if (op not in PACKED_OPS or dst >= VGPR_COUNT
+                    or (clamp and op not in PACKED_CLAMP and not dot)):
                 raise WaveProgramError("unsupported VOP3P operation, destination or clamp")
             if index == len(words):
                 raise WaveProgramError("missing VOP3P operand word")
             operands = words[index]
             index += 1
             src0, src1, src2 = ((operands >> shift) & 511 for shift in (0, 9, 18))
-            ternary = op in PACKED_TERNARY
+            ternary = op in PACKED_TERNARY or dot
             selectors = (src0, src1, src2) if ternary else (src0, src1)
             if not ternary and (src2 or word & 0x2400 or operands & 0x80000000):
                 raise WaveProgramError("nonzero unused VOP3P source or modifier")
@@ -1204,6 +1229,11 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             select_high = ((operands >> 27) & 3) | (((word >> 14) & 1) << 2)
             negate_low = (operands >> 29) & 7
             negate_high = (word >> 8) & 7
+            # Integer dots use only the ordinary complete packed input
+            # encoding. Nondefault short selectors (even if supported by
+            # DOT2 hardware) are not interpreted as two half results.
+            if dot and (select_low or select_high != 7 or negate_low or negate_high):
+                raise WaveProgramError("unsupported VOP3P integer dot modifier")
             # Integer NEG semantics are not part of this bounded subset.
             # Do not silently interpret an integer modifier as a float sign flip.
             if op in PACKED_INTEGER and (negate_low or negate_high):
@@ -1213,6 +1243,10 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                 raise WaveProgramError("unsupported VOP3P register source")
             if len({src for src in selectors if src < SGPR_COUNT}) > 2:
                 raise WaveProgramError("too many VOP3P scalar sources")
+            if dot:
+                result[pc] = _Instruction("packed-dot", op, dst, src0, src1, 0,
+                                          index, src2, clamp=clamp)
+                continue
             controls = select_low | select_high << 3 | negate_low << 6 | negate_high << 9
             if clamp:
                 controls |= PACKED_CLAMP_CONTROL
@@ -2112,6 +2146,11 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
             values = tuple(_round_float(a, FLOAT_ROUND[op]) for a in left)
         elif kind == "unary-bits":
             values = tuple(UNARY_BITS[op](a) for a in left)
+        elif kind == "packed-dot":
+            right, third = vector_source(src1, literal), vector_source(src2, literal)
+            width, signed = PACKED_DOT[op]
+            values = tuple(_integer_dot(a, b, c, width, signed, clamp)
+                           for a, b, c in zip(left, right, third))
         elif kind == "packed-short":
             right = vector_source(src1, literal)
             sources = (left, right, vector_source(src2, literal)) if op in PACKED_TERNARY else (left, right)

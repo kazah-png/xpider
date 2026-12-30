@@ -3984,11 +3984,29 @@ without exposing or enumerating another real Windows heap.
   selector/negation fields (the unused high selector may be set).
   Snapshot both input halves before writing the complete destination
   word in active lanes; inactive words and EXEC/VCC/SCC remain
-  unchanged. Reject clamp outside those six integer forms (including the
-  FP16 clamp field), integer negation, nonregister sources,
-  unsupported opcodes (including dot/mixed precision), SDWA/DPP and
-  hardware mode or exception-state semantics. No physical GPU
-  execution is established.
+  unchanged. For the packed-short operations, reject clamp outside
+  those six integer forms (including the FP16 clamp field), integer
+  negation, nonregister sources, SDWA/DPP and hardware mode or
+  exception-state semantics.
+  Six additional [VOP3P integer dot products](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=173)
+  (20–25) use two packed dwords containing matched 16-, 8- or 4-bit
+  signed or unsigned elements and one explicit full-dword addend.
+  Unlike the packed-short forms, these produce one complete dword.
+  Accumulate every matched product and the sign- or zero-extended
+  addend at widened precision before wrapping modulo 2^32, or
+  saturating once to the signed or unsigned dword range with CLAMP.
+  The compact V_DOT4C_I32_I8 uses the same wrapping arithmetic with
+  the old destination as its addend. Only the canonical selection
+  fields (OP_SEL low 0, high 7, no negation) and ordinary
+  register sources are accepted; nondefault DOT2 short selections,
+  literals, special scalar sources, typed inline constants and more
+  than two distinct scalar registers are outside this subset.
+  Read all three complete sources before publication, preserving
+  inactive lanes and EXEC/VCC/SCC. The canonical bytes match the
+  [pinned LLVM GFX1030 assembler test](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/test/MC/AMDGPU/gfx1011_dlops.s),
+  and the clamp field follows the integer result rule above.
+  The floating dot and mixed-precision opcodes remain unsupported.
+  No physical GPU execution is established.
   The first wave32 [floating class predicates](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=164)
   use V_CMP_CLASS_F32 (136) and V_CMPX_CLASS_F32/F16 (152/159),
   in compact VOPC and unmodified VOP3A encodings. Interpret the raw
