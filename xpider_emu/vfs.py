@@ -442,6 +442,11 @@ class VirtualFiles:
             parent = canonical.rpartition("\\")[0]
             error = ERROR_PATH_NOT_FOUND if self._tree and parent not in self._directories else ERROR_FILE_NOT_FOUND
             return INVALID_HANDLE, error
+        return self._open_file_identity(canonical, data, readable, read_attributes, share)
+
+    def _open_file_identity(self, canonical, data, readable, read_attributes, share):
+        # Both path opens and handle-based reopens use the same immutable
+        # identity, sharing rules, quota and non-recycling allocator.
         if not self._read_share_compatible(canonical, readable, share):
             return INVALID_HANDLE, ERROR_SHARING_VIOLATION
         # Preserve the ordinary file-open failure convention.
@@ -454,6 +459,28 @@ class VirtualFiles:
             data, readable, self._file_indexes[canonical], canonical,
             read_attributes=read_attributes, share=share)
         return handle, 0
+
+    def reopen_file(self, handle: int, *, readable: bool, read_attributes: bool,
+                    share: int) -> tuple[int, int]:
+        """Fresh independent position at a live regular file's identity.
+
+        This deliberately restricted model allows only a subset of the
+        original data/attribute rights, not general Windows access checks.
+        It never resolves a path again or grants rights to a host file.
+        """
+        if (type(readable) is not bool or type(read_attributes) is not bool
+                or not self._valid_share(share)):
+            return INVALID_HANDLE, ERROR_INVALID_PARAMETER
+        entry = self._handles.get(handle) if type(handle) is int else None
+        if entry is None:
+            return INVALID_HANDLE, ERROR_INVALID_HANDLE
+        if entry.directory:
+            return INVALID_HANDLE, ERROR_INVALID_PARAMETER
+        if ((readable and not entry.readable)
+                or (read_attributes and not entry.read_attributes)):
+            return INVALID_HANDLE, ERROR_ACCESS_DENIED
+        return self._open_file_identity(entry.canonical_name, entry.data,
+                                        readable, read_attributes, share)
 
     def open_directory(self, name: str, *, read_attributes: bool = False,
                        list_directory: bool = False, share: int = FILE_SHARE_MASK) -> tuple[int, int]:
@@ -1092,6 +1119,21 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         handle, error = table.open_checked(
             name, readable=read_data, read_attributes=read_attributes, share=share)
         return fail(error, INVALID_HANDLE) if error else handle
+
+    def reopen_file(handle, access, share, flags):
+        # Only zero flags and the existing synthetic read-only rights
+        # are modeled. No backup/privilege, write or other open flags.
+        access &= 0xFFFFFFFF
+        share &= 0xFFFFFFFF
+        flags &= 0xFFFFFFFF
+        if (access & ~(GENERIC_READ | FILE_READ_DATA | FILE_READ_ATTRIBUTES)
+                or share & ~FILE_SHARE_MASK or flags):
+            return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
+        result, error = table.reopen_file(
+            handle, readable=bool(access & (GENERIC_READ | FILE_READ_DATA)),
+            read_attributes=bool(access & (GENERIC_READ | FILE_READ_ATTRIBUTES)),
+            share=share)
+        return fail(error, INVALID_HANDLE) if error else result
 
     def read_file(handle, buffer, size, read_pointer, overlapped):
         # The opt-in file table only opens synchronous immutable handles.
@@ -1738,6 +1780,7 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         return 1 if table.close(handle) else fail(ERROR_INVALID_HANDLE)
 
     callbacks = {
+        ("kernel32.dll", "ReOpenFile"): reopen_file,
         ("kernel32.dll", "CreateFileW"): create_file,
         ("kernel32.dll", "CreateFileA"): partial(create_file, wide=False),
         ("kernel32.dll", "ReadFile"): read_file,
@@ -1813,7 +1856,7 @@ FILE_TREE_SYMBOLS = ("GetCurrentDirectoryW", "SetCurrentDirectoryW", "GetFullPat
                      "GetLogicalDriveStringsA", "GetDriveTypeA", "GetVolumeInformationA",
                      "GetVolumePathNameW", "GetVolumePathNameA",
                      "GetDiskFreeSpaceExW", "GetDiskFreeSpaceExA")
-FILE_SYMBOLS = ("CreateFileW", "CreateFileA", "ReadFile", "SetFilePointer", "SetFilePointerEx",
+FILE_SYMBOLS = ("CreateFileW", "CreateFileA", "ReOpenFile", "ReadFile", "SetFilePointer", "SetFilePointerEx",
                 "GetFileSize", "GetFileSizeEx", "GetFileType", "GetFileAttributesW",
                 "GetFileAttributesA", "GetFileAttributesExW", "GetFileAttributesExA",
                 "GetCompressedFileSizeW", "GetCompressedFileSizeA", "GetFileTime", "GetFileInformationByHandle",

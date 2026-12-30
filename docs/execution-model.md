@@ -2683,6 +2683,24 @@ without exposing or enumerating another real Windows heap.
   read-share model, not a host lock, byte-range lock, cross-process
   file table or mutable volume semantics. Direct Python opens share
   all supported modes by default.
+  [`ReOpenFile`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-reopenfile)
+  provides a separate immutable regular-file open object at the
+  original live handle's canonical identity, with position zero and
+  an independently selected supported share mask. Unlike DuplicateHandle,
+  the new position and share lifetime are independent. Path aliases
+  or a changed virtual working directory cannot redirect the reopen.
+  This restricted subset accepts only zero flags and a subset of the
+  source's modeled read-data and read-attributes rights (including
+  zero); attempts to add rights return 5. This is intentionally narrower
+  than the Windows API, which can request different access.
+  The original and all other live data-read opens participate in the
+  same two-way FILE_SHARE_READ check; failures do not allocate or alter
+  cursors. The ordinary file-handle quota and monotonic allocator apply.
+  Closed, unknown and mapping/search handles return 6; directory
+  handles, unsupported access/share bits or nonzero flags return 87.
+  Successful calls preserve last error. No host files, privilege
+  flags, permissions, write/delete/share extensions or async I/O are
+  modeled.
   Directory read, seek, byte-size and mapping requests fail with error 5;
   named and handle metadata expose zero extent. Directory GetFileTime
   requires FILE_READ_ATTRIBUTES or GENERIC_READ. CloseHandle releases

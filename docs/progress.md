@@ -8616,6 +8616,22 @@ subset; CPU remains 41%, recompiler 98%, and the weighted total
 57.13%. No new MXCSR state, floating-point exception model or
 hardware feature advertisement is introduced.
 
+### Independent virtual file reopen review
+
+The read-share model now supports independent regular-file reopens
+at a live synthetic handle's immutable identity rather than resolving
+a path against the current directory again. Six
+[regressions](../tests/test_vfs_reopen.py) check all 3,200 combinations
+of original/requested read rights and two share masks in flat/tree
+mode, cursor independence across duplicates and changed directories,
+rights reduction and mapping lifetime, invalid flags/typed handles,
+shared capacity and monotonic allocation, and repeated authored
+named imports across four engines. The scope is a deliberately
+restricted subset of ReOpenFile (zero flags and no additional
+rights). This extends the existing immutable read-sharing model
+without new write, delete, directory-reopen or host storage
+capability: storage remains 6%, kernel 49%, weighted total 57.13%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

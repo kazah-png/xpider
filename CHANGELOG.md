@@ -6,6 +6,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add a bounded ReOpenFile service for existing immutable regular-file
+  identities. Fresh handles have independent positions and read-share
+  state, select only a subset of the source's modeled read rights,
+  and participate in the regular open quota and sharing checks. Zero
+  flags only; no host filesystem, privilege or write/delete behavior.
+
+
 - Enforce two-way FILE_SHARE_READ compatibility for immutable data
   and directory-list opens at a canonical file identity. Metadata
   opens remain independent; duplicate references retain the original
