@@ -6,6 +6,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Expose bounded lstrlenA/W, CompareStringOrdinal and FindStringOrdinal
+  under the explicit guest environment opt-in. Preserve raw WCHAR
+  ordering and indexes, counted NULs and exact readable spans; limit
+  ignore-case mapping to ASCII and search to four explicit directions
+  with nonempty values. Bind the fifth/sixth Win64 arguments and
+  distinguish no match from invalid arguments through last error.
+
+
 - Decode six register-only GFX10 VOP3P signed and unsigned 16-, 8-
   and 4-bit dot products with explicit dword addends, wrapping or
   optional final signed/unsigned dword saturation. Require canonical

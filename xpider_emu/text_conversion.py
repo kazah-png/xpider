@@ -1,12 +1,15 @@
-"""Bounded explicit UTF-8/UTF-16LE conversions over guest memory.
+"""Bounded explicit UTF-8/UTF-16LE conversions and ordinal guest text.
 
-Only the explicit UTF-8 code page is modeled. No locale, ACP, OEMCP
-or other host-provided text behavior is queried.
+Only the explicit UTF-8 code page and ASCII ordinal case mapping are
+modeled. No locale, ACP, OEMCP or host-provided text behavior is queried.
 """
+
+import struct
 
 from .memory import MemoryFault
 
-TEXT_SYMBOLS = ("MultiByteToWideChar", "WideCharToMultiByte")
+TEXT_SYMBOLS = ("MultiByteToWideChar", "WideCharToMultiByte",
+                "lstrlenA", "lstrlenW", "CompareStringOrdinal", "FindStringOrdinal")
 CP_UTF8 = 65001
 MB_ERR_INVALID_CHARS = 8
 WC_ERR_INVALID_CHARS = 0x80
@@ -16,16 +19,23 @@ ERROR_INVALID_FLAGS = 1004
 ERROR_NO_UNICODE_TRANSLATION = 1113
 MAX_CONVERSION_INPUT_BYTES = 65536
 MAX_U64 = (1 << 64) - 1
+CSTR_LESS_THAN, CSTR_EQUAL, CSTR_GREATER_THAN = 1, 2, 3
+FIND_STARTSWITH, FIND_ENDSWITH = 0x00100000, 0x00200000
+FIND_FROMSTART, FIND_FROMEND = 0x00400000, 0x00800000
+FIND_FLAGS = frozenset((FIND_STARTSWITH, FIND_ENDSWITH, FIND_FROMSTART, FIND_FROMEND))
+NO_ORDINAL_MATCH = 0xFFFFFFFF
 
 
 def _dword(value):
     return value & 0xFFFFFFFF if type(value) is int and 0 <= value <= MAX_U64 else None
 
 
-def _counted_input(memory, pointer, count, width):
+def _counted_input(memory, pointer, count, width, *, allow_empty=False):
     """Snapshot one bounded, readable input including any counted NUL."""
     if type(pointer) is not int or not 0 < pointer <= MAX_U64:
         raise ValueError("invalid input pointer")
+    if allow_empty and count == 0:
+        return b""  # Non-null pointer, but no bytes are accessed.
     if count != 0xFFFFFFFF:
         if not 0 < count <= MAX_CONVERSION_INPUT_BYTES // width:
             raise ValueError("invalid input count")
@@ -48,12 +58,27 @@ def _counted_input(memory, pointer, count, width):
     raise ValueError("unterminated or unmapped input")
 
 
+def _ordinal_input(memory, pointer, count, ignore_case):
+    """Keep each UTF-16 code unit separate, including surrogate pairs."""
+    raw = _counted_input(memory, pointer, count, 2, allow_empty=True)
+    if count == 0xFFFFFFFF:
+        raw = raw[:-2]
+    # A Unicode decoder would merge paired surrogates, changing both
+    # numeric comparison order and the returned indexes.
+    units = "".join(chr(unit) for (unit,) in struct.iter_unpack("<H", raw))
+    if ignore_case:
+        if not units.isascii():
+            raise ValueError("non-ASCII ordinal case mapping is unsupported")
+        units = units.upper()
+    return units
+
+
 def text_services(memory, *, set_last_error=None):
-    """Publish only complete UTF conversions, with explicit Win64 counts."""
-    def fail(error):
+    """Expose complete conversions and bounded, read-only text queries."""
+    def fail(error, result=0):
         if set_last_error is not None:
             set_last_error(error)
-        return 0
+        return result
 
     def convert(code_page, flags, source, count, output, capacity, *, wide_to_utf8):
         code_page, flags, count, capacity = map(_dword, (code_page, flags, count, capacity))
@@ -103,5 +128,65 @@ def text_services(memory, *, set_last_error=None):
             return fail(ERROR_INVALID_PARAMETER)
         return convert(code_page, flags, source, count, output, capacity, wide_to_utf8=True)
 
-    return {("kernel32.dll", TEXT_SYMBOLS[0]): multi_byte_to_wide,
-            ("kernel32.dll", TEXT_SYMBOLS[1]): wide_to_multi_byte}
+    def string_length(pointer=0, *_args, width):
+        # Both APIs explicitly accept null; count raw bytes or WCHARs,
+        # not decoded Unicode scalars or host code-page characters.
+        if type(pointer) is int and pointer == 0:
+            return 0
+        try:
+            raw = _counted_input(memory, pointer, 0xFFFFFFFF, width)
+        except (MemoryFault, ValueError):
+            return fail(ERROR_INVALID_PARAMETER)
+        return len(raw) // width - 1
+
+    def compare_ordinal(first=0, first_count=0, second=0, second_count=0,
+                        ignore_case=0, *_args):
+        first_count, second_count, ignore_case = map(
+            _dword, (first_count, second_count, ignore_case))
+        if first_count is None or second_count is None or ignore_case not in (0, 1):
+            return fail(ERROR_INVALID_PARAMETER)
+        try:
+            left = _ordinal_input(memory, first, first_count, ignore_case)
+            right = _ordinal_input(memory, second, second_count, ignore_case)
+        except (MemoryFault, ValueError):
+            return fail(ERROR_INVALID_PARAMETER)
+        # Compare unsigned WCHAR values, not the little-endian bytes of
+        # their storage, and retain every counted NUL.
+        return (CSTR_LESS_THAN if left < right else
+                CSTR_GREATER_THAN if left > right else CSTR_EQUAL)
+
+    def find_ordinal(flags=0, source=0, source_count=0, value=0,
+                     value_count=0, ignore_case=0, *_args):
+        flags, source_count, value_count, ignore_case = map(
+            _dword, (flags, source_count, value_count, ignore_case))
+        if flags not in FIND_FLAGS:
+            return fail(ERROR_INVALID_FLAGS, NO_ORDINAL_MATCH)
+        if source_count is None or value_count is None or ignore_case not in (0, 1):
+            return fail(ERROR_INVALID_PARAMETER, NO_ORDINAL_MATCH)
+        try:
+            text = _ordinal_input(memory, source, source_count, ignore_case)
+            needle = _ordinal_input(memory, value, value_count, ignore_case)
+            if not needle:
+                raise ValueError("empty ordinal search value is unsupported")
+        except (MemoryFault, ValueError):
+            return fail(ERROR_INVALID_PARAMETER, NO_ORDINAL_MATCH)
+        if flags == FIND_FROMSTART:
+            index = text.find(needle)
+        elif flags == FIND_FROMEND:
+            index = text.rfind(needle)
+        elif flags == FIND_STARTSWITH:
+            index = 0 if text.startswith(needle) else -1
+        else:
+            index = len(text) - len(needle) if text.endswith(needle) else -1
+        # Unlike CompareStringOrdinal, the valid search reports success
+        # through LastError even if no value was found.
+        if set_last_error is not None:
+            set_last_error(0)
+        return NO_ORDINAL_MATCH if index < 0 else index
+
+    return {("kernel32.dll", "MultiByteToWideChar"): multi_byte_to_wide,
+            ("kernel32.dll", "WideCharToMultiByte"): wide_to_multi_byte,
+            ("kernel32.dll", "lstrlenA"): lambda *args: string_length(*args, width=1),
+            ("kernel32.dll", "lstrlenW"): lambda *args: string_length(*args, width=2),
+            ("kernel32.dll", "CompareStringOrdinal"): compare_ordinal,
+            ("kernel32.dll", "FindStringOrdinal"): find_ordinal}

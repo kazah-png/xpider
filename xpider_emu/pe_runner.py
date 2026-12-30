@@ -650,8 +650,10 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                                                   set_last_error=last_error_setter,
                                                   environment_pointer=PROCESS_PARAMS_BASE + 0x80,
                                                   standard_handles_address=PROCESS_PARAMS_BASE + 0x20).items():
-            if key[1] == "MultiByteToWideChar":
+            if key[1] in ("MultiByteToWideChar", "FindStringOrdinal"):
                 callback = StackArgumentService(callback, 2)
+            elif key[1] == "CompareStringOrdinal":
+                callback = StackArgumentService(callback, 1)
             elif key[1] == "WideCharToMultiByte":
                 callback = StackArgumentService(callback, 4)
             for address in environment_addresses.get(key[1], ()):

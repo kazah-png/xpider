@@ -1949,6 +1949,43 @@ available; the runtime does not require host ADX or change CPUID.
   preserve optional last error. No host files, code pages or text
   services are consulted.
 
+## Bounded ordinal text queries
+
+- The same environment opt-in exposes
+  [lstrlenA](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-lstrlena)
+  and [lstrlenW](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-lstrlenw).
+  Count raw bytes or WCHARs up to the first complete NUL, excluding it;
+  null itself returns zero without an access. Surrogate pairs count two
+  WCHARs and non-ASCII bytes are not decoded. Non-null invalid or
+  unterminated inputs fail with zero/87 in this checked subset.
+- [CompareStringOrdinal](https://learn.microsoft.com/windows/win32/api/stringapiset/nf-stringapiset-comparestringordinal)
+  compares unsigned numeric WCHAR sequences, then length, following the
+  [ordinal algorithm](https://learn.microsoft.com/openspecs/windows_protocols/ms-ucoderef/ba172a49-1971-4448-855e-448f8804127e).
+  Counted NULs and isolated surrogates remain raw code units; the
+  -1 form stops at the terminator and excludes it. Positive counts
+  consume one complete readable span of at most 32,768 WCHARs;
+  an explicit zero count accesses no bytes from a checked non-null
+  pointer. Case-sensitive comparison accepts every raw WCHAR value.
+  With ignore-case set to 1, only ASCII inputs are accepted and the
+  ASCII letters are mapped to uppercase; no host uppercase table or
+  linguistic normalization is consulted. Return 1/2/3 for less,
+  equal or greater, preserving optional last error; invalid counts,
+  non-ASCII ignore-case, bad pointers or unsupported BOOL values
+  return 0/87. The fifth argument is read from the guest stack.
+- [FindStringOrdinal](https://learn.microsoft.com/windows/win32/api/libloaderapi/nf-libloaderapi-findstringordinal)
+  uses the same raw code-unit input and ASCII case subset. Four
+  explicit, mutually exclusive flags select first/last occurrence,
+  prefix or suffix, returning the index in WCHARs, never a byte or
+  decoded scalar offset. Empty search values, implicit zero flags
+  and combinations are not implemented. Both the fifth count and
+  sixth BOOL are read from the guest stack. Valid searches clear
+  optional last error (including no match); no match is DWORD
+  0xffffffff, also used with error 87 for malformed arguments and
+  1004 for invalid/unsupported flags. Overlap between the read-only
+  inputs is harmless. No string content, mappings or host state are
+  written, and no host locale or additional code page is exposed.
+
+
 ## Synthetic clock
 
 - With `--win32-clock`, time advances one microsecond per executed

@@ -8524,6 +8524,23 @@ weighted development stays 57.01%. No physical GPU or commercial
 title ran.
 
 
+### Independent ordinal guest-text review
+
+Four named length/comparison/search services extend the bounded
+text API with raw byte and WCHAR lengths, literal numeric code-unit
+ordering, first/last/prefix/suffix search and ASCII-only uppercase
+projection. Six [regressions](../tests/test_text_ordinal.py)
+cover every 65,536 raw WCHAR pattern, all 16,384 ordered ASCII
+unit pairs, 4,096 seeded searches and exact unaligned code-unit
+positions, embedded NULs/surrogates, maximum and split spans,
+invalid input, and verified fifth/sixth-argument imports across four
+guest engines with and without thread last error. No host code page,
+full Unicode casing table, linguistic comparison or host strings
+are introduced. This broadens the existing text family rather than
+a new OS service class; kernel remains 49%, weighted development
+57.01%.
+
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:
