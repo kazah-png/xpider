@@ -6564,7 +6564,8 @@ without exposing or enumerating another real Windows heap.
   when read-only or unaligned. The call returns 0 for a connected slot,
   1167 for a disconnected slot and 87 for invalid arguments. It shares
   the existing virtual motor state and transition capture/FIFO with
-  SetControllerVibration; disconnect resets both levels, duplicates
+  SetControllerVibration; either ordinary setter cancels a prior
+  one-shot motor deadline, disconnect resets both levels, duplicates
   produce no extra transition, and motor writes do not themselves
   advance input packet revisions (due scripted changes still apply).
   No return path changes last error.
@@ -6889,6 +6890,36 @@ without exposing or enumerating another real Windows heap.
   levels or invalid output pointers. All motors start at zero. Disconnecting
   stops the motors at the scripted disconnect tick; reconnecting never
   resumes them, even though the input state remains latched.
+- `SetControllerVibrationFor(index, left, right, duration)` introduces
+  a bounded one-shot virtual motor request. Each controller independently
+  stores an absolute expiration tick (`request_tick + duration`),
+  where the full duration is 1..10,000,000 guest microseconds; the
+  full motor arguments retain the 0..65535 bounds, and the slot
+  must be 0..3. Validate malformed arguments and nonwrapping QWORD
+  deadline before synchronization. A valid request replaces its
+  previous deadline at the synchronized boundary; renewing the
+  same levels does not generate an extra transition. A zero pair
+  is a valid timed silent request. Ordinary synthetic and named
+  XInputSetState calls cancel the deadline and set an indefinite
+  request, and disconnection clears both request and deadline.
+  XInputEnable gates only the effective motor outputs; timed
+  requests continue to expire while disabled, so reenabling
+  cannot restore an expired request. Expiration clears request
+  and effective levels, producing a stop transition only if
+  the effective pair changes. Bulk polls apply expirations at
+  the exact deadlines in deadline/slot order, before same-tick
+  scripted changes and current guest actions. No input revisions
+  or button/keystroke histories are altered by motor expiration.
+- `GetControllerVibrationSchedule(index, pointer, size)` checks the
+  exact 32-byte writable span and low-DWORD size before polling.
+  A connected slot receives `<QQ4H2I`: observation tick, absolute
+  deadline (zero if indefinite), requested left/right and
+  effective left/right, flags (bit 0 timed, bit 1 XInput enabled),
+  and reserved zero. A valid query synchronizes once, never
+  dequeues the transition capture, and accepts only QWORD
+  observation ticks. Both new synthetic calls return 1 on
+  success and 0 on invalid or disconnected slots, with no
+  partial record on failure. No physical motors are driven.
 - The Python device's `vibration_events()` returns an immutable snapshot of the
   latest 256 effective transitions as (guest tick, index, left, right);
   `vibration_dropped` counts older discarded entries. Duplicate levels do not

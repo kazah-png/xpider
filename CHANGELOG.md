@@ -6,6 +6,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add independent one-shot virtual motor requests with checked
+  guest-clock deadlines and exact requested/effective state snapshots.
+  Expire in chronological slot order before same-tick scripts, including
+  while XInput is disabled; ordinary setters and disconnection cancel
+  deadlines. Preserve transition FIFO semantics and input revisions.
+
+
 - Route synthetic voices to four fixed stereo mix buses with
   independent output-clock Q16 gain ramps. Sum routed voice
   contributions per bus without clipping, apply the bus gain once,

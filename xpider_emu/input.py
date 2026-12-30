@@ -28,6 +28,11 @@ VIBRATION_BYTES = 4
 VIBRATION_EVENT_BYTES = 16
 VIBRATION_EVENT_STATS_BYTES = 16
 VIBRATION_MAX = 0xFFFF
+MAX_VIBRATION_DURATION_TICKS = 10_000_000
+# Observation tick, deadline (if timed), requested/effective motor WORDs,
+# flags (timed and XInput enabled), reserved DWORD.
+VIBRATION_SCHEDULE_LAYOUT = struct.Struct("<QQ4H2I")
+VIBRATION_TIMED, VIBRATION_ENABLED = 1, 2
 MAX_VIBRATION_EVENTS = 256
 BUTTON_EVENT_BYTES = 16
 BUTTON_EVENT_STATS_BYTES = 16
@@ -143,6 +148,15 @@ class ControllerState:
                 + b"\x00\x00")
 
 
+@dataclass(frozen=True)
+class VibrationSchedule:
+    tick: int
+    deadline: int | None
+    requested: tuple[int, int]
+    effective: tuple[int, int]
+    enabled: bool
+
+
 def _axis_calibration(value: int, calibration: tuple[int, int], limit: int) -> int:
     threshold, saturation = calibration
     # Positive and negative stick endpoints are asymmetric. In the default
@@ -249,6 +263,7 @@ class InputDevice:
         self.position = 0
         self._vibration = [(0, 0) for _ in range(MAX_CONTROLLERS)]
         self._motor_requests = [(0, 0) for _ in range(MAX_CONTROLLERS)]
+        self._motor_deadlines = [None] * MAX_CONTROLLERS
         self._xinput_enabled = True
         self._xinput_keystrokes = deque(maxlen=MAX_XINPUT_KEYSTROKES)
         self.xinput_keystrokes_dropped = 0
@@ -278,6 +293,7 @@ class InputDevice:
         if not connected:
             # Inputs remain latched, but output requests do not survive disconnect.
             self._motor_requests[index] = (0, 0)
+            self._motor_deadlines[index] = None
             self._set_motor_state(index, 0, 0, tick)
 
     def connect(self, index: int, connected: bool = True) -> bool:
@@ -682,12 +698,25 @@ class InputDevice:
             # Every scripted change at a tick precedes its same-tick
             # repeats; earlier repeats precede this transition.
             self._record_xinput_repeats(tick - 1)
+            # Timed output expires at its absolute deadline, even when
+            # this poll jumps over it. Expirations precede script changes
+            # at the same tick (in slot order), avoiding double stops.
+            self._expire_motor_requests(tick)
             if 0 <= index < MAX_CONTROLLERS:
                 self._apply(index, changes, tick)
             self.position += 1
             applied += 1
+        self._expire_motor_requests(now)
         self._record_xinput_repeats(now)
         return applied
+
+    def _expire_motor_requests(self, through: int) -> None:
+        due = sorted((deadline, index) for index, deadline in enumerate(self._motor_deadlines)
+                     if deadline is not None and deadline <= through)
+        for deadline, index in due:
+            self._motor_deadlines[index] = None
+            self._motor_requests[index] = (0, 0)
+            self._set_motor_state(index, 0, 0, deadline)
 
     def _set_motor_state(self, index: int, left: int, right: int, tick: int) -> None:
         if self._vibration[index] == (left, right):
@@ -701,20 +730,48 @@ class InputDevice:
                 _MAX_U64, self._unread_vibration_dropped + 1)
         self._unread_vibration_events.append((tick & _MAX_U64, index, left, right))
 
-    def set_vibration(self, index: int, left: int, right: int) -> bool:
-        """Set virtual motor levels; never invoke host hardware."""
-        if (type(index) is not int or not 0 <= index < MAX_CONTROLLERS
+    def _set_vibration_request(self, index, left, right, duration=None) -> bool:
+        if (not self._valid_index(index)
                 or type(left) is not int or not 0 <= left <= VIBRATION_MAX
-                or type(right) is not int or not 0 <= right <= VIBRATION_MAX):
+                or type(right) is not int or not 0 <= right <= VIBRATION_MAX
+                or (duration is not None and
+                    (type(duration) is not int or not 1 <= duration <= MAX_VIBRATION_DURATION_TICKS))):
             return False
         tick = int(self.now())
+        if duration is not None and not 0 <= tick <= _MAX_U64 - duration:
+            return False
         self._sync_to(tick)
         if not self.connected[index]:
             return False
         self._motor_requests[index] = (left, right)
+        self._motor_deadlines[index] = None if duration is None else tick + duration
         if self._xinput_enabled:
             self._set_motor_state(index, left, right, tick)
         return True
+
+    def set_vibration(self, index: int, left: int, right: int) -> bool:
+        """Set an indefinite virtual motor request and cancel any deadline."""
+        return self._set_vibration_request(index, left, right)
+
+    def set_vibration_for(self, index: int, left: int, right: int, duration: int) -> bool:
+        """Replace a request until tick+duration; no physical motor output."""
+        if type(duration) is not int:
+            return False
+        return self._set_vibration_request(index, left, right, duration)
+
+    def vibration_schedule(self, index: int) -> VibrationSchedule | None:
+        """Sample one connected slot's requested/effective output together."""
+        if not self._valid_index(index):
+            return None
+        tick = int(self.now())
+        if not 0 <= tick <= _MAX_U64:
+            return None
+        self._sync_to(tick)
+        if not self.connected[index]:
+            return None
+        return VibrationSchedule(tick, self._motor_deadlines[index],
+                                 self._motor_requests[index], self._vibration[index],
+                                 self._xinput_enabled)
 
     def vibration(self, index: int) -> tuple[int, int] | None:
         """Read the current virtual motor levels of a connected controller."""
@@ -920,7 +977,8 @@ class InputDevice:
 
 INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
                  "GetControllerButtons", "SetControllerVibration",
-                 "GetControllerVibration", "ReadControllerButtonEvent",
+                 "GetControllerVibration", "SetControllerVibrationFor",
+                 "GetControllerVibrationSchedule", "ReadControllerButtonEvent",
                  "ReadControllerVibrationEvent", "ReadControllerVibrationEvents",
                  "GetControllerVibrationEventStats",
                  "GetControllerButtonEventStats", "SetControllerDeadZones",
@@ -1095,6 +1153,30 @@ def input_services(device: InputDevice, memory):
 
     def set_controller_vibration(index=0, left=0, right=0, *_rest):
         return int(device.set_vibration(index, left, right))
+
+    def set_controller_vibration_for(index=0, left=0, right=0, duration=0, *_rest):
+        return int(device.set_vibration_for(index, left, right, duration))
+
+    def get_controller_vibration_schedule(index=0, pointer=0, size=0, *_rest):
+        if (not device._valid_index(index) or memory is None
+                or type(pointer) is not int or pointer <= 0
+                or type(size) is not int or not 0 <= size <= _MAX_U64
+                or (size & 0xFFFFFFFF) != VIBRATION_SCHEDULE_LAYOUT.size):
+            return 0
+        try:
+            memory.check_write(pointer, VIBRATION_SCHEDULE_LAYOUT.size)
+            schedule = device.vibration_schedule(index)
+            if schedule is None:
+                return 0
+            flags = (VIBRATION_TIMED if schedule.deadline is not None else 0)
+            if schedule.enabled:
+                flags |= VIBRATION_ENABLED
+            memory.write(pointer, VIBRATION_SCHEDULE_LAYOUT.pack(
+                schedule.tick, schedule.deadline or 0, *schedule.requested,
+                *schedule.effective, flags, 0))
+        except MemoryFault:
+            return 0
+        return 1
 
     def get_controller_vibration(index=0, pointer=0, *_rest):
         if not pointer or memory is None:
@@ -1372,6 +1454,8 @@ def input_services(device: InputDevice, memory):
         ("input.dll", "GetControllerVibrationEventStats"): get_vibration_event_stats,
         ("input.dll", "GetControllerVibration"): get_controller_vibration,
         ("input.dll", "SetControllerVibration"): set_controller_vibration,
+        ("input.dll", "SetControllerVibrationFor"): set_controller_vibration_for,
+        ("input.dll", "GetControllerVibrationSchedule"): get_controller_vibration_schedule,
         ("input.dll", "GetControllerCount"): get_controller_count,
         ("input.dll", "GetControllerState"): get_controller_state,
         ("input.dll", "GetControllerButtons"): get_controller_buttons,
