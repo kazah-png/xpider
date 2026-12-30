@@ -43,6 +43,7 @@ FILE_BASIC_INFO = 0
 FILE_STANDARD_INFO = 1
 FILE_NAME_INFO = 2
 FILE_STREAM_INFO = 7
+UNNAMED_STREAM_NAME = "::$DATA".encode("utf-16-le")
 FILE_COMPRESSION_INFO = 8
 FILE_ATTRIBUTE_TAG_INFO = 9
 FILE_ID_BOTH_DIRECTORY_INFO = 10
@@ -86,6 +87,9 @@ CURRENT_DIRECTORY_UNITS = 260
 FIND_NAME_UNITS = 260
 FIND_DATA_SIZE = 592
 FIND_DATA_ANSI_SIZE = 320
+# WIN32_FIND_STREAM_DATA: LARGE_INTEGER and WCHAR[MAX_PATH + 36].
+FIND_STREAM_LAYOUT = struct.Struct("<q592s")
+FIND_STREAM_INFO_STANDARD = 0
 FIND_EX_INFO_STANDARD = 0
 FIND_EX_INFO_BASIC = 1
 FIND_EX_SEARCH_NAME_MATCH = 0
@@ -224,6 +228,7 @@ class VirtualFiles:
             name: i for i, name in enumerate(sorted(self._directories), len(self._file_indexes)+1)}
         self._handles: dict[int, _FileHandle] = {}
         self._searches: dict[int, deque[bytes]] = {}
+        self._stream_searches: set[int] = set()
         self._next_handle = FILE_HANDLE_BASE
         self._mappings: dict[int, tuple[bytes, int]] = {}
         self._views: dict[int, tuple[object, int, object, int]] = {}
@@ -241,7 +246,8 @@ class VirtualFiles:
 
     def handle_count(self) -> int:
         """Issued file, directory, mapping and search references, not views."""
-        return len(self._handles) + len(self._mappings) + len(self._searches)
+        return (len(self._handles) + len(self._mappings)
+                + len(self._searches) + len(self._stream_searches))
 
     def _allocate_handle(self) -> int:
         # Files, mappings and searches share one non-recycling namespace, but have
@@ -524,7 +530,7 @@ class VirtualFiles:
                        for name, data in self._contents.items()]
         if not pattern:
             return INVALID_HANDLE, None, ERROR_INVALID_PARAMETER
-        if len(self._searches) >= MAX_SEARCHES:
+        if len(self._searches) + len(self._stream_searches) >= MAX_SEARCHES:
             return INVALID_HANDLE, None, ERROR_TOO_MANY_OPEN_FILES
         try:
             if len(pattern.encode("utf-16-le")) >= 2 * FIND_NAME_UNITS:
@@ -586,7 +592,43 @@ class VirtualFiles:
         matches.popleft()
         return record, 0
 
+    def find_first_stream(self, name: str) -> tuple[int, bytes | None, int]:
+        """Enumerate the one immutable unnamed stream of an ordinary file."""
+        if not isinstance(name, str) or not name or "\0" in name:
+            return INVALID_HANDLE, None, ERROR_INVALID_PARAMETER
+        # The flat namespace still collapses paths to their base name,
+        # but stream selectors/wildcards are not file identities here.
+        if not self._tree:
+            leaf = normalize_name(name)
+            if not leaf or any(ch in leaf for ch in ":*?"):
+                return INVALID_HANDLE, None, ERROR_INVALID_PARAMETER
+        info, error = self.named_information(name)
+        if error:
+            return INVALID_HANDLE, None, error
+        attributes, size = info
+        if attributes == FILE_ATTRIBUTE_DIRECTORY:
+            return INVALID_HANDLE, None, ERROR_HANDLE_EOF
+        if len(self._searches) + len(self._stream_searches) >= MAX_SEARCHES:
+            return INVALID_HANDLE, None, ERROR_TOO_MANY_OPEN_FILES
+        handle = self._allocate_handle()
+        if handle == INVALID_HANDLE:
+            return handle, None, ERROR_NOT_ENOUGH_MEMORY
+        # The first result consumes the only stream, but the typed
+        # search reference remains live until FindClose.
+        self._stream_searches.add(handle)
+        return handle, FIND_STREAM_LAYOUT.pack(size, UNNAMED_STREAM_NAME), 0
+
+    def find_next_stream(self, handle: int) -> int:
+        """A live stream search is exhausted; all other handles are invalid."""
+        return (ERROR_HANDLE_EOF if type(handle) is int and handle in self._stream_searches
+                else ERROR_INVALID_HANDLE)
+
     def find_close(self, handle: int) -> int:
+        if type(handle) is not int:
+            return 0
+        if handle in self._stream_searches:
+            self._stream_searches.remove(handle)
+            return 1
         return int(self._searches.pop(handle, None) is not None)
 
     def handle_error(self, handle: int, *, require_readable: bool = False,
@@ -677,7 +719,7 @@ class VirtualFiles:
             # Directories are metadata objects and have no data stream at all.
             if entry.directory:
                 return None, ERROR_NO_MORE_FILES
-            name = "::$DATA".encode("utf-16-le")
+            name = UNNAMED_STREAM_NAME
             return struct.pack("<IIQQ", 0, len(name), size, size) + name, 0
         if info_class == FILE_COMPRESSION_INFO:
             # COMPRESSION_FORMAT_NONE, no compression units or disk clusters.
@@ -1305,6 +1347,43 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         memory.write(output, record)
         return 1
 
+    def writable_stream_record(output):
+        if type(output) is not int or not 0 < output <= (1 << 64)-FIND_STREAM_LAYOUT.size:
+            return False
+        try:
+            memory.check_write(output, FIND_STREAM_LAYOUT.size)
+        except MemoryFault:
+            return False
+        return True
+
+    def find_first_stream(name_pointer=0, level=0, output=0, flags=0, *_rest):
+        if (type(name_pointer) is not int or not 0 < name_pointer < 1 << 64
+                or type(level) is not int or not 0 <= level < 1 << 64
+                or level & 0xFFFFFFFF != FIND_STREAM_INFO_STANDARD
+                or type(flags) is not int or not 0 <= flags < 1 << 64
+                or flags & 0xFFFFFFFF or not writable_stream_record(output)):
+            return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
+        name = _read_utf16(memory, name_pointer)
+        if not name:
+            return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
+        # Snapshot the complete terminated name before allocating a
+        # search or publishing a potentially aliased output.
+        try:
+            memory.read(name_pointer, len(name.encode("utf-16-le"))+2)
+        except (MemoryFault, UnicodeError):
+            return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
+        handle, record, error = table.find_first_stream(name)
+        if error:
+            return fail(error, INVALID_HANDLE)
+        memory.write(output, record)
+        return handle
+
+    def find_next_stream(handle=0, output=0, *_rest):
+        if not writable_stream_record(output):
+            return fail(ERROR_INVALID_PARAMETER)
+        # No second stream exists in this immutable virtual store.
+        return fail(table.find_next_stream(handle))
+
     def find_close(handle=0, *_rest):
         return 1 if table.find_close(handle) else fail(ERROR_INVALID_HANDLE)
 
@@ -1643,6 +1722,8 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         ("kernel32.dll", "FindFirstFileExW"): find_first_file_ex,
         ("kernel32.dll", "FindFirstFileExA"): partial(find_first_file_ex, wide=False),
         ("kernel32.dll", "FindNextFileA"): partial(find_next_file, wide=False),
+        ("kernel32.dll", "FindFirstStreamW"): find_first_stream,
+        ("kernel32.dll", "FindNextStreamW"): find_next_stream,
         ("kernel32.dll", "FindClose"): find_close,
         ("kernel32.dll", "CreateFileMappingW"): create_file_mapping,
         ("kernel32.dll", "MapViewOfFile"): map_view_of_file,
@@ -1699,7 +1780,7 @@ FILE_SYMBOLS = ("CreateFileW", "CreateFileA", "ReadFile", "SetFilePointer", "Set
                 "GetCompressedFileSizeW", "GetCompressedFileSizeA", "GetFileTime", "GetFileInformationByHandle",
                 "GetFileInformationByHandleEx", "FindFirstFileW", "FindNextFileW",
                 "FindFirstFileA", "FindNextFileA", "FindFirstFileExW", "FindFirstFileExA",
-                "FindClose", "CreateFileMappingW", "MapViewOfFile", "MapViewOfFileEx",
+                "FindFirstStreamW", "FindNextStreamW", "FindClose", "CreateFileMappingW", "MapViewOfFile", "MapViewOfFileEx",
                 "UnmapViewOfFile", "CloseHandle", "DuplicateHandle")
 
 

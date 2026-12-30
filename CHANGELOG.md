@@ -6,6 +6,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add FindFirstStreamW and FindNextStreamW for the sole immutable
+  unnamed data stream in the explicit virtual file store. Publish the
+  fixed 600-byte stream record, distinguish directory/stream exhaustion
+  from invalid handles, share the bounded search-reference quota and
+  close through FindClose. No named alternate streams or host I/O.
+
+
 - Add explicit CP_UTF8 MultiByteToWideChar and WideCharToMultiByte
   imports under the environment opt-in. Accept checked counted or
   terminated input, size-only probes, strict or deterministic U+FFFD

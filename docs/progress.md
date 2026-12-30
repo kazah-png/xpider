@@ -8476,6 +8476,20 @@ This extends existing interleaving and saturation families rather
 than a new broad execution class. CPU stays 41%, weighted development
 57.01%.
 
+### Independent virtual stream-search review
+
+Two named Win32 stream-search imports expose the sole immutable
+unnamed data stream without opening a file. Six
+[regressions](../tests/test_vfs_find_stream.py) cover exact 600-byte
+records and size/name agreement with handle metadata, empty files and
+directories, Unicode tree identities, disjoint filename/stream
+search types, shared bounded reference quota and nonrecycled handles,
+4,096 seeded mixed search transitions, invalid pointer spans and
+aliased input, and repeated authored imports through four engines
+with guest process handle counting. This extends the existing
+read-only stream metadata, not the storage model or alternate stream
+support. Storage remains 5%, kernel 49%, weighted development 57.01%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

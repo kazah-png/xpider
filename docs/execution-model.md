@@ -2970,7 +2970,7 @@ without exposing or enumerating another real Windows heap.
   call returns 1 for a match or 0 for exhaustion/rejection without writing
   or advancing on rejection. With `--win32-threads`, a valid exhausted
   search reports ERROR_NO_MORE_FILES rather than an invalid-handle error.
-  Up to 32 searches may be live, including exhausted searches until
+  Up to 32 filename/stream searches combined may be live, including exhausted searches until
   FindClose. FindClose, not CloseHandle, releases them; ordinary file
   operations reject search handles. No host paths or metadata are read.
 - `FindFirstFileA` and `FindNextFileA` share the same search
@@ -3002,6 +3002,33 @@ without exposing or enumerating another real Windows heap.
   Invalid enumerations/flags/filter pointers fail before allocating a
   handle or writing output. The same shared FindNextFileA/W and FindClose
   paths preserve ordering, error rules, quota, and canonical Unicode records.
+
+- [FindFirstStreamW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findfirststreamw)
+  accepts a bounded, terminated UTF-16 virtual file name in flat or
+  tree mode, FindStreamInfoStandard (low DWORD 0), a full writable
+  [WIN32_FIND_STREAM_DATA](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/ns-fileapi-win32_find_stream_data)
+  span and low DWORD flags 0. It resolves the same explicit named
+  file identities as the other queries, excluding wildcard/alternate
+  stream selectors. Every regular file, even one containing zero bytes,
+  has exactly one default data stream. The complete 600-byte record
+  contains the signed 64-bit nonnegative file size and 296 WCHARs:
+  the UTF-16LE name `::$DATA` with terminating NUL and zero padding.
+  The input is snapshotted before publishing even to aliased storage;
+  a malformed name, split or invalid output, unsupported info
+  level or flags returns INVALID_HANDLE/87 without allocation.
+  Missing file or parent preserves the existing 2/3 distinction.
+  Directories have no data streams and return INVALID_HANDLE/38.
+  [FindNextStreamW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findnextstreamw)
+  on the issued reference returns 0/38 (ERROR_HANDLE_EOF) with no output,
+  because the only stream was already reported. It checks the complete
+  output span, and closed or other handle types return 0/6 with
+  valid output. Filename search APIs cannot consume stream references.
+  Both search types share the 32-reference quota and non-recycling
+  handle allocator; exhausted references count until FindClose but
+  are not file handles, mapping handles or duplicable objects.
+  The default stream is metadata consistent with FileStreamInfo,
+  not a new stream path or alternate stream facility. No host paths,
+  streams, file reads, or read counters are involved.
 
 - [`SearchPathW`](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-searchpathw)
   and its ASCII A counterpart are available only in the explicit tree.
