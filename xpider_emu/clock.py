@@ -71,6 +71,12 @@ def _filetime(systemtime: bytes) -> int:
     return milliseconds * FILETIME_PER_MILLISECOND
 
 
+SYSTEMTIME_MAX_FILETIME = _filetime(struct.pack("<8H", 30827, 12, 0, 31,
+                                               23, 59, 59, 999))
+FILETIME_PER_MINUTE = 60_000 * FILETIME_PER_MILLISECOND
+MAX_FIXED_BIAS = 1439
+
+
 def clock_services(cpu, scheduler=None, memory=None, *, set_last_error=None):
     """Return the ``(dll, symbol)`` mapping for the synthetic timer API."""
     def get_tick_count64(*_args):
@@ -220,6 +226,39 @@ def clock_services(cpu, scheduler=None, memory=None, *, set_last_error=None):
 
         return convert(source, output, 8, transform)
 
+    def convert_zone_calendar(zone=0, source=0, output=0, *_args, to_utc=False):
+        # The null zone means the active synthetic UTC zone. An explicit
+        # TIME_ZONE_INFORMATION supports only disabled transitions and
+        # a bounded fixed bias, in minutes. This never consults host time.
+        if (memory is None or type(zone) is not int or zone < 0
+                or any(type(p) is not int or p <= 0 for p in (source, output))):
+            return invalid_conversion()
+        try:
+            bias = 0
+            if zone:
+                raw = memory.read(zone, len(UTC_ZONE))
+                bias = struct.unpack_from("<i", raw)[0]
+                standard_month = struct.unpack_from("<H", raw, 70)[0]
+                daylight_month = struct.unpack_from("<H", raw, 154)[0]
+                if (standard_month or daylight_month
+                        or not -MAX_FIXED_BIAS <= bias <= MAX_FIXED_BIAS):
+                    raise ValueError("unsupported fixed time zone")
+                # With both transition months zero the secondary biases
+                # and the remaining transition/name fields are ignored.
+            value = _filetime(memory.read(source, 16))
+            delta = bias * FILETIME_PER_MINUTE
+            shifted = value + delta if to_utc else value - delta
+            if not 0 <= shifted <= SYSTEMTIME_MAX_FILETIME:
+                raise ValueError("shifted calendar outside supported domain")
+            result = _systemtime(shifted)
+            # Both inputs have been snapshotted. A complete writable
+            # output is sufficient even if it aliases either input.
+            memory.check_write(output, len(result))
+            memory.write(output, result)
+        except (MemoryFault, ValueError):
+            return invalid_conversion()
+        return 1
+
     def write_zone(pointer, data):
         if memory is None or type(pointer) is not int or pointer <= 0:
             invalid_conversion()
@@ -279,6 +318,9 @@ def clock_services(cpu, scheduler=None, memory=None, *, set_last_error=None):
         ("kernel32.dll", "GetLocalTime"): get_system_time,
         ("kernel32.dll", "FileTimeToLocalFileTime"): convert_local_filetime,
         ("kernel32.dll", "LocalFileTimeToFileTime"): convert_local_filetime,
+        ("kernel32.dll", "SystemTimeToTzSpecificLocalTime"): convert_zone_calendar,
+        ("kernel32.dll", "TzSpecificLocalTimeToSystemTime"): (
+            lambda *args: convert_zone_calendar(*args, to_utc=True)),
         ("kernel32.dll", "GetTimeZoneInformation"): get_time_zone_information,
         ("kernel32.dll", "GetDynamicTimeZoneInformation"): get_dynamic_time_zone_information,
         ("kernel32.dll", "FileTimeToDosDateTime"): filetime_to_dos,
@@ -299,7 +341,8 @@ CLOCK_SYMBOLS = ("GetTickCount", "GetTickCount64",
                  "FileTimeToSystemTime", "SystemTimeToFileTime",
                  "FileTimeToDosDateTime", "DosDateTimeToFileTime",
                  "GetLocalTime", "FileTimeToLocalFileTime", "LocalFileTimeToFileTime",
-                 "GetTimeZoneInformation", "GetDynamicTimeZoneInformation")
+                 "GetTimeZoneInformation", "GetDynamicTimeZoneInformation",
+                 "SystemTimeToTzSpecificLocalTime", "TzSpecificLocalTimeToSystemTime")
 
 
 def clock_service_placeholders():

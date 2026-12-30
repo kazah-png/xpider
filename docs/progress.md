@@ -8632,6 +8632,21 @@ rights). This extends the existing immutable read-sharing model
 without new write, delete, directory-reopen or host storage
 capability: storage remains 6%, kernel 49%, weighted total 57.13%.
 
+### Independent fixed-zone calendar conversion review
+
+Two named Win32 clock conversions now support caller-supplied fixed
+minute offsets instead of only the permanently UTC local facade.
+Six [regressions](../tests/test_fixed_zone_clock.py) compare all
+2,879 allowed biases in both directions at two leap/century boundaries
+(11,516 conversions), 4,096 seeded four-century calendar roundtrips,
+minimum/maximum calendar boundaries, exact and aliased records,
+disabled-transition semantics and repeated authored imports in all
+four engines. The active synthetic time zone and elapsed clock
+are unchanged. This adds an explicit conversion subset within the
+existing clock model; kernel remains 49%, weighted total 57.13%.
+No host localization, year-dependent/DST transitions or zone
+database is modeled.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

@@ -6,6 +6,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add bounded SystemTimeToTzSpecificLocalTime and
+  TzSpecificLocalTimeToSystemTime conversions for explicit fixed
+  minute biases or the null synthetic UTC zone. Require disabled
+  transition months and checked complete input/output records,
+  recompute Gregorian weekdays and reject domain overflow before
+  publication. Do not change the active synthetic zone or clock.
+
+
 - Add a bounded ReOpenFile service for existing immutable regular-file
   identities. Fresh handles have independent positions and read-share
   state, select only a subset of the source's modeled read rights,

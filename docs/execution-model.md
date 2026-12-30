@@ -2099,6 +2099,23 @@ available; the runtime does not require host ADX or change CPUID.
   publication; success preserves last error. These are fixed synthetic
   descriptions, not host localization, registry lookup, configurable
   zones or historical daylight-saving rules.
+- [`SystemTimeToTzSpecificLocalTime`](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/nf-timezoneapi-systemtimetotzspecificlocaltime)
+  and [`TzSpecificLocalTimeToSystemTime`](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/nf-timezoneapi-tzspecificlocaltimetosystemtime)
+  convert a supplied 16-byte SYSTEMTIME through an explicit fixed-offset
+  zone or, for a null first argument, the permanently UTC synthetic
+  local zone. The nonnull 172-byte TIME_ZONE_INFORMATION record must
+  be fully readable, both transition months zero and the signed LONG
+  Bias in -1439..1439 minutes. UTC = local + bias; forward conversion
+  subtracts it, reverse adds it. With transitions disabled, secondary
+  biases, names and the remaining transition fields are ignored.
+  Both calendars must remain in the supported 1601..30827 Gregorian
+  range, with checked millisecond fields and a recomputed weekday.
+  Both inputs are snapshotted before the exact writable output is
+  checked, allowing aliases; no partial publication occurs. Invalid
+  dates, pointers, out-of-range bias/results and transition rules
+  return zero/error 87; success returns one and preserves last error.
+  No host timezone, registry, seasonal transitions, dynamic zone
+  database or clock mutation is added.
 - [`Sleep(n)`](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-sleep)
   uses the low DWORD milliseconds. A finite positive sleep suspends a
   scheduled thread until its deadline; if no runnable thread remains,
