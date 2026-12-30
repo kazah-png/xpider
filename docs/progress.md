@@ -8600,6 +8600,22 @@ model rather than another metadata projection; storage advances
 cross-process sharing or content-container format support is added.
 
 
+### Independent horizontal floating-point AVX review
+
+All twelve VEX HADD/HSUB/ADDSUB PS/PD forms now use direct decoded
+Python JIT operands and one checked native lane-pair path, including
+the previously missing native HSUB forms. Seven
+[regressions](../tests/test_vex_horizontal_fp.py) exercise each width,
+independent halves, register aliases, WIG and short prefixes,
+exact RIP-relative/SIB readable spans, rejected split mappings and
+reserved prefixes, and the existing deterministic special-value
+policy. The 8,448 real AVX register/memory executions cover finite
+directed and seeded cases, signed zero, subnormals and rounding ties.
+This closes a direct execution gap inside the already modeled SIMD
+subset; CPU remains 41%, recompiler 98%, and the weighted total
+57.13%. No new MXCSR state, floating-point exception model or
+hardware feature advertisement is introduced.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

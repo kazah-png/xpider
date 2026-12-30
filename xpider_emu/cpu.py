@@ -2195,6 +2195,18 @@ class CPU:
                                          (source >> shift) & mask, lane_bits) << shift
         self._write_vector(reg, result, bits)
 
+    def _vex_horizontal_fp(self, opcode, reg, first, operand, bits, lane_bits):
+        """Alternating and horizontal floating-point pairs in each half."""
+        source = self._read_vex_operand(operand, bits, aligned=False)
+        left = self._read_vector(first, bits)
+        if opcode == 0xD0:
+            combine = lambda a, b: self._xmm_fp_addsub(a, b, lane_bits)
+        else:
+            combine = lambda a, b: self._xmm_fp_horizontal(
+                a, b, lane_bits, opcode == 0x7D)
+        self._write_vector(reg, self._lane128_binary(combine, left, source, bits),
+                           bits)
+
     def _vex_scalar_move(self, opcode, reg, first, operand, lane_bits):
         """Scalar AVX register merge or exact-width memory transfer."""
         mask = (1 << lane_bits) - 1
@@ -2635,30 +2647,10 @@ class CPU:
                     result |= (value & 0xFFFFFFFF) << (32 * lane)
                 self._write_vector(reg, result, bits)
                 return
-            if prefix in (1, 3) and opcode == 0xD0:
-                # VADDSUBPD (66) and VADDSUBPS (F2 = pp 3) subtract the even
-                # lanes and add the odd ones.
-                lane_bits = 32 if prefix == 3 else 64
+            if prefix in (1, 3) and opcode in (0xD0, 0x7C, 0x7D):
                 _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                result = self._lane128_binary(
-                    lambda dest, src: self._xmm_fp_addsub(dest, src, lane_bits),
-                    left, source, bits)
-                self._write_vector(reg, result, bits)
-                return
-            if prefix in (1, 3) and opcode in (0x7C, 0x7D):
-                # VHADDPD/PS and VHSUBPD/PS add or subtract pairs inside each
-                # 128-bit lane; the single-precision forms carry F2 (pp 3).
-                lane_bits = 32 if prefix == 3 else 64
-                _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                result = self._lane128_binary(
-                    lambda dest, src: self._xmm_fp_horizontal(
-                        dest, src, lane_bits, opcode == 0x7D),
-                    left, source, bits)
-                self._write_vector(reg, result, bits)
+                self._vex_horizontal_fp(opcode, reg, vvvv, rm, bits,
+                                        32 if prefix == 3 else 64)
                 return
             if prefix == 0 and opcode in (0x52, 0x53):
                 # VRCPPS and VRSQRTPS are approximations on hardware; this

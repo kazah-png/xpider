@@ -3990,59 +3990,45 @@ static int run_vex_fp_ops3(xpider_cpu *cpu, struct vex_prefix *vex,
     uint64_t left[4], source[4], result[4];
     unsigned index, lane, lane_bits;
     int reg;
-    if (vex->map == 1 && opcode == 0xD0 && (vex->pp == 1 || vex->pp == 3)) {
-        /* VADDSUBPD/PS subtract the even lanes and add the odd ones. */
+    if (vex->map == 1 && (opcode == 0xD0 || opcode == 0x7C || opcode == 0x7D)
+            && (vex->pp == 1 || vex->pp == 3)) {
+        /* All six HADD/HSUB/ADDSUB PS/PD forms operate in 128-bit halves.
+         * Preflight the complete memory source before reading any words. */
         lane_bits = vex->pp == 3 ? 32 : 64;
         if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
         next_rip = cpu->rip;
-        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
-            return 0;
-        read_vec(cpu, (int)vex->vvvv, vex->bits, left);
-        for (index = 0; index < vex->bits / 64; index += 2) {
-            uint64_t a0 = left[index], b0 = source[index];
-            uint64_t a1 = left[index + 1], b1 = source[index + 1];
-            uint64_t out0, out1;
-            if (lane_bits == 64) {
-                out0 = fp_operation(0x5C, a0, b0, 64);
-                out1 = fp_operation(0x58, a1, b1, 64);
-            } else {
-                out0 = (fp_operation(0x5C, a0 & 0xFFFFFFFFu, b0 & 0xFFFFFFFFu, 32))
-                       | (fp_operation(0x58, a0 >> 32, b0 >> 32, 32) << 32);
-                out1 = (fp_operation(0x5C, a1 & 0xFFFFFFFFu, b1 & 0xFFFFFFFFu, 32))
-                       | (fp_operation(0x58, a1 >> 32, b1 >> 32, 32) << 32);
+        if (op.kind != OP_REG) {
+            uint64_t address = address_of(cpu, &op, next_rip);
+            if (find_segment(cpu, address, vex->bits / 8, XPIDER_PERM_READ) == NULL) {
+                raise_fault(cpu, XPIDER_FAULT_READ, address);
+                return 0;
             }
-            result[index] = out0;
-            result[index + 1] = out1;
         }
-        write_vec(cpu, reg, vex->bits, result);
-        return 1;
-    }
-    if (vex->map == 1 && opcode == 0x7C && (vex->pp == 1 || vex->pp == 3)) {
-        /* VHADDPD/PS add neighbouring pairs inside each 128-bit lane. */
-        lane_bits = vex->pp == 3 ? 32 : 64;
-        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
-        next_rip = cpu->rip;
-        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
-            return 0;
+        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source)) return 0;
         read_vec(cpu, (int)vex->vvvv, vex->bits, left);
-        for (index = 0; index < vex->bits / 64; index += 2) {
-            if (lane_bits == 32) {
-                result[index] = fp_operation(0x58, left[index] & 0xFFFFFFFFu,
-                                            left[index] >> 32, 32)
-                                | ((uint64_t)fp_operation(
-                                      0x58, left[index + 1] & 0xFFFFFFFFu,
-                                      left[index + 1] >> 32, 32) << 32);
-                result[index + 1] = fp_operation(
-                    0x58, source[index] & 0xFFFFFFFFu,
-                    source[index] >> 32, 32)
-                    | ((uint64_t)fp_operation(
-                          0x58, source[index + 1] & 0xFFFFFFFFu,
-                          source[index + 1] >> 32, 32) << 32);
-            } else {
-                result[index] = fp_operation(0x58, left[index],
-                                             left[index + 1], 64);
-                result[index + 1] = fp_operation(0x58, source[index],
-                                                 source[index + 1], 64);
+        for (index = 0; index < 4; index++) result[index] = 0;
+        unsigned lanes = 128 / lane_bits;
+        uint64_t mask = width_mask(lane_bits);
+        for (index = 0; index < vex->bits / 128; index++) {
+            for (lane = 0; lane < lanes; lane++) {
+                unsigned a, b, op_kind;
+                const uint64_t *first, *second;
+                if (opcode == 0xD0) {
+                    a = b = index * lanes + lane;
+                    first = left;
+                    second = source;
+                    op_kind = lane % 2 == 0 ? 0x5C : 0x58;
+                } else {
+                    a = index * lanes + 2 * (lane % (lanes / 2));
+                    b = a + 1;
+                    first = second = lane < lanes / 2 ? left : source;
+                    op_kind = opcode == 0x7D ? 0x5C : 0x58;
+                }
+                uint64_t x = (first[a * lane_bits / 64] >> (a * lane_bits % 64)) & mask;
+                uint64_t y = (second[b * lane_bits / 64] >> (b * lane_bits % 64)) & mask;
+                unsigned out = index * lanes + lane;
+                result[out * lane_bits / 64] |=
+                    (fp_operation(op_kind, x, y, lane_bits) & mask) << (out * lane_bits % 64);
             }
         }
         write_vec(cpu, reg, vex->bits, result);

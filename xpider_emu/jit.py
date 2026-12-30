@@ -823,6 +823,10 @@ def _decode_vex(window, address):
             return None
         return length, _vex_scalar_fp(opcode, reg, vvvv, operand,
                                       32 if prefix == 2 else 64, next_rip), False
+    if prefix in (1, 3) and opcode in (0xD0, 0x7C, 0x7D):
+        return length, _call_method("_vex_horizontal_fp",
+                                    (opcode, reg, vvvv, operand, bits,
+                                     32 if prefix == 3 else 64), next_rip), False
     lane = VEX_PACKED_LANES.get((prefix, opcode))
     if lane is not None:
         lane_bits, operation = lane

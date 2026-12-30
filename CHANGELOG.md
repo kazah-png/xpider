@@ -83,6 +83,13 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Complete direct native VHSUBPS/PD and route all twelve VEX horizontal
+  and alternating floating-point forms through decoded Python JIT and
+  checked native operands. Preserve each 128-bit half, aliases, flags
+  and upper-half semantics. Seven regressions compare real AVX guest
+  bytes, rounding ties, synthetic NaN witnesses and exact memory spans.
+
+
 - Route twenty VEX horizontal integer, unsigned-by-signed byte
   multiply-add and absolute-value forms through shared interpreter and
   direct decoded Python JIT semantics. The native structural path

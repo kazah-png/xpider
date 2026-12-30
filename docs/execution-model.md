@@ -545,6 +545,18 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   The native structural path checks the same exact operands; emitted
   VEX blocks still delegate. Real GNU AVX2 register/memory executions
   verify the guest instruction bytes.
+- All twelve VEX.66/F2.0F horizontal and alternating floating-point
+  forms (VHADDPS/PD, VHSUBPS/PD and VADDSUBPS/PD at both widths)
+  use one interpreter helper and direct decoded Python JIT operands.
+  Horizontal results contain adjacent first-source pairs followed by
+  second-source pairs in each independent 128-bit half. ADDSUB
+  subtracts even elements and adds odd elements. The direct native
+  implementation includes HSUB and requires one complete readable
+  m128/m256 span, including for unaligned operands. W is ignored,
+  aliases are snapshotted, flags unchanged and VEX.128 clears the high
+  YMM half. The existing deterministic FP policy is unchanged;
+  emitted VEX blocks delegate. Exact GNU AVX guest bytes verify
+  finite results, including signed zeros, subnormals and rounding ties.
 - VEX 0F 38/3A additions include VPMOVSX/ZX, VPABS, VPMIN/MAX, VPMULDQ,
   VPMULLD, VPCMPEQQ/GTQ, VPACKUSDW, VROUNDPS/PD/SS/SD, VPEXTR/VPINSR,
   VPERMIL and VPERM2F128, plus the is4 variable blends.

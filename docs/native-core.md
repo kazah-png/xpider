@@ -161,6 +161,15 @@ structural path with a complete unaligned m128/m256 readable-span
 check before any result is published. Both vector widths preserve
 flags, support source aliases and obey upper-half rules.
 
+VEX VHADD, VHSUB and VADDSUB PS/PD now share one direct native
+path at 128 and 256 bits, including the previously missing horizontal
+subtract forms. The memory operand is checked as one complete
+unaligned readable span before the lane-pair arithmetic. Decoded Python
+JIT and native execution use the same lane ordering, upper-half and
+alias rules; emitted VEX blocks delegate. The finite arithmetic was
+compared with 8,448 actual AVX register/memory executions, and the
+existing deterministic NaN policy was tested separately.
+
 The eight legacy SSE4.1 integer extrema and PMULLD use the same
 native lane helper as their VEX counterparts. The direct VEX word
 min/max forms no longer fall back. The register and memory forms
