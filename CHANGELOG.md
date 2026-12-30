@@ -44,6 +44,15 @@ All notable changes to Xpider are documented here.
 
 ### Fixed
 
+- Route twenty VEX horizontal integer, unsigned-by-signed byte
+  multiply-add and absolute-value forms through shared interpreter and
+  direct decoded Python JIT semantics. The native structural path
+  now checks the entire unaligned m128/m256 operand before a write,
+  including rejected split mappings and reserved unary source fields.
+  Seven regressions compare real AVX2 guest bytes, signed boundaries,
+  alias snapshots and exact spans.
+
+
 - Complete the packed AVX interleaves with VUNPCKL/HPS and VUNPCKL/HPD
   at both vector widths. Route all thirty-two integer/FP unpack and
   signed/unsigned saturating pack forms through shared interpreter and

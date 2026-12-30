@@ -155,7 +155,11 @@ core and emitted blocks. VPSHUFB's direct native operand order is
 corrected to use the first source as data and the second as control.
 The three legacy PABSB/W/D forms use the same unsigned-magnitude helper
 as VPABSB/W/D, including signed-minimum lanes. Reserved VEX.vvvv
-encodings now fail before a source operand is read.
+encodings now fail before a source operand is read. All six VEX horizontal
+operations, VPMADDUBSW and VPABSB/W/D now use one direct native
+structural path with a complete unaligned m128/m256 readable-span
+check before any result is published. Both vector widths preserve
+flags, support source aliases and obey upper-half rules.
 
 The eight legacy SSE4.1 integer extrema and PMULLD use the same
 native lane helper as their VEX counterparts. The direct VEX word

@@ -3950,8 +3950,8 @@ static int run_vex_masked_move(xpider_cpu *cpu, struct vex_prefix *vex,
 static int run_vex_fp_ops4(xpider_cpu *cpu, struct vex_prefix *vex,
                            unsigned opcode) {
     struct operand op;
-    uint64_t next_rip, immediate = 0;
-    uint64_t left[4], source[4], result[4];
+    uint64_t next_rip;
+    uint64_t source[4], result[4];
     unsigned index, lane;
     int reg;
     if (vex->map == 3 && vex->pp == 1 && (opcode == 0x40 || opcode == 0x41)) {
@@ -3977,20 +3977,6 @@ static int run_vex_fp_ops4(xpider_cpu *cpu, struct vex_prefix *vex,
             }
             result[lane / 2] |= (value & 0xFFFFFFFFu) << (32 * (lane % 2));
         }
-        write_vec(cpu, reg, vex->bits, result);
-        return 1;
-    }
-    if (vex->map == 2 && vex->pp == 1 && opcode == 0x04) {
-        /* VPMADDUBSW: unsigned bytes times signed bytes, pairs added, then
-         * saturated into signed words. */
-        if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
-        next_rip = cpu->rip;
-        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
-            return 0;
-        read_vec(cpu, (int)vex->vvvv, vex->bits, left);
-        for (index = 0; index < 4; index++) result[index] = 0;
-        for (index = 0; index < vex->bits / 64; index++)
-            result[index] = madd_unsigned_signed_bytes(left[index], source[index]);
         write_vec(cpu, reg, vex->bits, result);
         return 1;
     }
@@ -4481,18 +4467,41 @@ static int run_vex_structure(xpider_cpu *cpu, struct vex_prefix *vex,
         write_vec(cpu, reg, vex->bits, result);
         return 1;
     }
-    if (vex->map == 2 && vex->pp == 1 && horizontal_kind(opcode) >= 0) {
-        /* Each 128-bit half keeps its own horizontal groups. */
+    if (vex->map == 2 && vex->pp == 1 &&
+            (horizontal_kind(opcode) >= 0 || opcode == 0x04
+             || (opcode >= 0x1C && opcode <= 0x1E))) {
+        int absolute = opcode >= 0x1C;
+        int kind = horizontal_kind(opcode);
+        if (absolute && vex->vvvv != 0) return -1;
         if (!decode_modrm(cpu, vex->rex, &reg, &op)) return 0;
         next_rip = cpu->rip;
-        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source))
-            return 0;
-        read_vec(cpu, (int)vex->vvvv, vex->bits, left);
-        for (index = 0; index < words; index += 2) {
-            horizontal_int_lane(&left[index], &source[index],
-                                (unsigned)horizontal_kind(opcode), lane_out);
-            result[index] = lane_out[0];
-            result[index + 1] = lane_out[1];
+        /* All of these forms require the complete declared operand. */
+        if (op.kind != OP_REG) {
+            uint64_t address = address_of(cpu, &op, next_rip);
+            if (find_segment(cpu, address, vex->bits / 8, XPIDER_PERM_READ) == NULL) {
+                raise_fault(cpu, XPIDER_FAULT_READ, address);
+                return 0;
+            }
+        }
+        if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source)) return 0;
+        if (absolute) {
+            lane_bits = 8u << (opcode - 0x1C);
+            for (index = 0; index < words; index++)
+                result[index] = abs_lanes(source[index], lane_bits);
+        } else {
+            read_vec(cpu, (int)vex->vvvv, vex->bits, left);
+            if (opcode == 0x04) {
+                for (index = 0; index < words; index++)
+                    result[index] = madd_unsigned_signed_bytes(left[index], source[index]);
+            } else {
+                /* Each 128-bit half keeps its own horizontal groups. */
+                for (index = 0; index < words; index += 2) {
+                    horizontal_int_lane(&left[index], &source[index],
+                                        (unsigned)kind, lane_out);
+                    result[index] = lane_out[0];
+                    result[index + 1] = lane_out[1];
+                }
+            }
         }
         write_vec(cpu, reg, vex->bits, result);
         return 1;
@@ -4925,19 +4934,6 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
         result[0] = minposuw(source);
         result[1] = 0;
         write_vec(cpu, reg, 128, result);
-        return 1;
-    }
-    if (vex.map == 2 && vex.pp == 1
-            && (opcode == 0x1C || opcode == 0x1D || opcode == 0x1E)) {
-        /* VPABSB/W/D. */
-        if (vex.vvvv != 0) return -1;
-        if (!decode_modrm(cpu, vex.rex, &reg, &op)) return 0;
-        next_rip = cpu->rip;
-        if (!read_vec_operand(cpu, &op, vex.bits, 0, next_rip, source)) return 0;
-        lane_bits = opcode == 0x1C ? 8 : (opcode == 0x1D ? 16 : 32);
-        for (index = 0; index < words; index++)
-            result[index] = abs_lanes(source[index], lane_bits);
-        write_vec(cpu, reg, vex.bits, result);
         return 1;
     }
     {

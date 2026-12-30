@@ -8490,6 +8490,23 @@ with guest process handle counting. This extends the existing
 read-only stream metadata, not the storage model or alternate stream
 support. Storage remains 5%, kernel 49%, weighted development 57.01%.
 
+### Independent horizontal integer and magnitude review
+
+Twenty VEX forms for pairwise horizontal word/dword sums and
+differences, signed-word saturation, unsigned-by-signed byte
+multiply-add and byte/word/dword absolute values use direct decoded
+Python JIT with shared interpreter semantics. The native structural
+path preflights the complete vector span, including unary operands.
+Seven [regressions](../tests/test_vex_horizontal_integer.py) cover
+5,120 actual GNU AVX2 register/memory executions across both vector
+widths, signed minima and saturation, seeded lane patterns,
+register aliases, exact unaligned RIP/SIB operands, rejected split
+and short spans, and reserved mandatory-prefix and unary vvvv
+encodings. Emitted VEX blocks still delegate. This extends
+verification within existing arithmetic families, not a new
+broad execution class. CPU stays 41%, weighted development 57.01%.
+
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

@@ -528,6 +528,23 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   delegate these operations. The exact guest bytes have been
   compared with [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
   register and memory forms executed on AVX2 hardware.
+- All twenty VEX.66.0F38 horizontal integer, byte multiply-add and
+  absolute-value forms (128 and 256 bits) use the shared interpreter
+  and direct decoded Python JIT operation. VPHADDW/D/SW and
+  VPHSUBW/D/SW operate on adjacent pairs independently in each 128-bit
+  half, producing first-source pairs followed by second-source pairs.
+  Unsaturated sums/differences wrap; SW uses signed-word saturation.
+  VPMADDUBSW combines unsigned bytes from the first source with signed
+  bytes from the second in adjacent pairs, saturating only the final
+  signed word. VPABSB/W/D use only r/m and return unsigned magnitudes,
+  including the unchanged bit pattern of the signed minimum. The
+  unary encodings reject reserved vvvv before any source access.
+  W is ignored, the full unaligned m128/m256 must fit one readable
+  guest span, and source aliases are snapshotted before the write.
+  Flags remain unchanged; VEX.128 clears the high YMM half.
+  The native structural path checks the same exact operands; emitted
+  VEX blocks still delegate. Real GNU AVX2 register/memory executions
+  verify the guest instruction bytes.
 - VEX 0F 38/3A additions include VPMOVSX/ZX, VPABS, VPMIN/MAX, VPMULDQ,
   VPMULLD, VPCMPEQQ/GTQ, VPACKUSDW, VROUNDPS/PD/SS/SD, VPEXTR/VPINSR,
   VPERMIL and VPERM2F128, plus the is4 variable blends.

@@ -155,6 +155,13 @@ VEX_PACK_UNPACK.update({
     (1, 1, 0x63): (16, "pack_s"), (1, 1, 0x67): (16, "pack_u"),
     (1, 1, 0x6B): (32, "pack_s"), (2, 1, 0x2B): (32, "pack_u"),
 })
+# Map-2 pairwise integer reductions and unary absolute values.
+VEX_HORIZONTAL_INT = {
+    0x01: (16, "add"), 0x02: (32, "add"), 0x03: (16, "add_sat"),
+    0x04: (8, "maddubsw"), 0x05: (16, "sub"),
+    0x06: (32, "sub"), 0x07: (16, "sub_sat"),
+    0x1C: (8, "abs"), 0x1D: (16, "abs"), 0x1E: (32, "abs"),
+}
 VEX_SIGN_MASK_FORMS = {(0, 0x50): 32, (1, 0x50): 64, (1, 0xD7): 8}
 VEX_SHUFFLE_FORMS = {(1, 1, 0x70): 0, (1, 2, 0x70): 1, (1, 3, 0x70): 2,
                      (1, 0, 0xC6): 3, (1, 1, 0xC6): 4, (2, 1, 0x00): 5}
@@ -2160,6 +2167,22 @@ class CPU:
             combine = lambda a, b: self._xmm_unpack(a, b, lane_bits, operation == "unpack_h")
         self._write_vector(reg, self._lane128_binary(combine, left, source, bits), bits)
 
+    def _vex_horizontal_int(self, reg, first, operand, bits, lane_bits, operation):
+        """Apply unary absolute value or pairwise integer operations."""
+        source = self._read_vex_operand(operand, bits, aligned=False)
+        if operation == "abs":
+            result = self._packed_abs(source, lane_bits, bits)
+        else:
+            left = self._read_vector(first, bits)
+            if operation == "maddubsw":
+                combine = self._xmm_pmaddubsw
+            else:
+                combine = lambda a, b: self._xmm_horizontal(
+                    a, b, lane_bits, subtract=operation.startswith("sub"),
+                    saturate=operation.endswith("_sat"))
+            result = self._lane128_binary(combine, left, source, bits)
+        self._write_vector(reg, result, bits)
+
     def _vex_packed_fp(self, opcode, reg, first, operand, bits, lane_bits):
         """Read a complete vector before publishing the arithmetic result."""
         source = self._read_vex_operand(operand, bits, aligned=False)
@@ -2810,27 +2833,12 @@ class CPU:
                 _, reg, rm = self._modrm(rex)
                 self._vex_half_to_single(reg, rm, bits)
                 return
-            if opcode in (0x01, 0x02, 0x03, 0x05, 0x06, 0x07):
-                # VPHADD/VPHSUB halve each 128-bit lane horizontally.
+            horizontal = VEX_HORIZONTAL_INT.get(opcode)
+            if horizontal is not None:
+                if horizontal[1] == "abs" and vvvv != 0:
+                    raise UnsupportedInstruction(f"reserved VPABS VEX.vvvv at {start:#x}")
                 _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                lane_bits = 16 if opcode in (0x01, 0x03, 0x05, 0x07) else 32
-                subtract = opcode >= 0x05
-                saturate = opcode in (0x03, 0x07)
-                result = self._lane128_binary(
-                    lambda dest, src: self._xmm_horizontal(
-                        dest, src, lane_bits, subtract=subtract,
-                        saturate=saturate),
-                    left, source, bits)
-                self._write_vector(reg, result, bits)
-                return
-            if opcode == 0x04:
-                _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                left = self._read_vector(vvvv, bits)
-                result = self._lane128_binary(self._xmm_pmaddubsw, left, source, bits)
-                self._write_vector(reg, result, bits)
+                self._vex_horizontal_int(reg, vvvv, rm, bits, *horizontal)
                 return
             if opcode in (0x0E, 0x0F, 0x17):
                 # VPTEST examines every bit; VTESTPS/PD only examine signs.
@@ -2839,15 +2847,6 @@ class CPU:
                     raise UnsupportedInstruction(f"reserved vector test encoding at {start:#x}")
                 _, reg, rm = self._modrm(rex)
                 self._vex_test_flags(opcode, reg, rm, bits)
-                return
-            if opcode in (0x1C, 0x1D, 0x1E):
-                # Encoded VEX.vvvv must be all ones for this unary input.
-                if vvvv != 0:
-                    raise UnsupportedInstruction(f"reserved VPABS VEX.vvvv at {start:#x}")
-                lane_bits = {0x1C: 8, 0x1D: 16, 0x1E: 32}[opcode]
-                _, reg, rm = self._modrm(rex)
-                source = self._read_vex_operand(rm, bits, aligned=False)
-                self._write_vector(reg, self._packed_abs(source, lane_bits, bits), bits)
                 return
             if opcode == 0x41:
                 if bits != 128 or vvvv != 0:
