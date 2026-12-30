@@ -2629,7 +2629,7 @@ without exposing or enumerating another real Windows heap.
   `OPEN_EXISTING` only, access zero or any combination of
   `GENERIC_READ`, `FILE_READ_DATA` (0x1) and
   `FILE_READ_ATTRIBUTES` (0x80), share-mask bits
-  0–2 (accepted but not enforced), null security/template pointers and
+  0–2 (read sharing enforced in the immutable subset), null security/template pointers and
   flags/attributes 0, `FILE_ATTRIBUTE_NORMAL` or `FILE_ATTRIBUTE_READONLY`.
   DWORD arguments use their low 32 bits. Missing files, write access,
   creation/truncation modes, overlapped I/O flags and other unsupported
@@ -2652,6 +2652,25 @@ without exposing or enumerating another real Windows heap.
   identities. This flag is only an opt-in to a synthetic directory object:
   it does not grant privileges, access host paths or add backup/restore.
   File opens using that flag and any write access remain unsupported.
+  The low DWORD FILE_SHARE_READ bit participates in two-way compatibility:
+  competing data-read opens (or directory-list opens at the same
+  canonical directory identity) require both the earlier and later
+  opens to allow read sharing. FILE_READ_ATTRIBUTES or access zero
+  alone does not consume or restrict a read share, following the
+  [CreateFile sharing rules](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew).
+  FILE_SHARE_WRITE and FILE_SHARE_DELETE are accepted but have no
+  effect because this store has no write or delete opens. Both A/W
+  names, relative/absolute and canonical DOS aliases share the same
+  identity. A conflicting open returns INVALID_HANDLE/32
+  (ERROR_SHARING_VIOLATION) before consuming a handle or changing
+  any open position; a valid new open has its own cursor.
+  DuplicateHandle retains the original share mode until its last
+  numeric reference closes. Independent immutable mapping snapshots
+  and views do not keep an open share alive, and directory sharing
+  does not lock child objects. This is a bounded process-local
+  read-share model, not a host lock, byte-range lock, cross-process
+  file table or mutable volume semantics. Direct Python opens share
+  all supported modes by default.
   Directory read, seek, byte-size and mapping requests fail with error 5;
   named and handle metadata expose zero extent. Directory GetFileTime
   requires FILE_READ_ATTRIBUTES or GENERIC_READ. CloseHandle releases
@@ -3160,7 +3179,8 @@ without exposing or enumerating another real Windows heap.
   metadata-only reads/seeks and directory byte-stream operations report 5 (ACCESS_DENIED); unknown, closed or wrong-kind
   handles report 6 (INVALID_HANDLE); exhaustion of the monotonic handle
   namespace reports 8 (NOT_ENOUGH_MEMORY); an exhausted search reports
-  18 (NO_MORE_FILES); unsupported arguments, bad output spans or
+  18 (NO_MORE_FILES); conflicting read-share opens report 32;
+  unsupported arguments, bad output spans or
   unrepresentable cursor positions report 87 (INVALID_PARAMETER);
   negative resulting positions report 131 (NEGATIVE_SEEK). Successful
   calls, including a zero-byte EOF read, preserve last error except for
@@ -3171,7 +3191,8 @@ without exposing or enumerating another real Windows heap.
   retain the previous return-only behaviour.
 - Limits: 32 files, 16 MiB each and 64 MiB in total. The explicit tree
   has at most 225 inferred directories including its root. The CLI
-  remains flat. No writes, deletion, sharing or locking semantics.
+  remains flat. No writes, deletion, cross-process sharing or byte-range
+  locking semantics; only the bounded read-share rules above apply.
 
 ## Synthetic services
 

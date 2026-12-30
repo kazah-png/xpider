@@ -6,6 +6,14 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Enforce two-way FILE_SHARE_READ compatibility for immutable data
+  and directory-list opens at a canonical file identity. Metadata
+  opens remain independent; duplicate references retain the original
+  sharing mode until last close. Conflicts return error 32 before
+  handle allocation. No write/delete sharing, host locks or cross-
+  process file table is introduced.
+
+
 - Add independent one-shot virtual motor requests with checked
   guest-clock deadlines and exact requested/effective state snapshots.
   Expire in chronological slot order before same-tick scripts, including

@@ -77,6 +77,7 @@ VOLUME_NAME_NONE = 4
 MAX_DIRECTORY_HANDLES = 32
 MAX_FILE_HANDLES = 1024
 OPEN_EXISTING = 3
+FILE_SHARE_READ = 1
 FILE_SHARE_MASK = 7
 INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
 MAX_SEARCHES = 32
@@ -101,6 +102,7 @@ ERROR_TOO_MANY_OPEN_FILES = 4
 ERROR_ACCESS_DENIED = 5
 ERROR_NOT_ENOUGH_MEMORY = 8
 ERROR_NO_MORE_FILES = 18
+ERROR_SHARING_VIOLATION = 32
 ERROR_HANDLE_EOF = 38
 ERROR_INSUFFICIENT_BUFFER = 122
 ERROR_NEGATIVE_SEEK = 131
@@ -184,6 +186,7 @@ class _FileHandle:
     listable: bool = False
     directory_cursor: int = 0
     read_attributes: bool = False
+    share: int = FILE_SHARE_MASK
 
 
 class VirtualFiles:
@@ -398,31 +401,65 @@ class VirtualFiles:
         self._current_directory = canonical
         return 0
 
+    @staticmethod
+    def _valid_share(share: int) -> bool:
+        return type(share) is int and 0 <= share <= FILE_SHARE_MASK
+
+    def _read_share_compatible(self, canonical: str, read_data: bool, share: int) -> bool:
+        """Check the only share-consuming right in the immutable subset."""
+        # Metadata-only opens neither consume a data-read share nor
+        # restrict it. A duplicate handle is another reference to the
+        # same open object, so scanning live references also preserves
+        # an exclusive open until its last alias closes.
+        if not read_data:
+            return True
+        return all((share & FILE_SHARE_READ) and (entry.share & FILE_SHARE_READ)
+                   for entry in self._handles.values()
+                   if entry.canonical_name == canonical and (entry.readable or entry.listable))
+
     def open(self, name: str, *, readable: bool = True,
-             read_attributes: bool | None = None) -> int:
+             read_attributes: bool | None = None, share: int = FILE_SHARE_MASK) -> int:
+        """Open an immutable file; ordinary direct callers share by default."""
+        return self.open_checked(name, readable=readable, read_attributes=read_attributes, share=share)[0]
+
+    def open_checked(self, name: str, *, readable: bool = True,
+                     read_attributes: bool | None = None, share: int = FILE_SHARE_MASK) -> tuple[int, int]:
         # Existing callers keep the historical combined permission: a
         # readable open can query times; a zero-rights open cannot.
         if read_attributes is None:
             read_attributes = readable
-        if type(readable) is not bool or type(read_attributes) is not bool:
-            return INVALID_HANDLE
+        if (not isinstance(name, str) or type(readable) is not bool
+                or type(read_attributes) is not bool or not self._valid_share(share)):
+            return INVALID_HANDLE, ERROR_INVALID_PARAMETER
         try:
-            name = self._canonical(name)
+            canonical = self._canonical(name)
         except ValueError:
-            return INVALID_HANDLE
-        data = self._contents.get(name)
-        if data is None or len(self._handles) >= MAX_FILE_HANDLES:
-            return INVALID_HANDLE
+            return INVALID_HANDLE, ERROR_INVALID_PARAMETER
+        data = self._contents.get(canonical)
+        if data is None:
+            if canonical in self._directories:
+                return INVALID_HANDLE, ERROR_DIRECTORY
+            parent = canonical.rpartition("\\")[0]
+            error = ERROR_PATH_NOT_FOUND if self._tree and parent not in self._directories else ERROR_FILE_NOT_FOUND
+            return INVALID_HANDLE, error
+        if not self._read_share_compatible(canonical, readable, share):
+            return INVALID_HANDLE, ERROR_SHARING_VIOLATION
+        # Preserve the ordinary file-open failure convention.
+        if len(self._handles) >= MAX_FILE_HANDLES:
+            return INVALID_HANDLE, ERROR_NOT_ENOUGH_MEMORY
         handle = self._allocate_handle()
-        if handle != INVALID_HANDLE:
-            self._handles[handle] = _FileHandle(data, readable, self._file_indexes[name], name,
-                                                read_attributes=read_attributes)
-        return handle
+        if handle == INVALID_HANDLE:
+            return handle, ERROR_NOT_ENOUGH_MEMORY
+        self._handles[handle] = _FileHandle(
+            data, readable, self._file_indexes[canonical], canonical,
+            read_attributes=read_attributes, share=share)
+        return handle, 0
 
     def open_directory(self, name: str, *, read_attributes: bool = False,
-                       list_directory: bool = False) -> tuple[int, int]:
+                       list_directory: bool = False, share: int = FILE_SHARE_MASK) -> tuple[int, int]:
         """Open an existing inferred directory, never a data stream."""
-        if not self._tree:
+        if (not self._tree or type(read_attributes) is not bool
+                or type(list_directory) is not bool or not self._valid_share(share)):
             return INVALID_HANDLE, ERROR_INVALID_PARAMETER
         try:
             canonical = self._resolve_tree_path(name)
@@ -434,6 +471,8 @@ class VirtualFiles:
             parent = canonical.rpartition("\\")[0]
             error = ERROR_FILE_NOT_FOUND if parent in self._directories else ERROR_PATH_NOT_FOUND
             return INVALID_HANDLE, error
+        if not self._read_share_compatible(canonical, list_directory, share):
+            return INVALID_HANDLE, ERROR_SHARING_VIOLATION
         if (len(self._handles) >= MAX_FILE_HANDLES
                 or sum(entry.directory for entry in self._handles.values()) >= MAX_DIRECTORY_HANDLES):
             return INVALID_HANDLE, ERROR_TOO_MANY_OPEN_FILES
@@ -442,7 +481,7 @@ class VirtualFiles:
             return handle, ERROR_NOT_ENOUGH_MEMORY
         self._handles[handle] = _FileHandle(
             b"", False, self._directory_indexes[canonical], canonical,
-            directory=True, listable=list_directory, read_attributes=read_attributes)
+            directory=True, listable=list_directory, read_attributes=read_attributes, share=share)
         return handle, 0
 
     def _tree_children(self, parent):
@@ -1045,14 +1084,14 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             if not backup:
                 return fail(ERROR_ACCESS_DENIED, INVALID_HANDLE)
             handle, error = table.open_directory(
-                name, read_attributes=read_attributes, list_directory=read_data)
+                name, read_attributes=read_attributes, list_directory=read_data, share=share)
             return fail(error, INVALID_HANDLE) if error else handle
         # The flag is scoped to directories in the explicit tree.
         if backup:
             return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
-        handle = table.open(name, readable=read_data, read_attributes=read_attributes)
-        return (fail(ERROR_NOT_ENOUGH_MEMORY, INVALID_HANDLE)
-                if handle == INVALID_HANDLE else handle)
+        handle, error = table.open_checked(
+            name, readable=read_data, read_attributes=read_attributes, share=share)
+        return fail(error, INVALID_HANDLE) if error else handle
 
     def read_file(handle, buffer, size, read_pointer, overlapped):
         # The opt-in file table only opens synchronous immutable handles.

@@ -79,7 +79,7 @@ class CurrentDirectoryTests(unittest.TestCase):
         for path, data in (("file",b"A"),("./FILE",b"A"),
                           ("c:/xpider/file",b"root"),("C:\\Xpider\\b\\file",b"B"),
                           ("sub/file",b"deep")):
-            handle=self.call("CreateFileW",self.path(path),0x80000000,0,0,3,0,0)
+            handle=self.call("CreateFileW",self.path(path),0x80000000,1,0,3,0,0)
             self.assertNotEqual(handle,INVALID_HANDLE)
             self.assertEqual(self.table.read(handle,99),data)
             self.assertEqual(self.table.close(handle),1)

@@ -90,7 +90,7 @@ class FinalPathTests(unittest.TestCase):
         expected = PREFIX + ROOT + "\\strasse\\😀\\asset"
         units = len(wide(expected))//2
         self.assertEqual(self.call(handle, units), units-1)
-        opened = self.callbacks["kernel32.dll", "CreateFileW"](OUT, GENERIC_READ, 0, 0, 3, 0, 0)
+        opened = self.callbacks["kernel32.dll", "CreateFileW"](OUT, GENERIC_READ, 1, 0, 3, 0, 0)
         self.assertNotEqual(opened, INVALID_HANDLE)
         self.assertEqual(self.table.information(handle), self.table.information(opened))
         self.assertEqual(self.table.read(opened, 99), b"data")
