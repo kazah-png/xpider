@@ -6,6 +6,13 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Give the final synthetic device an independent signed stereo matrix
+  and frame-clock envelope. Transform the unclipped sum of bus outputs
+  with the matrix and device gain before one rounding and final s16
+  saturation. Preserve the existing gain-only record and expose a
+  checked combined device matrix/gain snapshot.
+
+
 - Give each synthetic stereo mix bus an independent signed 2×2
   matrix and output-clock ramp. Apply the matrix and bus gain to
   the unclipped sum with one rounded result per channel; retain

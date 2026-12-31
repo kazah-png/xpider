@@ -5935,8 +5935,8 @@ without exposing or enumerating another real Windows heap.
   master/channel/matrix equation; sum its routed samples in the
   assigned bus without saturation. Apply its bus matrix and gain
   before one rounding (nearest, ties away from zero), sum all
-  unclipped bus results, then apply device gain and saturate once to
-  s16. Identity matrices and unity bus gains are bit-exact with the
+  unclipped bus results, then apply the device matrix and gain together
+  and saturate once to s16. Identity matrices and unity bus gains are bit-exact with the
   previous mixer.
   `GetMixBusState(bus, address, size)` checks the complete writable
   24-byte record before synchronization. Its exact layout is a
@@ -5971,6 +5971,27 @@ without exposing or enumerating another real Windows heap.
   separate 24-byte GetMixBusState layout. Matrix setters and
   snapshot return one on success, zero on failure. There is no
   change to source consumption, voice controls or device state.
+- The final device starts with its own signed Q16.16 identity stereo
+  matrix after all unclipped bus sums. `SetDeviceMatrix(address, size)`
+  and `SetDeviceMatrixRamp(address, size, frames)` read exactly sixteen
+  bytes as signed DWORDs LL/LR/RL/RR in -65536..65536. The checked low
+  DWORD duration is 0..480,000 output frames. Invalid spans, sizes,
+  coefficients or durations fail before synchronization. A valid setter
+  synchronizes prior frames, then settles or retargets from the reached
+  coefficients, independently of device gain and all voice/bus controls.
+  The four original endpoints interpolate on the output clock, including
+  idle frames and arithmetic capture-window skips. Apply matrix and device
+  gain together to the unclipped sum of the rounded bus outputs, with
+  one rounding per channel before final s16 saturation. An identity
+  matrix is bit-exact with the original device-gain path.
+  `GetDeviceMatrixAutomationState(address, size)` checks an exact
+  writable 56-byte record before synchronization: QWORD frame, three
+  DWORDs next/target/remaining gain, four signed next coefficients,
+  four signed target coefficients, DWORD remaining matrix frames.
+  It rejects frame boundaries beyond QWORD; the separate 24-byte
+  GetDeviceAutomationState layout is unchanged. Setters and combined
+  snapshot return one on success, zero on failure. No native device,
+  host audio, effect graph, or changes to source cursor are introduced.
 - `SetVoiceVolumeRamp(handle, target, frames)` schedules one linear
   master-gain transition over 0..480,000 output frames (up to ten seconds).
   Target and duration use the low DWORD; the target is clamped as for
