@@ -1717,6 +1717,35 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             return fail(ERROR_INVALID_PARAMETER)
         return 1
 
+    def get_disk_free_space(root=0, sectors=0, sector_bytes=0, free=0, total=0,
+                            *_rest, wide=True):
+        # The legacy API describes the volume root, not an arbitrary
+        # directory. Quantize the existing logical extent to fixed sectors:
+        # this is descriptive geometry, not an allocation or disk model.
+        if type(root) is not int or root < 0:
+            return fail(ERROR_INVALID_PARAMETER)
+        error = volume_root_error(root, wide=wide)
+        if error:
+            return fail(error)
+        capacity, error = table.volume_capacity(None)
+        if error:
+            return fail(error)
+        clusters = (capacity + VIRTUAL_SECTOR_BYTES - 1) // VIRTUAL_SECTOR_BYTES
+        outputs = (sectors, sector_bytes, free, total)
+        if any(type(pointer) is not int or pointer <= 0 for pointer in outputs):
+            return fail(ERROR_INVALID_PARAMETER)
+        records = sorted(zip(outputs, (1, VIRTUAL_SECTOR_BYTES, 0, clusters)))
+        if any(a+4 > b for (a, _), (b, _) in zip(records, records[1:])):
+            return fail(ERROR_INVALID_PARAMETER)
+        try:
+            for pointer, _ in records:
+                memory.check_write(pointer, 4)
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        for pointer, value in records:
+            memory.write(pointer, struct.pack("<I", value))
+        return 1
+
     def get_disk_free_space_ex(directory=0, available=0, total=0, free=0, *_rest, wide=True):
         if type(directory) is not int or directory < 0:
             return fail(ERROR_INVALID_PARAMETER)
@@ -1841,6 +1870,8 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             ("kernel32.dll", "GetVolumeInformationByHandleW"): get_volume_information_by_handle,
             ("kernel32.dll", "GetVolumePathNameW"): get_volume_path_name,
             ("kernel32.dll", "GetVolumePathNameA"): partial(get_volume_path_name, wide=False),
+            ("kernel32.dll", "GetDiskFreeSpaceW"): get_disk_free_space,
+            ("kernel32.dll", "GetDiskFreeSpaceA"): partial(get_disk_free_space, wide=False),
             ("kernel32.dll", "GetDiskFreeSpaceExW"): get_disk_free_space_ex,
             ("kernel32.dll", "GetDiskFreeSpaceExA"): partial(get_disk_free_space_ex, wide=False),
         })
@@ -1855,6 +1886,7 @@ FILE_TREE_SYMBOLS = ("GetCurrentDirectoryW", "SetCurrentDirectoryW", "GetFullPat
                      "GetDriveTypeW", "GetVolumeInformationW", "GetVolumeInformationByHandleW",
                      "GetLogicalDriveStringsA", "GetDriveTypeA", "GetVolumeInformationA",
                      "GetVolumePathNameW", "GetVolumePathNameA",
+                     "GetDiskFreeSpaceW", "GetDiskFreeSpaceA",
                      "GetDiskFreeSpaceExW", "GetDiskFreeSpaceExA")
 FILE_SYMBOLS = ("CreateFileW", "CreateFileA", "ReOpenFile", "ReadFile", "SetFilePointer", "SetFilePointerEx",
                 "GetFileSize", "GetFileSizeEx", "GetFileType", "GetFileAttributesW",

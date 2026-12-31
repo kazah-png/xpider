@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Project the supplied read-only virtual volume into legacy
+  GetDiskFreeSpaceW/A geometry with fixed 512-byte sectors and
+  checked four-DWORD outputs. Preserve exact byte capacity and
+  root-only aliases; no allocation or host storage added.
+
 - Add checked selective read and peek batches to the shared synthetic
   XInput keystroke FIFO, preserving other slots and untouched tail
   bytes. Publish a non-consuming 32-byte occupancy and saturating global

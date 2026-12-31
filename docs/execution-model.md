@@ -2977,6 +2977,21 @@ without exposing or enumerating another real Windows heap.
   error; missing directories report 3, file names 267, invalid
   paths or outputs 87. No host storage, per-user quota, physical
   disk geometry or writable allocation mechanism is exposed.
+- Tree-only [GetDiskFreeSpaceW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdiskfreespacew)
+  and its ASCII A alias project that same immutable volume into
+  descriptive legacy geometry. Null selects the synthetic current
+  drive; only the same C: root aliases (including the trailing separator
+  and supported extended spelling) are accepted, not subdirectories.
+  Four mandatory DWORD outputs report one sector per cluster, 512 bytes
+  per sector (matching FileStorageInfo), zero free clusters and the
+  ceiling of aggregate logical bytes divided by 512. The empty volume
+  therefore reports zero clusters. This rounded extent is not per-file
+  physical allocation; GetDiskFreeSpaceEx retains exact byte lengths.
+  Read the root before validating all four exact disjoint writable
+  spans, including the fifth guest argument on the stack; permit root
+  storage reuse and preserve last error on success. Invalid pointers,
+  overlapping outputs or undecodable input report 87; unknown roots
+  report 3, with no partial output. No host disk or allocation is added.
 - FileNameInfo (2) is available for live file/directory handles in the
   explicit tree, including metadata-only handles. Its
   [FILE_NAME_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_name_info)
