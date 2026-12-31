@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add checked selective read and peek batches to the shared synthetic
+  XInput keystroke FIFO, preserving other slots and untouched tail
+  bytes. Publish a non-consuming 32-byte occupancy and saturating global
+  loss snapshot. Retain the named single-record API and raw histories.
+
+
 - Give the final synthetic device an independent signed stereo matrix
   and frame-clock envelope. Transform the unclipped sum of bus outputs
   with the matrix and device gain before one rounding and final s16

@@ -78,6 +78,7 @@ XINPUT_AUDIO_KEYS = (("xinput1_4.dll", "XInputGetAudioDeviceIds"),
 XINPUT_BATTERY_BYTES = 2
 XINPUT_ANY = 0xFF
 XINPUT_KEYSTROKE_BYTES = 8
+XINPUT_KEYSTROKE_STATS_LAYOUT = struct.Struct("<6IQ")  # total, four slots, enabled, global loss
 MAX_XINPUT_KEYSTROKES = 256
 MAX_XINPUT_REPEAT_TICKS = 10_000_000
 # Public VK_PAD_* values in virtual-key order, for the fourteen digital buttons.
@@ -497,6 +498,40 @@ class InputDevice:
                 del self._xinput_keystrokes[position]
                 return 0
         return ERROR_EMPTY
+
+    def read_xinput_keystrokes(self, index, capacity, consumer, *, consume=True) -> int:
+        """Deliver a bounded oldest matching batch, optionally without removal."""
+        if (type(index) is not int or (index != XINPUT_ANY and not self._valid_index(index))
+                or type(capacity) is not int or not 1 <= capacity <= MAX_XINPUT_KEYSTROKES
+                or type(consume) is not bool):
+            return 0
+        self.sync()
+        if index != XINPUT_ANY and not self.connected[index]:
+            return 0
+        positions, records = [], []
+        for position, (slot, record) in enumerate(self._xinput_keystrokes):
+            if index == XINPUT_ANY or slot == index:
+                positions.append(position)
+                records.append(record)
+                if len(records) == capacity:
+                    break
+        if not records:
+            return 0
+        # Publish once, then remove only the delivered matching positions.
+        # A rejecting sink cannot consume records or reorder other slots.
+        consumer(tuple(records))
+        if consume:
+            for position in reversed(positions):
+                del self._xinput_keystrokes[position]
+        return len(records)
+
+    def xinput_keystroke_stats(self):
+        """Synchronized non-consuming shared FIFO occupancy and lifetime loss."""
+        self.sync()
+        counts = [0] * MAX_CONTROLLERS
+        for index, _ in self._xinput_keystrokes:
+            counts[index] += 1
+        return (sum(counts), *counts, int(self._xinput_enabled), self.xinput_keystrokes_dropped)
 
     def xinput_enable(self, enabled: bool) -> None:
         """Gate the named XInput projection and shared virtual motor output."""
@@ -991,7 +1026,8 @@ INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
                  "ReadControllerPacketEvents", "ReadControllerButtonEvents",
                  "GetControllerFilteredPacket", "ReadControllerFilteredPacketEvent",
                  "ReadControllerFilteredPacketEvents", "GetControllerFilteredPacketEventStats",
-                 "SetXInputKeyRepeat", "GetXInputKeyRepeat")
+                 "SetXInputKeyRepeat", "GetXInputKeyRepeat",
+                 "ReadXInputKeystrokes", "PeekXInputKeystrokes", "GetXInputKeystrokeStats")
 
 
 def input_services(device: InputDevice, memory):
@@ -1050,6 +1086,33 @@ def input_services(device: InputDevice, memory):
             return 0
         try:
             memory.write(pointer, struct.pack("<II", *device.xinput_repeat_config()))
+        except MemoryFault:
+            return 0
+        return 1
+
+    def xinput_keystroke_batch(index=0, pointer=0, capacity=0, *_rest, consume=True):
+        if (type(index) is not int or not 0 <= index <= _MAX_U64
+                or (index & 0xFFFFFFFF) not in (*range(MAX_CONTROLLERS), XINPUT_ANY)
+                or type(capacity) is not int or not 0 <= capacity <= _MAX_U64
+                or not 1 <= (capacity & 0xFFFFFFFF) <= MAX_XINPUT_KEYSTROKES
+                or type(pointer) is not int or pointer <= 0 or memory is None):
+            return 0
+        capacity &= 0xFFFFFFFF
+        try:
+            memory.check_write(pointer, capacity * XINPUT_KEYSTROKE_BYTES)
+            return device.read_xinput_keystrokes(index & 0xFFFFFFFF, capacity,
+                lambda batch: memory.write(pointer, b"".join(batch)), consume=consume)
+        except MemoryFault:
+            return 0
+
+    def get_xinput_keystroke_stats(pointer=0, size=0, *_rest):
+        if (type(pointer) is not int or pointer <= 0 or memory is None
+                or type(size) is not int or not 0 <= size <= _MAX_U64
+                or (size & 0xFFFFFFFF) != XINPUT_KEYSTROKE_STATS_LAYOUT.size):
+            return 0
+        try:
+            memory.check_write(pointer, XINPUT_KEYSTROKE_STATS_LAYOUT.size)
+            memory.write(pointer, XINPUT_KEYSTROKE_STATS_LAYOUT.pack(*device.xinput_keystroke_stats()))
         except MemoryFault:
             return 0
         return 1
@@ -1424,6 +1487,10 @@ def input_services(device: InputDevice, memory):
         **{key: xinput_get_dsound_audio_device_guids for key in XINPUT_AUDIO_KEYS[1:]},
         ("input.dll", "SetXInputKeyRepeat"): set_xinput_key_repeat,
         ("input.dll", "GetXInputKeyRepeat"): get_xinput_key_repeat,
+        ("input.dll", "ReadXInputKeystrokes"): xinput_keystroke_batch,
+        ("input.dll", "PeekXInputKeystrokes"):
+            lambda *args: xinput_keystroke_batch(*args, consume=False),
+        ("input.dll", "GetXInputKeystrokeStats"): get_xinput_keystroke_stats,
         ("input.dll", "GetControllerPacket"): get_controller_packet,
         ("input.dll", "GetControllerFilteredPacket"):
             lambda *args: get_controller_packet(*args, filtered=True),

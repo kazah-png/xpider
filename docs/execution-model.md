@@ -6770,6 +6770,28 @@ without exposing or enumerating another real Windows heap.
   named XInput state revisions. This is purely a synthetic timing
   policy, not native timing, real HID input, host hooks or physical
   controller interaction.
+- Synthetic `input.dll!ReadXInputKeystrokes(index, address, capacity)`
+  and `PeekXInputKeystrokes(index, address, capacity)` use the same
+  shared cross-slot FIFO as named XInputGetKeystroke. Checked low DWORD
+  index selects slot 0–3 or wildcard 0xff; capacity is 1..256 records.
+  The entire requested writable span (eight bytes per record) is
+  validated before synchronization. Return the number of oldest matching
+  records published, zero for invalid arguments, empty FIFO or a
+  disconnected specific slot. A peek never consumes; a read removes
+  only the delivered matching positions after the complete write, so
+  intervening records from other slots and unused tail bytes are
+  unchanged. A rejected sink leaves the FIFO intact. Both process the
+  virtual timeline once and leave raw/calibrated packet and button
+  events, revisions and repeat timers independent except for due events
+  produced by normal synchronization.
+  `GetXInputKeystrokeStats(address, size)` requires an exact checked
+  32-byte writable record: six DWORDs for total unread, unread counts
+  for slots 0–3 and enabled flag, followed by QWORD lifetime dropped
+  records (saturating, global). Returns one on success, zero on failure;
+  synchronization precedes the snapshot and it never consumes. The
+  existing disconnect/disable flushes do not count as overflow losses.
+  No changes to named XInputGetKeystroke's record, errors, or hardware
+  semantics; synthetic FIFO observation only.
 - Named [XInputGetBatteryInformation](https://learn.microsoft.com/windows/win32/api/xinput/nf-xinput-xinputgetbatteryinformation)
   is available only through the 1.3 and 1.4 DLL aliases. The slot is
   a DWORD (0–3), and devType is a BYTE (0 gamepad, 1 headset).
