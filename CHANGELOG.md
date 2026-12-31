@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Project the one synthetic PE module through PSAPI GetModuleBaseNameA/W
+  and GetModuleFileNameExA/W and their K32 aliases. Use checked exact
+  byte/code-unit prefixes with a terminator, the existing fixture names
+  and current-process identity only; no host process inspection.
+
 - Expose the validated resource tree through opt-in module-local
   FindResourceA/W, FindResourceExA/W, SizeofResource, LoadResource and
   LockResource. Retain frozen descriptors and exact relocated

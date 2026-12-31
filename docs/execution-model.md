@@ -1810,6 +1810,22 @@ available; the runtime does not require host ADX or change CPUID.
   These are synthetic data queries only: no DLL loading, symbol resolution,
   reference counting, unloading or host paths are provided.
 
+- [GetModuleBaseNameW](https://learn.microsoft.com/windows/win32/api/psapi/nf-psapi-getmodulebasenamew)
+  and [GetModuleFileNameExW](https://learn.microsoft.com/windows/win32/api/psapi/nf-psapi-getmodulefilenameexw),
+  their A versions and K32 aliases, return respectively the fixed
+  synthetic basename and existing synthetic path. Only the current
+  process pseudo-handle and null or exact main-image module handle are
+  accepted. The low DWORD capacity counts bytes (A) or UTF-16 code
+  units (W). This subset always writes the selected prefix and one NUL
+  for a positive capacity, returning the number of characters actually
+  copied, excluding NUL, without changing last error. In particular a
+  capacity of one writes only the terminator and returns zero. This
+  deterministic truncation convention is not the capacity/122 return
+  of GetModuleFileName. Zero capacity returns 0/122 without writing,
+  invalid process 0/6, unknown module 0/126, and invalid arguments or
+  incomplete output spans 0/87. Only the exact written span is checked;
+  no extra suffix, host filesystem or other process is accessed.
+
 - [GetModuleInformation](https://learn.microsoft.com/windows/win32/api/psapi/nf-psapi-getmoduleinformation)
   and its K32 alias return one Win64 [MODULEINFO](https://learn.microsoft.com/windows/win32/api/psapi/ns-psapi-moduleinfo):
   QWORD actual image base, DWORD PE SizeOfImage, four zero padding

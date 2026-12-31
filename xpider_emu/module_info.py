@@ -11,7 +11,10 @@ MODULE_PATH = "Xpider\\fixture.exe"
 MODULE_BASENAME = MODULE_PATH.rsplit("\\", 1)[-1]
 MODULE_SYMBOLS = tuple(name + suffix for suffix in ("W", "A")
                        for name in ("GetModuleHandle", "GetModuleHandleEx", "GetModuleFileName"))
-PSAPI_SYMBOLS = ("GetModuleInformation", "EnumProcessModules", "EnumProcessModulesEx")
+PSAPI_NAME_SYMBOLS = tuple(name + suffix for name in
+                           ("GetModuleBaseName", "GetModuleFileNameEx")
+                           for suffix in ("A", "W"))
+PSAPI_SYMBOLS = ("GetModuleInformation", "EnumProcessModules", "EnumProcessModulesEx") + PSAPI_NAME_SYMBOLS
 MODULE_KEYS = (tuple(("kernel32.dll", name) for name in MODULE_SYMBOLS)
                + tuple(("kernel32.dll", "K32" + name) for name in PSAPI_SYMBOLS)
                + tuple(("psapi.dll", name) for name in PSAPI_SYMBOLS) + RESOURCE_KEYS)
@@ -129,6 +132,32 @@ def module_services(memory, image_base: int, image_size: int, *, entry_rva=0,
     def span(pointer, length):
         return type(pointer) is int and 0 < pointer <= (1 << 64) - length
 
+    def get_psapi_module_name(process=0, module=0, output=0, capacity=0,
+                              *_args, wide, basename):
+        if type(process) is not int or process != CURRENT_PROCESS:
+            return fail(ERROR_INVALID_HANDLE)
+        if type(module) is not int or module not in (0, image_base):
+            return fail(ERROR_MOD_NOT_FOUND)
+        capacity = dword(capacity)
+        if capacity is None:
+            return fail(ERROR_INVALID_PARAMETER)
+        if not capacity:
+            return fail(ERROR_INSUFFICIENT_BUFFER)
+        width = 2 if wide else 1
+        raw = (MODULE_BASENAME.encode("utf-16-le" if wide else "ascii")
+               if basename else paths[wide])
+        copied = min(len(raw) // width, capacity - 1)
+        data = raw[:copied * width] + bytes(width)
+        if not span(output, len(data)):
+            return fail(ERROR_INVALID_PARAMETER)
+        try:
+            memory.write(output, data)
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        # Unlike GetModuleFileName, these projections return the number
+        # of characters actually copied, even for the truncated prefix.
+        return copied
+
     def get_module_information(process=0, module=0, output=0, capacity=0, *_args):
         if type(process) is not int or process != CURRENT_PROCESS:
             return fail(ERROR_INVALID_HANDLE)
@@ -183,6 +212,12 @@ def module_services(memory, image_base: int, image_size: int, *, entry_rva=0,
                            ("EnumProcessModulesEx", enum_process_modules_ex)):
         services["kernel32.dll", "K32" + name] = callback
         services["psapi.dll", name] = callback
+    for suffix, wide in (("A", False), ("W", True)):
+        for name, basename in (("GetModuleBaseName", True), ("GetModuleFileNameEx", False)):
+            symbol = name + suffix
+            callback = partial(get_psapi_module_name, wide=wide, basename=basename)
+            services["psapi.dll", symbol] = callback
+            services["kernel32.dll", "K32" + symbol] = callback
     services.update(resource_services(memory, image_base, image_size, resources,
                                       set_last_error=set_last_error))
     return services

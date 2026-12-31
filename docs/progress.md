@@ -8749,6 +8749,20 @@ Loader 64% → 65%, adding 0.06 weighted points (57.19% → 57.25%).
 The one-decimal CLI and badge still display 57.2% under the existing
 formatting rule; no host files or commercial compatibility.
 
+### PSAPI name projection review
+
+The previously admitted single-image module inventory is now also
+queryable by four named PSAPI A/W calls and their K32 aliases. The
+bounded synthetic names, current-process identity, null or exact
+module handle, low-DWORD capacity and exact terminated prefixes are
+checked independently of host files and processes.
+Four [regressions](../tests/test_psapi_names.py) cover all aliases,
+truncation, invalid handles and spans, the address ceiling, and
+authored imports at both preferred and relocated bases.
+This extends existing single-module metadata, not another loader or
+kernel capability: loader stays 65%, exact weighted progress remains
+57.25% (57.2% displayed).
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:
