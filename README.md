@@ -123,11 +123,13 @@ rasterization fixture, not a game screenshot or a hardware capture.
 For controlled Python callers, `create_pe_cpu(image, files={"left/a": b"one", "right/a": b"two"}, file_tree=True)`
 retains a bounded, explicit relative directory tree instead of collapsing
 basenames. Named metadata and immediate-child enumeration include inferred
-directories; file handles still expose only the supplied read-only bytes.
+directories; a caller may also supply up to 32 relative directory names via
+`file_directories=("empty", "scratch/cache")`, including empty leaves and
+their prefixes. File handles still expose only the supplied read-only bytes.
 A directory can be opened for metadata with FILE_FLAG_BACKUP_SEMANTICS;
 its identity is distinct from file identities and it has no byte stream.
 In tree mode, GetCurrentDirectoryW and SetCurrentDirectoryW query or change
-the process's inferred directory within `C:\Xpider`, with consistent relative
+the process's virtual directory within `C:\Xpider`, with consistent relative
 path lookup and PEB metadata. GetFullPathNameW resolves those same canonical
 paths (including missing leaves) with checked UTF-16 output and an optional
 file-part pointer. GetLongPathNameA/W and GetShortPathNameA/W check existing

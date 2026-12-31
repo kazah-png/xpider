@@ -2611,6 +2611,17 @@ without exposing or enumerating another real Windows heap.
   (or `VirtualFiles(..., tree=True)`). The two names are different files
   and retain independent canonical identities. Only the provided bytes
   exist: directories are inferred from prefixes, never read from disk.
+  An optional Python `file_directories=("empty", "scratch/cache")`
+  (or `directories=...` in VirtualFiles) admits up to 32 explicitly
+  named directories and all their prefixes, even without any files.
+  The manifest must be a tuple or list, is consumed at admission and
+  requires tree mode. Explicit duplicates after canonicalization and
+  declarations of the implicit root fail; declaring an already inferred
+  prefix once is allowed. No file may share a directory identity, including
+  any explicit ancestor. File IDs remain unchanged, and directory IDs
+  follow the same sorted immutable union across all permutations.
+  Empty leaves report no matching child records and add no byte capacity.
+  The CLI flat loader is unchanged.
   Stored paths are relative with one optional leading `./`, accept
   either separator, and use Python case folding, not
   Windows ordinal collation. Up to eight components including the file
@@ -2618,8 +2629,7 @@ without exposing or enumerating another real Windows heap.
   folding are accepted. Duplicate canonical files, file/directory
   conflicts, empty components, other dot components, drive/absolute/UNC
   input mapping names, control characters, wildcards in stored names and trailing
-  spaces/periods are rejected. There are no explicit empty directories
-  except the root, symlinks or drive state.
+  spaces/periods are rejected. There are no symlinks or host drive state.
 - Tree mode additionally resolves
   [GetCurrentDirectoryW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getcurrentdirectory)
   and [SetCurrentDirectoryW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setcurrentdirectory).
@@ -2630,7 +2640,7 @@ without exposing or enumerating another real Windows heap.
   including the root with a final separator. Other drives, UNC, device
   paths, parent components and nested trailing separators still fail.
   Path component and combined eight-component bounds still apply.
-  Setting the directory requires an existing inferred directory and
+  Setting the directory requires an existing virtual directory and
   an absolute canonical string of at most 259 UTF-16 code units.
   A file name reports 267 (DIRECTORY), missing directory 3
   (PATH_NOT_FOUND), invalid input 87 (INVALID_PARAMETER).
@@ -3306,7 +3316,8 @@ without exposing or enumerating another real Windows heap.
   Windows filesystem or security model. Other runtime configurations
   retain the previous return-only behaviour.
 - Limits: 32 files, 16 MiB each and 64 MiB in total. The explicit tree
-  has at most 225 inferred directories including its root. The CLI
+  has at most 481 directories including its root (225 without explicit
+  declarations). The CLI
   remains flat. No writes, deletion, cross-process sharing or byte-range
   locking semantics; only the bounded read-share rules above apply.
 

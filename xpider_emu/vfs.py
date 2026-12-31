@@ -19,6 +19,7 @@ from .threads import CURRENT_PROCESS, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAME
 
 
 MAX_FILES = 32
+MAX_EXPLICIT_DIRECTORIES = 32
 MAX_FILE_BYTES = 16 * 1024 * 1024
 MAX_TOTAL_BYTES = 64 * 1024 * 1024
 MAX_PATH_CODE_UNITS = 32767
@@ -192,9 +193,17 @@ class _FileHandle:
 class VirtualFiles:
     """Read-only files provided by the caller, opened through handles."""
 
-    def __init__(self, files: Mapping[str, bytes] | None = None, *, tree: bool = False) -> None:
+    def __init__(self, files: Mapping[str, bytes] | None = None, *, tree: bool = False,
+                 directories: tuple[str, ...] | list[str] = ()) -> None:
         if type(tree) is not bool:
             raise ValueError("tree mode must be boolean")
+        # A finite caller-owned manifest only; no enumeration of host paths.
+        if not isinstance(directories, (tuple, list)):
+            raise ValueError("directory manifest must be a tuple or list")
+        if len(directories) > MAX_EXPLICIT_DIRECTORIES:
+            raise ValueError("too many explicit virtual directories")
+        if directories and not tree:
+            raise ValueError("explicit directories require tree mode")
         self._tree = tree
         self._current_directory = ""
         self._contents: dict[str, bytes] = {}
@@ -220,6 +229,14 @@ class VirtualFiles:
                 parts = canonical.split("\\")
                 self._directories.update("\\".join(parts[:i]) for i in range(1, len(parts)))
             self._contents[canonical] = data
+        explicit = set()
+        for name in directories:
+            canonical = _tree_path(name)
+            if not canonical or canonical in explicit:
+                raise ValueError("duplicate virtual directory or root entry")
+            explicit.add(canonical)
+            parts = canonical.split("\\")
+            self._directories.update("\\".join(parts[:i]) for i in range(1, len(parts)+1))
         if self._directories.intersection(self._contents):
             raise ValueError("virtual file conflicts with a directory")
         # Stable identities for the immutable canonical names, not handles
@@ -383,7 +400,7 @@ class VirtualFiles:
         return path.encode("utf-16-le") + bytes(2), 0
 
     def change_directory(self, name: str, *, publish=None) -> int:
-        """Select an existing inferred directory; publish before committing."""
+        """Select an existing virtual directory; publish before committing."""
         if not self._tree:
             return ERROR_INVALID_PARAMETER
         try:
@@ -484,7 +501,7 @@ class VirtualFiles:
 
     def open_directory(self, name: str, *, read_attributes: bool = False,
                        list_directory: bool = False, share: int = FILE_SHARE_MASK) -> tuple[int, int]:
-        """Open an existing inferred directory, never a data stream."""
+        """Open an existing virtual directory, never a data stream."""
         if (not self._tree or type(read_attributes) is not bool
                 or type(list_directory) is not bool or not self._valid_share(share)):
             return INVALID_HANDLE, ERROR_INVALID_PARAMETER

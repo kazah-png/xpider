@@ -243,7 +243,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                   input_script=None,
                   jit: bool = False,
                   backend: str = "interpreter",
-                  files=None, file_tree: bool = False) -> HostServiceCPU:
+                  files=None, file_tree: bool = False,
+                  file_directories: tuple[str, ...] | list[str] = ()) -> HostServiceCPU:
     """Map a PE using explicitly registered services and optional relocation.
 
     This is deliberately restricted to test programs: no operating system,
@@ -272,6 +273,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     separate FLS table models each thread's implicit fiber without callbacks.
     The optional file mapping is flat by default; ``file_tree=True`` retains
     bounded relative paths and derives directories from those explicit bytes.
+    The optional file_directories manifest also admits explicitly empty
+    directories and their prefixes, without consulting the host.
     It adds current-directory queries and changes within the synthetic root.
     It does not recursively read a host directory.
     """
@@ -279,6 +282,12 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         raise ValueError("file_tree must be boolean")
     if file_tree and files is None:
         files = {}
+    if not isinstance(file_directories, (tuple, list)):
+        raise ValueError("directory manifest must be a tuple or list")
+    if file_directories and not file_tree:
+        raise ValueError("explicit directories require tree mode")
+    file_table = (VirtualFiles(files, tree=file_tree, directories=file_directories)
+                  if files is not None else None)
     if not image.entry_point_rva:
         raise PEExecutionError("PE has no entry point")
     if not isinstance(return_from_entry, bool):
@@ -674,7 +683,6 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                 callback = StackArgumentService(callback, 1)
             for address in module_addresses.get(key, ()):
                 cpu.replace_service(address, callback)
-    file_table = VirtualFiles(files, tree=file_tree) if files is not None else None
     if win32_memory:
         heap = GuestHeap(memory)
         cpu.heap = heap
