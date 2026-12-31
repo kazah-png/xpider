@@ -305,6 +305,12 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     for index, (rva, size) in enumerate(image.data_directories):
         if not (rva or size) or index in (1, 5, 6, 9, 12):
             continue
+        if index == 2:
+            try:
+                image.resources()
+            except PEFormatError as exc:
+                raise PEExecutionError(f"invalid resource directory: {exc}") from exc
+            continue
         if index == 3:
             if ignore_exception_directory:
                 continue

@@ -1012,6 +1012,28 @@ available; the runtime does not require host ADX or change CPUID.
   ordinals, RVAs and forwarders, and `check-pe` validates the directory instead
   of reporting it as unsupported.
 
+## Resource directory
+
+- The [PE resource table](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#the-rsrc-section)
+  is checked as an ordinary three-level type/name/language hierarchy, with
+  16 MiB directory and 4,096 aggregate entry limits. Type and name are
+  WORD IDs or bounded, well-formed UTF-16 names; the language is numeric.
+  Named entries precede numeric entries, with strict UTF-16 code-unit or
+  numeric ordering. Offsets are relative to the directory start.
+- Tables, strings and data descriptions must fit inside the bounded
+  directory with the appropriate alignment. Repeated/cyclic tables,
+  overlapping metadata, incorrect levels, and leaf data spans outside
+  file-backed image bytes or overlapping metadata are rejected. Shared
+  exact name string records are allowed. A resource descriptor reports
+  only type, name, language, RVA, byte length and code page.
+- `inspect-pe --resources` prints at most 64 escaped descriptors (and
+  the total), without reading out resource contents. `check-pe` and the
+  runner validate the directory before allowing ordinary authored code
+  to execute. The data remains mapped as ordinary PE section bytes,
+  not a Win32 resource namespace; FindResource/LoadResource and any
+  resource-specific decoder remain unimplemented. No protected content
+  or host resource lookup is involved.
+
 ## TLS directory
 
 - The TLS directory (`IMAGE_TLS_DIRECTORY64`) is parsed and validated: the

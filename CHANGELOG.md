@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Admit ordinary resource-bearing PE fixtures after checking a bounded
+  three-level type/name/language resource tree, UTF-16 and numeric keys,
+  metadata intervals and file-backed leaf spans. Add metadata-only
+  inspect-pe --resources; no resource lookup or payload decoding.
+
 - Complete the signed/unsigned vector bitfield pair with V_BFE_I32.
   Mask both selectors to five bits and extend the last real
   source bit, including end-of-word fields. Reuse the checked

@@ -77,11 +77,13 @@ def print_unwind_function(function) -> None:
 
 
 def inspect_pe(path: Path, show_imports: bool = False,
-               show_unwind: bool = False, show_exports: bool = False) -> int:
+               show_unwind: bool = False, show_exports: bool = False,
+               show_resources: bool = False) -> int:
     image = read_pe(path)
     # Parse before producing output so malformed tables fail cleanly.
     imports = image.imports() if show_imports else ()
     exports = image.exports() if show_exports else None
+    resources = image.resources() if show_resources else ()
     functions = unwind_functions(image) if unwind_directory(image)[0] else ()
     tls = parse_tls(image)
     print("PE32+ AMD64 valid for the supported inspection subset")
@@ -112,6 +114,16 @@ def inspect_pe(path: Path, show_imports: bool = False,
             print(f"  {safe_name(name)} (ordinal {symbol.ordinal}, {target})")
         if len(exports.symbols) > 64:
             print(f"  ... {len(exports.symbols) - 64} more")
+    if show_resources:
+        print(f"Resources: {len(resources)}")
+        for entry in resources[:64]:
+            def label(value):
+                return str(value) if isinstance(value, int) else safe_name(repr(value))
+            print(f"  type {label(entry.type)}, name {label(entry.name)}, "
+                  f"language {entry.language}: RVA 0x{entry.rva:x}, "
+                  f"{entry.size} bytes, codepage {entry.codepage}")
+        if len(resources) > 64:
+            print(f"  ... {len(resources)-64} more")
     if show_imports:
         print(f"Import modules: {len(imports)}")
         for module in imports:
@@ -359,6 +371,7 @@ def main(argv: list[str] | None = None) -> int:
     inspect.add_argument("path", type=Path, help="path to the PE file")
     inspect.add_argument("--imports", action="store_true", help="list imported symbols")
     inspect.add_argument("--exports", action="store_true", help="list exported symbols")
+    inspect.add_argument("--resources", action="store_true", help="list resource metadata, not content")
     inspect.add_argument("--unwind", action="store_true",
                          help="list validated unwind records")
     check = commands.add_parser("check-pe", help="report known loader restrictions without executing")
@@ -505,7 +518,7 @@ def main(argv: list[str] | None = None) -> int:
                           win32_module=args.win32_module,
                           audio=args.audio,
                           input_device=args.input)
-        return inspect_pe(args.path, args.imports, args.unwind, args.exports)
+        return inspect_pe(args.path, args.imports, args.unwind, args.exports, args.resources)
     except (OSError, ValueError, PEFormatError, CPUError, MemoryFault) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

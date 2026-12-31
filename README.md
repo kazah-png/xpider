@@ -5,7 +5,7 @@
 # Xpider: experimental x86-64 foundation
 
 [![Tests](https://github.com/kazah-png/xpider/actions/workflows/tests.yml/badge.svg)](https://github.com/kazah-png/xpider/actions/workflows/tests.yml)
-[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-57.1%25%20estimated-orange)](docs/progress.md)
+[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-57.2%25%20estimated-orange)](docs/progress.md)
 
 This project is an early research foundation for a future emulator. **It is not yet a functional Xbox One or Xbox Series X emulator and cannot run games for either console.** It runs synthetic programs and a minimal compiler-built test and can inspect certain 64-bit PE32+ files. Successfully inspecting a file does not mean it can be executed.
 
@@ -65,6 +65,7 @@ xpider inspect-pe path\file.exe
 xpider inspect-pe path\file.exe --imports
 xpider inspect-pe path\file.exe --unwind
 xpider inspect-pe path\file.exe --exports
+xpider inspect-pe path\file.exe --resources
 xpider check-pe path\file.exe
 xpider run-pe path\test.exe --max-steps 100000
 xpider run-pe path\test.exe --trace
@@ -78,7 +79,7 @@ From a checkout, `python -m xpider_emu` remains equivalent to `xpider`.
 
 The runtime reports a synthetic CPUID identity (`Xpider`) with a conservative feature set and exposes a deterministic per-instruction timestamp counter through RDTSC. These values describe this research runtime; they are not Xbox hardware data and RDTSC does not measure real time.
 
-The demo runs x86-64 instructions that compute `40 + 2`; it should display `RAX: 42` and three instructions. The `inspect-pe` command examines the headers and sections of AMD64 PE32+ files up to 64 MiB. Add `--imports` to list imported modules, symbols and IAT addresses, and `--exports` to list exported names, ordinals, RVAs and forwarders. Inspection does not execute the file or resolve its dependencies.
+The demo runs x86-64 instructions that compute `40 + 2`; it should display `RAX: 42` and three instructions. The `inspect-pe` command examines the headers and sections of AMD64 PE32+ files up to 64 MiB. Add `--imports` to list imported modules, symbols and IAT addresses, `--exports` to list exported names, ordinals, RVAs and forwarders, and `--resources` for validated resource descriptors without payload extraction. Inspection does not execute the file or resolve its dependencies.
 
 The import-service example builds a synthetic PE in memory and calls an invented service which writes `hello` to guest memory. It is not an Xbox executable or API.
 

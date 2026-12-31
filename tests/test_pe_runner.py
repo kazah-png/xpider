@@ -141,7 +141,8 @@ class PERunnerTests(unittest.TestCase):
 
     def test_rejects_unsupported_runtime_and_nonexecutable_entry(self):
         data = executable_fixture()
-        struct.pack_into("<II", data, 0x98 + 112 + 16, 0x1100, 16)
+        # The certificate directory remains outside the execution subset.
+        struct.pack_into("<II", data, 0x98 + 112 + 4 * 8, 0x1100, 16)
         with self.assertRaisesRegex(PEExecutionError, "directories"):
             create_pe_cpu(parse_pe(data))
         data = executable_fixture()

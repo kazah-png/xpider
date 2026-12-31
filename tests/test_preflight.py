@@ -17,10 +17,12 @@ class PreflightTests(unittest.TestCase):
         data = make_import_pe()
         struct.pack_into("<II", data, 0x98 + 112 + 2 * 8, 0x1100, 4)
         struct.pack_into("<II", data, 0x98 + 112 + 9 * 8, 0x1110, 4)
+        struct.pack_into("<II", data, 0x98 + 112 + 4 * 8, 0x1120, 4)
         struct.pack_into("<I", data, 0x98 + 16, 0)
         report = preflight(parse_pe(data), load_base=0x150000000)
         self.assertEqual(len(report.imports), 1)
         codes = [issue.code for issue in report.issues]
+        self.assertEqual(codes.count("resource_directory"), 1)
         self.assertEqual(codes.count("unsupported_directory"), 1)
         self.assertIn("tls_directory", codes)
         self.assertIn("entry_point", codes)

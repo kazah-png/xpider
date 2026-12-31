@@ -59,6 +59,12 @@ def preflight(image: PEImage, services=None, *, load_base=None,
     for index, (rva, size) in enumerate(image.data_directories):
         if not (rva or size) or index in SUPPORTED_DIRECTORIES:
             continue
+        if index == 2:
+            try:
+                image.resources()
+            except PEFormatError as exc:
+                add("resource_directory", str(exc))
+            continue
         if index == 3:
             if ignore_exception_directory is True:
                 continue

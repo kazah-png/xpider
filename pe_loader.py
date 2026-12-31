@@ -1,11 +1,12 @@
 """Small, defensive PE32+ AMD64 image reader.
 
 This module maps standard PE images and can apply bounded AMD64 relocations.
-It can parse imports and exports but is not an operating-system loader: it does
+It can parse imports, exports and resource metadata but is not an operating-system loader: it does
 not resolve imports or handle TLS, exceptions, signatures or platform formats.
 Never treat successful parsing as evidence that a program can be executed.
 """
 
+from bisect import bisect_right
 from dataclasses import dataclass
 import struct
 
@@ -22,6 +23,9 @@ MAX_IMPORT_NAME = 1024
 MAX_RELOCATIONS = 1_000_000
 MAX_EXPORTS = 65536
 MAX_EXPORT_NAME = 1024
+MAX_RESOURCE_DIRECTORY_SIZE = 16 * 1024 * 1024
+MAX_RESOURCE_ENTRIES = 4096
+MAX_RESOURCE_NAME_UNITS = 1024
 IMAGE_FILE_RELOCS_STRIPPED = 0x0001
 
 
@@ -50,6 +54,16 @@ class ExportSymbol:
 class ExportTable:
     module: str | None
     symbols: tuple[ExportSymbol, ...]
+
+
+@dataclass(frozen=True)
+class ResourceEntry:
+    type: int | str
+    name: int | str
+    language: int
+    rva: int
+    size: int
+    codepage: int
 
 
 @dataclass(frozen=True)
@@ -289,6 +303,108 @@ class PEImage:
             symbols.append(ExportSymbol(named.get(index), ordinal_base + index,
                                         address, forwarder))
         return ExportTable(module, tuple(symbols))
+
+    def resources(self):
+        """Describe a bounded three-level PE resource tree without extracting data.
+
+        Accept ordinary numeric IDs and UTF-16 names at type/name levels,
+        numeric language IDs, and file-backed leaf spans. All tree offsets
+        are relative to the resource directory, not the image base.
+        """
+        if len(self.data_directories) <= 2:
+            return ()
+        rva, size = self.data_directories[2]
+        if not rva and not size:
+            return ()
+        if (not rva or not 16 <= size <= MAX_RESOURCE_DIRECTORY_SIZE
+                or rva + size > self.size_of_image):
+            raise PEFormatError("invalid resource directory range")
+        data = self._read_rva(rva, size)
+        entries, spans, seen, names = [], [], set(), {}
+        remaining = MAX_RESOURCE_ENTRIES
+
+        def bounded(offset, length, alignment):
+            if offset % alignment or offset + length > size:
+                raise PEFormatError("resource metadata outside directory or misaligned")
+            return data[offset:offset+length]
+
+        def mark(offset, length, alignment):
+            view = bounded(offset, length, alignment)
+            spans.append((offset, offset+length))
+            return view
+
+        def read_name(offset):
+            if offset not in names:
+                length, = struct.unpack("<H", bounded(offset, 2, 2))
+                if not 1 <= length <= MAX_RESOURCE_NAME_UNITS:
+                    raise PEFormatError("invalid resource name length")
+                raw = mark(offset, 2 + 2*length, 2)[2:]
+                try:
+                    text = bytes(raw).decode("utf-16-le")
+                except UnicodeDecodeError as exc:
+                    raise PEFormatError("invalid resource name encoding") from exc
+                if "\0" in text:
+                    raise PEFormatError("NUL in resource name")
+                names[offset] = (text, struct.unpack(f"<{length}H", raw))
+            return names[offset]
+
+        def walk(offset, path):
+            nonlocal remaining
+            if offset in seen:
+                raise PEFormatError("repeated or cyclic resource directory")
+            seen.add(offset)
+            flags, _, _, _, named, numeric = struct.unpack(
+                "<IIHHHH", bounded(offset, 16, 4))
+            if flags or (len(path) == 2 and named):
+                raise PEFormatError("unsupported resource directory flags or language names")
+            count = named + numeric
+            if count > remaining:
+                raise PEFormatError("too many resource entries")
+            remaining -= count
+            rows = mark(offset, 16+8*count, 4)[16:]
+            previous = None
+            for index in range(count):
+                key, target = struct.unpack_from("<II", rows, 8*index)
+                if bool(key & 0x80000000) != (index < named):
+                    raise PEFormatError("resource name/ID entry order mismatch")
+                if index == named:
+                    previous = None
+                if index < named:
+                    identity, ordering = read_name(key & 0x7fffffff)
+                else:
+                    if key > 0xffff:
+                        raise PEFormatError("resource numeric ID exceeds WORD")
+                    identity = ordering = key
+                if previous is not None and ordering <= previous:
+                    raise PEFormatError("duplicate or unsorted resource identifiers")
+                previous = ordering
+                child_path = (*path, identity)
+                directory = bool(target & 0x80000000)
+                if directory != (len(child_path) < 3):
+                    raise PEFormatError("resource tree must have exactly three levels")
+                target &= 0x7fffffff
+                if directory:
+                    walk(target, child_path)
+                else:
+                    address, length, codepage, reserved = struct.unpack(
+                        "<IIII", mark(target, 16, 4))
+                    if reserved or not address or address+length > self.size_of_image:
+                        raise PEFormatError("invalid resource data span")
+                    self._read_rva(address, length)
+                    entries.append(ResourceEntry(*child_path, address, length, codepage))
+
+        walk(0, ())
+        spans.sort()
+        if any(end > next_start for (_, end), (next_start, _) in zip(spans, spans[1:])):
+            raise PEFormatError("overlapping resource metadata")
+        starts = [start+rva for start, _ in spans]
+        ends = [end+rva for _, end in spans]
+        for entry in entries:
+            if entry.size:
+                candidate = bisect_right(ends, entry.rva)
+                if candidate < len(starts) and starts[candidate] < entry.rva+entry.size:
+                    raise PEFormatError("resource data overlaps metadata")
+        return tuple(entries)
 
     def relocations(self):
         """Return DIR64 target RVAs after validating the base relocation table.
