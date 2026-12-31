@@ -64,6 +64,7 @@ class ResourceEntry:
     rva: int
     size: int
     codepage: int
+    descriptor_rva: int
 
 
 @dataclass(frozen=True)
@@ -391,7 +392,7 @@ class PEImage:
                     if reserved or not address or address+length > self.size_of_image:
                         raise PEFormatError("invalid resource data span")
                     self._read_rva(address, length)
-                    entries.append(ResourceEntry(*child_path, address, length, codepage))
+                    entries.append(ResourceEntry(*child_path, address, length, codepage, rva+target))
 
         walk(0, ())
         spans.sort()

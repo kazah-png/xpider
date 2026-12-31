@@ -164,6 +164,10 @@ class Memory:
         region, offset = self._locate(address, size, "x" if execute else "r")
         return bytes(region.data[offset:offset + size])
 
+    def check_read(self, address: int, size: int) -> None:
+        """Verify readability of a whole mapped span without copying bytes."""
+        self._locate(address, size, "r")
+
     def check_write(self, address: int, size: int) -> None:
         """Verify a write can complete before the CPU changes its flags."""
         self._locate(address, size, "w")

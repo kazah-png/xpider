@@ -1025,14 +1025,30 @@ available; the runtime does not require host ADX or change CPUID.
   overlapping metadata, incorrect levels, and leaf data spans outside
   file-backed image bytes or overlapping metadata are rejected. Shared
   exact name string records are allowed. A resource descriptor reports
-  only type, name, language, RVA, byte length and code page.
+  the type, name, language, RVA, byte length, code page and descriptor RVA.
 - `inspect-pe --resources` prints at most 64 escaped descriptors (and
   the total), without reading out resource contents. `check-pe` and the
   runner validate the directory before allowing ordinary authored code
-  to execute. The data remains mapped as ordinary PE section bytes,
-  not a Win32 resource namespace; FindResource/LoadResource and any
-  resource-specific decoder remain unimplemented. No protected content
-  or host resource lookup is involved.
+  to execute. The data remains mapped as ordinary PE section bytes.
+- With `--win32-module`, [FindResourceA/W and FindResourceExA/W](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-findresourceexw)
+  resolve the frozen tree of that one module: null or the relocated main
+  image handle, WORD IDs, bounded exact UTF-16 names (ASCII for A), or
+  decimal `#ID` strings. FindResource selects the lowest numeric
+  language (neutral zero if present); FindResourceEx selects the exact
+  low WORD language, including explicit zero. This deterministic subset
+  has no host locale fallback, DLLs, external language files or decoders.
+- HRSRC is the relocated address of a validated data descriptor.
+  SizeofResource returns its frozen length, including legitimate zero.
+  [LoadResource](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-loadresource)
+  checks the complete mapped readable span without copying bytes and
+  returns its guest address. [LockResource](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-lockresource)
+  recognizes only those successfully loaded addresses, rechecking the
+  span; it neither locks nor allocates memory. Metadata writes by a guest
+  do not change the frozen lookup; section permissions remain in force.
+  Success preserves last error; invalid parameters report 87, other main
+  module identities 126, missing type/name/language 1813/1814/1815 and
+  invalid resource/data handles 1812. No host paths, protected content,
+  resource payload extraction, unload, update or decoder is added.
 
 ## TLS directory
 

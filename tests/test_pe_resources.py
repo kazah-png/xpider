@@ -49,9 +49,9 @@ def authored():
     return data
 
 
-EXPECTED=(ResourceEntry("GFX",7,1033,RVA+0x180,4,0),
-          ResourceEntry("GFX",7,1041,RVA+0x184,5,1200),
-          ResourceEntry(10,"test\u03a9",0,RVA+0x190,0,0))
+EXPECTED=(ResourceEntry("GFX",7,1033,RVA+0x180,4,0,RVA+0xb0),
+          ResourceEntry("GFX",7,1041,RVA+0x184,5,1200,RVA+0xc0),
+          ResourceEntry(10,"test\u03a9",0,RVA+0x190,0,0,RVA+0xd0))
 
 
 class ResourceTests(unittest.TestCase):

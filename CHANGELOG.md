@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Expose the validated resource tree through opt-in module-local
+  FindResourceA/W, FindResourceExA/W, SizeofResource, LoadResource and
+  LockResource. Retain frozen descriptors and exact relocated
+  identities, with bounded names, deterministic languages and no
+  copied payload, host resources or allocation.
+
 - Admit ordinary resource-bearing PE fixtures after checking a bounded
   three-level type/name/language resource tree, UTF-16 and numeric keys,
   metadata intervals and file-backed leaf spans. Add metadata-only

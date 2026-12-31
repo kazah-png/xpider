@@ -266,7 +266,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     defaults to the module name and is never read from the host. An optional
     explicit environment mapping populates the same startup block. Opt-in
     win32_environment resolves explicit command-line and environment services.
-    win32_module exposes non-owning queries of the one synthetic PE module.
+    win32_module exposes non-owning queries and resource identities of the one synthetic PE module.
     With ``win32_tls`` enabled, dynamic TLS indexes belong to the runtime
     and stored values are selected by the currently scheduled thread. A
     separate FLS table models each thread's implicit fiber without callbacks.
@@ -302,12 +302,13 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     # exception directory is accepted when its unwind metadata validates.
     # Unwind info is descriptive only: guest exceptions are never delivered
     # and stacks are never walked.
+    resource_entries = ()
     for index, (rva, size) in enumerate(image.data_directories):
         if not (rva or size) or index in (1, 5, 6, 9, 12):
             continue
         if index == 2:
             try:
-                image.resources()
+                resource_entries = image.resources()
             except PEFormatError as exc:
                 raise PEExecutionError(f"invalid resource directory: {exc}") from exc
             continue
@@ -667,7 +668,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     if win32_module:
         for key, callback in module_services(memory, load_base, image.size_of_image,
                                              entry_rva=image.entry_point_rva,
-                                             set_last_error=last_error_setter).items():
+                                             set_last_error=last_error_setter,
+                                             resources=resource_entries).items():
             if key[1] in ("K32EnumProcessModulesEx", "EnumProcessModulesEx"):
                 callback = StackArgumentService(callback, 1)
             for address in module_addresses.get(key, ()):

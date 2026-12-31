@@ -1,9 +1,10 @@
-"""Opt-in queries of the single explicitly mapped synthetic PE module."""
+"""Opt-in identity and resource queries of the single synthetic PE module."""
 
 from functools import partial
 import struct
 
 from .memory import MemoryFault
+from .resource_info import RESOURCE_KEYS, resource_services
 from .threads import CURRENT_PROCESS, ERROR_INVALID_HANDLE
 
 MODULE_PATH = "Xpider\\fixture.exe"
@@ -13,7 +14,7 @@ MODULE_SYMBOLS = tuple(name + suffix for suffix in ("W", "A")
 PSAPI_SYMBOLS = ("GetModuleInformation", "EnumProcessModules", "EnumProcessModulesEx")
 MODULE_KEYS = (tuple(("kernel32.dll", name) for name in MODULE_SYMBOLS)
                + tuple(("kernel32.dll", "K32" + name) for name in PSAPI_SYMBOLS)
-               + tuple(("psapi.dll", name) for name in PSAPI_SYMBOLS))
+               + tuple(("psapi.dll", name) for name in PSAPI_SYMBOLS) + RESOURCE_KEYS)
 MODULEINFO_LAYOUT = struct.Struct("<QI4xQ")
 MAX_MODULE_NAME_UNITS = 260
 UNCHANGED_REFCOUNT = 2
@@ -28,7 +29,7 @@ def module_service_placeholders():
 
 
 def module_services(memory, image_base: int, image_size: int, *, entry_rva=0,
-                    set_last_error=None):
+                    set_last_error=None, resources=()):
     """Expose the main image identity only; no DLL loading or export lookup."""
     if (type(image_base) is not int or type(image_size) is not int
             or image_base <= 0 or not 0 < image_size <= 0xffffffff
@@ -182,4 +183,6 @@ def module_services(memory, image_base: int, image_size: int, *, entry_rva=0,
                            ("EnumProcessModulesEx", enum_process_modules_ex)):
         services["kernel32.dll", "K32" + name] = callback
         services["psapi.dll", name] = callback
+    services.update(resource_services(memory, image_base, image_size, resources,
+                                      set_last_error=set_last_error))
     return services
