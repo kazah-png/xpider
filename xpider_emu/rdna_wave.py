@@ -251,6 +251,9 @@ V_CVT_U32_F32 = 7
 V_CVT_I32_F32 = 8
 V_CVT_F16_F32 = 10
 V_CVT_F32_F16 = 11
+V_CVT_RPI_I32_F32 = 12
+V_CVT_FLR_I32_F32 = 13
+V_CVT_OFF_F32_I4 = 14
 V_CVT_F32_UBYTE0 = 17
 V_CVT_F32_UBYTE1 = 18
 V_CVT_F32_UBYTE2 = 19
@@ -493,11 +496,14 @@ FLOAT_TERNARY = {
 }
 
 
-def _float_to_int(bits: int, low: int, high: int) -> int:
+def _float_to_int(bits: int, low: int, high: int, rounding=math.trunc) -> int:
     value = _float32(bits)
     if math.isnan(value):
         return 0
-    return int(min(high, max(low, value))) & MASK32
+    # Clamp infinities and out-of-range values before rounding. The
+    # mathematical integer endpoints are themselves fixed under every
+    # admitted rounding rule.
+    return rounding(min(high, max(low, value))) & MASK32
 
 
 def _round_float(bits: int, operation) -> int:
@@ -720,6 +726,15 @@ CONVERSIONS = {
     V_CVT_I32_F32: lambda a: _float_to_int(a, -(1 << 31), (1 << 31) - 1),
     V_CVT_F16_F32: _wave_single_to_half,
     V_CVT_F32_F16: _wave_half_to_single,
+    # The RPI name denotes nearest with ties toward +infinity, not
+    # nearest-even, and floor moves negative fractions toward -infinity.
+    V_CVT_RPI_I32_F32: lambda a: _float_to_int(
+        a, -(1 << 31), (1 << 31) - 1, lambda x: math.floor(x + 0.5)),
+    V_CVT_FLR_I32_F32: lambda a: _float_to_int(
+        a, -(1 << 31), (1 << 31) - 1, math.floor),
+    # Four-bit signed interpolation offset; the high 28 source bits
+    # play no part and every resulting binary fraction is exact.
+    V_CVT_OFF_F32_I4: lambda a: _float_bits(((a & 15) ^ 8) / 16 - 0.5),
     V_CVT_F32_UBYTE0: lambda a: _float_bits(float(a & 0xFF)),
     V_CVT_F32_UBYTE1: lambda a: _float_bits(float((a >> 8) & 0xFF)),
     V_CVT_F32_UBYTE2: lambda a: _float_bits(float((a >> 16) & 0xFF)),

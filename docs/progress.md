@@ -8778,6 +8778,21 @@ authored imports on the four execution engines. This extends observation
 of the existing scripted device, not a new peripheral or host driver:
 input stays 29%, exact weighted progress remains 57.25% (57.2% displayed).
 
+### Directed vector conversion and interpolation offset review
+
+Three more ordinary vector conversion operations are available in
+compact and promoted VOP3A form: signed FP32-to-I32 nearest with
+ties toward positive infinity, signed floor conversion and the
+signed four-bit interpolation offset to exact binary32. They retain
+the synthetic saturation/NaN policy and EXEC-only publication.
+Five [regressions](../tests/test_rdna_directed_convert.py) cover
+public encoding bytes, 24,576 directed lane results with an
+independent rational reference, boundary/tie and nibble witnesses,
+alias and mask effects, invalid decodes and authored textured draws
+in all four engines. This fills existing arithmetic coverage, not
+another hardware pipeline: GPU stays 88%, exact weighted progress
+remains 57.25% (57.2% displayed).
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

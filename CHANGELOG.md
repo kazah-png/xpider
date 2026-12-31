@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Admit the unmodified V_CVT_RPI_I32_F32, V_CVT_FLR_I32_F32
+  and V_CVT_OFF_F32_I4 in both wave32 encodings. Distinguish
+  half-up ties from nearest-even, use exact signed saturation, and
+  map signed low-nibble interpolation offsets to binary fractions.
+
 - Observe all four virtual controllers at a single guest tick through
   GetControllerDeviceSnapshot: independent raw and filtered packet
   identities and the named XInput state, with a connection mask and

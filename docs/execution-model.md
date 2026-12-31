@@ -4063,6 +4063,22 @@ without exposing or enumerating another real Windows heap.
   tests include a PE generating a float-scaled RGBA gradient. Hardware
   rounding-mode controls, FP exception flags and NaN payloads are not
   implemented.
+  Three further unmodified [VOP1 conversions (opcodes 12–14)](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=147)
+  and their promoted VOP3A forms (396–398) share the same ordinary
+  source decoding and EXEC-masked dword publication.
+  V_CVT_RPI_I32_F32 rounds to the nearest integer with a halfway
+  result toward positive infinity, not the nearest-even rule of
+  V_RNDNE_F32. V_CVT_FLR_I32_F32 rounds toward negative infinity.
+  In the fixed synthetic conversion policy both saturate to signed
+  32-bit endpoints (including infinities) and map NaN to zero;
+  negative finite subnormals round to -1 with FLR and 0 with RPI.
+  V_CVT_OFF_F32_I4 uses the low four raw bits as a two's-complement
+  integer and divides by sixteen to yield the exact binary32
+  interpolation offset; the high 28 bits are ignored. No FP flags,
+  output modifiers or programmable modes are implemented. The six
+  encodings are checked against the public LLVM 19.1.7 GFX10 VOP1
+  assembly fixtures, including authored draws combining the two
+  signed conversions and the offset.
   The first FP16 value-level operations implement public
   [VOP1 opcodes 10/11](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=146)
   and [VOP2 opcode 47](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=143):
