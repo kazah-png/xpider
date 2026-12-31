@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Complete the signed/unsigned vector bitfield pair with V_BFE_I32.
+  Mask both selectors to five bits and extend the last real
+  source bit, including end-of-word fields. Reuse the checked
+  VOP3A decode, EXEC-masked publication and shared literal.
+
 - Project the supplied read-only virtual volume into legacy
   GetDiskFreeSpaceW/A geometry with fixed 512-byte sectors and
   checked four-DWORD outputs. Preserve exact byte capacity and

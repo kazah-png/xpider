@@ -3800,13 +3800,21 @@ without exposing or enumerating another real Windows heap.
   The first three-source VOP3A subset uses 64-bit instruction words with
   up to one following literal dword. It includes `V_MAD_I32_I24`,
   `V_MAD_U32_U24` (multiply low signed/unsigned 24-bit values, add a
-  dword and wrap), `V_BFE_U32` (extract five-bit offset/width, width zero
-  gives zero), `V_BFI_B32` (select bits using a mask), `V_LERP_U8`
+  dword and wrap), `V_BFE_U32` and `V_BFE_I32` (extract five-bit
+  offset/width, zero width gives zero; I32 sign-extends the highest
+  selected source bit, including bit 31 for fields crossing the end
+  of the dword), `V_BFI_B32` (select bits using a mask), `V_LERP_U8`
   (average four independent unsigned byte pairs using the corresponding
   third-source low bit for rounding), `V_ALIGNBIT_B32` and
   `V_ALIGNBYTE_B32` (shift the concatenated high:low source pair by the
   masked count in bits or bytes), and signed/unsigned `V_MIN3`,
   `V_MAX3` and `V_MED3` for dwords.
+  The signed extraction's opcode 329 and ordinary register encoding
+  are specified in [RDNA 2 ISA §12.12](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=177)
+  and checked against the [LLVM 19.1.7 GFX10 assembly fixture](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/test/MC/AMDGPU/gfx10_asm_vop3.s).
+  The vector sign extension, including the end-of-word case, follows
+  the [LLVM AMDGPU constant-folding semantics](https://www.llvm.org/doxygen/AMDGPUISelLowering_8cpp_source.html#l04048).
+  This is a fixed wave interpreter result, not a physical GPU measurement.
   `V_SAD_U8`, `V_SAD_U16` and `V_SAD_U32` sum the unsigned absolute
   differences of four byte pairs, two halfword pairs or one dword
   pair, respectively, and add the entire third-source dword.

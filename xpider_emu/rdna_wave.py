@@ -213,6 +213,7 @@ V_ADD_NC_I32 = 895
 V_MAD_I32_I24 = 322
 V_MAD_U32_U24 = 323
 V_BFE_U32 = 328
+V_BFE_I32 = 329
 V_BFI_B32 = 330
 V_FMA_F32 = 331
 V_LERP_U8 = 333
@@ -944,6 +945,18 @@ def _permute_bytes(a: int, b: int, control: int) -> int:
     return result
 
 
+def _signed_field(value: int, offset: int, width: int) -> int:
+    # VOP3A uses five bits of each selector. The last real source bit
+    # supplies the sign if the field runs past the dword boundary.
+    offset &= 31
+    width = min(width & 31, 32 - offset)
+    if not width:
+        return 0
+    field = (value >> offset) & ((1 << width) - 1)
+    sign = 1 << (width - 1)
+    return (field ^ sign) - sign
+
+
 TERNARY_U32 = {
     V_XOR3_B32: lambda a, b, c: a ^ b ^ c,
     V_PERM_B32: _permute_bytes,
@@ -958,6 +971,7 @@ TERNARY_U32 = {
     V_MAD_I32_I24: lambda a, b, c: _signed24(a) * _signed24(b) + c,
     V_MAD_U32_U24: lambda a, b, c: (a & 0xFFFFFF) * (b & 0xFFFFFF) + c,
     V_BFE_U32: lambda a, b, c: (a >> (b & 31)) & ((1 << (c & 31)) - 1),
+    V_BFE_I32: _signed_field,
     V_BFI_B32: lambda a, b, c: (a & b) | (~a & c),
     V_LERP_U8: _lerp_bytes,
     V_ALIGNBIT_B32: lambda a, b, c: ((a << 32) | b) >> (c & 31),
