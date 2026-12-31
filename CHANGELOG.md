@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Observe all four virtual controllers at a single guest tick through
+  GetControllerDeviceSnapshot: independent raw and filtered packet
+  identities and the named XInput state, with a connection mask and
+  explicit enable flag. One checked 400-byte non-consuming record.
+
 - Project the one synthetic PE module through PSAPI GetModuleBaseNameA/W
   and GetModuleFileNameExA/W and their K32 aliases. Use checked exact
   byte/code-unit prefixes with a terminator, the existing fixture names

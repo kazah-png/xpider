@@ -35,7 +35,7 @@ experiment, the GPU and the virtual file system stay separate.
 | `--framebuffer PNG` | the rendered frame as an RGBA PNG file | needs `--gpu`; 64x64, no window |
 | `--audio` | voices, a saturating mixer and a capture buffer | 8 voices routed to four stereo mix buses with independent frame-clock gains and signed matrix ramps, unsigned 8-bit, signed 16/24/32-bit or finite binary32/64 mono/stereo PCM plus signed-16 5.1/7.1 source downmix, at 8–96 kHz source / 48 kHz stereo capture, hold, linear or area-filtered sampling, signed 2×2 stereo output routing with independent voice, bus and final device matrix/gain ramps, start delays and selective pending-buffer cancellation, no hardware |
 | `--audio-wav WAV` | the captured mix as a PCM WAV file | needs `--audio`; latest two seconds only |
-| `--input` | four controllers with buttons, triggers, sticks, virtual vibration and named XInputGetState/SetState/GetCapabilities | scripted input, filtered analog/digital routing, timed virtual motor requests and captured transitions, never host hardware |
+| `--input` | four controllers with buttons, triggers, sticks, virtual vibration and named XInputGetState/SetState/GetCapabilities | scripted input, coherent four-slot snapshots, filtered analog/digital routing, timed virtual motor requests and captured transitions, never host hardware |
 | `--input-script FILE` | a `tick controller key=value` timeline | needs the device flag; ticks are guest microseconds |
 | `--vfs-dir DIR` | read-only guest files from an explicit directory, with independent data/attribute rights and bounded read sharing | 32 files, 16 MiB each, 64 MiB total |
 | `--jit` | the block recompiler for integer code | falls back to the interpreter for everything else |

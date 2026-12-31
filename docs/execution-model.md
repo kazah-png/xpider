@@ -7061,6 +7061,25 @@ without exposing or enumerating another real Windows heap.
   by draining the filtered stream; later calibration never changes
   previously recorded bytes. The filtered stream remains independent
   from the raw XInput state projection.
+- `GetControllerDeviceSnapshot(pointer, size)` is a synthetic
+  input.dll query for all four controller slots and their three
+  existing projections at one observation boundary. Its exact
+  400-byte little-endian record starts with a 16-byte header:
+  QWORD observation tick (wrapped to uint64), DWORD connected-slot
+  mask (bits 0–3), DWORD XInput enabled flag (0 or 1). Then four
+  96-byte records in slot order each contain the unchanged 40-byte
+  raw packet, 40-byte filtered packet and 16-byte XINPUT_STATE
+  projection. Disconnected slots retain the respective packet
+  identities with zero state bytes and receive a zero XINPUT_STATE;
+  connected slots use the named XInput semantics, including the
+  neutral state when disabled and its separate DWORD revision.
+  Validate the low DWORD size (exactly 400) and complete writable
+  span before reading the clock or applying due script events.
+  The clock is sampled once, every due transition is applied at its
+  original tick, and the snapshots are assembled without another
+  poll or dequeue. Returns 1 on success, 0 on invalid arguments/span;
+  neighboring bytes remain untouched. This is a guest-only coherent
+  observation, not host input sampling or a hardware driver.
 - `ReadControllerButtonEvent(index, pointer)` dequeues the oldest unread
   effective button transition into a checked writable 16-byte record
   (little-endian u64 guest tick, u32 newly pressed bits, u32 newly released

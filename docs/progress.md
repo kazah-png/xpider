@@ -8763,6 +8763,21 @@ This extends existing single-module metadata, not another loader or
 kernel capability: loader stays 65%, exact weighted progress remains
 57.25% (57.2% displayed).
 
+### Coherent four-slot input observation review
+
+The new synthetic device snapshot samples the guest clock once,
+applies due scripted changes, and publishes all four slots' raw,
+filtered and XInput state projections in one checked 400-byte record.
+Independent packet revisions and last-transition ticks are retained,
+including disconnected identities; the header describes the observation
+tick, connection mask and XInput enable state. No history is consumed.
+Five [regressions](../tests/test_input_device_snapshot.py) cover an
+advancing clock, independent calibration/gating and disconnects,
+1,024 seeded four-slot transitions, exact guest spans and repeated
+authored imports on the four execution engines. This extends observation
+of the existing scripted device, not a new peripheral or host driver:
+input stays 29%, exact weighted progress remains 57.25% (57.2% displayed).
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

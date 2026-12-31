@@ -63,6 +63,9 @@ BUTTON_MAP_BYTES = 2 * len(_BUTTON_MAP_SOURCES)
 ANALOG_MAP_LAYOUT = struct.Struct("<2B4b")
 _DEFAULT_ANALOG_MAP = (1, 2, 1, 2, 3, 4)
 XINPUT_STATE_BYTES = 16
+DEVICE_SNAPSHOT_HEADER = struct.Struct("<QII")  # observation tick, connected mask, XInput enabled
+DEVICE_SLOT_BYTES = 2 * PACKET_BYTES + XINPUT_STATE_BYTES
+DEVICE_SNAPSHOT_BYTES = DEVICE_SNAPSHOT_HEADER.size + MAX_CONTROLLERS * DEVICE_SLOT_BYTES
 XINPUT_FLAG_GAMEPAD = 1
 # One virtual gamepad type, no optional hardware features, full raw control
 # and virtual motor resolution. These are capability bit masks, not readings.
@@ -388,6 +391,9 @@ class InputDevice:
         if not self._valid_index(index):
             return None
         self.sync()
+        return self._xinput_snapshot(index)
+
+    def _xinput_snapshot(self, index: int) -> bytes | None:
         visible = self._xinput_visible(self._visible_packet_state(index))
         if visible is None:
             return None
@@ -588,6 +594,9 @@ class InputDevice:
         if not self._valid_index(index):
             return None
         self.sync()
+        return self._filtered_packet_snapshot(index)
+
+    def _filtered_packet_snapshot(self, index: int) -> bytes:
         state = self._visible_filtered_packet_state(index)
         header = struct.pack("<QQII", self._filtered_packet_revision[index],
                              self._filtered_packet_tick[index], int(state is not None), 0)
@@ -625,6 +634,19 @@ class InputDevice:
             return None
         self.sync()
         return self._packet_snapshot(index)
+
+    def device_snapshot(self) -> bytes:
+        """Observe all four slots and three projections at one guest tick."""
+        tick = int(self.now())
+        self._sync_to(tick)
+        mask = sum(int(connected) << i for i, connected in enumerate(self.connected))
+        header = DEVICE_SNAPSHOT_HEADER.pack(tick & _MAX_U64, mask, int(self._xinput_enabled))
+        # Do not call the public per-slot accessors here: each would poll
+        # the clock again, so later slots could include future events.
+        return header + b"".join(
+            self._packet_snapshot(i) + self._filtered_packet_snapshot(i)
+            + (self._xinput_snapshot(i) or bytes(XINPUT_STATE_BYTES))
+            for i in range(MAX_CONTROLLERS))
 
     def packet_events(self, index: int) -> tuple[bytes, ...] | None:
         """Observe unread immutable packet snapshots without draining them."""
@@ -1021,7 +1043,7 @@ INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
                  "SetControllerButtonMap", "GetControllerButtonMap",
                  "SetControllerAnalogMap", "GetControllerAnalogMap",
                  "SetControllerFilterProfile", "GetControllerFilterProfile",
-                 "GetControllerFilteredState", "GetControllerPacket",
+                 "GetControllerFilteredState", "GetControllerPacket", "GetControllerDeviceSnapshot",
                  "ReadControllerPacketEvent", "GetControllerPacketEventStats",
                  "ReadControllerPacketEvents", "ReadControllerButtonEvents",
                  "GetControllerFilteredPacket", "ReadControllerFilteredPacketEvent",
@@ -1408,6 +1430,18 @@ def input_services(device: InputDevice, memory):
             return 0
         return 1
 
+    def get_controller_device_snapshot(pointer=0, size=0, *_rest):
+        if (type(pointer) is not int or pointer <= 0 or memory is None
+                or type(size) is not int or not 0 <= size <= _MAX_U64
+                or (size & 0xFFFFFFFF) != DEVICE_SNAPSHOT_BYTES):
+            return 0
+        try:
+            memory.check_write(pointer, DEVICE_SNAPSHOT_BYTES)
+            memory.write(pointer, device.device_snapshot())
+        except MemoryFault:
+            return 0
+        return 1
+
     def read_packet_event(index=0, pointer=0, *_rest, filtered=False):
         if not device._valid_index(index) or not pointer or memory is None:
             return 0
@@ -1492,6 +1526,7 @@ def input_services(device: InputDevice, memory):
             lambda *args: xinput_keystroke_batch(*args, consume=False),
         ("input.dll", "GetXInputKeystrokeStats"): get_xinput_keystroke_stats,
         ("input.dll", "GetControllerPacket"): get_controller_packet,
+        ("input.dll", "GetControllerDeviceSnapshot"): get_controller_device_snapshot,
         ("input.dll", "GetControllerFilteredPacket"):
             lambda *args: get_controller_packet(*args, filtered=True),
         ("input.dll", "ReadControllerFilteredPacketEvent"):
