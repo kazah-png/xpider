@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Route ten calibrated analog directions into the synthetic filtered
+  controller's digital mask with individually checked thresholds and
+  destination bits. Preserve raw/XInput state; publish merged digital
+  edges and extend the atomic filter profile without changing earlier
+  layouts or default mappings.
+
 - Execute the low-half V_LDEXP_F16 (compact/promoted) and VOP3A
   V_LDEXP_F32 scaling forms. Signed WORD/DWORD powers adjust the
   exact binary significand with one nearest-even rounding, gradual

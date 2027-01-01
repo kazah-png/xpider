@@ -7620,6 +7620,31 @@ without exposing or enumerating another real Windows heap.
   setters retain their existing layouts and leave the radial stage
   unchanged. All four new APIs return 1 for success or 0 for invalid
   arguments; no host input hooks or action generation.
+- `SetControllerAxisButtonMap(index, pointer, size)` and
+  `GetControllerAxisButtonMap(index, pointer, size)` operate on ten
+  little-endian pairs of unsigned WORDs (inclusive threshold, one
+  standard destination button bit), exactly 40 bytes. In order:
+  left/right triggers, then positive/negative directions of left X,
+  left Y, right X, right Y. (0,0) disables a route; otherwise thresholds
+  are 1..255 for triggers, 1..32767 for positive sticks and 1..32768
+  for negative sticks. Evaluate the final calibrated, radial and
+  routed analog outputs, not the raw sources. All active destinations
+  are ORed into the already mapped digital buttons; no second digital
+  remap, no separate generated device event or hysteresis. Multiple
+  sources holding one bit produce one edge when it first appears or
+  finally disappears. The state and associated filtered packet/edge
+  FIFOs reflect the result. Raw inputs, named XInput, opaque bits and
+  motor requests remain independent. All routes default disabled.
+  The getter is non-polling; validation precedes synchronization, and
+  due samples use the prior map. Disconnection hides the result but
+  retains the configuration and latched raw inputs.
+- `SetControllerFilterProfileV3(index, pointer, size)` and
+  `GetControllerFilterProfileV3(index, pointer, size)` append the
+  40-byte axis-button map to the 68-byte extended profile for exactly
+  108 bytes. Validate all five constituents before synchronizing and
+  publish at most one final projected transition; both older profiles
+  and their setters leave this new map unchanged. The new getters
+  return immutable configuration even for disconnected slots.
 - `GetControllerFilteredPacket(index, pointer)` returns a separate
   coherent 40-byte calibrated snapshot in the same header and payload
   layout as the raw packet. Its revision and last-change tick start at
@@ -7628,7 +7653,7 @@ without exposing or enumerating another real Windows heap.
   the raw revision; changing calibration can advance only the
   calibrated revision. Duplicate or no-effect changes and hidden
   latches do not emit events; reconnection uses the current calibration.
-  Every scripted update and valid calibration (axial or radial), analog-map, button-map or profile change records at most
+  Every scripted update and valid calibration (axial or radial), analog-map, button-map, axis-button-map or profile change records at most
   one filtered transition at its original or current guest tick.
   `ReadControllerFilteredPacketEvent(index, pointer)`,
   `ReadControllerFilteredPacketEvents(index, pointer, capacity)` and
@@ -7652,8 +7677,9 @@ without exposing or enumerating another real Windows heap.
   destination does not duplicate that edge. Opaque raw bits pass
   through, disconnected masks are zero and hidden latches reappear
   under the current map on reconnect. Due script lines precede a
-  guest map change at the same tick. Analogue-only changes, unchanged
-  maps and XInput output gating do not emit digital edges.
+  guest map change at the same tick. Analog motion emits a digital
+  edge only when the opt-in axis-button routes change the final mask;
+  unchanged maps and XInput output gating do not emit digital edges.
   Identical 16-byte `<QII>` records and `<IIQ>` stats, checked
   complete capacities and exact prefix writes preserve independent
   raw button, raw/filtered packet and XInput keystroke queues.
