@@ -251,6 +251,8 @@ class VirtualFiles:
         # after them, sorted by canonical path (the root sorts first).
         self._directory_indexes = {
             name: i for i, name in enumerate(sorted(self._directories), len(self._file_indexes)+1)}
+        self._identities = {index: (name, False) for name, index in self._file_indexes.items()}
+        self._identities.update({index: (name, True) for name, index in self._directory_indexes.items()})
         self._handles: dict[int, _FileHandle] = {}
         self._searches: dict[int, deque[bytes]] = {}
         # Ranges belong to open objects, not numeric aliases. The final
@@ -507,6 +509,26 @@ class VirtualFiles:
         return self._open_file_identity(entry.canonical_name, entry.data,
                                         readable, read_attributes, share)
 
+    def open_by_id(self, hint: int, index: int, *, readable: bool,
+                   read_attributes: bool, share: int, directory: bool) -> tuple[int, int]:
+        """Fresh open of one supplied immutable identity, never a host path."""
+        if (type(index) is not int or not 0 < index < 1 << 128
+                or type(readable) is not bool or type(read_attributes) is not bool
+                or type(directory) is not bool or not self._valid_share(share)):
+            return INVALID_HANDLE, ERROR_INVALID_PARAMETER
+        if type(hint) is not int or hint not in self._handles:
+            return INVALID_HANDLE, ERROR_INVALID_HANDLE
+        identity = self._identities.get(index)
+        if identity is None:
+            return INVALID_HANDLE, ERROR_FILE_NOT_FOUND
+        canonical, is_directory = identity
+        if is_directory != directory:
+            return INVALID_HANDLE, ERROR_ACCESS_DENIED if is_directory else ERROR_INVALID_PARAMETER
+        if is_directory:
+            return self._open_directory_identity(canonical, read_attributes, readable, share)
+        return self._open_file_identity(canonical, self._contents[canonical],
+                                        readable, read_attributes, share)
+
     def open_directory(self, name: str, *, read_attributes: bool = False,
                        list_directory: bool = False, share: int = FILE_SHARE_MASK) -> tuple[int, int]:
         """Open an existing virtual directory, never a data stream."""
@@ -523,6 +545,9 @@ class VirtualFiles:
             parent = canonical.rpartition("\\")[0]
             error = ERROR_FILE_NOT_FOUND if parent in self._directories else ERROR_PATH_NOT_FOUND
             return INVALID_HANDLE, error
+        return self._open_directory_identity(canonical, read_attributes, list_directory, share)
+
+    def _open_directory_identity(self, canonical, read_attributes, list_directory, share):
         if not self._read_share_compatible(canonical, list_directory, share):
             return INVALID_HANDLE, ERROR_SHARING_VIOLATION
         if (len(self._handles) >= MAX_FILE_HANDLES
@@ -1216,6 +1241,31 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             read_attributes=bool(access & (GENERIC_READ | FILE_READ_ATTRIBUTES)),
             share=share)
         return fail(error, INVALID_HANDLE) if error else result
+
+    def open_file_by_id(hint, pointer, access, share, security, flags):
+        # Only the synthetic manifest's own identities are visible; no
+        # object IDs, host-volume handles, write rights or privilege flags.
+        access, share, flags = (value & 0xFFFFFFFF for value in (access, share, flags))
+        if (type(pointer) is not int or not 0 < pointer < 1 << 64
+                or access & ~(GENERIC_READ | FILE_READ_DATA | FILE_READ_ATTRIBUTES)
+                or share & ~FILE_SHARE_MASK or security
+                or flags not in (0, FILE_FLAG_BACKUP_SEMANTICS)):
+            return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
+        try:
+            raw = memory.read(pointer, 24)
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
+        size, kind = struct.unpack_from("<II", raw)
+        if size != 24 or kind not in (0, 2):
+            return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
+        # FileIdType's active union member is eight bytes; the unused
+        # upper half is ignored. ExtendedFileIdType uses all 16 bytes.
+        index = int.from_bytes(raw[8:16 if kind == 0 else 24], "little")
+        handle, error = table.open_by_id(
+            hint, index, readable=bool(access & (GENERIC_READ | FILE_READ_DATA)),
+            read_attributes=bool(access & (GENERIC_READ | FILE_READ_ATTRIBUTES)),
+            share=share, directory=bool(flags))
+        return fail(error, INVALID_HANDLE) if error else handle
 
     def range_lock(handle, low, high, length_low, length_high, *, unlock=False):
         # Four DWORD arguments in five Win64 slots.
@@ -1929,6 +1979,7 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
 
     callbacks = {
         ("kernel32.dll", "ReOpenFile"): reopen_file,
+        ("kernel32.dll", "OpenFileById"): open_file_by_id,
         ("kernel32.dll", "CreateFileW"): create_file,
         ("kernel32.dll", "CreateFileA"): partial(create_file, wide=False),
         ("kernel32.dll", "ReadFile"): read_file,
@@ -2011,7 +2062,7 @@ FILE_TREE_SYMBOLS = ("GetCurrentDirectoryW", "SetCurrentDirectoryW", "GetFullPat
                      "GetVolumePathNameW", "GetVolumePathNameA",
                      "GetDiskFreeSpaceW", "GetDiskFreeSpaceA",
                      "GetDiskFreeSpaceExW", "GetDiskFreeSpaceExA")
-FILE_SYMBOLS = ("CreateFileW", "CreateFileA", "ReOpenFile", "ReadFile", "LockFile", "UnlockFile", "LockFileEx", "UnlockFileEx", "SetFilePointer", "SetFilePointerEx",
+FILE_SYMBOLS = ("CreateFileW", "CreateFileA", "ReOpenFile", "OpenFileById", "ReadFile", "LockFile", "UnlockFile", "LockFileEx", "UnlockFileEx", "SetFilePointer", "SetFilePointerEx",
                 "GetFileSize", "GetFileSizeEx", "GetFileType", "GetFileAttributesW",
                 "GetFileAttributesA", "GetFileAttributesExW", "GetFileAttributesExA",
                 "GetCompressedFileSizeW", "GetCompressedFileSizeA", "GetFileTime", "GetFileInformationByHandle",

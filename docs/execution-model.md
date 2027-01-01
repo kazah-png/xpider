@@ -2954,6 +2954,33 @@ without exposing or enumerating another real Windows heap.
   Successful calls preserve last error. No host files, privilege
   flags, permissions, write/delete/share extensions or async I/O are
   modeled.
+  [`OpenFileById`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-openfilebyid)
+  opens a fresh object at the immutable manifest's existing file or
+  directory identity. A live file/directory handle acts only as the
+  synthetic table hint; mapping, search, closed and unknown handles
+  are rejected. The complete 24-byte Win64
+  [FILE_ID_DESCRIPTOR](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_descriptor)
+  contains two DWORDs (size 24 and kind), followed by an eight-byte
+  FileIdType (kind 0, upper union bytes ignored) or sixteen-byte
+  ExtendedFileIdType (kind 2). The identity is exactly the value
+  reported by FileIdInfo, or the same low QWORD from legacy handle
+  information; the full selected identity is compared. Object IDs,
+  zero and absent IDs are not admitted. In both flat and tree modes a
+  regular file uses flags zero. Explicit tree directories require the
+  existing directory-open marker, FILE_FLAG_BACKUP_SEMANTICS
+  (0x02000000); it has no privilege effect in this synthetic model.
+  The fifth stack argument must be a null security pointer and the
+  sixth contains the low-DWORD flags. As for an ordinary path open,
+  only the existing read-data/list and read-attributes rights and share
+  masks are accepted; no real permissions or host I/O exist. The new
+  object obeys the common identity-sharing, lock, position, directory
+  continuation and allocation rules. No path resolution occurs, so
+  working directory changes cannot affect the target.
+  Unsupported descriptor/flags/rights return 87, an unknown identity
+  returns 2, and an invalid hint returns 6; the normal directory,
+  share and capacity errors remain unchanged. Successful calls preserve
+  last error. This bounded subset does not advertise a new filesystem
+  capability flag or handle any external volume.
   Directory read, seek, byte-size and mapping requests fail with error 5;
   named and handle metadata expose zero extent. Directory GetFileTime
   requires FILE_READ_ATTRIBUTES or GENERIC_READ. CloseHandle releases

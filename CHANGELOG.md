@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Open existing immutable virtual files or explicit directories by
+  their published 64/128-bit identities. Validate the complete
+  descriptor and both stack arguments, use the common sharing and
+  allocation rules and start a fresh position/continuation without
+  consulting the current path or any host volume.
+
 - Retain opt-in non-consuming absolute sample histories separately for
   each synthetic mix bus. Observe signed unclipped post-bus stereo samples
   before device routing, preserving the original mixed PCM and clocks;

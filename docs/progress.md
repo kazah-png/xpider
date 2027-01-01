@@ -9174,3 +9174,20 @@ activation, full retained windows, exact spans and repeated authored
 imports through the four execution selections. The audio estimate
 remains 34% (weighted total 57.83%): this is observability for the
 existing mixer, not a new codec, physical device or XAudio2 service.
+
+
+### Immutable manifest identity opens
+
+The published ordinary file and explicit-directory IDs now support
+a checked OpenFileById subset with a live synthetic table hint,
+64-bit or 128-bit descriptors, and independent open objects. A fresh
+open shares the ordinary path-open identity, two-way data/list sharing,
+range-lock arbitration, quota and lifetime rules without consulting
+current-directory state. [Six regressions](../tests/test_vfs_open_by_id.py)
+cover ID roundtrips and equal-content distinct names, 1,024 exhaustive
+access/share combinations, directory continuation and explicit empty
+directories, complete descriptor spans, quotas and aliases, and all
+four engines with genuine fifth and sixth argument slots. Storage
+remains 7% (weighted 57.83%): a new identity-based entry to the
+existing immutable storage model, not a mutable filesystem, disk
+format, host access or title compatibility.
