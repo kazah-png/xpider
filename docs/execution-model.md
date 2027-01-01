@@ -5462,7 +5462,9 @@ without exposing or enumerating another real Windows heap.
   27 RGB32_FLOAT and 28 RGBA32_FLOAT add linear IEEE floating-channel
   views, respectively 2, 4, 8, 4, 8, 12 and 16 bytes per texel.
   These require natural channel alignment (2 or 4 bytes), not full
-  texel alignment. Other uncompressed colour offsets and pitches
+  texel alignment. IDs 29 BC4_SNORM and 30 BC5_SNORM share the eight-
+  and sixteen-byte 4x4 block geometry of the unsigned component views.
+  Other uncompressed colour offsets and pitches
   must be multiples of the texel size;
   D32/S8 offsets and pitches require DWORD alignment (the snapshot
   command uses this alignment). For uncompressed formats, each visible row
@@ -5564,8 +5566,27 @@ without exposing or enumerating another real Windows heap.
   same odd logical dimensions and packed mip chains, using offset and
   pitch alignment of eight or sixteen bytes respectively. Each tap
   consumes the entire encoded block, including both BC5 components
-  before swizzling. No SNORM, sRGB, hardware descriptor or actual GPU
+  before swizzling. No sRGB, hardware descriptor or actual GPU
   interpolation precision is implied.
+- BC4_SNORM and BC5_SNORM read signed two's-complement byte endpoints,
+  with -128 and -127 both representing -1 and +127 representing +1.
+  Each component independently chooses the seven-step or five-step
+  interpolation mode using the stored signed endpoint order; the
+  five-step mode adds explicit -1 and +1 entries. This intentionally
+  resolves the otherwise implementation-dependent -127/-128 ordering
+  by comparing raw signed bytes. See the [Khronos Data Format
+  Specification, section 19.2](https://registry.khronos.org/DataFormat/specs/1.4/dataformat.1.4.inline.html)
+  and the public [BC4/BC5 format description](https://learn.microsoft.com/en-us/windows/win32/direct3d10/d3d10-graphics-programming-guide-resources-block-compression).
+  Interpolate exact rational normalized values, including negative
+  endpoints, then project to the ordinary linear byte domain: clamp
+  values at or below zero to zero, round positive values times 255 to
+  the nearest byte (half upward). Thus signed values are not preserved
+  by this synthetic sampler. Missing components and opaque alpha,
+  encoded pitches, odd edges, full checked block spans, feedback,
+  live bytes, packed mips and arrays follow the UNORM component views.
+  Swizzle and filtering still operate on projected RGBA8 taps. No
+  signed render target, normal-map reconstruction, encoder, hardware
+  sampler precision or native descriptor is implied.
 - The five sRGB variants first decode each tap using its ordinary byte
   or block palette. Each decoded R/G/B byte c is normalized by 255,
   then converted using the inverse [sRGB transfer function](https://www.w3.org/Graphics/Color/srgb):
@@ -5621,7 +5642,7 @@ without exposing or enumerating another real Windows heap.
   layer-major: every encoded level of layer zero precedes every level
   of layer one, and so on, without gaps. The stride of a layer is the
   complete encoded byte size of one chain, including whole blocks for
-  compressed levels. All ten existing texture formats are accepted;
+  compressed levels. All supported texture formats are accepted;
   the entire array must be in readable VRAM before the binding changes.
   The bind starts at layer zero, integer level zero. `SET_TEXTURE_LAYER`
   selects an explicit zero-based layer, retains the selected integer

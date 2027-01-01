@@ -228,6 +228,8 @@ TEXTURE_R32_FLOAT = 25
 TEXTURE_RG32_FLOAT = 26
 TEXTURE_RGB32_FLOAT = 27
 TEXTURE_RGBA32_FLOAT = 28
+TEXTURE_BC4_SNORM = 29
+TEXTURE_BC5_SNORM = 30
 _FLOAT_TEXTURE_WORDS = {
     TEXTURE_R16_FLOAT: (2, 1),
     TEXTURE_RG16_FLOAT: (2, 2),
@@ -256,6 +258,8 @@ _TEXTURE_LAYOUTS += ((1, 2, 2),) * 3
 # Linear IEEE half/single channels, with natural channel alignment.
 _TEXTURE_LAYOUTS += tuple((1, width * count, width)
                           for width, count in _FLOAT_TEXTURE_WORDS.values())
+# Signed BC4/BC5 share the encoded block geometry of their unsigned counterparts.
+_TEXTURE_LAYOUTS += ((4, 8, 8), (4, 16, 16))
 
 
 def _srgb_linear_value(encoded: int, maximum: int) -> int:
@@ -1961,6 +1965,28 @@ class GpuDevice:
             return (w * a0 + (5 - w) * a1 + 2) // 5
         return (0, 255)[index - 6]
 
+    @staticmethod
+    def _bc_snorm_channel(data: bytes, pixel: int) -> int:
+        """Decode signed BC endpoints, then project once into linear RGBA8."""
+        raw0, raw1 = struct.unpack_from("<bb", data)
+        # Compare stored signed values (including the implementation-defined
+        # -127/-128 ordering), but map both -128 and -127 to normalized -1.
+        a, b = max(-127, raw0), max(-127, raw1)
+        index = (int.from_bytes(data[2:8], "little") >> (3 * pixel)) & 7
+        if index < 2:
+            numerator, denominator = (a, b)[index], 127
+        elif raw0 > raw1:
+            w = 8 - index
+            numerator, denominator = w * a + (7 - w) * b, 7 * 127
+        elif index < 6:
+            w = 6 - index
+            numerator, denominator = w * a + (5 - w) * b, 5 * 127
+        else:
+            return (0, 255)[index - 6]
+        # The byte-domain sampler cannot retain a negative component;
+        # clamp after rational interpolation, not before.
+        return (max(0, numerator) * 255 + denominator // 2) // denominator
+
     @classmethod
     def _bc_alpha_texel(cls, data: bytes, x: int, y: int, format_id: int) -> int:
         """Decode straight-alpha BC2/BC3; independent alpha and RGB palettes."""
@@ -2042,6 +2068,12 @@ class GpuDevice:
             r = self._bc_unorm_channel(data[:8], pixel)
             g = (self._bc_unorm_channel(data[8:], pixel)
                  if format_id == TEXTURE_BC5_UNORM else 0)
+            rgba = 0xFF000000 | r | (g << 8)
+        elif format_id in (TEXTURE_BC4_SNORM, TEXTURE_BC5_SNORM):
+            pixel = 4 * (v % edge) + u % edge
+            r = self._bc_snorm_channel(data[:8], pixel)
+            g = (self._bc_snorm_channel(data[8:], pixel)
+                 if format_id == TEXTURE_BC5_SNORM else 0)
             rgba = 0xFF000000 | r | (g << 8)
         elif format_id == TEXTURE_BGRA8:
             b, g, r, a = data

@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Sample signed BC4 and BC5 component blocks through synthetic texture
+  IDs 29 and 30. Interpolate signed normalized endpoints exactly before
+  projecting to the existing linear byte sampler; retain full block
+  spans, live data, mip/array addressing and swizzle/filter order.
+
 - Atomically narrow and replace loop plans of up to four distinct
   pending PCM records at the same virtual output boundary. Check the
   complete guest descriptor array and all retained intervals before

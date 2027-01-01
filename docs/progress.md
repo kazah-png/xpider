@@ -9470,3 +9470,19 @@ sequences at five rates and three modes, and repeated authored imports
 through all four engines. Audio stays 35%, weighted 57.89% (57.9%
 displayed): richer control of existing synthetic PCM, not new physical
 audio support.
+
+
+### Signed compressed texture components
+
+The byte-domain texture sampler now accepts BC4_SNORM and BC5_SNORM
+encoded component blocks (synthetic IDs 29–30). Signed raw endpoints
+select the interpolation palette, -128 clamps to -127 for normalized
+value calculation, and the complete interpolated rational value
+projects to the nonnegative linear byte domain before swizzling and
+filtering. [Five regressions](../tests/test_gpu_bc_signed.py) cover all
+65,536 signed endpoint pairs and eight selectors (524,288 comparisons),
+pitched oddly sized blocks and live bytes, independent components,
+array/mip/filter and raster agreement, span/feedback rejection, and
+two-level authored draws through all four engines. GPU stays 89%,
+weighted 57.89% (57.9% displayed): wider compressed texture coverage,
+not a signed-precision or physical GPU sampler.
