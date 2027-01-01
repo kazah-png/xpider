@@ -1072,6 +1072,25 @@ available; the runtime does not require host ADX or change CPUID.
   restricted to the single guest image and does not change ordinary
   guest memory or execution permissions.
 
+## Debug directory inspection
+
+- `inspect-pe --debug` explicitly requests validation of the
+  [IMAGE_DEBUG_DIRECTORY](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-image_debug_directory)
+  table. The bounded subset accepts up to 1,024 complete 28-byte
+  records from one file-backed DWORD-aligned table.
+- Reserved characteristics must be zero. Nonempty mapped records
+  have matching RVA and file offset coordinates and a complete span
+  within the same contiguous backing. Nonempty file-only records have
+  zero RVA and a complete file range outside mapped header/section
+  bytes. Empty records use zero locations. Type, timestamp and version
+  values remain opaque numeric metadata, including unknown types.
+- Print the count and at most 64 ordered records only after all records
+  validate. No payload interpretation, debug symbols, paths, extraction
+  or external lookups. The existing ordinary inspection, preflight and
+  execution behavior without this flag remains unchanged: debug data
+  is not interpreted by the runner. This does not enable debugging
+  a guest, exception delivery, or new executable compatibility.
+
 ## Resource directory
 
 - The [PE resource table](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#the-rsrc-section)

@@ -66,6 +66,7 @@ xpider inspect-pe path\file.exe --imports
 xpider inspect-pe path\file.exe --unwind
 xpider inspect-pe path\file.exe --exports
 xpider inspect-pe path\file.exe --resources
+xpider inspect-pe path\file.exe --debug
 xpider check-pe path\file.exe
 xpider run-pe path\test.exe --max-steps 100000
 xpider run-pe path\test.exe --trace
@@ -79,7 +80,7 @@ From a checkout, `python -m xpider_emu` remains equivalent to `xpider`.
 
 The runtime reports a synthetic CPUID identity (`Xpider`) with a conservative feature set and exposes a deterministic per-instruction timestamp counter through RDTSC. These values describe this research runtime; they are not Xbox hardware data and RDTSC does not measure real time.
 
-The demo runs x86-64 instructions that compute `40 + 2`; it should display `RAX: 42` and three instructions. The `inspect-pe` command examines the headers and sections of AMD64 PE32+ files up to 64 MiB. Add `--imports` to list imported modules, symbols and IAT addresses, `--exports` to list exported names, ordinals, RVAs and forwarders, and `--resources` for validated resource descriptors without payload extraction. Inspection does not execute the file or resolve its dependencies.
+The demo runs x86-64 instructions that compute `40 + 2`; it should display `RAX: 42` and three instructions. The `inspect-pe` command examines the headers and sections of AMD64 PE32+ files up to 64 MiB. Add `--imports` to list imported modules, symbols and IAT addresses, `--exports` to list exported names, ordinals, RVAs and forwarders, `--resources` for validated resource descriptors, and `--debug` for checked numeric debug-directory metadata without payload extraction. Inspection does not execute the file or resolve its dependencies.
 
 The import-service example builds a synthetic PE in memory and calls an invented service which writes `hello` to guest memory. It is not an Xbox executable or API.
 

@@ -9238,3 +9238,17 @@ sink failures, and repeated authored imports in all four engines.
 Input remains 30% (weighted 57.83%): an independent observation
 of the existing digital projection, not a physical device or new
 input driver.
+
+
+### Explicit structural debug-directory inspection
+
+The optional metadata-only PE inspector checks a bounded table of
+up to 1,024 ordinary IMAGE_DEBUG_DIRECTORY records. It uses the
+same backing-coordinate resolver as ordinary RVA reads, checks
+reserved fields and complete corresponding mapped or unmapped file
+extents, and reports only numeric descriptors. [Five regressions](../tests/test_pe_debug.py)
+cover empty/mapped/file-only records, malformed tables and locations,
+exact record and CLI output caps, unchanged payload-independent
+metadata and prior ordinary inspection/runtime behavior. Loader
+66%, tooling 51%, weighted 57.83% stay unchanged: an inspection
+diagnostic, not new runtime or debugger support.

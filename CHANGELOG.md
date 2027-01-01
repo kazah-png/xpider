@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Inspect bounded PE debug-directory descriptors on explicit request.
+  Validate reserved fields, complete mapped/file-only extents and
+  matching RVA/file coordinates without interpreting data contents.
+  Show numeric metadata only; ordinary execution still ignores it.
+
 - Capture independent mapped digital button edges, including held-button
   remapping, many-to-one routes and disconnect/reconnect. Read one
   transition or a checked batch with a separate per-slot overflow count;

@@ -1,7 +1,7 @@
 """Small, defensive PE32+ AMD64 image reader.
 
 This module maps standard PE images and can apply bounded AMD64 relocations.
-It can parse imports, exports and resource metadata but is not an operating-system loader: it does
+It can parse imports, exports, resource and debug-directory metadata but is not an operating-system loader: it does
 not resolve imports or handle TLS, exceptions, signatures or platform formats.
 Never treat successful parsing as evidence that a program can be executed.
 """
@@ -26,6 +26,8 @@ MAX_EXPORT_NAME = 1024
 MAX_RESOURCE_DIRECTORY_SIZE = 16 * 1024 * 1024
 MAX_RESOURCE_ENTRIES = 4096
 MAX_RESOURCE_NAME_UNITS = 1024
+MAX_DEBUG_ENTRIES = 1024
+DEBUG_DIRECTORY_RECORD = struct.Struct("<IIHHIIII")
 IMAGE_FILE_RELOCS_STRIPPED = 0x0001
 
 
@@ -65,6 +67,17 @@ class ResourceEntry:
     size: int
     codepage: int
     descriptor_rva: int
+
+
+@dataclass(frozen=True)
+class DebugEntry:
+    timestamp: int
+    major_version: int
+    minor_version: int
+    type: int
+    size: int
+    rva: int
+    file_offset: int
 
 
 @dataclass(frozen=True)
@@ -115,16 +128,20 @@ class PEImage:
             raise ValueError("section does not belong to this image")
         return self._source[section.raw_offset:section.raw_offset + section.raw_size]
 
-    def _file_span(self, rva):
-        """Return the contiguous file-backed bytes beginning at an RVA."""
+    def _file_span_bounds(self, rva):
+        """Return the file bounds of the contiguous backing at an RVA."""
         if 0 <= rva < self.size_of_headers:
-            return memoryview(self._source)[rva:self.size_of_headers]
+            return rva, self.size_of_headers
         for section in self.sections:
             offset = rva - section.virtual_address
             if 0 <= offset < section.raw_size:
-                start = section.raw_offset + offset
-                return memoryview(self._source)[start:section.raw_offset + section.raw_size]
+                return section.raw_offset + offset, section.raw_offset + section.raw_size
         raise PEFormatError(f"RVA {rva:#x} is not file-backed")
+
+    def _file_span(self, rva):
+        """Return the contiguous file-backed bytes beginning at an RVA."""
+        start, end = self._file_span_bounds(rva)
+        return memoryview(self._source)[start:end]
 
     def _read_rva(self, rva, size):
         span = self._file_span(rva)
@@ -410,6 +427,48 @@ class PEImage:
                 candidate = bisect_right(ends, entry.rva)
                 if candidate < len(starts) and starts[candidate] < entry.rva+entry.size:
                     raise PEFormatError("resource data overlaps metadata")
+        return tuple(entries)
+
+    def debug_entries(self):
+        """Validate bounded IMAGE_DEBUG_DIRECTORY records, not their payloads.
+
+        Mapped records must agree with the corresponding file backing.
+        Unmapped records may describe only file bytes outside headers and
+        section backing. Empty records use zero locations in this subset.
+        Types, timestamps and versions are opaque numeric metadata.
+        """
+        if len(self.data_directories) <= 6:
+            return ()
+        rva, size = self.data_directories[6]
+        if not rva and not size:
+            return ()
+        width = DEBUG_DIRECTORY_RECORD.size
+        if (not rva or rva % 4 or not size or size % width
+                or size // width > MAX_DEBUG_ENTRIES
+                or rva + size > self.size_of_image):
+            raise PEFormatError("invalid debug directory range")
+        table = self._read_rva(rva, size)
+        entries = []
+        mapped_file_ranges = [(0, self.size_of_headers)] + [
+            (section.raw_offset, section.raw_offset + section.raw_size)
+            for section in self.sections if section.raw_size]
+        for reserved, timestamp, major, minor, kind, length, address, offset in (
+                DEBUG_DIRECTORY_RECORD.iter_unpack(table)):
+            if reserved:
+                raise PEFormatError("nonzero reserved debug directory field")
+            if not length:
+                if address or offset:
+                    raise PEFormatError("nonzero location for empty debug record")
+            elif not offset or offset + length > len(self._source):
+                raise PEFormatError("debug data outside file")
+            elif address:
+                start, end = self._file_span_bounds(address)
+                if start != offset or length > end - start:
+                    raise PEFormatError("debug RVA and file span disagree")
+            elif any(offset < end and start < offset + length
+                     for start, end in mapped_file_ranges):
+                raise PEFormatError("unmapped debug span overlaps mapped file data")
+            entries.append(DebugEntry(timestamp, major, minor, kind, length, address, offset))
         return tuple(entries)
 
     def relocations(self):
