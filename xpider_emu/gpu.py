@@ -158,6 +158,8 @@ CMD_DRAW_MULTISAMPLE_POINT_LINE_VERTICES_INDIRECT = 115
 CMD_DRAW_MULTISAMPLE_POINT_LINE_INDEXED_INDIRECT = 116
 CMD_UPLOAD_DEPTH_STENCIL_RECT = 117
 CMD_DOWNLOAD_DEPTH_STENCIL_RECT = 118
+CMD_EXPAND_COLOR_RECT = 119
+CMD_EXPAND_DEPTH_STENCIL_RECT = 120
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -447,6 +449,58 @@ class GpuDevice:
         return (type(samples) is int and samples in _SAMPLE_POSITIONS
                 and cls._valid_target_offset(offset)
                 and offset <= VRAM_SIZE - samples * FRAMEBUFFER_BYTES)
+
+    def expand_color_rect(self, source: int, destination: int, samples: int,
+                          sx: int, sy: int, dx: int, dy: int,
+                          width: int, height: int) -> bool:
+        """Broadcast exact RGBA8 from one ordinary surface to all samples."""
+        if (not self._valid_target_offset(source)
+                or not self._valid_sample_span(destination, samples)):
+            return False
+        return self._expand_sample_rect(source, destination, samples, sx, sy, dx, dy,
+                                        width, height, PIXEL_BYTES)
+
+    def expand_depth_stencil_rect(self, source: int, destination: int, samples: int,
+                                  sx: int, sy: int, dx: int, dy: int,
+                                  width: int, height: int) -> bool:
+        """Broadcast complete D32/zero-extended S8 records into sample planes."""
+        if (not self._valid_depth_span(source, DEPTH_STENCIL_READBACK_BYTES)
+                or not self._valid_sample_depth_span(destination, samples)):
+            return False
+        return self._expand_sample_rect(source, destination, samples, sx, sy, dx, dy,
+                                        width, height, DEPTH_STENCIL_RECORD_BYTES)
+
+    def _expand_sample_rect(self, source, destination, samples, sx, sy, dx, dy,
+                            width, height, record_bytes):
+        if (not all(type(v) is int for v in (sx, sy, dx, dy, width, height))
+                or width <= 0 or height <= 0
+                or not (0 <= sx <= FRAMEBUFFER_WIDTH - width
+                        and 0 <= dx <= FRAMEBUFFER_WIDTH - width
+                        and 0 <= sy <= FRAMEBUFFER_HEIGHT - height
+                        and 0 <= dy <= FRAMEBUFFER_HEIGHT - height)):
+            return False
+        stride = FRAMEBUFFER_WIDTH * record_bytes
+        plane_bytes = stride * FRAMEBUFFER_HEIGHT
+        row_bytes = width * record_bytes
+        # The entire ordinary surface is a snapshot, even for an aliased
+        # destination. Validate complete spans before the first row write.
+        # Untouched destination pixels are never read or overwritten.
+        try:
+            snapshot = self.memory.read(VRAM_BASE + source, plane_bytes)
+            self.memory.check_write(VRAM_BASE + destination, samples * plane_bytes)
+        except MemoryFault:
+            return False
+        if record_bytes == DEPTH_STENCIL_RECORD_BYTES and any(
+                stencil > STENCIL_MAX for _, stencil in struct.iter_unpack("<II", snapshot)):
+            return False
+        rows = [snapshot[(sy + line)*stride + sx*record_bytes:
+                         (sy + line)*stride + sx*record_bytes + row_bytes]
+                for line in range(height)]
+        for plane in range(samples):
+            base = VRAM_BASE + destination + plane*plane_bytes
+            for line, row in enumerate(rows):
+                self.memory.write(base + (dy+line)*stride + dx*record_bytes, row)
+        return True
 
     def resolve_color_rect(self, source: int, samples: int, sx: int, sy: int,
                            dx: int, dy: int, width: int, height: int) -> bool:
@@ -3529,6 +3583,8 @@ class GpuDevice:
         CMD_READ_DEPTH_STENCIL: (2, "read_depth_stencil", True),
         CMD_UPLOAD_DEPTH_STENCIL_RECT: (8, "upload_depth_stencil_rect", True),
         CMD_DOWNLOAD_DEPTH_STENCIL_RECT: (7, "download_depth_stencil_rect", True),
+        CMD_EXPAND_COLOR_RECT: (10, "expand_color_rect", True),
+        CMD_EXPAND_DEPTH_STENCIL_RECT: (10, "expand_depth_stencil_rect", True),
         CMD_GENERATE_TEXTURE_MIPS: (5, "generate_texture_mips", True),
         CMD_GENERATE_TEXTURE_MIPS_SRGB: (5, "generate_texture_mips_srgb", True),
         CMD_SET_TEXTURE_LOD: (2, "set_texture_lod", True),

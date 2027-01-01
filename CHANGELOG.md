@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Broadcast ordinary RGBA8 and D32/S8 rectangles to every explicit
+  multisample plane using checked complete spans, source snapshots
+  and exact row writes. Keep draw state and untouched bytes unchanged,
+  and validate all source stencil words before publication.
+
 - Admit ASCII A variants and checked A/W Ex creation for private
   synthetic events, mutexes, semaphores and waitable timers. Share
   the existing case-sensitive namespace; reject unsupported flags

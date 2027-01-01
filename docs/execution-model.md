@@ -3707,7 +3707,9 @@ without exposing or enumerating another real Windows heap.
   `116` DRAW_MULTISAMPLE_POINT_LINE_INDEXED_INDIRECT(colour offset, depth offset, sample count,
   vertex offset, index offset, instance offset, argument offset, mode),
   `117` UPLOAD_DEPTH_STENCIL_RECT(offset, pitch, x, y, width, height, aspects),
-  `118` DOWNLOAD_DEPTH_STENCIL_RECT(offset, pitch, x, y, width, height)
+  `118` DOWNLOAD_DEPTH_STENCIL_RECT(offset, pitch, x, y, width, height),
+  `119` EXPAND_COLOR_RECT(source offset, destination offset, sample count, sx, sy, dx, dy, width, height),
+  `120` EXPAND_DEPTH_STENCIL_RECT(source offset, destination offset, sample count, sx, sy, dx, dy, width, height)
   and `0xFFFFFFFF` END.
 - Packet 109 prepares an ordered line list rather than a triangle fan. Its
   signed little-endian XYZ/W input and flat XY/D32/RGBA output each use
@@ -4903,6 +4905,26 @@ without exposing or enumerating another real Windows heap.
   attachment precision. It neither depends on nor changes fragment
   transfer, logic, sample mask, depth/stencil or other draw state.
   The original byte resolve remains bit-for-bit unchanged.
+- `EXPAND_COLOR_RECT` and `EXPAND_DEPTH_STENCIL_RECT` initialize
+  selected rectangles of explicit two-, four- or eight-sample surfaces
+  from an ordinary 64x64 source at a separate explicit VRAM offset.
+  Source and destination use the existing tightly packed 16 KiB
+  RGBA8 or 32 KiB little-endian D32/zero-extended S8 plane layout.
+  Each selected source pixel is broadcast byte-for-byte to the
+  corresponding pixel in every destination sample, with no transfer,
+  averaging, coverage, mask, depth/stencil or blend processing.
+  Both rectangles must be nonempty and wholly contained; complete
+  source readability and full destination writability are checked
+  before any update. D32/S8 source validation checks every stencil
+  word in the entire source, even outside the rectangle. Both
+  depth/stencil spans must avoid display and bound ordinary colour.
+  Source snapshots permit in-place/partially overlapping copies
+  without feedback; untouched destination pixels are never read or
+  modified, so a write-only destination is sufficient. No target,
+  private attachment or draw state is changed. Initialized records
+  participate in existing multisample tests and can be resolved
+  back to ordinary storage. These are synthetic copy operations,
+  not a hardware sample layout, replication command or barrier.
 - `DRAW_MULTISAMPLE_TRIANGLE` draws a solid triangle into the same
   explicit two-, four- or eight-plane layout. Its six coordinates are
   signed DWORDs in integer pixel units; the color is a raw RGBA word.
