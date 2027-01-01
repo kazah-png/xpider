@@ -2238,6 +2238,23 @@ available; the runtime does not require host ADX or change CPUID.
   preserve optional last error. No host files, code pages or text
   services are consulted.
 
+- [IsValidCodePage](https://learn.microsoft.com/windows/win32/api/winnls/nf-winnls-isvalidcodepage)
+  reports only explicit CP_UTF8, preserving last error for both outcomes.
+  [GetCPInfo](https://learn.microsoft.com/windows/win32/api/winnls/nf-winnls-getcpinfo)
+  and [GetCPInfoExA/W](https://learn.microsoft.com/windows/win32/api/winnls/nf-winnls-getcpinfoexw)
+  expose its fixed metadata in exact 20-, 284- or 544-byte records:
+  maximum four bytes per character, descriptive '?' default byte,
+  zero lead-byte array, zero padding, and for extended records the
+  U+FFFD replacement code unit, DWORD 65001 and fixed NUL-padded
+  ASCII/UTF-16LE name "UTF-8". These are synthetic values, not a
+  localized system NLS table; the default-pointer restrictions and
+  replacement rules of the existing conversion functions are unchanged.
+  Code-page and reserved flags are checked low DWORDs, extended flags
+  must be zero. All output bytes are checked before writing, including
+  padding; malformed spans or unsupported identifiers/flags return
+  zero/87 and successful queries preserve last error. ACP/OEM aliases
+  are not resolved, and no new conversion or host locale is exposed.
+
 ## Bounded ordinal text queries
 
 - The same environment opt-in exposes

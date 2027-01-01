@@ -9,8 +9,15 @@ import struct
 from .memory import MemoryFault
 
 TEXT_SYMBOLS = ("MultiByteToWideChar", "WideCharToMultiByte",
-                "lstrlenA", "lstrlenW", "CompareStringOrdinal", "FindStringOrdinal")
+                "lstrlenA", "lstrlenW", "CompareStringOrdinal", "FindStringOrdinal",
+                "IsValidCodePage", "GetCPInfo", "GetCPInfoExA", "GetCPInfoExW")
 CP_UTF8 = 65001
+# Descriptive metadata of the only admitted encoding. UTF-8 has no
+# DBCS lead-byte pairs. The name is fixed, not a localized host string.
+CPINFO_UTF8 = struct.pack("<I2s12x2x", 4, b"?")
+CPINFOEX_UTF8_PREFIX = struct.pack("<I2s12xHI", 4, b"?", 0xfffd, CP_UTF8)
+CPINFOEX_UTF8_A = CPINFOEX_UTF8_PREFIX + b"UTF-8".ljust(260, b"\0")
+CPINFOEX_UTF8_W = CPINFOEX_UTF8_PREFIX + "UTF-8".encode("utf-16-le").ljust(520, b"\0")
 MB_ERR_INVALID_CHARS = 8
 WC_ERR_INVALID_CHARS = 0x80
 ERROR_INVALID_PARAMETER = 87
@@ -79,6 +86,29 @@ def text_services(memory, *, set_last_error=None):
         if set_last_error is not None:
             set_last_error(error)
         return result
+
+    def is_valid_code_page(code_page=0, *_args):
+        return int(_dword(code_page) == CP_UTF8)
+
+    def write_code_page_info(code_page, output, record):
+        if (_dword(code_page) != CP_UTF8 or type(output) is not int
+                or not 0 < output <= (1 << 64) - len(record)):
+            return fail(ERROR_INVALID_PARAMETER)
+        try:
+            memory.check_write(output, len(record))
+            memory.write(output, record)
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        return 1
+
+    def get_cp_info(code_page=0, output=0, *_args):
+        return write_code_page_info(code_page, output, CPINFO_UTF8)
+
+    def get_cp_info_ex(code_page=0, flags=0, output=0, *_args, wide):
+        if _dword(flags) != 0:
+            return fail(ERROR_INVALID_PARAMETER)
+        return write_code_page_info(code_page, output,
+                                    CPINFOEX_UTF8_W if wide else CPINFOEX_UTF8_A)
 
     def convert(code_page, flags, source, count, output, capacity, *, wide_to_utf8):
         code_page, flags, count, capacity = map(_dword, (code_page, flags, count, capacity))
@@ -189,4 +219,8 @@ def text_services(memory, *, set_last_error=None):
             ("kernel32.dll", "lstrlenA"): lambda *args: string_length(*args, width=1),
             ("kernel32.dll", "lstrlenW"): lambda *args: string_length(*args, width=2),
             ("kernel32.dll", "CompareStringOrdinal"): compare_ordinal,
-            ("kernel32.dll", "FindStringOrdinal"): find_ordinal}
+            ("kernel32.dll", "FindStringOrdinal"): find_ordinal,
+            ("kernel32.dll", "IsValidCodePage"): is_valid_code_page,
+            ("kernel32.dll", "GetCPInfo"): get_cp_info,
+            ("kernel32.dll", "GetCPInfoExA"): lambda *args: get_cp_info_ex(*args, wide=False),
+            ("kernel32.dll", "GetCPInfoExW"): lambda *args: get_cp_info_ex(*args, wide=True)}

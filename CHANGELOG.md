@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Query the one explicit UTF-8 code page through IsValidCodePage,
+  GetCPInfo and both GetCPInfoEx layouts. Report fixed descriptive
+  metadata and a bounded nonlocalized name, with complete checked
+  output spans and no implicit ANSI/OEM or host code-page resolution.
+
 - Configure independent monotone analog response curves for six
   virtual controller axes after axial/radial calibration. Preserve
   exact endpoints and raw/XInput state, then route the projected values
