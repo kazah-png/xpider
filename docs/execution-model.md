@@ -7488,6 +7488,32 @@ without exposing or enumerating another real Windows heap.
   observation ticks. Both new synthetic calls return 1 on
   success and 0 on invalid or disconnected slots, with no
   partial record on failure. No physical motors are driven.
+- `SetControllerVibrationSequence(index, pointer, count)` replaces
+  one slot's request with a finite sequence of 1..32 consecutive
+  eight-byte `<IHH` records (duration in guest microseconds, left
+  and right motor levels). Each duration is 1..10,000,000; the entire
+  readable span, low-DWORD count and nonwrapping cumulative QWORD
+  deadline are checked before synchronization, and future records
+  are copied rather than referenced. A zero pair is a silent segment.
+  The first starts at the synchronized tick. At each boundary the next
+  pair takes effect, or the request stops at the final boundary.
+  Bulk polls process every due boundary in chronological/slot order
+  before same-tick script changes; identical effective levels do not
+  produce duplicate events. XInputEnable gates output, not sequence
+  time; reenable exposes only the then-current segment. A replacement
+  sequence, ordinary/timed motor request or disconnect clears the
+  previous sequence. No loops, host timers or physical output.
+- `GetControllerVibrationSequenceState(index, pointer, size)` checks
+  an exact writable 48-byte record and low-DWORD size before one
+  synchronization. The `<3Q2I4H2I` layout is observation tick,
+  next and final absolute boundaries, zero-based segment ordinal
+  and original count, requested and effective left/right pairs,
+  flags (bit 0 active sequence, bit 1 XInput enabled), reserved zero.
+  The four sequence-only fields are zero when inactive; current
+  motor pairs still describe legacy requests. The existing 32-byte
+  schedule reports the current segment deadline and is unchanged
+  for ordinary requests. Both calls return 1 on success, 0 for
+  invalid/disconnected slots; observation does not consume events.
 - The Python device's `vibration_events()` returns an immutable snapshot of the
   latest 256 effective transitions as (guest tick, index, left, right);
   `vibration_dropped` counts older discarded entries. Duplicate levels do not

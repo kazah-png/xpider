@@ -34,6 +34,12 @@ MAX_VIBRATION_DURATION_TICKS = 10_000_000
 # flags (timed and XInput enabled), reserved DWORD.
 VIBRATION_SCHEDULE_LAYOUT = struct.Struct("<QQ4H2I")
 VIBRATION_TIMED, VIBRATION_ENABLED = 1, 2
+MAX_VIBRATION_SEGMENTS = 32
+VIBRATION_SEGMENT_LAYOUT = struct.Struct("<IHH")
+# Tick, next boundary, final boundary, current index, count,
+# requested/effective motor WORDs, active/enabled flags, reserved.
+VIBRATION_SEQUENCE_LAYOUT = struct.Struct("<3Q2I4H2I")
+VIBRATION_SEQUENCE_ACTIVE = 1
 MAX_VIBRATION_EVENTS = 256
 BUTTON_EVENT_BYTES = 16
 BUTTON_EVENT_STATS_BYTES = 16
@@ -296,6 +302,7 @@ class InputDevice:
         self._vibration = [(0, 0) for _ in range(MAX_CONTROLLERS)]
         self._motor_requests = [(0, 0) for _ in range(MAX_CONTROLLERS)]
         self._motor_deadlines = [None] * MAX_CONTROLLERS
+        self._motor_sequences = [None] * MAX_CONTROLLERS
         self._xinput_enabled = True
         self._xinput_keystrokes = deque(maxlen=MAX_XINPUT_KEYSTROKES)
         self.xinput_keystrokes_dropped = 0
@@ -327,6 +334,7 @@ class InputDevice:
             # Inputs remain latched, but output requests do not survive disconnect.
             self._motor_requests[index] = (0, 0)
             self._motor_deadlines[index] = None
+            self._motor_sequences[index] = None
             self._set_motor_state(index, 0, 0, tick)
 
     def connect(self, index: int, connected: bool = True) -> bool:
@@ -797,9 +805,29 @@ class InputDevice:
         return applied
 
     def _expire_motor_requests(self, through: int) -> None:
-        due = sorted((deadline, index) for index, deadline in enumerate(self._motor_deadlines)
-                     if deadline is not None and deadline <= through)
-        for deadline, index in due:
+        # At most four finite sequences of 32 segments plus one-shot
+        # requests are live. Re-select the earliest boundary after each
+        # advance so a large clock jump preserves cross-slot ordering.
+        while True:
+            due = min(((deadline, index) for index, deadline
+                       in enumerate(self._motor_deadlines)
+                       if deadline is not None and deadline <= through), default=None)
+            if due is None:
+                return
+            deadline, index = due
+            sequence = self._motor_sequences[index]
+            if sequence is not None:
+                segments, ordinal = sequence
+                ordinal += 1
+                if ordinal < len(segments):
+                    next_deadline, left, right = segments[ordinal]
+                    self._motor_sequences[index] = (segments, ordinal)
+                    self._motor_deadlines[index] = next_deadline
+                    self._motor_requests[index] = (left, right)
+                    if self._xinput_enabled:
+                        self._set_motor_state(index, left, right, deadline)
+                    continue
+            self._motor_sequences[index] = None
             self._motor_deadlines[index] = None
             self._motor_requests[index] = (0, 0)
             self._set_motor_state(index, 0, 0, deadline)
@@ -830,6 +858,7 @@ class InputDevice:
         if not self.connected[index]:
             return False
         self._motor_requests[index] = (left, right)
+        self._motor_sequences[index] = None
         self._motor_deadlines[index] = None if duration is None else tick + duration
         if self._xinput_enabled:
             self._set_motor_state(index, left, right, tick)
@@ -844,6 +873,62 @@ class InputDevice:
         if type(duration) is not int:
             return False
         return self._set_vibration_request(index, left, right, duration)
+
+    def set_vibration_sequence(self, index: int, segments) -> bool:
+        """Atomically replace a slot with a finite virtual motor timeline."""
+        if (not self._valid_index(index) or not isinstance(segments, (list, tuple))
+                or not 1 <= len(segments) <= MAX_VIBRATION_SEGMENTS):
+            return False
+        # Freeze the entire source, including future segments, before
+        # polling or changing any request. No mutable guest references.
+        frozen = []
+        total = 0
+        for segment in segments:
+            if not isinstance(segment, (list, tuple)) or len(segment) != 3:
+                return False
+            duration, left, right = segment
+            if (type(duration) is not int or not 1 <= duration <= MAX_VIBRATION_DURATION_TICKS
+                    or type(left) is not int or not 0 <= left <= VIBRATION_MAX
+                    or type(right) is not int or not 0 <= right <= VIBRATION_MAX):
+                return False
+            total += duration
+            frozen.append((total, left, right))
+        tick = int(self.now())
+        if not 0 <= tick <= _MAX_U64 - total:
+            return False
+        self._sync_to(tick)
+        if not self.connected[index]:
+            return False
+        absolute = tuple((tick + end, left, right) for end, left, right in frozen)
+        deadline, left, right = absolute[0]
+        self._motor_sequences[index] = (absolute, 0)
+        self._motor_deadlines[index] = deadline
+        self._motor_requests[index] = (left, right)
+        if self._xinput_enabled:
+            self._set_motor_state(index, left, right, tick)
+        return True
+
+    def vibration_sequence_state(self, index: int) -> tuple | None:
+        """One checked snapshot: active ordinal/boundaries and current motors."""
+        if not self._valid_index(index):
+            return None
+        tick = int(self.now())
+        if not 0 <= tick <= _MAX_U64:
+            return None
+        self._sync_to(tick)
+        if not self.connected[index]:
+            return None
+        sequence = self._motor_sequences[index]
+        flags = VIBRATION_ENABLED if self._xinput_enabled else 0
+        if sequence is None:
+            next_boundary = final_boundary = ordinal = count = 0
+        else:
+            segments, ordinal = sequence
+            count = len(segments)
+            next_boundary, final_boundary = segments[ordinal][0], segments[-1][0]
+            flags |= VIBRATION_SEQUENCE_ACTIVE
+        return (tick, next_boundary, final_boundary, ordinal, count,
+                *self._motor_requests[index], *self._vibration[index], flags, 0)
 
     def vibration_schedule(self, index: int) -> VibrationSchedule | None:
         """Sample one connected slot's requested/effective output together."""
@@ -1100,7 +1185,8 @@ class InputDevice:
 INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
                  "GetControllerButtons", "SetControllerVibration",
                  "GetControllerVibration", "SetControllerVibrationFor",
-                 "GetControllerVibrationSchedule", "ReadControllerButtonEvent",
+                 "GetControllerVibrationSchedule", "SetControllerVibrationSequence",
+                 "GetControllerVibrationSequenceState", "ReadControllerButtonEvent",
                  "ReadControllerVibrationEvent", "ReadControllerVibrationEvents",
                  "GetControllerVibrationEventStats",
                  "GetControllerButtonEventStats", "SetControllerDeadZones",
@@ -1308,6 +1394,35 @@ def input_services(device: InputDevice, memory):
 
     def set_controller_vibration_for(index=0, left=0, right=0, duration=0, *_rest):
         return int(device.set_vibration_for(index, left, right, duration))
+
+    def set_vibration_sequence(index=0, pointer=0, count=0, *_rest):
+        if (not device._valid_index(index) or memory is None
+                or type(pointer) is not int or pointer <= 0
+                or type(count) is not int or not 0 <= count <= _MAX_U64
+                or not 1 <= (count & 0xFFFFFFFF) <= MAX_VIBRATION_SEGMENTS):
+            return 0
+        try:
+            raw = memory.read(pointer, (count & 0xFFFFFFFF) * VIBRATION_SEGMENT_LAYOUT.size)
+        except MemoryFault:
+            return 0
+        return int(device.set_vibration_sequence(index, tuple(
+            VIBRATION_SEGMENT_LAYOUT.iter_unpack(raw))))
+
+    def get_vibration_sequence_state(index=0, pointer=0, size=0, *_rest):
+        if (not device._valid_index(index) or memory is None
+                or type(pointer) is not int or pointer <= 0
+                or type(size) is not int or not 0 <= size <= _MAX_U64
+                or (size & 0xFFFFFFFF) != VIBRATION_SEQUENCE_LAYOUT.size):
+            return 0
+        try:
+            memory.check_write(pointer, VIBRATION_SEQUENCE_LAYOUT.size)
+            state = device.vibration_sequence_state(index)
+            if state is None:
+                return 0
+            memory.write(pointer, VIBRATION_SEQUENCE_LAYOUT.pack(*state))
+        except MemoryFault:
+            return 0
+        return 1
 
     def get_controller_vibration_schedule(index=0, pointer=0, size=0, *_rest):
         if (not device._valid_index(index) or memory is None
@@ -1679,6 +1794,8 @@ def input_services(device: InputDevice, memory):
         ("input.dll", "SetControllerVibration"): set_controller_vibration,
         ("input.dll", "SetControllerVibrationFor"): set_controller_vibration_for,
         ("input.dll", "GetControllerVibrationSchedule"): get_controller_vibration_schedule,
+        ("input.dll", "SetControllerVibrationSequence"): set_vibration_sequence,
+        ("input.dll", "GetControllerVibrationSequenceState"): get_vibration_sequence_state,
         ("input.dll", "GetControllerCount"): get_controller_count,
         ("input.dll", "GetControllerState"): get_controller_state,
         ("input.dll", "GetControllerButtons"): get_controller_buttons,

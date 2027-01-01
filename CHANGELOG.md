@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Sequence up to 32 finite virtual motor pairs per controller.
+  Freeze the validated duration/level records, advance exact boundaries
+  in chronological slot order and expose one checked sequence snapshot.
+  Preserve legacy request cancellation and output gating.
+
 - Extend private read-only file range arbitration with nonblocking
   LockFileEx/UnlockFileEx shared and exclusive requests, checked
   Win64 offset records, exact one-record unlock and last-alias
