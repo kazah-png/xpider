@@ -53,6 +53,7 @@ FILE_FULL_DIRECTORY_RESTART_INFO = 15
 FILE_STORAGE_INFO = 16
 FILE_ALIGNMENT_INFO = 17
 VIRTUAL_SECTOR_BYTES = 512
+DISK_SPACE_INFORMATION_LAYOUT = struct.Struct("<11Q2I")
 STORAGE_INFO_FLAGS_ALIGNED_DEVICE = 1
 STORAGE_INFO_FLAGS_PARTITION_ALIGNED_ON_DEVICE = 2
 FILE_BYTE_ALIGNMENT = 0
@@ -1923,20 +1924,24 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             return fail(ERROR_INVALID_PARAMETER)
         return 1
 
-    def get_disk_free_space(root=0, sectors=0, sector_bytes=0, free=0, total=0,
-                            *_rest, wide=True):
-        # The legacy API describes the volume root, not an arbitrary
-        # directory. Quantize the existing logical extent to fixed sectors:
-        # this is descriptive geometry, not an allocation or disk model.
-        if type(root) is not int or root < 0:
-            return fail(ERROR_INVALID_PARAMETER)
+    def root_geometry(root, *, wide):
+        # Both root-only APIs share the same logical aggregate and fixed
+        # sector geometry. No per-file rounding or physical allocation.
+        if type(root) is not int or not 0 <= root < 1 << 64:
+            return 0, ERROR_INVALID_PARAMETER
         error = volume_root_error(root, wide=wide)
         if error:
-            return fail(error)
+            return 0, error
         capacity, error = table.volume_capacity(None)
         if error:
+            return 0, error
+        return (capacity + VIRTUAL_SECTOR_BYTES - 1) // VIRTUAL_SECTOR_BYTES, 0
+
+    def get_disk_free_space(root=0, sectors=0, sector_bytes=0, free=0, total=0,
+                            *_rest, wide=True):
+        clusters, error = root_geometry(root, wide=wide)
+        if error:
             return fail(error)
-        clusters = (capacity + VIRTUAL_SECTOR_BYTES - 1) // VIRTUAL_SECTOR_BYTES
         outputs = (sectors, sector_bytes, free, total)
         if any(type(pointer) is not int or pointer <= 0 for pointer in outputs):
             return fail(ERROR_INVALID_PARAMETER)
@@ -1951,6 +1956,28 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         for pointer, value in records:
             memory.write(pointer, struct.pack("<I", value))
         return 1
+
+    def get_disk_space_information(root=0, output=0, *_rest, wide=True):
+        # Modern HRESULT form: caller and actual capacity are identical
+        # because this immutable guest volume has no quotas or pools.
+        def hresult(error):
+            return fail(error, 0x80070000 | error)
+
+        clusters, error = root_geometry(root, wide=wide)
+        if error:
+            return hresult(error)
+        if (type(output) is not int
+                or not 0 < output <= (1 << 64) - DISK_SPACE_INFORMATION_LAYOUT.size):
+            return hresult(ERROR_INVALID_PARAMETER)
+        record = DISK_SPACE_INFORMATION_LAYOUT.pack(
+            clusters, 0, 0, clusters, 0, 0, clusters, 0, 0, 0, 0,
+            1, VIRTUAL_SECTOR_BYTES)
+        try:
+            # One complete record, including aliasing the already-read root.
+            memory.write(output, record)
+        except MemoryFault:
+            return hresult(ERROR_INVALID_PARAMETER)
+        return 0  # S_OK; retain successful last-error state.
 
     def get_disk_free_space_ex(directory=0, available=0, total=0, free=0, *_rest, wide=True):
         if type(directory) is not int or directory < 0:
@@ -2084,6 +2111,8 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             ("kernel32.dll", "GetDiskFreeSpaceW"): get_disk_free_space,
             ("kernel32.dll", "GetDiskFreeSpaceA"): partial(get_disk_free_space, wide=False),
             ("kernel32.dll", "GetDiskFreeSpaceExW"): get_disk_free_space_ex,
+            ("kernel32.dll", "GetDiskSpaceInformationW"): get_disk_space_information,
+            ("kernel32.dll", "GetDiskSpaceInformationA"): partial(get_disk_space_information, wide=False),
             ("kernel32.dll", "GetDiskFreeSpaceExA"): partial(get_disk_free_space_ex, wide=False),
         })
     return callbacks
@@ -2098,7 +2127,8 @@ FILE_TREE_SYMBOLS = ("GetCurrentDirectoryW", "SetCurrentDirectoryW", "GetFullPat
                      "GetLogicalDriveStringsA", "GetDriveTypeA", "GetVolumeInformationA",
                      "GetVolumePathNameW", "GetVolumePathNameA",
                      "GetDiskFreeSpaceW", "GetDiskFreeSpaceA",
-                     "GetDiskFreeSpaceExW", "GetDiskFreeSpaceExA")
+                     "GetDiskFreeSpaceExW", "GetDiskFreeSpaceExA",
+                     "GetDiskSpaceInformationW", "GetDiskSpaceInformationA")
 FILE_SYMBOLS = ("CreateFileW", "CreateFileA", "ReOpenFile", "OpenFileById", "ReadFile", "LockFile", "UnlockFile", "LockFileEx", "UnlockFileEx", "SetFilePointer", "SetFilePointerEx",
                 "GetFileSize", "GetFileSizeEx", "GetFileType", "GetFileAttributesW",
                 "GetFileAttributesA", "GetFileAttributesExW", "GetFileAttributesExA",

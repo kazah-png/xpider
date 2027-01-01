@@ -9422,3 +9422,18 @@ render an authored two-channel texture through all four engines.
 GPU89%, weighted57.89% (57.9% displayed) remain unchanged: complete
 decomposition within the existing fixed half-precision subset,
 not hardware parity.
+
+
+### Full descriptive disk-space record
+
+GetDiskSpaceInformationA/W now report the same immutable root geometry
+as the legacy free-space query in an exact 96-byte HRESULT record.
+Actual total, caller total and used allocation units match the
+aggregate logical byte ceiling; remaining allocation fields are zero,
+with one 512-byte sector per unit. [Five regressions](../tests/test_vfs_disk_space_information.py)
+cover root aliases, exact field layout and legacy/byte-capacity
+agreement, error HRESULT and last-error semantics, checked output spans
+including root overlap, empty/maximum and 1,024 seeded trees, and
+repeated named imports through all four engines. Storage7%, weighted
+57.89% (57.9% displayed) remain unchanged: another read-only geometry
+projection, not physical allocation, quotas or host storage.

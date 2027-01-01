@@ -3358,6 +3358,21 @@ without exposing or enumerating another real Windows heap.
   storage reuse and preserve last error on success. Invalid pointers,
   overlapping outputs or undecodable input report 87; unknown roots
   report 3, with no partial output. No host disk or allocation is added.
+- Tree-only [GetDiskSpaceInformationW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdiskspaceinformationw)
+  and its ASCII A alias use the same root validation and aggregate
+  sector ceiling as GetDiskFreeSpace. The mandatory 96-byte
+  [DISK_SPACE_INFORMATION](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/ns-fileapi-disk_space_information)
+  record contains eleven QWORDs followed by two DWORDs. Actual total,
+  caller total and used allocation units are all the rounded aggregate
+  logical extent; all available, pool-unavailable, reserve, committed
+  and pool fields are zero. The final fields give one sector per unit
+  and 512 bytes per sector. An empty tree has zero units. No quota,
+  storage pool, writable allocation or physical disk exists in this
+  model. The root is fully read before publication, permitting overlap
+  with the exact writable output. Success returns S_OK (0) and leaves
+  last error unchanged; unknown roots return 0x80070003 (last error 3),
+  invalid pointers or spans return 0x80070057 (last error 87); no partial
+  publication. These are HRESULTs, not the legacy BOOL results.
 - FileNameInfo (2) is available for live file/directory handles in the
   explicit tree, including metadata-only handles. Its
   [FILE_NAME_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_name_info)
