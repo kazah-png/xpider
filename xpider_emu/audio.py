@@ -82,6 +82,8 @@ DEVICE_AUTOMATION_LAYOUT = struct.Struct("<Q4I")
 DEVICE_MATRIX_AUTOMATION_LAYOUT = struct.Struct("<Q3I8iI")  # gain and signed matrix
 VOICE_AUX_SEND_LAYOUT = struct.Struct("<4I")  # Q16 gains, zero at primary bus
 VOICE_AUX_SEND_STATE_LAYOUT = struct.Struct("<Q6I")  # frame, primary, reserved, gains
+VOICE_AUX_SEND_RAMP_LAYOUT = struct.Struct("<8I")  # four targets, four durations
+VOICE_AUX_SEND_AUTOMATION_LAYOUT = struct.Struct("<Q14I")  # frame, primary, reserved, currents/targets/remaining
 MIX_BUS_STATE_LAYOUT = struct.Struct("<Q4I")  # frame, next/target/remaining gain, live voices
 MIX_BUS_AUTOMATION_LAYOUT = struct.Struct("<Q3I8i2I")  # gain, signed matrix, live voices
 
@@ -198,6 +200,14 @@ class VoiceAuxSendState(NamedTuple):
     gains: tuple[int, int, int, int]
 
 
+class VoiceAuxSendAutomationState(NamedTuple):
+    frame: int
+    primary: int
+    current: tuple[int, ...]
+    target: tuple[int, ...]
+    remaining: tuple[int, ...]
+
+
 class MixBusState(NamedTuple):
     frame: int
     gain: AutomationRamp
@@ -227,12 +237,13 @@ class AudioVoice:
                  "resampling_mode", "loop_start", "loop_end", "loop_remaining", "volume_ramp",
                  "channel_volume_ramp", "output_matrix", "output_matrix_ramp", "start_delay",
                  "consumed_frames", "completed_buffers",
-                 "tag", "source_format", "play_region", "completions", "completion_dropped", "mix_bus", "aux_sends")
+                 "tag", "source_format", "play_region", "completions", "completion_dropped", "mix_bus", "aux_sends", "aux_send_ramps")
 
     def __init__(self, handle: int) -> None:
         self.handle = handle
         self.mix_bus = 0
         self.aux_sends = (0,) * MIX_BUS_COUNT
+        self.aux_send_ramps = (None,) * MIX_BUS_COUNT
         self.pcm = b""
         self.frames = 0
         self.loop = False
@@ -576,6 +587,7 @@ class AudioDevice:
         self.sync()
         voice.mix_bus = bus
         voice.aux_sends = (0,) * MIX_BUS_COUNT
+        voice.aux_send_ramps = (None,) * MIX_BUS_COUNT
         return True
 
     def voice_bus(self, handle: int) -> int | None:
@@ -587,16 +599,32 @@ class AudioDevice:
 
     def set_voice_aux_sends(self, handle: int, gains) -> bool:
         """Fan out the same routed sample; primary stays at unity."""
+        return self.set_voice_aux_send_ramps(handle, gains, (0,) * MIX_BUS_COUNT)
+
+    def set_voice_aux_send_ramps(self, handle: int, targets, durations) -> bool:
+        """Atomically replace all independent auxiliary output-clock envelopes."""
         voice = self._completion_voice(handle)
-        if (voice is None or not isinstance(gains, (tuple, list))
-                or len(gains) != MIX_BUS_COUNT):
+        if (voice is None or not isinstance(targets, (tuple, list))
+                or not isinstance(durations, (tuple, list))
+                or len(targets) != MIX_BUS_COUNT or len(durations) != MIX_BUS_COUNT):
             return False
-        gains = tuple(gains)
-        if (any(type(gain) is not int or not 0 <= gain <= VOLUME_UNITY for gain in gains)
-                or gains[voice.mix_bus]):
+        targets, durations = tuple(targets), tuple(durations)
+        if (any(type(gain) is not int or not 0 <= gain <= VOLUME_UNITY for gain in targets)
+                or any(type(n) is not int or not 0 <= n <= MAX_VOLUME_RAMP_FRAMES
+                       for n in durations)
+                or targets[voice.mix_bus] or durations[voice.mix_bus]):
             return False
         self.sync()
-        voice.aux_sends = gains
+        currents, ramps = [], []
+        for current, target, duration in zip(voice.aux_sends, targets, durations):
+            if duration and current != target:
+                currents.append(current)
+                ramps.append((current, target, duration, 0))
+            else:
+                currents.append(target)
+                ramps.append(None)
+        voice.aux_sends = tuple(currents)
+        voice.aux_send_ramps = tuple(ramps)
         return True
 
     def voice_aux_send_state(self, handle: int) -> VoiceAuxSendState | None:
@@ -605,6 +633,18 @@ class AudioDevice:
             return None
         self.sync()
         return VoiceAuxSendState(self.rendered, voice.mix_bus, voice.aux_sends)
+
+    def voice_aux_send_automation_state(self, handle: int) -> VoiceAuxSendAutomationState | None:
+        voice = self._completion_voice(handle)
+        if voice is None:
+            return None
+        self.sync()
+        ramps = tuple(_automation_ramp(gain, ramp)
+                      for gain, ramp in zip(voice.aux_sends, voice.aux_send_ramps))
+        return VoiceAuxSendAutomationState(
+            self.rendered, voice.mix_bus, voice.aux_sends,
+            tuple(ramp.target[0] for ramp in ramps),
+            tuple(ramp.remaining for ramp in ramps))
 
     def set_mix_bus_volume(self, bus: int, target: int) -> bool:
         return self.set_mix_bus_volume_ramp(bus, target, 0)
@@ -1197,6 +1237,20 @@ class AudioDevice:
                     self._ramp_matrix_coefficient(start, target, duration, elapsed)
                     for start, target in zip(starts, targets))
                 voice.output_matrix_ramp = (starts, targets, duration, elapsed)
+        if any(voice.aux_send_ramps):
+            currents, ramps = [], []
+            for current, ramp in zip(voice.aux_sends, voice.aux_send_ramps):
+                if ramp is not None:
+                    start, target, duration, elapsed = ramp
+                    elapsed += output_frames
+                    if elapsed >= duration:
+                        current, ramp = target, None
+                    else:
+                        current = self._ramp_gain(start, target, duration, elapsed)
+                        ramp = (start, target, duration, elapsed)
+                currents.append(current)
+                ramps.append(ramp)
+            voice.aux_sends, voice.aux_send_ramps = tuple(currents), tuple(ramps)
         # Rate automation advances on the same output clock even when
         # idle, delayed or paused. Retain the old envelope for cursor
         # integration: a rendered frame uses its rate before advancing.
@@ -1640,7 +1694,7 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "SubmitSurround71Buffer", "QueueSurround71Buffer",
                  "SetDeviceVolume", "SetDeviceVolumeRamp", "GetDeviceVolume", "GetDeviceAutomationState",
                  "SetDeviceMatrix", "SetDeviceMatrixRamp", "GetDeviceMatrixAutomationState",
-                 "SetVoiceBus", "GetVoiceBus", "SetVoiceAuxSends", "GetVoiceAuxSendState", "SetMixBusVolume", "SetMixBusVolumeRamp", "GetMixBusState",
+                 "SetVoiceBus", "GetVoiceBus", "SetVoiceAuxSends", "GetVoiceAuxSendState", "SetVoiceAuxSendRamps", "GetVoiceAuxSendAutomationState", "SetMixBusVolume", "SetMixBusVolumeRamp", "GetMixBusState",
                  "SetMixBusMatrix", "SetMixBusMatrixRamp", "GetMixBusAutomationState",
                  "GetDeviceCaptureRange", "ReadDeviceCapture",
                  "SetVoiceVolume", "SetVoiceVolumeRamp", "SetVoiceChannelVolumes",
@@ -1875,6 +1929,29 @@ def audio_services(device: AudioDevice, memory):
             return 0
         memory.write(pointer, VOICE_AUX_SEND_STATE_LAYOUT.pack(
             state.frame, state.primary, 0, *state.gains))
+        return 1
+
+    def set_voice_aux_send_ramps(handle=0, pointer=0, size=0, *_rest):
+        size = bus_dword(size)
+        if (device._completion_voice(handle) is None or memory is None
+                or type(pointer) is not int or pointer <= 0
+                or size != VOICE_AUX_SEND_RAMP_LAYOUT.size):
+            return 0
+        try:
+            values = VOICE_AUX_SEND_RAMP_LAYOUT.unpack(memory.read(pointer, size))
+        except MemoryFault:
+            return 0
+        return int(device.set_voice_aux_send_ramps(handle, values[:4], values[4:]))
+
+    def get_voice_aux_send_automation_state(handle=0, pointer=0, size=0, *_rest):
+        if (device._completion_voice(handle) is None
+                or not automation_span(pointer, size, VOICE_AUX_SEND_AUTOMATION_LAYOUT)):
+            return 0
+        state = device.voice_aux_send_automation_state(handle)
+        if state.frame > COUNTER_MAX:
+            return 0
+        memory.write(pointer, VOICE_AUX_SEND_AUTOMATION_LAYOUT.pack(
+            state.frame, state.primary, 0, *state.current, *state.target, *state.remaining))
         return 1
 
     def set_mix_bus_volume(bus=0, target=0, *_rest):
@@ -2317,6 +2394,8 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "GetVoiceBus"): get_voice_bus,
         ("audio.dll", "SetVoiceAuxSends"): set_voice_aux_sends,
         ("audio.dll", "GetVoiceAuxSendState"): get_voice_aux_send_state,
+        ("audio.dll", "SetVoiceAuxSendRamps"): set_voice_aux_send_ramps,
+        ("audio.dll", "GetVoiceAuxSendAutomationState"): get_voice_aux_send_automation_state,
         ("audio.dll", "SetMixBusVolume"): set_mix_bus_volume,
         ("audio.dll", "SetMixBusVolumeRamp"): set_mix_bus_volume_ramp,
         ("audio.dll", "GetMixBusState"): get_mix_bus_state,

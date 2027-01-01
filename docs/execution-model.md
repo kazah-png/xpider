@@ -6212,9 +6212,10 @@ without exposing or enumerating another real Windows heap.
   unclipped sum, before that bus's own matrix/gain stage. This
   allows the same voice to reach several independently processed
   buses without extra source consumption or duplicate completion
-  records. Auxiliary sends are static until replaced or cleared by
-  SetVoiceBus, persist across queued/replacement buffers, pause,
-  delay and stop, and are cleared by release/handle reuse.
+  records. An immediate SetVoiceAuxSends cancels all previous send
+  envelopes; SetVoiceBus (even the same primary) clears them and
+  restores exclusive routing. Sends persist across queued/replacement
+  buffers, pause, delay and stop, and are cleared by release/handle reuse.
   `GetVoiceAuxSendState(handle, address, size)` returns one exact
   32-byte snapshot: QWORD output boundary, DWORD primary index,
   DWORD reserved zero and four unsigned Q16 auxiliary gains.
@@ -6222,7 +6223,28 @@ without exposing or enumerating another real Windows heap.
   and rejects boundaries outside QWORD range. Both calls return
   one on success, zero on failure; size follows the existing checked
   low-DWORD convention. Bus snapshots count each routed voice once
-  per destination, even if its other gains currently silence it.
+  per destination using its current nonzero auxiliary gain or
+  primary connection, even if its other gains currently silence it.
+  `SetVoiceAuxSendRamps(handle, address, size)` reads exactly
+  32 bytes as four target Q16 DWORDs then four independent output-frame
+  duration DWORDs (0..480,000). Both primary entries must be zero.
+  All eight fields and the entire readable span are checked before
+  syncing, then the four envelopes are installed together at the
+  reached boundary; duration zero or equal target settles immediately.
+  The next output frame uses the reached current value; the envelope
+  advances afterward using nearest integer interpolation of the original
+  start and target, with ties upward. Different sends can finish at
+  different frames without altering the primary route or source cursor.
+  Ramps follow output time even while paused, delayed, idle, stopped
+  or skipping capture frames. `GetVoiceAuxSendAutomationState`
+  returns exactly 64 bytes: QWORD output boundary, DWORD primary index,
+  DWORD zero, four current gains, four targets and four remaining
+  durations. Completed/disabled envelopes report target=current and
+  remaining zero. It checks writable span and handle before sync,
+  rejecting an unrepresentable QWORD boundary. The original 32-byte
+  snapshot still reports only reached current gains. Bus voice counts
+  therefore rise when a ramp first reaches a nonzero gain, not at
+  its installation, and fall when it arrives at zero.
   No recursive routing, effects, native API or host endpoint.
 - Each bus starts with its own signed Q16.16 identity stereo
   matrix. `SetMixBusMatrix(bus, address, size)` and
