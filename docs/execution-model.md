@@ -1647,6 +1647,29 @@ available; the runtime does not require host ADX or change CPUID.
   All four return 1 on success, 0 on failure; success preserves last
   error. No dynamic priority calculation, runnable-state, clock,
   accounting or schedule change, and no host priority interfaces.
+- With `--win32-threads`, the class-zero memory-priority subset of
+  [GetThreadInformation](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadinformation),
+  [SetThreadInformation](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setthreadinformation),
+  [GetProcessInformation](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocessinformation)
+  and [SetProcessInformation](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setprocessinformation)
+  accepts only the documented
+  [MEMORY_PRIORITY_INFORMATION](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/ns-processthreadsapi-memory_priority_information)
+  record: a single little-endian DWORD 1..5, initially 5.
+  Class and size use the low DWORD, with class 0 and size exactly 4.
+  The process target is the current-process pseudo handle; thread
+  targets use current-thread or a retained issued handle. In this
+  bounded descriptive model the process setting supplies the default
+  for new and inherited live threads, including suspended workers and
+  workers with closed references. A thread setter records an explicit
+  independent value even if it equals the current default; later process
+  changes leave explicit overrides alone. Exited threads retain the last
+  recorded value, readable through valid retained handles; they cannot
+  be modified. Checked readable/writable spans and valid values are
+  required before changing or publishing a record. Errors are 6 (wrong
+  handle) and 87 (other class, size, value or span); success returns 1
+  and preserves last error. All other information classes are rejected.
+  These metadata values do not alter allocation, residency, page
+  trimming, memory permissions, CPU priority, scheduling, or host state.
 - With `--win32-threads`,
   [GetThreadGroupAffinity](https://learn.microsoft.com/windows/win32/api/processtopologyapi/nf-processtopologyapi-getthreadgroupaffinity),
   [SetThreadGroupAffinity](https://learn.microsoft.com/windows/win32/api/processtopologyapi/nf-processtopologyapi-setthreadgroupaffinity)

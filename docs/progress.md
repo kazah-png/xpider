@@ -9207,3 +9207,18 @@ raster, multisample and authored four-engine boundary checks to
 all three views. The GPU estimate remains 89% (weighted 57.83%):
 additional views within existing byte-domain sampling, not hardware
 formats, scheduling or new render targets.
+
+
+### Descriptive process and thread memory priority
+
+The four Get/Set{Process,Thread}Information imports now accept only
+the public class-zero four-byte memory-priority record (1..5). The
+process default updates inherited live values and new workers;
+explicit thread overrides, closed-reference lifetime and exited
+history remain independently coherent. [Six regressions](../tests/test_memory_priority.py)
+cover inheritance and a 4,096-operation independent ledger, exit
+history, exact input/output permissions and malformed records,
+round-robin/accounting invariance, and repeated authored imports
+through all execution selections. Kernel50%, weighted57.83% stay
+unchanged: descriptive service coverage, not a working-set manager,
+page trimming, scheduling, host priority or platform policy.

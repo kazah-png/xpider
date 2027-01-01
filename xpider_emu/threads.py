@@ -46,6 +46,10 @@ PROCESS_PRIORITY_BASE = {0x40: 4, 0x4000: 6, NORMAL_PRIORITY_CLASS: 8,
                          0x8000: 10, 0x80: 13, REALTIME_PRIORITY_CLASS: 24}
 THREAD_PRIORITIES = frozenset((-15, -2, -1, 0, 1, 2, 15))
 
+# Only the descriptive memory-priority information class is supported.
+MEMORY_PRIORITY_CLASS = 0
+MEMORY_PRIORITY_NORMAL = 5
+MEMORY_PRIORITIES = frozenset(range(1, MEMORY_PRIORITY_NORMAL + 1))
 THREAD_PRIORITY_ERROR_RETURN = 0x7FFFFFFF
 # The only valid affinity in the single-logical-processor guest.
 THREAD_AFFINITY_MASK = (1 << SYNTHETIC_LOGICAL_PROCESSORS) - 1
@@ -68,6 +72,8 @@ THREAD_SYMBOLS = frozenset(("CreateThread", "GetCurrentThread", "GetCurrentThrea
                             "SuspendThread", "ResumeThread", "GetThreadPriority", "SetThreadPriority",
                             "GetThreadPriorityBoost", "SetThreadPriorityBoost",
                             "GetProcessPriorityBoost", "SetProcessPriorityBoost",
+                            "GetThreadInformation", "SetThreadInformation",
+                            "GetProcessInformation", "SetProcessInformation",
                             "GetPriorityClass", "SetPriorityClass",
                             "GetThreadGroupAffinity", "SetThreadGroupAffinity", "SetThreadAffinityMask",
                             "GetThreadIdealProcessorEx", "SetThreadIdealProcessorEx",
@@ -121,6 +127,8 @@ class ThreadState:
         self.execution_ticks = 0
         self.priority = 0  # normal relative priority, not inherited from the creator
         self.priority_boost_disabled = False
+        self.memory_priority = MEMORY_PRIORITY_NORMAL
+        self.memory_priority_override = False
         self.description = b""  # guest WCHAR units, independently assigned
         self.stack_bounds: tuple[int, int] | None = None  # immutable allocation geometry
 
@@ -170,6 +178,7 @@ class Scheduler:
         self._yield_requested = False
         self.idle_ticks = 0
         self.priority_class = NORMAL_PRIORITY_CLASS
+        self.memory_priority = MEMORY_PRIORITY_NORMAL
         self.priority_boost_disabled = False
         self.adopt_current()
         self.threads[0].stack_bounds = main_stack_bounds
@@ -178,6 +187,7 @@ class Scheduler:
         """Record the running CPU as the first thread."""
         thread = ThreadState()
         thread.priority_boost_disabled = self.priority_boost_disabled
+        thread.memory_priority = self.memory_priority
         thread.capture(self.cpu)
         thread.creation_tick = self.cpu.tsc
         self.threads.append(thread)
@@ -212,6 +222,7 @@ class Scheduler:
         thread = ThreadState()
         thread.stack_bounds = stack, top
         thread.priority_boost_disabled = self.priority_boost_disabled
+        thread.memory_priority = self.memory_priority
         thread.capture(self.cpu)          # inherit the current register file
         thread.creation_tick = self.cpu.tsc
         thread.regs["rcx"] = parameter & ((1 << 64) - 1)
@@ -676,6 +687,77 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None, *
                 thread.priority_boost_disabled = disabled
         return 1
 
+    def memory_priority_span(info_class, pointer, size):
+        if (type(info_class) is not int or not 0 <= info_class < 1 << 64
+                or info_class & 0xFFFFFFFF != MEMORY_PRIORITY_CLASS
+                or type(size) is not int or not 0 <= size < 1 << 64
+                or size & 0xFFFFFFFF != 4
+                or type(pointer) is not int or not 0 < pointer <= (1 << 64)-4):
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return False
+        return True
+
+    def write_memory_priority(info_class, output, size, priority):
+        if not memory_priority_span(info_class, output, size):
+            return 0
+        try:
+            scheduler.memory.write(output, priority.to_bytes(4, "little"))
+        except MemoryFault:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return 0
+        return 1
+
+    def read_memory_priority(info_class, source, size):
+        if not memory_priority_span(info_class, source, size):
+            return None
+        try:
+            priority = int.from_bytes(scheduler.memory.read(source, 4), "little")
+        except MemoryFault:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return None
+        if priority not in MEMORY_PRIORITIES:
+            set_last_error(ERROR_INVALID_PARAMETER)
+            return None
+        return priority
+
+    def get_thread_information(handle=0, info_class=0, output=0, size=0, *_args):
+        thread = boost_target(handle)
+        return 0 if thread is None else write_memory_priority(info_class, output, size, thread.memory_priority)
+
+    def set_thread_information(handle=0, info_class=0, source=0, size=0, *_args):
+        thread = boost_target(handle, mutating=True)
+        if thread is None:
+            return 0
+        priority = read_memory_priority(info_class, source, size)
+        if priority is None:
+            return 0
+        thread.memory_priority = priority
+        thread.memory_priority_override = True
+        return 1
+
+    def get_process_information(handle=0, info_class=0, output=0, size=0, *_args):
+        if type(handle) is not int or handle != CURRENT_PROCESS:
+            set_last_error(ERROR_INVALID_HANDLE)
+            return 0
+        return write_memory_priority(info_class, output, size, scheduler.memory_priority)
+
+    def set_process_information(handle=0, info_class=0, source=0, size=0, *_args):
+        if type(handle) is not int or handle != CURRENT_PROCESS:
+            set_last_error(ERROR_INVALID_HANDLE)
+            return 0
+        priority = read_memory_priority(info_class, source, size)
+        if priority is None:
+            return 0
+        # The model treats a process change as a new default for future
+        # and currently inherited live threads; explicit overrides and
+        # exited history remain unchanged.
+        scheduler.memory_priority = priority
+        for index, thread in enumerate(scheduler.threads):
+            if (not thread.memory_priority_override
+                    and not (scheduler.cpu.halted if index == scheduler.index else thread.halted)):
+                thread.memory_priority = priority
+        return 1
+
     def affinity_target(handle, *, mutating=False):
         index = thread_index(handle)
         if index is None or (mutating and (scheduler.cpu.halted if index == scheduler.index
@@ -921,6 +1003,10 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None, *
         "GetThreadPriorityBoost": get_thread_priority_boost,
         "SetThreadPriorityBoost": set_thread_priority_boost,
         "GetProcessPriorityBoost": get_process_priority_boost,
+        "GetThreadInformation": get_thread_information,
+        "SetThreadInformation": set_thread_information,
+        "GetProcessInformation": get_process_information,
+        "SetProcessInformation": set_process_information,
         "SetProcessPriorityBoost": set_process_priority_boost,
         "GetThreadGroupAffinity": get_thread_group_affinity,
         "SetThreadGroupAffinity": set_thread_group_affinity,

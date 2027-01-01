@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Admit class-zero process/thread memory-priority information as
+  descriptive guest metadata: checked four-byte values, process default
+  and independent explicit thread overrides, retained exit history.
+  No working-set, permission, scheduling or host memory changes.
+
 - Sample three packed linear two-byte texture views: blue-low B5G6R5,
   B5G5R5A1 and B4G4R4A4. Project exact normalized fields to RGBA8 before
   swizzle and filtering, with complete encoded spans in pitched, mip,
