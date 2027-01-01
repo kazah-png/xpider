@@ -210,6 +210,10 @@ TEXTURE_BGRA8_SRGB = 11
 TEXTURE_BC1_SRGB = 12
 TEXTURE_BC2_SRGB = 13
 TEXTURE_BC3_SRGB = 14
+TEXTURE_R16_UNORM = 15
+TEXTURE_RG16_UNORM = 16
+TEXTURE_RGBA16_UNORM = 17
+TEXTURE_RGB10A2_UNORM = 18
 _SRGB_BASE_FORMATS = {
     TEXTURE_RGBA8_SRGB: TEXTURE_RGBA8,
     TEXTURE_BGRA8_SRGB: TEXTURE_BGRA8,
@@ -222,6 +226,8 @@ _TEXTURE_LAYOUTS = ((1, 4, 4), (1, 4, 4), (1, 1, 1), (1, 2, 2), (1, 8, 4), (4, 8
                     (4, 16, 16), (4, 16, 16), (4, 8, 8), (4, 16, 16))
 _TEXTURE_LAYOUTS += tuple(_TEXTURE_LAYOUTS[fmt]
                           for fmt in _SRGB_BASE_FORMATS.values())
+# Little-endian word channels, or one packed DWORD.
+_TEXTURE_LAYOUTS += ((1, 2, 2), (1, 4, 2), (1, 8, 2), (1, 4, 4))
 
 
 def _srgb_linear_value(encoded: int, maximum: int) -> int:
@@ -1822,6 +1828,23 @@ class GpuDevice:
         rgb = cls._bc_color_texel(data[8:], x, y, force_four=True) & 0xFFFFFF
         return rgb | (alpha << 24)
 
+    @staticmethod
+    def _wide_unorm_texel(data: bytes, format_id: int) -> int:
+        """Project wide linear UNORM inputs to the synthetic RGBA8 sampler."""
+        if format_id == TEXTURE_RGB10A2_UNORM:
+            word = int.from_bytes(data, "little")
+            # R is the least-significant field; alpha occupies bits 30:31.
+            fields = ((word & 1023, 1023), ((word >> 10) & 1023, 1023),
+                      ((word >> 20) & 1023, 1023), (word >> 30, 3))
+        else:
+            fields = tuple((value, 65535) for value, in struct.iter_unpack("<H", data))
+        # Integer nearest rounding per component, before swizzle and the
+        # existing byte-domain filter. Missing RGB are zero, alpha opaque.
+        channels = [0, 0, 0, 255]
+        for i, (value, maximum) in enumerate(fields):
+            channels[i] = (value * 255 + maximum // 2) // maximum
+        return int.from_bytes(bytes(channels), "little")
+
     def _texel(self, offset: int, pitch: int, u: int | None, v: int | None) -> int:
         if u is None or v is None:
             rgba = (self._depth_texel(self.depth_texture_compare[3])
@@ -1846,6 +1869,9 @@ class GpuDevice:
             rgba = r | (g << 8) | (b << 16) | (a << 24)
         elif format_id in (TEXTURE_R8, TEXTURE_RG8):
             rgba = 0xFF000000 | int.from_bytes(data, "little")
+        elif format_id in (TEXTURE_R16_UNORM, TEXTURE_RG16_UNORM,
+                           TEXTURE_RGBA16_UNORM, TEXTURE_RGB10A2_UNORM):
+            rgba = self._wide_unorm_texel(data, format_id)
         elif format_id == TEXTURE_D32S8:
             # The full eight-byte record was read, but its stencil DWORD
             # is not sampled. Compare before bilinear or mip filtering.

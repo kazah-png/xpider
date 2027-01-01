@@ -4998,7 +4998,12 @@ without exposing or enumerating another real Windows heap.
   4x4 red-and-green block). IDs 10 RGBA8_SRGB, 11 BGRA8_SRGB,
   12 BC1_SRGB, 13 BC2_SRGB and 14 BC3_SRGB have the same encoded
   layouts as their corresponding non-sRGB formats.
-  Colour offsets and pitches must be multiples of the texel size;
+  IDs 15 R16_UNORM, 16 RG16_UNORM, 17 RGBA16_UNORM and 18
+  RGB10A2_UNORM add ordinary linear wide-component views (2, 4, 8
+  and 4 bytes per texel). The word-channel views require two-byte
+  alignment rather than full-texel alignment; the packed DWORD requires
+  four-byte alignment. Other uncompressed colour offsets and pitches
+  must be multiples of the texel size;
   D32/S8 offsets and pitches require DWORD alignment (the snapshot
   command uses this alignment). For uncompressed formats, each visible row
   occupies width times the encoded texel size. The complete pitched
@@ -5013,6 +5018,19 @@ without exposing or enumerating another real Windows heap.
   Explicit sRGB output and mip-generation commands do not introduce
   compressed render targets, compressed mip generation, hardware layouts
   or native surface descriptors.
+- The wide linear views decode little-endian R, RG or RGBA words,
+  or a single little-endian 10:10:10:2 DWORD with R in bits 0..9, G in
+  10..19, B in 20..29 and A in 30..31, based on the public
+  [DXGI format descriptions](https://learn.microsoft.com/en-us/windows/win32/api/dxgiformat/ne-dxgiformat-dxgi_format).
+  The IDs above are local synthetic command values, **not DXGI enum
+  values**. Each normalized component is projected to the nearest byte
+  using integer arithmetic, with 65535, 1023 or 3 as its maximum. Missing
+  RGB components are zero and missing alpha is opaque. This projection
+  occurs before swizzle, byte-domain filtering, mip selection and
+  fragment operations, including explicit multisample draws.
+  It is not full-precision hardware sampling, an HDR render target, or
+  a resource/container parser. Encoded pitched/mip/array spans and
+  feedback checks use the full original texel size; bytes remain unchanged.
 - BC1 stores an eight-byte little-endian block per 4x4 logical texels:
   two RGB565 endpoints followed by sixteen two-bit selectors, low bits
   first in row-major order. Expand endpoints by repeating the high bits
