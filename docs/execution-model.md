@@ -4478,6 +4478,20 @@ without exposing or enumerating another real Windows heap.
   clears the active destination high half, leaves inactive dwords
   and VCC/SCC unchanged and rejects modifiers and unused fields.
   No programmable FP mode or hardware parity is asserted.
+  The ordinary [V_FREXP_MANT_F16 and V_FREXP_EXP_I16_F16](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=156)
+  opcodes 89 and 90 (promoted VOP3A 473 and 474) split each finite
+  nonzero binary16 operand exactly into a normalized signed
+  significand of magnitude [0.5, 1) and a signed low-WORD exponent.
+  Subnormals are normalized from the highest set fraction bit. Both
+  signed zeros, infinities and all NaN payloads select the original
+  low word and exponent zero, matching the existing FP32 selection
+  rule rather than the canonical arithmetic NaN rule. Typed constants,
+  low-word operands, active high-half clearing, unchanged inactive
+  lanes and VCC/SCC, and rejection of modifiers follow the existing
+  ordinary half model. Reassembly using V_LDEXP_F16 reconstructs
+  every finite binary16 word and infinities; it canonicalizes NaNs
+  because scaling is arithmetic. No programmable FP mode or physical
+  GPU validation is implied.
   Unmodified [V_LDEXP_F16](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=144)
   (VOP2 59, promoted VOP3A 315) and
   [V_LDEXP_F32](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=192)

@@ -270,6 +270,7 @@ V_FFBL_B32 = 58
 V_FFBH_I32 = 59
 V_FREXP_EXP_I32_F32 = 63
 V_FREXP_MANT_F32 = 64
+V_FREXP_MANT_F16, V_FREXP_EXP_I16_F16 = 89, 90
 V_FLOOR_F16, V_CEIL_F16, V_TRUNC_F16 = 91, 92, 93
 V_RNDNE_F16, V_FRACT_F16 = 94, 95
 HALF_ROUND = frozenset((V_FLOOR_F16, V_CEIL_F16, V_TRUNC_F16,
@@ -609,6 +610,32 @@ def _round_half_units(magnitude: int, fractional_bits: int, sign: int) -> int:
 
 
 
+def _frexp_f16(raw: int) -> tuple[int, int]:
+    """Normalized binary16 significand and signed low-WORD exponent."""
+    raw &= 0xffff
+    magnitude = raw & 0x7fff
+    if not magnitude or magnitude >= 0x7c00:
+        # Like FP32 FREXP this selects, rather than computes, the input
+        # special value. Preserve signed zero and every NaN payload.
+        return raw, 0
+    field, fraction = magnitude >> 10, magnitude & 1023
+    if field:
+        power = field - 14
+    else:
+        # The highest nonzero bit of an exact subnormal becomes the
+        # implicit leading bit of the significand in [0.5, 1).
+        width = fraction.bit_length()
+        power = width - 24
+        fraction = (fraction << (11 - width)) & 1023
+    return (raw & 0x8000) | 0x3800 | fraction, power & 0xffff
+
+
+HALF_DECOMPOSE = {
+    V_FREXP_MANT_F16: lambda a: _frexp_f16(a)[0],
+    V_FREXP_EXP_I16_F16: lambda a: _frexp_f16(a)[1],
+}
+
+
 def _round_f16(op: int, value: int) -> int:
     """Integral or DX fractional rounding on the exact binary16 grid."""
     sign, magnitude = value & 0x8000, value & 0x7fff
@@ -884,6 +911,7 @@ UNARY_VOP1 = {V_MOV_B32: "move",
               **dict.fromkeys(CONVERSIONS, "convert"),
               **dict.fromkeys(FLOAT_ROUND, "float-round"),
               **dict.fromkeys(HALF_ROUND, "half-round"),
+              **dict.fromkeys(HALF_DECOMPOSE, "half-decompose"),
               **dict.fromkeys(FLOAT_DECOMPOSE, "float-decompose"),
               **dict.fromkeys(UNARY_BITS, "unary-bits")}
 VOP3_UNARY = {384 + op: op for op in UNARY_VOP1}
@@ -2295,6 +2323,10 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
             if src0 in FLOAT_INLINE:
                 left = (single_to_half(FLOAT_INLINE[src0], 0),) * WAVE_LANES
             values = tuple(_round_f16(op, a) for a in left)
+        elif kind == "half-decompose":
+            if src0 in FLOAT_INLINE:
+                left = (single_to_half(FLOAT_INLINE[src0], 0),) * WAVE_LANES
+            values = tuple(HALF_DECOMPOSE[op](a) for a in left)
         elif kind == "float-decompose":
             values = tuple(FLOAT_DECOMPOSE[op](a) for a in left)
         elif kind == "unary-bits":

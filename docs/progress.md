@@ -9405,3 +9405,20 @@ four-slot seeded ledgers, and repeated imports across four engines.
 Input31%, weighted57.89% (57.9% displayed) remain unchanged: richer
 consumption of the existing synthetic input queues, not a new input
 source or host controller integration.
+
+
+### Half-precision significand and exponent
+
+The ordinary V_FREXP_MANT_F16 and V_FREXP_EXP_I16_F16 compact and
+promoted forms now split binary16 words exactly, normalizing every
+subnormal without flushing it. Signed zeros, infinities and NaN
+payloads retain their original significand word and exponent zero.
+[Five regressions](../tests/test_rdna_half_decompose.py) compare all
+65,536 half patterns against the independent math.frexp/struct
+reference in both encodings and reassemble all patterns using the
+existing scaling operation, test signed exponent endpoints, typed
+constants, EXEC masking and aliases, reject reserved fields, and
+render an authored two-channel texture through all four engines.
+GPU89%, weighted57.89% (57.9% displayed) remain unchanged: complete
+decomposition within the existing fixed half-precision subset,
+not hardware parity.
