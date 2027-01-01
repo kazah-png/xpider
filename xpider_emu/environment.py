@@ -15,7 +15,7 @@ ENVIRONMENT_SYMBOLS = ("GetCommandLineW", "GetEnvironmentVariableW",
                        "SetStdHandle", "SetStdHandleEx",
                        "GetEnvironmentVariableA", "ExpandEnvironmentStringsA",
                        "SetEnvironmentVariableA", "GetEnvironmentStringsA",
-                       "FreeEnvironmentStringsA", "GetCommandLineA")
+                       "FreeEnvironmentStringsA", "GetCommandLineA", "SetEnvironmentStringsW")
 MAX_STRING_BYTES = MAX_ENVIRONMENT_BYTES
 # Separate from the bounded file-view, heap, and VRAM arenas.
 ENVIRONMENT_COPY_BASE = 0x7FF700000000
@@ -89,6 +89,40 @@ def _read_ascii(memory, pointer):
             return raw.decode("ascii"), len(raw) + 1
         raw += chunk
     raise ValueError("unterminated input string")
+
+
+def _read_environment_block(memory, pointer):
+    """Snapshot a complete bounded UTF-16LE double-NUL block."""
+    if type(pointer) is not int or not 0 < pointer < 1 << 64:
+        raise ValueError("invalid environment block pointer")
+    raw = bytearray()
+    previous_zero = False
+    for offset in range(0, MAX_ENVIRONMENT_BYTES, 2):
+        unit = memory.read(pointer + offset, 2)
+        raw.extend(unit)
+        zero = unit == bytes(2)
+        if zero and previous_zero:
+            # Require one complete readable span, not an accidental
+            # sequence assembled across distinct adjacent mappings.
+            memory.check_read(pointer, len(raw))
+            break
+        previous_zero = zero
+    else:
+        raise OverflowError("environment block exceeds byte limit")
+    text = raw[:-4].decode("utf-16-le")
+    if not text:
+        return {}
+    result = {}
+    folded = set()
+    for entry in text.split("\0"):
+        name, sep, value = entry.partition("=")
+        if not name or not sep or name.casefold() in folded:
+            raise ValueError("invalid or duplicate environment name")
+        if len(result) >= MAX_ENVIRONMENT_ENTRIES:
+            raise OverflowError("environment block exceeds entry limit")
+        result[name] = value
+        folded.add(name.casefold())
+    return result
 
 
 def _expand(text, values):
@@ -323,18 +357,12 @@ def environment_services(memory, startup, environment, *, set_last_error=None,
         return 1
 
     def set_variable(name_pointer, value_pointer, *_args, ansi=False):
-        nonlocal environment, values, block, current_address, current_token
-        # This operation requires a checked binding to ProcessParameters.
         reader = _read_ascii if ansi else _read_wide
         try:
             name, _ = reader(memory, name_pointer)
             if not name or "=" in name or type(value_pointer) is not int:
                 return fail(ERROR_INVALID_PARAMETER)
             value = None if value_pointer == 0 else reader(memory, value_pointer)[0]
-            if (environment_pointer is None
-                    or int.from_bytes(memory.read(environment_pointer, 8), "little") != current_address):
-                return fail(ERROR_INVALID_PARAMETER)
-            memory.check_write(environment_pointer, 8)
         except (MemoryFault, ValueError):
             return fail(ERROR_INVALID_PARAMETER)
         # Preserve the first spelling of a case-insensitive name. A null
@@ -346,6 +374,28 @@ def environment_services(memory, startup, environment, *, set_last_error=None,
             updated.pop(original, None)
         else:
             updated[original] = value
+        return publish_environment(updated)
+
+    def set_environment_strings(pointer=0, *_args):
+        try:
+            updated = _read_environment_block(memory, pointer)
+        except (MemoryFault, ValueError):
+            return fail(ERROR_INVALID_PARAMETER)
+        except OverflowError:
+            return fail(ERROR_NOT_ENOUGH_MEMORY)
+        return publish_environment(updated)
+
+    def publish_environment(updated):
+        nonlocal environment, values, block, current_address, current_token
+        # Both mutation forms use the same checked ProcessParameters
+        # binding, read-only alternating mappings and ownership rollback.
+        try:
+            if (environment_pointer is None
+                    or int.from_bytes(memory.read(environment_pointer, 8), "little") != current_address):
+                return fail(ERROR_INVALID_PARAMETER)
+            memory.check_write(environment_pointer, 8)
+        except (MemoryFault, ValueError):
+            return fail(ERROR_INVALID_PARAMETER)
         if updated == environment:
             return 1
         try:
@@ -394,7 +444,7 @@ def environment_services(memory, startup, environment, *, set_last_error=None,
                               lambda *args: set_variable(*args, ansi=True),
                               lambda *args: get_strings(*args, ansi=True),
                               lambda *args: free_strings(*args, ansi=True),
-                              get_command_line_a))}
+                              get_command_line_a, set_environment_strings))}
     services.update(text_services(memory, set_last_error=set_last_error))
     return services
 

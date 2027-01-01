@@ -9437,3 +9437,20 @@ including root overlap, empty/maximum and 1,024 seeded trees, and
 repeated named imports through all four engines. Storage7%, weighted
 57.89% (57.9% displayed) remain unchanged: another read-only geometry
 projection, not physical allocation, quotas or host storage.
+
+
+### Whole environment replacement
+
+SetEnvironmentStringsW now accepts one bounded contiguous double-NUL
+UTF-16 block, validates every entry and case-folded identity, and
+replaces the full synthetic environment through the same transaction
+as individual setters. New spelling, empty values and empty blocks
+are supported; snapshots survive and malformed or over-budget inputs
+leave the current mapping and ProcessParameters pointer unchanged.
+[Six regressions](../tests/test_environment_replace.py) cover 1,024 seeded
+replacements and independent lookup/expansion/PEB ledgers, malformed
+UTF-16, duplicate names, exact byte/entry limits, owned-copy and
+current-block sources, allocation and ownership rollback, and
+repeated authored imports through all four engines. Kernel50%,
+weighted57.89% (57.9% displayed) remain unchanged: broader environment
+mutation, not host or cross-process environment access.

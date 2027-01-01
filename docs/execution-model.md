@@ -2138,6 +2138,24 @@ available; the runtime does not require host ADX or change CPUID.
   return 0/error 87; exhaustion returns 0/error 8. Success returns 1 and
   preserves optional thread last error. See the public
   [setter](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-setenvironmentvariablew).
+  [SetEnvironmentStringsW](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-setenvironmentstringsw)
+  additionally replaces the complete process-local environment in one
+  transaction. Read one exact contiguous UTF-16LE block through the
+  first double NUL, including two NUL code units for an empty block.
+  Each entry must have a nonempty name and an equals delimiter; the
+  value may be empty or contain further equals signs. Input order is
+  arbitrary; names retain the supplied spelling and the published
+  block is sorted by the existing encoder. Reject duplicate
+  case-folded names, invalid Unicode, malformed or split spans with
+  error 87, and exhaustion of the 64 KiB/4,096-entry budget with
+  error 8. Bytes after the terminator are not read or published.
+  All parsing completes before the same checked Environment pointer
+  update, ownership rollback and quota admission used by individual
+  setters. A matching environment is a successful no-op. A readable
+  old owned copy or suffix of the current immutable block can be
+  the source; copies remain independently owned and immutable.
+  Success returns 1, retains last error and changes only the synthetic
+  process environment, never host or other process variables.
   The [A query](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-getenvironmentvariablea),
   [A expansion](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-expandenvironmentstringsa)
   and [A setter](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-setenvironmentvariablea)
