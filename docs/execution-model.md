@@ -6109,12 +6109,13 @@ without exposing or enumerating another real Windows heap.
   control over the host audio endpoint.
 - Four fixed synthetic stereo mix buses (indices 0–3) start with
   unity gain. Each new voice routes to bus 0; `SetVoiceBus(handle, bus)`
-  assigns one bus after synchronizing all elapsed frames under the
-  old route. This assignment persists through replacement, queued
+  assigns one exclusive primary bus after synchronizing all elapsed frames
+  under the old route, clearing any auxiliary sends even if the primary
+  is unchanged. This assignment persists through replacement, queued
   buffers, pause, delay and stop; release removes it and reuse starts
   at bus 0. No cursor, loop, delay, completion or voice envelope
   changes as a result of routing. `GetVoiceBus(handle)` synchronizes
-  and returns the bus index, or QWORD all-ones for an invalid handle.
+  and returns the primary bus index, or QWORD all-ones for an invalid handle.
   `SetMixBusVolume(bus, target)` and
   `SetMixBusVolumeRamp(bus, target, frames)` adjust each bus's
   independent Q16 gain, with the low DWORD target clamped to
@@ -6127,7 +6128,8 @@ without exposing or enumerating another real Windows heap.
   Invalid handles, indices or durations fail before synchronization.
   At each frame, route and round each voice using the existing
   master/channel/matrix equation; sum its routed samples in the
-  assigned bus without saturation. Apply its bus matrix and gain
+  primary bus without saturation and any independently scaled auxiliary
+  sends in their destination buses. Apply its bus matrix and gain
   before one rounding (nearest, ties away from zero), sum all
   unclipped bus results, then apply the device matrix and gain together
   and saturate once to s16. Identity matrices and unity bus gains are bit-exact with the
@@ -6135,11 +6137,36 @@ without exposing or enumerating another real Windows heap.
   `GetMixBusState(bus, address, size)` checks the complete writable
   24-byte record before synchronization. Its exact layout is a
   QWORD absolute frame boundary and four DWORDs: next-frame gain,
-  target gain, remaining ramp frames and live assigned voice count
-  (including idle and paused voices). Do not publish a boundary
+  target gain, remaining ramp frames and live routed voice count
+  (primary or nonzero auxiliary send, including idle and paused voices). Do not publish a boundary
   outside QWORD range. Valid setters and snapshot return 1, invalid
   return 0. This introduces a single bounded submix layer, not
   arbitrary routing graphs, effects, native XAudio2 or host output.
+- `SetVoiceAuxSends(handle, address, size)` replaces the independent
+  auxiliary fan-out vector of one voice at the synchronized output
+  boundary. Read exactly 16 bytes (four little-endian unsigned Q16
+  gain DWORDs, one per bus, each 0..65536); the primary-bus entry
+  must be zero because the primary connection remains unity. An
+  invalid handle, span, size or coefficient fails before sync.
+  Every source frame is evaluated, routed by the voice's existing
+  master/channel/matrix settings and advanced exactly once.
+  Each nonzero auxiliary gain scales the already-rounded stereo
+  pair (nearest, ties away from zero) into its destination's
+  unclipped sum, before that bus's own matrix/gain stage. This
+  allows the same voice to reach several independently processed
+  buses without extra source consumption or duplicate completion
+  records. Auxiliary sends are static until replaced or cleared by
+  SetVoiceBus, persist across queued/replacement buffers, pause,
+  delay and stop, and are cleared by release/handle reuse.
+  `GetVoiceAuxSendState(handle, address, size)` returns one exact
+  32-byte snapshot: QWORD output boundary, DWORD primary index,
+  DWORD reserved zero and four unsigned Q16 auxiliary gains.
+  It validates the complete writable span before synchronization
+  and rejects boundaries outside QWORD range. Both calls return
+  one on success, zero on failure; size follows the existing checked
+  low-DWORD convention. Bus snapshots count each routed voice once
+  per destination, even if its other gains currently silence it.
+  No recursive routing, effects, native API or host endpoint.
 - Each bus starts with its own signed Q16.16 identity stereo
   matrix. `SetMixBusMatrix(bus, address, size)` and
   `SetMixBusMatrixRamp(bus, address, size, frames)` read exactly
@@ -6160,8 +6187,8 @@ without exposing or enumerating another real Windows heap.
   writable 60-byte record before synchronization; little-endian
   layout is QWORD frame, three DWORDs next/target/remaining gain,
   four signed next matrix coefficients, four signed target
-  coefficients, DWORD remaining matrix frames and DWORD assigned
-  voice count. It rejects a frame beyond QWORD and preserves the
+  coefficients, DWORD remaining matrix frames and DWORD routed
+  voice count (primary or nonzero auxiliary send). It rejects a frame beyond QWORD and preserves the
   separate 24-byte GetMixBusState layout. Matrix setters and
   snapshot return one on success, zero on failure. There is no
   change to source consumption, voice controls or device state.

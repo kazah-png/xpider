@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Route a single synthetic PCM voice simultaneously to its primary
+  stereo bus and up to three independent Q16 auxiliary destinations.
+  Keep source advancement and completion accounting singular; checked
+  snapshots report one output boundary and each static send gain.
+
 - Admit user32 LoadStringA/W in the one synthetic guest module: exact
   sixteen-record counted UTF-16 blocks, bounded ordinary IDs and output
   spans, ASCII-only A copies and non-owning W pointers without requiring
