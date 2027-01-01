@@ -6735,6 +6735,20 @@ without exposing or enumerating another real Windows heap.
   records are pending. Only the returned prefix changes; a failed
   write does not dequeue records. Single and batch reads can be
   interleaved without resetting lifetime counters or the loss count.
+  `PeekVoiceCompletions(handle, output, capacity)` uses the same full
+  span check and returned count but leaves the unread FIFO intact.
+  `AcknowledgeVoiceCompletions(handle, records, count)` snapshots exactly
+  1–256 complete readable records before synchronizing. It returns 1 and
+  removes exactly that prefix only when all four QWORDs of every
+  record match the current unread prefix; otherwise it returns 0 and
+  removes nothing. This allows a guest to inspect, process, then
+  acknowledge records without accidentally consuming a different prefix
+  after overflow or another read. Comparisons are of the published
+  values, not unique tokens (saturated counters can coincide). Invalid
+  spans do not synchronize audio; a valid stale comparison still
+  synchronizes and may naturally produce new events or overflow.
+  Acknowledgement never changes the input span, clocks, playback
+  controls or lifetime counters beyond ordinary synchronization.
   `GetVoiceCompletionStats(handle, output)` writes pending count (u32),
   zero reserved DWORD, and cumulative overflow loss (u64).
   Single reads and statistics return 1 on success, 0 on invalid handle

@@ -1655,8 +1655,8 @@ class AudioDevice:
         self.sync()
         return len(voice.completions), voice.completion_dropped
 
-    def read_completions(self, handle: int, capacity: int, consumer) -> int:
-        """Deliver a bounded FIFO prefix, consuming it only after the sink returns."""
+    def read_completions(self, handle: int, capacity: int, consumer, *, consume=True) -> int:
+        """Deliver a bounded FIFO prefix; optionally consume after publication."""
         voice = self._completion_voice(handle)
         if voice is None or type(capacity) is not int or not 1 <= capacity <= MAX_COMPLETIONS:
             return 0
@@ -1665,9 +1665,26 @@ class AudioDevice:
         if not records:
             return 0
         consumer(records)
+        if consume:
+            for _ in records:
+                voice.completions.popleft()
+        return len(records)
+
+    def acknowledge_completions(self, handle: int, records: tuple) -> bool:
+        """Remove exactly a matching unread prefix at the synchronized boundary."""
+        voice = self._completion_voice(handle)
+        if (voice is None or type(records) is not tuple
+                or not 1 <= len(records) <= MAX_COMPLETIONS
+                or any(type(row) is not tuple or len(row) != 4
+                       or any(type(v) is not int or not 0 <= v <= COUNTER_MAX for v in row)
+                       for row in records)):
+            return False
+        self.sync()
+        if tuple(islice(voice.completions, len(records))) != records:
+            return False
         for _ in records:
             voice.completions.popleft()
-        return len(records)
+        return True
 
     def read_completion(self, handle: int, consumer) -> bool:
         """Deliver the oldest record, consuming it only after the sink returns."""
@@ -1755,7 +1772,7 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "SetVoicePaused", "SetVoiceSampleRate", "SetVoiceSampleRateRamp",
                  "SetVoiceResamplingMode", "SetVoiceLoopRegion", "SetVoiceStartDelay", "VoicePosition",
                  "FramesRendered", "GetVoiceState", "GetVoiceQueueState", "GetVoiceSourceFormats", "GetVoiceAutomationState", "GetVoicePlaybackHorizon",
-                 "ReadVoiceCompletion", "ReadVoiceCompletions", "GetVoiceCompletionStats", "FlushVoiceQueue", "CancelVoiceQueuedRange", "CancelVoiceQueuedTag", "StopVoice",
+                 "ReadVoiceCompletion", "ReadVoiceCompletions", "PeekVoiceCompletions", "AcknowledgeVoiceCompletions", "GetVoiceCompletionStats", "FlushVoiceQueue", "CancelVoiceQueuedRange", "CancelVoiceQueuedTag", "StopVoice",
                  "SetVoicePosition", "SetVoiceLoopCount", "VoiceLoopCount") + tuple(
                      f"{action}{suffix}Buffer"
                      for suffix, *_format in _SURROUND_WIDE_FORMATS for action in ("Submit", "Queue")) + tuple(
@@ -2371,16 +2388,30 @@ def audio_services(device: AudioDevice, memory):
         except MemoryFault:
             return 0
 
-    def read_voice_completions(handle=0, pointer=0, capacity=0, *_rest):
+    def read_voice_completions(handle=0, pointer=0, capacity=0, *_rest, consume=True):
         if (device._completion_voice(handle) is None or not pointer or memory is None
                 or type(capacity) is not int or not 1 <= capacity <= MAX_COMPLETIONS):
             return 0
         try:
             memory.check_write(pointer, capacity * COMPLETION_LAYOUT.size)
             return device.read_completions(handle, capacity, lambda records: memory.write(
-                pointer, b"".join(COMPLETION_LAYOUT.pack(*record) for record in records)))
+                pointer, b"".join(COMPLETION_LAYOUT.pack(*record) for record in records)),
+                consume=consume)
         except MemoryFault:
             return 0
+
+    def peek_voice_completions(handle=0, pointer=0, capacity=0, *_rest):
+        return read_voice_completions(handle, pointer, capacity, consume=False)
+
+    def acknowledge_voice_completions(handle=0, pointer=0, count=0, *_rest):
+        if (device._completion_voice(handle) is None or not pointer or memory is None
+                or type(count) is not int or not 1 <= count <= MAX_COMPLETIONS):
+            return 0
+        try:
+            raw = memory.read(pointer, count * COMPLETION_LAYOUT.size)
+        except MemoryFault:
+            return 0
+        return int(device.acknowledge_completions(handle, tuple(COMPLETION_LAYOUT.iter_unpack(raw))))
 
     def get_voice_completion_stats(handle=0, pointer=0, *_rest):
         if device._completion_voice(handle) is None or not pointer or memory is None:
@@ -2448,6 +2479,8 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "VoiceLoopCount"): voice_loop_count,
         ("audio.dll", "ReadVoiceCompletion"): read_voice_completion,
         ("audio.dll", "ReadVoiceCompletions"): read_voice_completions,
+        ("audio.dll", "PeekVoiceCompletions"): peek_voice_completions,
+        ("audio.dll", "AcknowledgeVoiceCompletions"): acknowledge_voice_completions,
         ("audio.dll", "GetVoiceCompletionStats"): get_voice_completion_stats,
         ("audio.dll", "SubmitMonoBuffer"): submit_mono_buffer,
         ("audio.dll", "QueueMonoBuffer"): queue_mono_buffer,

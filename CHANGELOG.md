@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Peek at the unread synthetic PCM completion prefix and acknowledge
+  it later by exact record comparison. Check complete guest spans
+  before synchronization and consume all or none of the matched
+  prefix; stale observations cannot acknowledge a different prefix
+  after ordinary overflow or interleaved reads.
+
 - Match more Win32-style filename patterns against the immutable
   virtual namespace: question marks collapse at periods/end of name,
   and a dot before a wildcard can match end of name. Keep literal
