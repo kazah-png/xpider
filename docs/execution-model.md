@@ -3661,7 +3661,9 @@ without exposing or enumerating another real Windows heap.
   `115` DRAW_MULTISAMPLE_POINT_LINE_VERTICES_INDIRECT(colour offset, depth offset, sample count,
   vertex offset, instance offset, argument offset, mode),
   `116` DRAW_MULTISAMPLE_POINT_LINE_INDEXED_INDIRECT(colour offset, depth offset, sample count,
-  vertex offset, index offset, instance offset, argument offset, mode)
+  vertex offset, index offset, instance offset, argument offset, mode),
+  `117` UPLOAD_DEPTH_STENCIL_RECT(offset, pitch, x, y, width, height, aspects),
+  `118` DOWNLOAD_DEPTH_STENCIL_RECT(offset, pitch, x, y, width, height)
   and `0xFFFFFFFF` END.
 - Packet 109 prepares an ordered line list rather than a triangle fan. Its
   signed little-endian XYZ/W input and flat XY/D32/RGBA output each use
@@ -5105,6 +5107,29 @@ without exposing or enumerating another real Windows heap.
   the result as a two-colour texture. No real depth surface descriptors,
   direct sampling of live planes, stencil writes from shaders or hardware
   barriers are modeled.
+- `UPLOAD_DEPTH_STENCIL_RECT` and `DOWNLOAD_DEPTH_STENCIL_RECT`
+  transfer a nonempty, fully contained rectangle of the bound private
+  single-sample D32/S8 pair to or from a pitched linear VRAM image.
+  Every row contains the same eight-byte little-endian D32 plus
+  zero-extended S8 record as READ_DEPTH_STENCIL, with no trailing-row
+  padding requirement. Offset and pitch are DWORD-aligned; pitch is
+  at least width*8 and the full extent (height-1)*pitch+width*8 must
+  be mapped and outside display and active colour target. Coordinates
+  and extent are checked before any plane changes or output writes.
+  Upload accepts aspect mask 1 (depth), 2 (stencil) or 3 (both);
+  it snapshots the entire source extent and validates all logical
+  stencil words, even on a depth-only load. A late malformed record
+  leaves the attachment unchanged, and padding is not interpreted.
+  Download writes both components, preflights the entire writable
+  extent and snapshots selected rows before publishing only their
+  records, leaving inter-row padding untouched. Neither path changes
+  attachment selection, colour, viewport, scissor, depth/stencil
+  test state or draw masks. The newly loaded data participates in
+  subsequent ordinary depth and stencil tests, including reloading
+  a resolved multisample snapshot at another position. These packets
+  are shared by command buffers and rings, with truncation and
+  rejection retaining the existing consumption rules. No hardware
+  attachment layout, live VRAM alias, multisample import or barriers.
 - `SET_COLOR_MASK(channels)` selects which colour bytes a draw can change:
   bits 0 through 3 enable R, G, B and A, respectively. All four are enabled by
   default. Disabled bytes retain their destination values even after blending.

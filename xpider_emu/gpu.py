@@ -156,6 +156,8 @@ CMD_CLIP_PROJECT_GUARDED_TEXTURE_POINTS = 113
 CMD_CLIP_PROJECT_GUARDED_TINTED_POINTS = 114
 CMD_DRAW_MULTISAMPLE_POINT_LINE_VERTICES_INDIRECT = 115
 CMD_DRAW_MULTISAMPLE_POINT_LINE_INDEXED_INDIRECT = 116
+CMD_UPLOAD_DEPTH_STENCIL_RECT = 117
+CMD_DOWNLOAD_DEPTH_STENCIL_RECT = 118
 CMD_END = 0xFFFFFFFF
 CULL_NONE = 0
 CULL_BACK = 1
@@ -321,6 +323,7 @@ TEXTURED_SHADED_VERTEX_BYTES = TEXTURED_VERTEX_BYTES + 4
 MAX_QUEUES = 4
 MAX_DEPTH_STENCIL_ATTACHMENTS = 4
 DEPTH_STENCIL_RECORD_BYTES = 8
+DEPTH_ASPECT, STENCIL_ASPECT = 1, 2
 DEPTH_STENCIL_READBACK_BYTES = FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT * DEPTH_STENCIL_RECORD_BYTES
 
 
@@ -706,6 +709,69 @@ class GpuDevice:
             self.memory.write(VRAM_BASE + offset, bytes(output))
         except MemoryFault:
             return False
+        return True
+
+    def _depth_rect_span(self, offset, pitch, x, y, width, height):
+        """Check a complete pitched D32/S8 rectangle before any transfer."""
+        if (not all(type(v) is int for v in (pitch, x, y, width, height))
+                or not 1 <= width <= FRAMEBUFFER_WIDTH
+                or not 1 <= height <= FRAMEBUFFER_HEIGHT
+                or not 0 <= x <= FRAMEBUFFER_WIDTH - width
+                or not 0 <= y <= FRAMEBUFFER_HEIGHT - height):
+            return None
+        row_bytes = width * DEPTH_STENCIL_RECORD_BYTES
+        if not row_bytes <= pitch <= VRAM_SIZE or pitch % 4:
+            return None
+        extent = (height - 1) * pitch + row_bytes
+        if not self._valid_depth_span(offset, extent):
+            return None
+        return row_bytes, extent
+
+    def upload_depth_stencil_rect(self, offset: int, pitch: int, x: int, y: int,
+                                  width: int, height: int, aspects: int) -> bool:
+        """Load selected planes of the bound private pair from a VRAM snapshot."""
+        span = self._depth_rect_span(offset, pitch, x, y, width, height)
+        if span is None or type(aspects) is not int or aspects not in (1, 2, 3):
+            return False
+        row_bytes, extent = span
+        try:
+            snapshot = self.memory.read(VRAM_BASE + offset, extent)
+        except MemoryFault:
+            return False
+        # Validate every record, even when only the depth plane is being
+        # loaded. A late malformed stencil must not partially edit a slot.
+        rows = [tuple(struct.iter_unpack("<II", snapshot[line*pitch:line*pitch+row_bytes]))
+                for line in range(height)]
+        if any(stencil > STENCIL_MAX for row in rows for _, stencil in row):
+            return False
+        for line, row in enumerate(rows):
+            start = self._depth_index(x, y + line)
+            if aspects & DEPTH_ASPECT:
+                self.depth[start:start+width] = [depth for depth, _ in row]
+            if aspects & STENCIL_ASPECT:
+                self.stencil[start:start+width] = bytes(stencil for _, stencil in row)
+        return True
+
+    def download_depth_stencil_rect(self, offset: int, pitch: int, x: int, y: int,
+                                    width: int, height: int) -> bool:
+        """Write exact records from the bound pair; pitch padding is untouched."""
+        span = self._depth_rect_span(offset, pitch, x, y, width, height)
+        if span is None:
+            return False
+        row_bytes, extent = span
+        try:
+            self.memory.check_write(VRAM_BASE + offset, extent)
+        except MemoryFault:
+            return False
+        rows = []
+        for line in range(height):
+            start = self._depth_index(x, y + line)
+            rows.append(b"".join(struct.pack("<II", self.depth[i], self.stencil[i])
+                                 for i in range(start, start+width)))
+        # Every output byte was checked as part of the complete extent;
+        # never touch inter-row padding or a byte past the final record.
+        for line, row in enumerate(rows):
+            self.memory.write(VRAM_BASE + offset + line * pitch, row)
         return True
 
     def clear_depth(self, value: int = DEPTH_MAX) -> None:
@@ -3461,6 +3527,8 @@ class GpuDevice:
         CMD_DRAW_MULTISAMPLE_SHADED_POINTS_LINES: (7, "draw_multisample_shaded_points_lines", True),
         CMD_DRAW_MULTISAMPLE_TEXTURED_POINTS_LINES: (8, "draw_multisample_textured_points_lines", True),
         CMD_READ_DEPTH_STENCIL: (2, "read_depth_stencil", True),
+        CMD_UPLOAD_DEPTH_STENCIL_RECT: (8, "upload_depth_stencil_rect", True),
+        CMD_DOWNLOAD_DEPTH_STENCIL_RECT: (7, "download_depth_stencil_rect", True),
         CMD_GENERATE_TEXTURE_MIPS: (5, "generate_texture_mips", True),
         CMD_GENERATE_TEXTURE_MIPS_SRGB: (5, "generate_texture_mips_srgb", True),
         CMD_SET_TEXTURE_LOD: (2, "set_texture_lod", True),
