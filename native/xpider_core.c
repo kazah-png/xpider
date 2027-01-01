@@ -1320,6 +1320,14 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
     int reg;
     if (!fetch8(cpu, &second)) return 0;
     if (lock && (second == 0x2B || second == 0xE7 || second == 0xF7)) return -1;
+    if (second == 0xF0) {
+        /* LDDQU: memory-only unaligned m128, no adjacent cache-line reads. */
+        if (mandatory != 0xF2 || operand16 || lock) return -1;
+        if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+        if (op.kind == OP_REG) return -1;
+        return xpider_xmm_move(cpu, address_of(cpu, &op, cpu->rip),
+                               (unsigned)reg, XPIDER_XMM_LOAD);
+    }
     if (second == 0x01 && !mandatory && !lock) {
         uint8_t third;
         if (!fetch8(cpu, &third)) return 0;
@@ -5019,6 +5027,19 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
     if (vex.map != 1) return -1;
     if (!decode_modrm(cpu, vex.rex, &reg, &op)) return 0;
     next_rip = cpu->rip;
+    if (vex.pp == 3 && opcode == 0xF0) {
+        /* VLDDQU: exact unaligned m128/m256 into a snapshotted vector. */
+        uint64_t address;
+        if (vex.vvvv != 0 || op.kind == OP_REG) return -1;
+        address = address_of(cpu, &op, next_rip);
+        if (find_segment(cpu, address, vex.bits / 8, XPIDER_PERM_READ) == NULL) {
+            raise_fault(cpu, XPIDER_FAULT_READ, address);
+            return 0;
+        }
+        if (!read_vec_operand(cpu, &op, vex.bits, 0, next_rip, source)) return 0;
+        write_vec(cpu, reg, vex.bits, source);
+        return 1;
+    }
     if (vex.pp == 1 && opcode == 0xF7) {
         if (vex.bits != 128 || vex.vvvv != 0 || op.kind != OP_REG) return -1;
         return maskmovdqu(cpu, reg, op.reg);

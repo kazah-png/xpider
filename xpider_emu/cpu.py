@@ -29,7 +29,9 @@ and packed integer add/subtract/compares, scalar and packed single/double
 arithmetic and comparisons, and integer/float conversions. The 0F 38 and
 0F 3A maps add PSHUFB, PTEST, PABS, PMOVSX/PMOVZX, SSE4.1 min/max, PMULDQ,
 PMULLD, PHMINPOSUW, PCMPEQQ/PCMPGTQ, PACKUSDW, PEXTR/PINSR, PALIGNR, ROUND*, the
-immediate and variable blends, all four packed string fragment compare forms, PCLMULQDQ, MOVBE and CRC32. Non-temporal
+immediate and variable blends, all four packed string fragment compare forms,
+PCLMULQDQ, MOVBE and CRC32. Unaligned memory-only LDDQU and both VLDDQU
+widths fetch exactly the source bytes. Non-temporal
 MOVNTPS/MOVNTPD/MOVNTDQ stores (and VEX counterparts) and MOVNTDQA loads
 are accepted with alignment checks. MASKMOVDQU/VMASKMOVDQU select bytes at
 the implicit guest RDI destination. Rounding
@@ -2571,6 +2573,14 @@ class CPU:
                     self.ymm_high[index] = 0
             return
         if map_id == 1:
+            if prefix == 3 and opcode == 0xF0:
+                if vvvv != 0:
+                    raise UnsupportedInstruction(f"reserved VLDDQU VEX.vvvv at {start:#x}")
+                _, reg, rm = self._modrm(rex)
+                if rm[0] == "reg":
+                    raise UnsupportedInstruction(f"VLDDQU requires memory at {start:#x}")
+                self._write_vector(reg, self._read_vex_operand(rm, bits, False), bits)
+                return
             move = VEX_PACKED_MOVES.get((prefix, opcode))
             if move is not None:
                 # All packed moves reserve vvvv; W is ignored, and register
@@ -3258,6 +3268,15 @@ class CPU:
                                           128, immediate, mandatory_prefix != 0x66)
                     return
                 if mandatory_prefix == 0xf2:
+                    if second == 0xF0:
+                        if lock_prefix or operand16:
+                            raise UnsupportedInstruction(f"unsupported LDDQU prefix at {start:#x}")
+                        _, reg, rm = self._modrm(rex)
+                        if rm[0] == "reg":
+                            raise UnsupportedInstruction(f"LDDQU requires memory at {start:#x}")
+                        # Read exactly the modeled source, not adjacent cache-line bytes.
+                        self.xmm[f"xmm{reg}"] = self._read_xmm_operand(rm, aligned=False)
+                        return
                     if second in (0x10, 0x11):
                         # MOVSD transfers 64 bits without floating-point semantics.
                         _, reg, rm = self._modrm(rex)

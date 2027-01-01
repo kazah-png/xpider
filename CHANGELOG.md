@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Execute memory-only LDDQU and both VLDDQU widths with an exact
+  unaligned guest span, unchanged flags and the legacy/VEX upper-half
+  rules. Decode ordinary forms in the Python JIT and direct native
+  core; reject reserved register and VEX.vvvv forms.
+
 - Sample seven linear IEEE binary16/binary32 texture channel layouts.
   Project each exact clamped component to a byte before swizzle and
   filtering, with deterministic NaN/infinity handling. Preserve

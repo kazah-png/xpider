@@ -184,6 +184,15 @@ ALU kind; the VEX.128 form runs in the direct native core with its
 usual upper-half clearing and reserved-field validation. Neither
 changes flags.
 
+LDDQU loads a checked unaligned memory-only XMM operand through
+the ordinary XMM helper, preserving the YMM upper half. Direct
+native VLDDQU preflights the entire 16-/32-byte source before
+reading any qword and publishing a VEX vector destination; the
+Python JIT uses its corresponding ordinary vector load. Cache
+behavior is outside this model, and the block emitter delegates
+these forms. Legacy FS/GS falls back with the existing segment
+semantics. No new CPUID feature flags are published.
+
 MOVNTDQA uses the existing checked aligned XMM memory-load helper
 in direct native and emitted legacy blocks. VMOVNTDQA in both VEX
 widths checks the whole readable span before the existing aligned

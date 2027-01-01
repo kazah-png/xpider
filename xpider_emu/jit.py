@@ -472,6 +472,16 @@ def _decode(window, address):
         return None
     if lock and opcode == 0x0F and length < len(window) and window[length] in (0x2B, 0xE7, 0xF7):
         return None
+    if opcode == 0x0F and length < len(window) and window[length] == 0xF0:
+        if mandatory != 0xF2 or operand16 or lock:
+            return None
+        decoded = _decode_modrm(window, length+1, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        if operand[0] == "reg":
+            return None
+        return length, _sse_load(reg, operand, 0, False, address+length), False
     if opcode == 0x0F and window[length:length+2] == b"\x38\xf6":
         if lock or not ((operand16 and repeat == 0) or (not operand16 and repeat == 0xF3)):
             return None
@@ -813,6 +823,10 @@ def _decode_vex(window, address):
         if bits != 128 or vvvv != 0 or operand[0] != "reg":
             return None
         return length, _call_method("_maskmovdqu", (reg, operand[1]), next_rip), True
+    if prefix == 3 and opcode == 0xF0:
+        if vvvv != 0 or operand[0] == "reg":
+            return None
+        return length, _vex_move(reg, operand, bits, False, True, next_rip), False
     move = VEX_PACKED_MOVES.get((prefix, opcode))
     if move is not None:
         if vvvv != 0:

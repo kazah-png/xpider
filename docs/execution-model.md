@@ -420,6 +420,19 @@ native core implements all three forms, while emitted blocks delegate.
 See [Intel SDM, MPSADBW](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 
 
+LDDQU (`F2 0F F0 /r`) and VLDDQU (VEX.128/256.F2.0F.WIG F0)
+load exactly 16 or 32 bytes from an unaligned memory operand.
+The legacy form preserves YMM upper bits; VEX.128 clears them and
+VEX.256 writes the full vector. GPRs and flags are unchanged.
+Require a single complete readable guest span, with no reads of
+adjacent cache-line bytes. Register-source encodings, a nonreserved
+VEX.vvvv field, and legacy LOCK or combined operand-size prefixes are
+rejected. Legacy FS/GS uses the interpreter's existing segment
+address semantics; ordinary forms decode in the interpreter, JIT
+and direct core. Block execution delegates unsupported emitted forms.
+Cache effects, hardware alignment-check traps and CPUID feature
+advertising are unchanged. See the [Intel SDM, LDDQU](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+
 MOVNTDQA (`66 0F 38 2A /r`) and VMOVNTDQA (VEX.128/256)
 are memory-only aligned vector loads. They require a complete
 readable 16- or 32-byte span aligned to its width, and do not

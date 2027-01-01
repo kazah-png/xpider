@@ -9289,3 +9289,18 @@ span rejection and authored command streams in four engines.
 GPU stays 89% (weighted 57.86%): additional source representations
 within a byte-domain sampler, not full floating-point shader
 sampling, native formats or HDR render targets.
+
+
+### Checked unaligned LDDQU family
+
+LDDQU, VLDDQU.128 and VLDDQU.256 transfer the exact scalar-byte
+extent into the destination vector, preserving or zeroing its upper
+half according to the legacy/VEX form. Memory-only, reserved source
+selector and legacy mandatory-prefix rules prevent invalid transfers.
+[Six regressions](../tests/test_lddqu.py) cover all 32 byte offsets,
+dirty upper halves, RIP/SIB and segment addressing, incomplete,
+split or nonreadable source spans, malformed encodings and direct
+native span validation. An independent GNU x86-64 oracle compares
+192 authored legacy/VEX loads and complete raw vectors. CPU41%,
+weighted 57.86% remain unchanged: an additional load family within
+the existing SIMD model, not cache behavior or new CPUID coverage.
