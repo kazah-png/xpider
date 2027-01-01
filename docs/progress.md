@@ -9191,3 +9191,19 @@ four engines with genuine fifth and sixth argument slots. Storage
 remains 7% (weighted 57.83%): a new identity-based entry to the
 existing immutable storage model, not a mutable filesystem, disk
 format, host access or title compatibility.
+
+
+### Compact packed linear texture views
+
+Three ordinary little-endian packed two-byte views use existing
+pitched, mip and array binding with word alignment: B5G6R5 opaque
+alpha, B5G5R5A1 independent single-bit alpha, and B4G4R4A4 four
+normalized nibbles. Project each field by nearest integer to the
+byte-domain sampler, preserving exact encoded bytes and feedback
+spans before filtering. The [format regressions](../tests/test_gpu_wide_unorm.py)
+exhaust all 196,608 encoded words against an independent channel
+enumeration and extend pitched live bytes, array/mip, wrap/swizzle,
+raster, multisample and authored four-engine boundary checks to
+all three views. The GPU estimate remains 89% (weighted 57.83%):
+additional views within existing byte-domain sampling, not hardware
+formats, scheduling or new render targets.

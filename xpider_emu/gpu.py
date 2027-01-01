@@ -218,6 +218,9 @@ TEXTURE_R16_UNORM = 15
 TEXTURE_RG16_UNORM = 16
 TEXTURE_RGBA16_UNORM = 17
 TEXTURE_RGB10A2_UNORM = 18
+TEXTURE_B5G6R5_UNORM = 19
+TEXTURE_B5G5R5A1_UNORM = 20
+TEXTURE_B4G4R4A4_UNORM = 21
 _SRGB_BASE_FORMATS = {
     TEXTURE_RGBA8_SRGB: TEXTURE_RGBA8,
     TEXTURE_BGRA8_SRGB: TEXTURE_BGRA8,
@@ -232,6 +235,8 @@ _TEXTURE_LAYOUTS += tuple(_TEXTURE_LAYOUTS[fmt]
                           for fmt in _SRGB_BASE_FORMATS.values())
 # Little-endian word channels, or one packed DWORD.
 _TEXTURE_LAYOUTS += ((1, 2, 2), (1, 4, 2), (1, 8, 2), (1, 4, 4))
+# Packed blue-low 16-bit words, not block-compressed views.
+_TEXTURE_LAYOUTS += ((1, 2, 2),) * 3
 
 
 def _srgb_linear_value(encoded: int, maximum: int) -> int:
@@ -1950,12 +1955,23 @@ class GpuDevice:
 
     @staticmethod
     def _wide_unorm_texel(data: bytes, format_id: int) -> int:
-        """Project wide linear UNORM inputs to the synthetic RGBA8 sampler."""
+        """Project word channels and packed linear UNORMs to the byte sampler."""
         if format_id == TEXTURE_RGB10A2_UNORM:
             word = int.from_bytes(data, "little")
             # R is the least-significant field; alpha occupies bits 30:31.
             fields = ((word & 1023, 1023), ((word >> 10) & 1023, 1023),
                       ((word >> 20) & 1023, 1023), (word >> 30, 3))
+        elif format_id == TEXTURE_B5G6R5_UNORM:
+            word = int.from_bytes(data, "little")
+            fields = ((word >> 11, 31), ((word >> 5) & 63, 63), (word & 31, 31))
+        elif format_id == TEXTURE_B5G5R5A1_UNORM:
+            word = int.from_bytes(data, "little")
+            fields = (((word >> 10) & 31, 31), ((word >> 5) & 31, 31),
+                      (word & 31, 31), (word >> 15, 1))
+        elif format_id == TEXTURE_B4G4R4A4_UNORM:
+            word = int.from_bytes(data, "little")
+            fields = (((word >> 8) & 15, 15), ((word >> 4) & 15, 15),
+                      (word & 15, 15), (word >> 12, 15))
         else:
             fields = tuple((value, 65535) for value, in struct.iter_unpack("<H", data))
         # Integer nearest rounding per component, before swizzle and the
@@ -1990,7 +2006,9 @@ class GpuDevice:
         elif format_id in (TEXTURE_R8, TEXTURE_RG8):
             rgba = 0xFF000000 | int.from_bytes(data, "little")
         elif format_id in (TEXTURE_R16_UNORM, TEXTURE_RG16_UNORM,
-                           TEXTURE_RGBA16_UNORM, TEXTURE_RGB10A2_UNORM):
+                           TEXTURE_RGBA16_UNORM, TEXTURE_RGB10A2_UNORM,
+                           TEXTURE_B5G6R5_UNORM, TEXTURE_B5G5R5A1_UNORM,
+                           TEXTURE_B4G4R4A4_UNORM):
             rgba = self._wide_unorm_texel(data, format_id)
         elif format_id == TEXTURE_D32S8:
             # The full eight-byte record was read, but its stencil DWORD

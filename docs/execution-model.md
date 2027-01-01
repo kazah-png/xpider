@@ -5269,7 +5269,9 @@ without exposing or enumerating another real Windows heap.
   RGB10A2_UNORM add ordinary linear wide-component views (2, 4, 8
   and 4 bytes per texel). The word-channel views require two-byte
   alignment rather than full-texel alignment; the packed DWORD requires
-  four-byte alignment. Other uncompressed colour offsets and pitches
+  four-byte alignment. IDs 19 B5G6R5_UNORM, 20 B5G5R5A1_UNORM and
+  21 B4G4R4A4_UNORM add ordinary packed two-byte linear views, with
+  two-byte alignment for both offset and pitch. Other uncompressed colour offsets and pitches
   must be multiples of the texel size;
   D32/S8 offsets and pitches require DWORD alignment (the snapshot
   command uses this alignment). For uncompressed formats, each visible row
@@ -5298,6 +5300,19 @@ without exposing or enumerating another real Windows heap.
   It is not full-precision hardware sampling, an HDR render target, or
   a resource/container parser. Encoded pitched/mip/array spans and
   feedback checks use the full original texel size; bytes remain unchanged.
+- The compact packed words have blue in the least-significant field:
+  B5G6R5 uses B bits 0..4, G 5..10 and R 11..15, with opaque alpha;
+  B5G5R5A1 uses B 0..4, G 5..9, R 10..14 and A 15;
+  B4G4R4A4 uses B 0..3, G 4..7, R 8..11 and A 12..15.
+  These ordinary little-endian layouts follow the public
+  [DXGI format descriptions](https://learn.microsoft.com/en-us/windows/win32/api/dxgiformat/ne-dxgiformat-dxgi_format)
+  and [DDS layout masks](https://learn.microsoft.com/en-us/windows/win32/direct3ddds/dx-graphics-dds-pguide).
+  The projected byte is the nearest integer to 255 times the normalized
+  field value (maxima 31, 63, 1 or 15); this is distinct from BC endpoint
+  bit replication. Alpha participates in swizzle, filtering and fragment
+  tests just as for other byte views. Encoded pitched, mip and array spans
+  remain two bytes per texel, checked before binding and drawing. The
+  sampler reads live bytes; it does not unpack or modify VRAM in place.
 - BC1 stores an eight-byte little-endian block per 4x4 logical texels:
   two RGB565 endpoints followed by sixteen two-bit selectors, low bits
   first in row-major order. Expand endpoints by repeating the high bits

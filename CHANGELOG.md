@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Sample three packed linear two-byte texture views: blue-low B5G6R5,
+  B5G5R5A1 and B4G4R4A4. Project exact normalized fields to RGBA8 before
+  swizzle and filtering, with complete encoded spans in pitched, mip,
+  array and multisample draws.
+
 - Open existing immutable virtual files or explicit directories by
   their published 64/128-bit identities. Validate the complete
   descriptor and both stack arguments, use the common sharing and

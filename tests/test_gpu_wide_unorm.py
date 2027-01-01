@@ -18,14 +18,25 @@ from xpider_emu.pe_runner import create_pe_cpu
 
 # Public synthetic format IDs, independent of decoder symbols.
 R16, RG16, RGBA16, RGB10A2 = 15, 16, 17, 18
+B565, B5551, B4444 = 19, 20, 21
 FORMATS = ((R16,2,2,(65535,)), (RG16,4,2,(65535,65535)),
-           (RGBA16,8,2,(65535,)*4), (RGB10A2,4,4,(1023,1023,1023,3)))
+           (RGBA16,8,2,(65535,)*4), (RGB10A2,4,4,(1023,1023,1023,3)),
+           (B565,2,2,(31,63,31)), (B5551,2,2,(31,31,31,1)), (B4444,2,2,(15,)*4))
 
 
 def encode(fmt, values):
     if fmt == RGB10A2:
         r,g,b,a = values
         return struct.pack("<I", r+g*1024+b*1048576+a*1073741824)
+    if fmt == B565:
+        r,g,b = values
+        return struct.pack("<H", b+32*g+2048*r)
+    if fmt == B5551:
+        r,g,b,a = values
+        return struct.pack("<H", b+32*g+1024*r+32768*a)
+    if fmt == B4444:
+        r,g,b,a = values
+        return struct.pack("<H", b+16*g+256*r+4096*a)
     return struct.pack("<"+"H"*len(values), *values)
 
 
@@ -54,7 +65,7 @@ class WideUnormTests(unittest.TestCase):
         mem = Memory(); mem.map(VRAM_BASE,VRAM_SIZE,"rw"); gpu = GpuDevice(mem)
         # Exhaust every 16-bit value through each present word lane;
         # distinct modulo permutations also distinguish byte/lane order.
-        for fmt,size,_,maxima in FORMATS:
+        for fmt,size,_,maxima in FORMATS[:4]:
             if fmt == RGB10A2:
                 values = [(i,1023-i,(i*313)%1024,a)
                           for i in range(1024) for a in range(4)]
@@ -69,6 +80,27 @@ class WideUnormTests(unittest.TestCase):
             self.assertTrue(gpu.set_texture_format(TEXTURE_OFFSET,w,h,w*size,fmt))
             got = b"".join(gpu._texel(TEXTURE_OFFSET,w*size,x,y).to_bytes(4,"little")
                            for y in range(h) for x in range(w))
+            self.assertEqual(got,expected,fmt)
+            self.assertEqual(mem.read(TEXTURE_ADDRESS,len(raw)),raw)
+
+    def test_every_packed_word_matches_independent_channel_enumeration(self):
+        mem = Memory(); mem.map(VRAM_BASE, VRAM_SIZE, "rw"); gpu = GpuDevice(mem)
+        # Combinations enumerate the storage fields from most to least
+        # significant, independent of the production decoder bit masks.
+        for fmt, _, _, maxima in FORMATS[4:]:
+            if fmt == B565:
+                rows = ((r,g,b) for r,g,b in itertools.product(range(32),range(64),range(32)))
+            elif fmt == B5551:
+                rows = ((r,g,b,a) for a,r,g,b in itertools.product(range(2),range(32),range(32),range(32)))
+            else:
+                rows = ((r,g,b,a) for a,r,g,b in itertools.product(range(16),repeat=4))
+            raw = b"".join(struct.pack("<H", word) for word in range(65536))
+            expected = b"".join(project(row,maxima) for row in rows)
+            self.assertEqual(len(expected),65536*4)
+            mem.write(TEXTURE_ADDRESS,raw)
+            self.assertTrue(gpu.set_texture_format(TEXTURE_OFFSET,256,256,512,fmt))
+            got = b"".join(gpu._texel(TEXTURE_OFFSET,512,x,y).to_bytes(4,"little")
+                           for y in range(256) for x in range(256))
             self.assertEqual(got,expected,fmt)
             self.assertEqual(mem.read(TEXTURE_ADDRESS,len(raw)),raw)
 
@@ -168,7 +200,7 @@ class WideUnormTests(unittest.TestCase):
             state=(gpu.texture_layers,gpu.texture, gpu.texture_format,gpu.texture_layer,gpu.texture_lod_fraction)
             for args in ((VRAM_SIZE-size+1,1,1,size,fmt),(VRAM_SIZE-size,1,1,size-1,fmt),
                          (VRAM_SIZE-size,2,1,size*2,fmt),(VRAM_SIZE-size*2,1,2,size+1,fmt),
-                         (VRAM_SIZE-size,1,1,size,19)):
+                         (VRAM_SIZE-size,1,1,size,22)):
                 self.assertFalse(gpu.set_texture_format(*args))
             self.assertFalse(gpu.set_texture_array(VRAM_SIZE-6*size,2,1,2,fmt,3))
             self.assertEqual((gpu.texture_layers,gpu.texture,gpu.texture_format,
@@ -191,7 +223,7 @@ class WideUnormTests(unittest.TestCase):
 
     def test_authored_guest_format_boundary_on_all_engines(self):
         for fmt,size,_,maxima in FORMATS:
-            values=tuple(limit//3 for limit in maxima)
+            values=tuple(max(1,limit//3) for limit in maxima)
             # On RGBA inputs the first alpha is nonzero.
             commands=[CMD_CLEAR,0x44332211,CMD_SET_TEXTURE_FORMAT_MIPS,TEXTURE_OFFSET,1,2,2,fmt,
                       CMD_DRAW_TEXTURED_QUAD,0,0,1,2,CMD_SET_TEXTURE_LOD,256,

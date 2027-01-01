@@ -126,7 +126,7 @@ class TextureArrayTests(unittest.TestCase):
                        (TEXTURE_OFFSET,4,4,3,9,True),(TEXTURE_OFFSET,4,4,3,9,1.0),
                        (TEXTURE_OFFSET+1,4,4,3,9,2),(TEXTURE_OFFSET,4,4,4,9,2),
                        (TEXTURE_OFFSET,0,4,1,9,1),(TEXTURE_OFFSET,4,257,1,9,1),
-                       (TEXTURE_OFFSET,4,4,1,19,2),(VRAM_SIZE-16,4,4,1,9,2),
+                       (TEXTURE_OFFSET,4,4,1,22,2),(VRAM_SIZE-16,4,4,1,9,2),
                        (TEXTURE_OFFSET,256,256,1,0,16)):
             self.assertFalse(gpu.set_texture_array(*params),params)
             self.assertEqual(state(gpu),before)
