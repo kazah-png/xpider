@@ -258,6 +258,7 @@ V_CVT_F32_UBYTE0 = 17
 V_CVT_F32_UBYTE1 = 18
 V_CVT_F32_UBYTE2 = 19
 V_CVT_F32_UBYTE3 = 20
+V_FRACT_F32 = 32
 V_TRUNC_F32 = 33
 V_CEIL_F32 = 34
 V_RNDNE_F32 = 35
@@ -267,6 +268,8 @@ V_BFREV_B32 = 56
 V_FFBH_U32 = 57
 V_FFBL_B32 = 58
 V_FFBH_I32 = 59
+V_FREXP_EXP_I32_F32 = 63
+V_FREXP_MANT_F32 = 64
 V_ADD_F32 = 3
 V_SUB_F32 = 4
 V_SUBREV_F32 = 5
@@ -519,6 +522,38 @@ def _round_float(bits: int, operation) -> int:
     return _float_bits(float(integral))
 
 
+def _fract_f32(bits: int) -> int:
+    """DX-style nonnegative fractional part, rounded once below unity."""
+    if (bits & 0x7FFFFFFF) >= 0x7F800000:
+        return 0x7FC00000
+    if bits & 0x7FFFFFFF == 0:
+        return 0
+    # floor of a finite binary32 value is exactly representable. Reuse
+    # the exact FMA path to avoid any intermediate floating-point rounding.
+    negative_floor = _float_bits(float(-math.floor(_float32(bits))))
+    return min(0x3F7FFFFF, _fma_f32(bits, 0x3F800000, negative_floor))
+
+
+def _frexp_f32(bits: int) -> tuple[int, int]:
+    """Normalized binary32 significand bits and signed exponent word."""
+    magnitude = bits & 0x7FFFFFFF
+    if magnitude == 0 or magnitude >= 0x7F800000:
+        # This is selection, not arithmetic: preserve the special word.
+        return bits, 0
+    significand, scale = _finite_significand(magnitude)
+    width = significand.bit_length()
+    fraction = (significand << (24 - width)) & 0x7FFFFF
+    mantissa = (bits & 0x80000000) | 0x3F000000 | fraction
+    return mantissa, (width + scale) & MASK32
+
+
+FLOAT_DECOMPOSE = {
+    V_FRACT_F32: _fract_f32,
+    V_FREXP_EXP_I32_F32: lambda a: _frexp_f32(a)[1],
+    V_FREXP_MANT_F32: lambda a: _frexp_f32(a)[0],
+}
+
+
 FLOAT_ROUND = {
     V_TRUNC_F32: math.trunc,
     V_CEIL_F32: math.ceil,
@@ -768,6 +803,7 @@ UNARY_BITS = {
 UNARY_VOP1 = {V_MOV_B32: "move",
               **dict.fromkeys(CONVERSIONS, "convert"),
               **dict.fromkeys(FLOAT_ROUND, "float-round"),
+              **dict.fromkeys(FLOAT_DECOMPOSE, "float-decompose"),
               **dict.fromkeys(UNARY_BITS, "unary-bits")}
 VOP3_UNARY = {384 + op: op for op in UNARY_VOP1}
 
@@ -2173,6 +2209,8 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
             values = tuple(CONVERSIONS[op](a) for a in left)
         elif kind == "float-round":
             values = tuple(_round_float(a, FLOAT_ROUND[op]) for a in left)
+        elif kind == "float-decompose":
+            values = tuple(FLOAT_DECOMPOSE[op](a) for a in left)
         elif kind == "unary-bits":
             values = tuple(UNARY_BITS[op](a) for a in left)
         elif kind == "packed-dot":

@@ -4185,6 +4185,26 @@ without exposing or enumerating another real Windows heap.
   encodings are checked against the public LLVM 19.1.7 GFX10 VOP1
   assembly fixtures, including authored draws combining the two
   signed conversions and the offset.
+  Three additional unmodified FP32 decomposition operations follow
+  [RDNA 2 VOP1 opcode 32](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=148)
+  and [opcodes 63–64](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=153):
+  V_FRACT_F32, V_FREXP_EXP_I32_F32 and V_FREXP_MANT_F32,
+  with the promoted VOP3A forms 416, 447 and 448. The six ordinary
+  encodings match the LLVM 19.1.7 GFX10 assembly fixtures.
+  FRACT subtracts the exact integral floor with one nearest-even
+  binary32 rounding, producing a nonnegative fractional part (including
+  positive zero for either signed zero or whole numbers), bounded
+  below unity at 0x3f7fffff when rounding would reach 1. Infinities
+  and NaNs use the existing canonical arithmetic NaN. FREXP splits
+  nonzero finite values into signed normalized binary32 significands
+  with magnitude in [0.5, 1) and a signed integer power-of-two exponent
+  word. Subnormals are normalized from their exact bits, not flushed.
+  Both signed zeros, infinities and NaNs yield exponent zero with
+  the original mantissa word unchanged, an explicit bit-selection
+  exception to arithmetic NaN canonicalization. EXEC masks destination
+  publication, VCC and SCC remain unchanged and aliasing uses the
+  old source word. No modifiers, programmable MODE or FP exceptions;
+  this is the preserved-subnormal synthetic mode, not hardware parity.
   The first FP16 value-level operations implement public
   [VOP1 opcodes 10/11](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=146)
   and [VOP2 opcode 47](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=143):
