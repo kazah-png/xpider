@@ -1320,6 +1320,15 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
     int reg;
     if (!fetch8(cpu, &second)) return 0;
     if (lock && (second == 0x2B || second == 0xE7 || second == 0xF7)) return -1;
+    if (second == 0x01 && !mandatory && !lock) {
+        uint8_t third;
+        if (!fetch8(cpu, &third)) return 0;
+        if (third != 0xF9) return -1;
+        write_reg(cpu, 0, cpu->tsc & UINT32_MAX, 32);
+        write_reg(cpu, 2, cpu->tsc >> 32, 32);
+        write_reg(cpu, 1, 0, 32); /* one synthetic logical processor */
+        return 1;
+    }
     if (second == 0x1F) {
         /* The multi-byte NOP is a no-op whatever prefixes it carries. */
         if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
@@ -5592,7 +5601,7 @@ static int run_one(xpider_cpu *cpu) {
         /* Consume REX and legacy prefixes. 0x66, 0xF2 and 0xF3 select a
          * mandatory prefix for the 0F forms; 0x64, 0x65 and 0x67 change where
          * an access lands, so only the no-op forms are accepted with one. */
-        int blocking = 0;
+        int blocking = 0, address32 = 0, segment_blocking = 0;
         for (;;) {
             uint8_t byte;
             if (!fetch8(cpu, &byte)) return 0;
@@ -5608,12 +5617,22 @@ static int run_one(xpider_cpu *cpu) {
             }
             if (byte == 0x64 || byte == 0x65 || byte == 0x67) {
                 blocking = 1;
+                address32 |= byte == 0x67;
+                segment_blocking |= byte == 0x64 || byte == 0x65;
                 continue;
             }
             if (byte == 0xF0) { lock = 1; continue; }
             if (byte == 0x2E || byte == 0x36 || byte == 0x3E || byte == 0x26) continue;
             opcode = byte;
             break;
+        }
+        if (opcode == 0xD7) {
+            uint64_t address = cpu->regs[3] + (cpu->regs[0] & 0xFF);
+            if (lock || repeat || segment_blocking) return -1;
+            if (address32) address &= UINT32_MAX;
+            if (!load_n(cpu, address, 1, &value)) return 0;
+            write_byte_reg(cpu, 0, 0, (unsigned)value);
+            return 1;
         }
         if (blocking) {
             uint8_t second;

@@ -7,7 +7,7 @@ TZCNT, LZCNT, BT, BTS, BTR, BTC, and the VEX-encoded BMI1/BMI2 scalar forms
 (ANDN, BEXTR, BLSI, BLSMSK, BLSR, BZHI, SHLX, SARX, SHRX, PEXT, PDEP, MULX,
 RORX),
 ROL, ROR, RCL, RCR, SHLD, SHRD,
-CWDE/CDQE, CDQ/CQO, XCHG, LAHF, SAHF, ENTER, LEAVE,
+CWDE/CDQE, CDQ/CQO, XCHG, LAHF, SAHF, ENTER, LEAVE, XLATB,
 NOT, NEG, SETcc, MOVZX, MOVSX, MOVSXD (32-to-64 bit),
 short/near JMP and conditional branches, LOOP/LOOPE/LOOPNE/JRCXZ,
 PUSH/POP registers, PUSH/POP r/m64 and immediate constants, PUSHFQ/POPFQ,
@@ -55,8 +55,8 @@ The scalar BMI1 subset (ANDN, BEXTR, BLSI/BLSMSK/BLSR) and BMI2 subset
 (BZHI, SHLX/SARX/SHRX, PEXT/PDEP, MULX, RORX) are decoded from their VEX 0F 38/3A
 encodings; only the VEX.L=0 form is accepted and the flag-only variants leave
 RFLAGS untouched. CPUID returns a documented synthetic identity with a
-conservative feature set, and RDTSC reads a deterministic per-instruction
-counter. Neither value represents real hardware. No interrupts, OS services,
+conservative feature set, and RDTSC/RDTSCP read a deterministic per-instruction
+counter (RDTSCP also returns synthetic processor index zero). Neither value represents real hardware. No interrupts, OS services,
 or privilege modes.
 """
 
@@ -477,8 +477,8 @@ class CPU:
         elif leaf == 0x80000000:
             values = (0x80000004, 0, 0, 0)
         elif leaf == 0x80000001:
-            # Long mode, LAHF/SAHF in 64-bit mode and LZCNT/TZCNT (ABM).
-            values = (0, 0, (1 << 0) | (1 << 5), 1 << 29)
+            # Long mode, RDTSCP, LAHF/SAHF in 64-bit mode and ABM.
+            values = (0, 0, (1 << 0) | (1 << 5), (1 << 29) | (1 << 27))
         elif 0x80000002 <= leaf <= 0x80000004:
             offset = (leaf - 0x80000002) * 16
             chunk = self.CPUID_BRAND[offset:offset + 16]
@@ -3139,17 +3139,17 @@ class CPU:
         # Legacy prefixes may repeat and be combined, as in the multi-byte NOP
         # padding emitted by some compilers. LOCK and segment prefixes are
         # accepted but have no additional effect in this single-threaded
-        # interpreter; address-size overrides would change addressing and are
-        # rejected instead of being silently misdecoded.
+        # interpreter; address-size overrides are admitted only for XLAT and
+        # otherwise rejected instead of being silently misdecoded.
         mandatory_prefix = 0
         operand16 = False
         repeat_prefix = 0
         lock_prefix = False
+        address32 = False
         prefix_count = 0
         while opcode in LEGACY_PREFIXES:
             if opcode == 0x67:
-                raise UnsupportedInstruction(
-                    f"address-size override is not supported at {start:#x}")
+                address32 = True
             if opcode in (0x66, 0xF2, 0xF3):
                 mandatory_prefix = opcode
                 if opcode == 0x66:
@@ -3171,6 +3171,20 @@ class CPU:
         if 0x40 <= opcode <= 0x4F:
             rex = opcode
             opcode = self._fetch(1)
+        if opcode == 0xD7:
+            if lock_prefix or repeat_prefix:
+                raise UnsupportedInstruction(f"unsupported XLAT prefix at {start:#x}")
+            # Operand size is fixed to a byte; REX does not change the
+            # implicit AL/RBX selection. Address-size wraps before the
+            # optional synthetic FS/GS base is added.
+            address = (self.regs["rbx"] + (self.regs["rax"] & 0xFF)) & (
+                0xFFFFFFFF if address32 else MASK64)
+            address = (address + self._segment_base) & MASK64
+            self._write_byte_reg(0, self.memory.read(address, 1)[0], 0)
+            return
+        if address32:
+            raise UnsupportedInstruction(
+                f"address-size override is not supported at {start:#x}")
         width = 64 if rex & 8 else (16 if mandatory_prefix == 0x66 else 32)
         # Immediate sizes follow the operand size; REX.W keeps the
         # sign-extended imm32 form (MOV r64, imm64 is handled separately).
@@ -4237,6 +4251,13 @@ class CPU:
                 return
             if second == 0x31:
                 self._rdtsc()
+                return
+            if second == 0x01:
+                third = self._fetch(1)
+                if third != 0xF9 or lock_prefix:
+                    raise UnsupportedInstruction(f"unsupported 0f 01 form at {start:#x}")
+                self._rdtsc()
+                self._write_reg(1, 0, 32)  # fixed synthetic logical processor
                 return
             if second in (0x14, 0x15):
                 # UNPCKLPS/UNPCKHPS interleave dword lanes.

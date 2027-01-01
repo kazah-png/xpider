@@ -424,6 +424,8 @@ def _decode(window, address):
     repeat = 0
     lock = False
     blocking = False
+    address32 = False
+    segment_blocking = False
     if window and window[0] in (0xC4, 0xC5):
         return _decode_vex(window, address)
     while length < len(window):
@@ -440,6 +442,8 @@ def _decode(window, address):
             length += 1
         elif byte in ADDRESSING_PREFIXES:
             blocking = True
+            address32 |= byte == 0x67
+            segment_blocking |= byte in (0x64, 0x65)
             length += 1
         elif byte in IGNORED_PREFIXES:
             lock = lock or byte == 0xF0
@@ -451,6 +455,10 @@ def _decode(window, address):
     opcode = window[length]
     length += 1
     width = 64 if rex & 8 else 32
+    if opcode == 0xD7:
+        if lock or repeat or segment_blocking:
+            return None
+        return length, _xlat(address32), False
     if blocking:
         # Segment and address-size overrides change where an access lands, so
         # only the no-op forms are accepted with one.
@@ -1726,6 +1734,15 @@ def _pop_operand(operand, width, next_rip):
         return False
     return handler
 
+
+
+def _xlat(address32):
+    def execute(cpu):
+        address = (cpu.regs["rbx"] + (cpu.regs["rax"] & 0xFF)) & (
+            0xFFFFFFFF if address32 else MASK64)
+        cpu._write_byte_reg(0, cpu.memory.read(address, 1)[0], 0)
+        return False
+    return execute
 
 
 def _accumulator_sign(opcode, width):

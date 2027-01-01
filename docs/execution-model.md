@@ -65,8 +65,16 @@ any specific processor's undefined behavior.
   zero unless a caller installs them; the PE runner points `GS` at its
   synthetic TEB. The `DS`/`ES`/`SS`/`CS` prefixes are accepted and ignored in
   64-bit mode, as the architecture specifies.
-- Address-size overrides (`67`) are rejected because they would change the
-  effective-address calculation, which this runtime does not implement.
+- Address-size overrides (`67`) are rejected for ordinary address
+  decoding. The explicit XLATB exception uses an unsigned AL byte
+  index and 32-bit EBX addition with wrap/zero-extension before adding
+  the optional synthetic FS/GS segment base. Otherwise XLATB uses
+  RBX plus unsigned AL modulo 64 bits. It loads exactly one readable
+  byte into AL, preserving upper RAX, RBX, vector and flag state,
+  including DF. Operand-size and REX do not change these implicit
+  registers; LOCK or repeat prefixes reject. Python JIT and direct
+  native handle ordinary and address32 forms; FS/GS forms use the
+  interpreter. No general address32 ModRM decoding is introduced.
 - A lone `66` prefix selects the 16-bit operand size for the integer
   instructions, which is what compilers emit for `short`/`unsigned short`
   data and UTF-16 text loops. 16-bit register writes keep the upper 48 bits,
@@ -7495,11 +7503,19 @@ without exposing or enumerating another real Windows heap.
 - Leaf 1 reports family 6/model 15 with a deliberately conservative feature
   set: TSC, CMPXCHG8B, CMOV, SSE, SSE2, CX16 and POPCNT. AVX, FMA and the
   SSE3/SSSE3/SSE4 feature bits are not advertised.
-- Extended leaf `0x80000001` reports long mode, LAHF/SAHF in 64-bit mode and
+- Extended leaf `0x80000001` reports long mode, RDTSCP, LAHF/SAHF in 64-bit mode and
   LZCNT/TZCNT; leaves `0x80000002`–`0x80000004` return the
   `Xpider Virtual CPU` brand string.
-- RDTSC returns a counter that advances once per attempted instruction step.
-  It is deterministic and unrelated to wall-clock time or physical cycles.
+- RDTSC and the exact RDTSCP encoding 0F 01 F9 return the same
+  deterministic counter that advances once per attempted instruction
+  step, split into zero-extended EAX/EDX. RDTSCP additionally writes
+  ECX zero (the fixed synthetic logical processor), preserving other
+  registers and flags. No host auxiliary MSR or timing, privilege,
+  serialization or other 0F 01 instruction is introduced.
+  RDTSCP runs in the direct native core; the Python JIT and block
+  engine delegate at an instruction boundary so a block-level clock
+  update cannot shift its timestamp. The counter is unrelated to
+  wall-clock time or physical cycles.
 
 These values identify this research runtime. They are not a claim about Xbox
 hardware and must not be used to infer compatibility with commercial titles.
