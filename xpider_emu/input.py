@@ -16,6 +16,7 @@ from math import isqrt
 from collections import deque
 from dataclasses import dataclass
 from itertools import islice
+from functools import partial
 
 from .memory import MemoryFault
 
@@ -667,9 +668,9 @@ class InputDevice:
     def read_filtered_packet_event(self, index: int, consumer) -> bool:
         return bool(self.read_filtered_packet_events(index, 1, lambda batch: consumer(batch[0])))
 
-    def read_filtered_packet_events(self, index: int, capacity: int, consumer) -> int:
+    def read_filtered_packet_events(self, index: int, capacity: int, consumer, *, consume=True) -> int:
         return self._read_events(self._filtered_packet_events, index, capacity,
-                                 MAX_PACKET_EVENTS, consumer)
+                                 MAX_PACKET_EVENTS, consumer, consume=consume)
 
     def _packet_snapshot(self, index: int) -> bytes:
         # Never synchronize recursively while recording a scripted change.
@@ -724,7 +725,7 @@ class InputDevice:
         queue.popleft()
         return True
 
-    def _read_events(self, queues, index: int, capacity: int, limit: int, consumer) -> int:
+    def _read_events(self, queues, index: int, capacity: int, limit: int, consumer, *, consume=True) -> int:
         if (not self._valid_index(index) or type(capacity) is not int
                 or not 1 <= capacity <= limit):
             return 0
@@ -734,19 +735,39 @@ class InputDevice:
         if not batch:
             return 0
         consumer(batch)
-        for _ in batch:
-            queue.popleft()
+        if consume:
+            for _ in batch:
+                queue.popleft()
         return len(batch)
 
-    def read_packet_events(self, index: int, capacity: int, consumer) -> int:
+    def acknowledge_events(self, index, records, *, filtered=False, buttons=False) -> bool:
+        """Remove only a complete matching prefix of one selected FIFO."""
+        limit = MAX_BUTTON_EVENTS if buttons else MAX_PACKET_EVENTS
+        if not self._valid_index(index) or not 1 <= len(records) <= limit:
+            return False
+        if buttons:
+            queues = self._filtered_button_events if filtered else self._button_events
+        else:
+            queues = self._filtered_packet_events if filtered else self._packet_events
+        # Freeze the supplied list before advancing the guest timeline.
+        records = tuple(records)
+        self.sync()
+        queue = queues[index]
+        if tuple(islice(queue, len(records))) != records:
+            return False
+        for _ in records:
+            queue.popleft()
+        return True
+
+    def read_packet_events(self, index: int, capacity: int, consumer, *, consume=True) -> int:
         """Deliver up to capacity raw snapshots as one immutable batch."""
         return self._read_events(self._packet_events, index, capacity,
-                                 MAX_PACKET_EVENTS, consumer)
+                                 MAX_PACKET_EVENTS, consumer, consume=consume)
 
-    def read_button_events(self, index: int, capacity: int, consumer) -> int:
+    def read_button_events(self, index: int, capacity: int, consumer, *, consume=True) -> int:
         """Deliver up to capacity button transitions as one immutable batch."""
         return self._read_events(self._button_events, index, capacity,
-                                 MAX_BUTTON_EVENTS, consumer)
+                                 MAX_BUTTON_EVENTS, consumer, consume=consume)
 
     def _visible_buttons(self, index: int) -> int:
         return self.states[index].buttons & 0xFFFFFFFF if self.connected[index] else 0
@@ -777,9 +798,9 @@ class InputDevice:
         self.sync()
         return len(self._filtered_button_events[index]), self._filtered_button_dropped[index]
 
-    def read_filtered_button_events(self, index: int, capacity: int, consumer) -> int:
+    def read_filtered_button_events(self, index: int, capacity: int, consumer, *, consume=True) -> int:
         return self._read_events(self._filtered_button_events, index, capacity,
-                                 MAX_BUTTON_EVENTS, consumer)
+                                 MAX_BUTTON_EVENTS, consumer, consume=consume)
 
     def read_filtered_button_event(self, index: int, consumer) -> bool:
         return bool(self.read_filtered_button_events(index, 1, lambda batch: consumer(batch[0])))
@@ -1288,6 +1309,11 @@ INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
                  "GetControllerFilteredButtonEventStats",
                  "SetXInputKeyRepeat", "GetXInputKeyRepeat",
                  "ReadXInputKeystrokes", "PeekXInputKeystrokes", "GetXInputKeystrokeStats")
+EVENT_CONFIRMATION_SYMBOLS = tuple(verb + "Controller" + view + kind + "Events"
+                                   for verb in ("Peek", "Acknowledge")
+                                   for view in ("", "Filtered")
+                                   for kind in ("Packet", "Button"))
+INPUT_SYMBOLS += EVENT_CONFIRMATION_SYMBOLS
 
 
 def input_services(device: InputDevice, memory):
@@ -1794,28 +1820,49 @@ def input_services(device: InputDevice, memory):
         except MemoryFault:
             return 0
 
-    def read_event_batch(index, pointer, capacity, size, limit, read, encode):
-        if (not device._valid_index(index) or not pointer or memory is None
-                or type(capacity) is not int or not 1 <= capacity <= limit):
+    def read_event_batch(index, pointer, capacity, size, limit, read, encode, *, consume=True):
+        if (not device._valid_index(index) or memory is None
+                or type(capacity) is not int or not 1 <= capacity <= limit
+                or type(pointer) is not int
+                or not 0 < pointer <= (1 << 64) - capacity*size):
             return 0
         try:
             # Validate the entire requested output capacity, even if fewer
             # events happen to be available. Do not drain on a failed write.
             memory.check_write(pointer, capacity * size)
-            return read(index, capacity, lambda batch: memory.write(pointer, encode(batch)))
+            return read(index, capacity, lambda batch: memory.write(pointer, encode(batch)),
+                        consume=consume)
         except MemoryFault:
             return 0
 
-    def read_packet_events(index=0, pointer=0, capacity=0, *_rest, filtered=False):
+    def read_packet_events(index=0, pointer=0, capacity=0, *_rest, filtered=False, consume=True):
         read = device.read_filtered_packet_events if filtered else device.read_packet_events
         return read_event_batch(index, pointer, capacity, PACKET_BYTES,
-                                MAX_PACKET_EVENTS, read, b"".join)
+                                MAX_PACKET_EVENTS, read, b"".join, consume=consume)
 
-    def read_button_events(index=0, pointer=0, capacity=0, *_rest, filtered=False):
+    def read_button_events(index=0, pointer=0, capacity=0, *_rest, filtered=False, consume=True):
         return read_event_batch(
             index, pointer, capacity, BUTTON_EVENT_BYTES, MAX_BUTTON_EVENTS,
             device.read_filtered_button_events if filtered else device.read_button_events,
-            lambda batch: b"".join(struct.pack("<QII", *event) for event in batch))
+            lambda batch: b"".join(struct.pack("<QII", *event) for event in batch),
+            consume=consume)
+
+    def acknowledge_events(index=0, pointer=0, count=0, *_rest, filtered=False, buttons=False):
+        size = BUTTON_EVENT_BYTES if buttons else PACKET_BYTES
+        limit = MAX_BUTTON_EVENTS if buttons else MAX_PACKET_EVENTS
+        if (not device._valid_index(index) or type(count) is not int
+                or not 1 <= count <= limit or type(pointer) is not int
+                or not 0 < pointer <= (1 << 64) - count*size or memory is None):
+            return 0
+        # The complete expected prefix is immutable before synchronizing.
+        # No writes to the source even if the record is stale or unmatched.
+        try:
+            raw = memory.read(pointer, count*size)
+        except MemoryFault:
+            return 0
+        records = (tuple(struct.iter_unpack("<QII", raw)) if buttons else
+                   tuple(raw[i:i+size] for i in range(0, len(raw), size)))
+        return int(device.acknowledge_events(index, records, filtered=filtered, buttons=buttons))
 
     def get_packet_event_stats(index=0, pointer=0, *_rest, filtered=False):
         if not device._valid_index(index) or not pointer or memory is None:
@@ -1882,6 +1929,13 @@ def input_services(device: InputDevice, memory):
         ("input.dll", "ReadControllerPacketEvent"): read_packet_event,
         ("input.dll", "ReadControllerPacketEvents"): read_packet_events,
         ("input.dll", "ReadControllerButtonEvents"): read_button_events,
+        **{("input.dll", "PeekController" + view + kind + "Events"):
+           partial(read, filtered=bool(view), consume=False)
+           for view in ("", "Filtered")
+           for kind, read in (("Packet", read_packet_events), ("Button", read_button_events))},
+        **{("input.dll", "AcknowledgeController" + view + kind + "Events"):
+           partial(acknowledge_events, filtered=bool(view), buttons=kind == "Button")
+           for view in ("", "Filtered") for kind in ("Packet", "Button")},
         ("input.dll", "ReadControllerFilteredButtonEvent"):
             lambda *args: read_button_event(*args, filtered=True),
         ("input.dll", "ReadControllerFilteredButtonEvents"):

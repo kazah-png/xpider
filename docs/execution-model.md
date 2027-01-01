@@ -7801,6 +7801,23 @@ without exposing or enumerating another real Windows heap.
   untouched. Previously due scripted updates can still be applied on a
   valid empty read. Overflow counters and current raw snapshots are not
   reset, and both FIFOs remain readable for disconnected slots.
+- For each of the raw and filtered packet and button FIFOs, the matching
+  `PeekController[Filtered]PacketEvents` and
+  `PeekController[Filtered]ButtonEvents(index, pointer, capacity)`
+  use the same checked 1..256-record layout and return count as the
+  consuming operations, but never dequeue. The corresponding
+  `AcknowledgeController[Filtered]PacketEvents` and
+  `AcknowledgeController[Filtered]ButtonEvents(index, pointer, count)`
+  snapshot the entire readable expected prefix (1..256 records, including
+  reserved bytes) before synchronizing. They return 1 and consume exactly
+  that prefix only if every record equals the current unread prefix;
+  otherwise return 0 and consume nothing. A newly appended tail is fine,
+  but an unmatched or missing prefix is rejected. Valid requests may
+  synchronize scripted changes and cause the normal overflow accounting.
+  The supplied record bytes are never modified. The comparison is by
+  value, not a unique persistent event token after wrap or repetition.
+  Slots and the four projections remain independent, including while
+  disconnected; no change to XInput or motor queues.
 - `SetControllerVibration(index, left, right)` sets two virtual motor
   levels, each a full integer from 0 to 65535. `GetControllerVibration(index,
   pointer)` writes both levels as two consecutive little-endian u16

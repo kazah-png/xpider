@@ -9388,3 +9388,20 @@ pause/delay/source completions, and repeated imports across four
 engines. Audio35%, weighted57.89% (57.9% displayed) remain unchanged:
 this improves route transitions within the existing mixer, not
 device or endpoint emulation.
+
+
+### Confirming inspected controller events
+
+Eight synthetic imports expose non-consuming bounded batch inspection
+and exact-prefix acknowledgement for the two packet and two button
+queues. A valid acknowledgement snapshots the supplied bytes before
+advancing the guest timeline, then compares the entire current prefix
+before removing any record. A stale prefix does not consume newer
+records, while a newly appended tail does not invalidate a matching
+prefix. [Six regressions](../tests/test_input_confirmation.py)
+cover every byte of both layouts, overflow and new tails, checked
+input/output spans, disconnected and divergent projections, independent
+four-slot seeded ledgers, and repeated imports across four engines.
+Input31%, weighted57.89% (57.9% displayed) remain unchanged: richer
+consumption of the existing synthetic input queues, not a new input
+source or host controller integration.
