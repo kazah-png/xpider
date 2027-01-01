@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Execute the low-half V_LDEXP_F16 (compact/promoted) and VOP3A
+  V_LDEXP_F32 scaling forms. Signed WORD/DWORD powers adjust the
+  exact binary significand with one nearest-even rounding, gradual
+  underflow, signed zeros/infinities and bounded extreme exponents.
+
 - Peek at the unread synthetic PCM completion prefix and acknowledge
   it later by exact record comparison. Check complete guest spans
   before synchronization and consume all or none of the matched

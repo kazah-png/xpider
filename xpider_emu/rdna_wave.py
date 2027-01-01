@@ -295,7 +295,8 @@ V_SUB_NC_U32 = 38
 V_SUBREV_NC_U32 = 39
 V_CVT_PKRTZ_F16_F32 = 47
 V_ADD_F16, V_SUB_F16, V_SUBREV_F16, V_MUL_F16 = 50, 51, 52, 53
-V_MAX_F16, V_MIN_F16 = 57, 58
+V_MAX_F16, V_MIN_F16, V_LDEXP_F16 = 57, 58, 59
+V_LDEXP_F32 = 866
 V_FMA_F16 = 843
 V_MIN3_F16, V_MAX3_F16, V_MED3_F16 = 849, 852, 855
 CMPX_OPCODE_OFFSET = 16
@@ -603,9 +604,59 @@ def _round_half_units(magnitude: int, fractional_bits: int, sign: int) -> int:
     return sign | (exponent << 10) | ((units >> (top - 10)) & 1023)
 
 
+
+def _ldexp_bits(value: int, power: int, *, half=False) -> int:
+    """Scale a finite IEEE word by a signed integral power of two, once."""
+    width, fraction_bits, bias = (16, 10, 15) if half else (32, 23, 127)
+    word_mask = (1 << width) - 1
+    sign_bit = 1 << (width - 1)
+    fraction_mask = (1 << fraction_bits) - 1
+    infinity = sign_bit - (1 << fraction_bits)
+    sign, magnitude = value & sign_bit, value & (sign_bit - 1)
+    if magnitude > infinity:
+        return infinity | (1 << (fraction_bits - 1))
+    if magnitude in (0, infinity):
+        return sign | magnitude
+    power = ((power & word_mask) ^ sign_bit) - sign_bit
+    field = magnitude >> fraction_bits
+    significand = (magnitude & fraction_mask) | ((1 << fraction_bits) if field else 0)
+    scale = max(1, field) - bias - fraction_bits + power
+    highest = scale + significand.bit_length() - 1
+    minimum = 1 - bias - fraction_bits
+    # In particular, never allocate an integer proportional to an
+    # adversarial signed source exponent. Outside these bounds the
+    # rounded result is already determined, even for subnormal input.
+    if highest > bias:
+        return sign | infinity
+    if highest < minimum - 1:
+        return sign
+    unit = max(minimum, highest - fraction_bits)
+    shift = unit - scale
+    if shift > 0:
+        rounded, tail = divmod(significand, 1 << shift)
+        midpoint = 1 << (shift - 1)
+        if tail > midpoint or (tail == midpoint and rounded & 1):
+            rounded += 1
+    else:
+        rounded = significand << -shift
+    if not rounded:
+        return sign
+    if rounded == 1 << (fraction_bits + 1):
+        rounded >>= 1
+        unit += 1
+    exponent = unit + rounded.bit_length() - 1
+    if exponent > bias:
+        return sign | infinity
+    if exponent < 1 - bias:
+        return sign | rounded
+    return sign | ((exponent + bias) << fraction_bits) | (rounded & fraction_mask)
+
+
 def _half_arithmetic(op: int, left: int, right: int) -> int:
     """Unmodified low-half arithmetic in the fixed wave numeric policy."""
     a, b = left & 0xffff, right & 0xffff
+    if op == V_LDEXP_F16:
+        return _ldexp_bits(a, b, half=True)
     if op == V_SUBREV_F16:
         a, b = b, a
     if op in (V_SUB_F16, V_SUBREV_F16):
@@ -751,7 +802,7 @@ def _half_ternary(op: int, a: int, b: int, c: int) -> int:
 
 HALF_SELECTION = frozenset((V_MIN_F16, V_MAX_F16))
 HALF_TERNARY = frozenset((V_FMA_F16, V_MIN3_F16, V_MAX3_F16, V_MED3_F16))
-HALF_BINARY = frozenset((V_ADD_F16, V_SUB_F16, V_SUBREV_F16, V_MUL_F16)) | HALF_SELECTION
+HALF_BINARY = frozenset((V_ADD_F16, V_SUB_F16, V_SUBREV_F16, V_MUL_F16, V_LDEXP_F16)) | HALF_SELECTION
 
 
 CONVERSIONS = {
@@ -880,7 +931,7 @@ VOP3_BINARY = {256 + op: op for op in (
     V_LSHRREV_B32, V_ASHRREV_I32, V_LSHLREV_B32,
     V_AND_B32, V_OR_B32, V_XOR_B32, V_XNOR_B32, V_ADD_NC_U32, V_SUB_NC_U32, V_SUBREV_NC_U32,
     V_CVT_PKRTZ_F16_F32, V_ADD_F16, V_SUB_F16, V_SUBREV_F16, V_MUL_F16,
-    V_MIN_F16, V_MAX_F16,
+    V_MIN_F16, V_MAX_F16, V_LDEXP_F16,
 )}
 # These opcodes have only a VOP3 encoding, not a promoted VOP2.
 # Keep VOP2_OPS captured before extending the shared binary ALU table.
@@ -890,6 +941,7 @@ VOP3_PRODUCTS = {
     V_MUL_HI_I32: lambda a, b: (_signed32(a) * _signed32(b)) >> 32,
 }
 VOP3_BINARY.update({op: op for op in VOP3_PRODUCTS})
+VOP3_BINARY[V_LDEXP_F32] = V_LDEXP_F32
 BINARY_U32.update(VOP3_PRODUCTS)
 # Full-width signed add/sub are VOP3A-only.  Their optional CLAMP
 # limits the mathematical signed result before dword reduction.
@@ -2314,6 +2366,8 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
             elif op in FLOAT_SELECTION:
                 operation = FLOAT_SELECTION[op]
                 values = tuple(operation(a, b) for a, b in zip(left, right))
+            elif op == V_LDEXP_F32:
+                values = tuple(_ldexp_bits(a, b) for a, b in zip(left, right))
             elif op in FLOAT_BINARY:
                 operation = FLOAT_BINARY[op]
                 values = tuple(_float_bits(operation(_float32(a), _float32(b)))

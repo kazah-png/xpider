@@ -4433,6 +4433,20 @@ without exposing or enumerating another real Windows heap.
   No modifiers, selectable FP mode, exception flags, payload
   guarantees or physical GPU validation are added by these ordinary
   arithmetic forms.
+  Unmodified [V_LDEXP_F16](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=144)
+  (VOP2 59, promoted VOP3A 315) and
+  [V_LDEXP_F32](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=192)
+  (VOP3A 866) scale binary16 or binary32 by an exact power of two
+  selected by the signed low WORD or signed DWORD of the second
+  operand, respectively. The three encodings match the LLVM 19.1.7
+  GFX10 assembly fixtures. Round once to nearest-even, with gradual
+  underflow, signed zero/infinity preservation and canonical
+  arithmetic NaN. Extreme powers are classified before shifting,
+  without a huge intermediate integer or host floating exponentiation.
+  Low-half source and constant interpretation, active-lane high-half
+  clearing for F16, unchanged inactive lanes and VCC/SCC, and rejection
+  of modifiers/unused fields follow the existing ordinary forms.
+  No programmable FP mode or hardware validation is implied.
   The unmodified [V_FMA_F16](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=189)
   (VOP3A opcode 843) computes an exact product-plus-sum in integer
   units of 2^-48 and rounds once directly to binary16 in the fixed
