@@ -2408,6 +2408,24 @@ space or any change to the allocator's individual arena limits.
 Malformed length or spans return zero and error 87 without writing;
 success returns one and preserves last error.
 
+[GetPhysicallyInstalledSystemMemory](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getphysicallyinstalledsystemmemory)
+writes one QWORD of nominal guest capacity in KiB. Round the same
+clamped backing quota upward to a whole KiB, so the declared capacity
+covers the exact byte budget even when configured to a non-KiB size.
+[GetNumaAvailableMemoryNode](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getnumaavailablememorynode)
+and [GetNumaAvailableMemoryNodeEx](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getnumaavailablememorynodeex)
+accept the low BYTE and WORD node selectors respectively, node zero
+only. They write a QWORD of available backing bytes equal to the
+physical-availability field of GlobalMemoryStatusEx at that guest
+boundary. Reservations without backing do not consume these bytes;
+committed memory and every other live guest mapping do. All three
+BOOL calls require an exact eight-byte writable output (including
+write-only spans), return 1 and preserve last error on success, and
+return 0/error 87 without writing on invalid node or span. A fully
+used budget yields zero available bytes on a successful query. This
+is descriptive synthetic metadata, not host RAM, SMBIOS, NUMA
+topology, standby pages or physical memory availability.
+
 GetActiveProcessorCount/GetMaximumProcessorCount accept the low WORD
 group 0 or ALL_PROCESSOR_GROUPS (0xFFFF), returning 1; other group
 numbers fail with zero and optional last error 87. The active and

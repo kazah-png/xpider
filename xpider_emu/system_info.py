@@ -39,7 +39,9 @@ SYSTEM_SYMBOLS = ("GetSystemInfo", "GetNativeSystemInfo", "GetActiveProcessorCou
                   "GetLogicalProcessorInformationEx", "GetLogicalProcessorInformation",
                   "GetProcessGroupAffinity", "GetNumaHighestNodeNumber",
                   "GetNumaNodeProcessorMask", "GetNumaNodeProcessorMaskEx",
-                  "GetNumaProcessorNode", "GetNumaProcessorNodeEx", "GlobalMemoryStatusEx")
+                  "GetNumaProcessorNode", "GetNumaProcessorNodeEx", "GlobalMemoryStatusEx",
+                  "GetNumaAvailableMemoryNode", "GetNumaAvailableMemoryNodeEx",
+                  "GetPhysicallyInstalledSystemMemory")
 
 
 def system_info_record(page_size, granularity):
@@ -123,6 +125,12 @@ def system_services(memory, *, page_size, granularity, set_last_error=None,
             return fail()
         return result  # Zero for the VOID queries, one for BOOL success.
 
+    def backing_usage():
+        # One nominal physical/commit backing budget shared by the
+        # whole guest and its single synthetic NUMA node.
+        total = min(memory.mapped_limit, (1 << 64) - 1)
+        return total, min(memory.mapped_size, total)
+
     def global_memory_status(output=0, *_rest):
         if not pointer(output):
             return fail()
@@ -134,8 +142,7 @@ def system_services(memory, *, page_size, granularity, set_last_error=None,
             return fail()
         # With no pagefile or demand paging, the configured backing
         # budget models both nominal physical capacity and commit limit.
-        total = min(memory.mapped_limit, (1 << 64) - 1)
-        used = min(memory.mapped_size, total)
+        total, used = backing_usage()
         available = total - used
         total_virtual = MAX_APPLICATION_ADDRESS - MIN_APPLICATION_ADDRESS + 1
         available_virtual = _available_address_bytes(
@@ -146,6 +153,20 @@ def system_services(memory, *, page_size, granularity, set_last_error=None,
             total, available, total_virtual, available_virtual, 0)
         memory.write(output, record)
         return 1
+
+    def get_installed_memory(output=0, *_rest):
+        # The configured nominal capacity is not necessarily a whole
+        # KiB; round upward so the reported capacity in KiB covers it.
+        # This is not a query of host RAM or firmware tables.
+        total, _ = backing_usage()
+        return write_record(output, ((total + 1023) // 1024).to_bytes(8, "little"),
+                            result=1)
+
+    def get_numa_available(node=0, output=0, *_rest, wide=False):
+        if unsigned_arg(node, 0xFFFF if wide else 0xFF) != 0:
+            return fail()
+        total, used = backing_usage()
+        return write_record(output, (total - used).to_bytes(8, "little"), result=1)
 
     def get_system_info(output=0, *_rest):
         return write_record(output, info)
@@ -259,6 +280,9 @@ def system_services(memory, *, page_size, granularity, set_last_error=None,
     return {
         ("kernel32.dll", "GetSystemInfo"): get_system_info,
         ("kernel32.dll", "GlobalMemoryStatusEx"): global_memory_status,
+        ("kernel32.dll", "GetPhysicallyInstalledSystemMemory"): get_installed_memory,
+        ("kernel32.dll", "GetNumaAvailableMemoryNode"): get_numa_available,
+        ("kernel32.dll", "GetNumaAvailableMemoryNodeEx"): lambda *args: get_numa_available(*args, wide=True),
         ("kernel32.dll", "GetNativeSystemInfo"): get_system_info,
         ("kernel32.dll", "GetActiveProcessorCount"): get_processor_count,
         ("kernel32.dll", "GetMaximumProcessorCount"): get_processor_count,

@@ -9304,3 +9304,19 @@ native span validation. An independent GNU x86-64 oracle compares
 192 authored legacy/VEX loads and complete raw vectors. CPU41%,
 weighted 57.86% remain unchanged: an additional load family within
 the existing SIMD model, not cache behavior or new CPUID coverage.
+
+
+### Nominal installed and node-available backing
+
+GetPhysicallyInstalledSystemMemory reports the clamped guest
+backing capacity rounded up to KiB, while both NUMA available-memory
+queries report the exact remaining bytes for the sole node. The
+shared calculation with GlobalMemoryStatusEx distinguishes mapped
+backing from reserved virtual addresses; valid zero availability
+is success. [Five regressions](../tests/test_numa_memory.py) cover
+small/odd and saturated capacities, reserve/commit/decommit,
+all heap arenas, an independent 2,048-operation backing ledger,
+exact output and node selectors, and repeated authored imports
+through four engines. Kernel50%, weighted57.86% stay unchanged:
+descriptive queries for existing guest capacity, not physical NUMA
+memory management, host RAM or a new allocator.

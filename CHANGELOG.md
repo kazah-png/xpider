@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Report nominal installed capacity in rounded-up KiB and available
+  bytes for the single synthetic NUMA node through three checked
+  Win32 memory queries. Share the existing backing-budget ledger,
+  not host memory or reservation-only address space.
+
 - Execute memory-only LDDQU and both VLDDQU widths with an exact
   unaligned guest span, unchanged flags and the legacy/VEX upper-half
   rules. Decode ordinary forms in the Python JIT and direct native
