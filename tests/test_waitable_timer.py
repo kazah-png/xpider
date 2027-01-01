@@ -139,9 +139,10 @@ class WaitableTimerTests(unittest.TestCase):
             self.assertEqual(arm(*args), 0)
             self.assertEqual(errors[-1], 87)
             self.assertEqual(table.get(timer).deadline, original)
-        for due in (0, 1, (1<<63)-1):
-            cpu.memory.write(0x1000, struct.pack("<q", due))
-            self.assertEqual(arm(timer, 0x1000, 0, 0, 0, 0), 0)
+        # Every signed due-time bit pattern is now defined. Direct calls
+        # can still reject values outside that ABI without disturbing state.
+        for due in (-(1<<63)-1, 1<<63, 1.0, True):
+            self.assertEqual(table.set_timer(timer, due), 0)
             self.assertEqual(table.get(timer).deadline, original)
         cpu.tsc = (1 << 64) - 1
         self.assertEqual(table.set_timer(timer, -1), 0)
@@ -303,8 +304,9 @@ class WaitableTimerTests(unittest.TestCase):
         self.assertIsNone(scheduler.next_deadline())
 
 
-def make_guest(period=0):
-    names = ("CreateWaitableTimerW", "SetWaitableTimer", "WaitForSingleObject",
+def make_guest(period=0, extended=False):
+    arm_name = "SetWaitableTimerEx" if extended else "SetWaitableTimer"
+    names = ("CreateWaitableTimerW", arm_name, "WaitForSingleObject",
              "CancelWaitableTimer", "GetLastError")
     iat = {name: 0x20C0+i*8 for i, name in enumerate(names)}
     code = bytearray()
@@ -330,7 +332,9 @@ def make_guest(period=0):
     emit("48 89 d9")
     rel("48 8d 15", DUE)
     emit("45 31 c0 45 31 c9 48 c7 44 24 20 01 00 00 00 48 c7 44 24 28 00 00 00 00")
-    call("SetWaitableTimer")
+    if extended:
+        emit("48 c7 44 24 30 ff ff ff ff")
+    call(arm_name)
     record(1)
     call("GetLastError")
     record(2)
@@ -339,7 +343,9 @@ def make_guest(period=0):
     emit("41 b8")
     code.extend(struct.pack("<I", period))
     emit("45 31 c9 48 c7 44 24 20 00 00 00 00 48 c7 44 24 28 00 00 00 00")
-    call("SetWaitableTimer")
+    if extended:
+        emit("48 c7 44 24 30 19 00 00 00")
+    call(arm_name)
     record(3)
     emit("48 89 d9 ba 01 00 00 00")
     call("WaitForSingleObject")

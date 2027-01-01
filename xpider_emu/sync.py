@@ -12,7 +12,8 @@ from dataclasses import dataclass, field
 from .handle_services import duplicate_handle_service
 from .memory import MemoryFault
 from .threads import (THREAD_HANDLE_BASE, TICKS_PER_MILLISECOND,
-                      ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER)
+                      ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER,
+                      FILETIME_EPOCH, FILETIME_PER_TICK)
 
 
 WAIT_OBJECT_0 = 0
@@ -74,7 +75,7 @@ class Event(WaitObject):
 
 @dataclass
 class WaitableTimer(WaitObject):
-    """Relative manual-reset or auto-reset timer, in virtual microseconds."""
+    """Relative or absolute manual/auto-reset timer, in virtual microseconds."""
 
     manual_reset: bool = False
     signaled: bool = False
@@ -928,21 +929,30 @@ class EventTable:
                 self._wake(obj)
         return woke
 
-    def set_timer(self, handle: int, relative_100ns: int, period_ms: int = 0) -> int:
-        """Arm a relative timer, rounding the first delay up to a virtual tick."""
+    def set_timer(self, handle: int, due_100ns: int, period_ms: int = 0) -> int:
+        """Arm a signed relative or absolute UTC deadline on the synthetic clock."""
         obj = self._objects.get(handle)
-        if (not isinstance(obj, WaitableTimer) or type(relative_100ns) is not int
-                or not -(1 << 63) <= relative_100ns < 0
+        if (not isinstance(obj, WaitableTimer) or type(due_100ns) is not int
+                or not -(1 << 63) <= due_100ns < 1 << 63
                 or type(period_ms) is not int or not 0 <= period_ms <= 0x7FFFFFFF):
             return 0
         now = self.scheduler.cpu.tsc
-        deadline = now + (-relative_100ns + 9) // 10
+        tick = FILETIME_PER_TICK
+        if due_100ns < 0:
+            deadline = now + (-due_100ns + tick - 1) // tick
+        else:
+            # UTC is a fixed epoch plus the same instruction/idle ticks
+            # used by clock_services. A past deadline fires at the arm
+            # boundary; later periodic expirations retain that phase.
+            deadline = max(now, (due_100ns - FILETIME_EPOCH + tick - 1) // tick)
         if deadline >= 1 << 64:
             return 0
         self.poll_timers(now)
         obj.signaled = False
         obj.deadline = deadline
         obj.period_ticks = period_ms * TICKS_PER_MILLISECOND
+        if deadline == now:
+            self.poll_timers(now)
         return 1
 
     def cancel_timer(self, handle: int) -> int:
@@ -1202,6 +1212,16 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
             return fail(ERROR_INVALID_PARAMETER)
         return table.set_timer(handle, due, period) or fail(ERROR_INVALID_PARAMETER)
 
+    def set_timer_ex(handle, due_pointer, period, completion, argument,
+                     wake_context, tolerable_delay, *_rest):
+        if not isinstance(table.get(handle), WaitableTimer):
+            return fail(ERROR_INVALID_HANDLE)
+        if wake_context:
+            return fail(ERROR_INVALID_PARAMETER)
+        # DWORD tolerable delay is only an optional coalescing allowance.
+        # Always use the earliest synthetic deadline; never delay a signal.
+        return set_timer(handle, due_pointer, period, completion, argument, 0)
+
     def cancel_timer(handle=0, *_rest):
         return table.cancel_timer(handle) or fail(ERROR_INVALID_HANDLE)
 
@@ -1297,6 +1317,7 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
         ("kernel32.dll", "OpenWaitableTimerW"): lambda access=0, inherit=0, name=0, *_rest: open_object(
             WaitableTimer, 0x1F0003, access, inherit, name),
         ("kernel32.dll", "SetWaitableTimer"): set_timer,
+        ("kernel32.dll", "SetWaitableTimerEx"): set_timer_ex,
         ("kernel32.dll", "CancelWaitableTimer"): cancel_timer,
         ("kernel32.dll", "SetEvent"): set_event,
         ("kernel32.dll", "ResetEvent"): reset_event,
@@ -1319,7 +1340,7 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
 
 SYNC_SYMBOLS = ("CreateEventW", "CreateMutexW", "CreateSemaphoreW",
                 "CreateWaitableTimerW", "OpenEventW", "OpenMutexW", "OpenSemaphoreW",
-                "OpenWaitableTimerW", "SetWaitableTimer", "CancelWaitableTimer", "SetEvent",
+                "OpenWaitableTimerW", "SetWaitableTimer", "SetWaitableTimerEx", "CancelWaitableTimer", "SetEvent",
                 "ResetEvent", "ReleaseMutex", "ReleaseSemaphore",
                 "WaitForSingleObject", "WaitForMultipleObjects",
                 "WaitForSingleObjectEx", "WaitForMultipleObjectsEx",

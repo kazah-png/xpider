@@ -613,6 +613,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                     continue  # shared object-table routing installed below
                 if key[1] == "SetWaitableTimer":
                     callback = StackArgumentService(callback, 2)
+                elif key[1] == "SetWaitableTimerEx":
+                    callback = StackArgumentService(callback, 3)
                 elif key[1] == "WaitForMultipleObjectsEx":
                     callback = StackArgumentService(callback, 1)
                 for address in sync_addresses.get(key[1], ()):

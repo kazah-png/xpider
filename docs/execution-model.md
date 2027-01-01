@@ -1427,11 +1427,25 @@ available; the runtime does not require host ADX or change CPUID.
   callee RSP+0x28 and +0x30. The due-time pointer must supply a readable
   signed little-endian LARGE_INTEGER. Negative relative delays in 100 ns
   units are rounded up to the next virtual microsecond and checked for
-  deadline overflow. The period is the signed low-DWORD LONG in
+  deadline overflow. Nonnegative due times instead represent UTC
+  FILETIME instants on the fixed 1970 epoch plus virtual instruction
+  and idle ticks used by GetSystemTimeAsFileTime. The first representable
+  tick at or after a future instant is selected; an equal or past due
+  instant (including zero) signals at the current arm boundary, with
+  periodic phase starting at that boundary rather than replaying
+  historic periods. No system time adjustment or host clock lookup.
+  The period is the signed low-DWORD LONG in
   milliseconds: zero is one-shot, positive is periodic, negative fails.
   Completion routine, its argument and the low DWORD of resume must be
-  zero. Rejecting invalid options leaves the timer unchanged.
-  Setting a timer cancels the previous deadline and clears its signal.
+  zero. [SetWaitableTimerEx](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-setwaitabletimerex)
+  uses the same deadline and period rules with three Win64 stack slots
+  (callee RSP+0x28, +0x30, +0x38). This subset also requires null wake
+  context; the DWORD tolerable delay is an optional coalescing allowance
+  and the synthetic scheduler always uses the earliest aligned tick.
+  No callbacks, resume, power management or coalescing are implemented.
+  Rejecting invalid options leaves the timer unchanged.
+  Setting a timer cancels the previous deadline and clears its signal
+  before any immediate expiry is processed.
   On expiration the timer latches its signal and wakes registered waiters.
   A one-shot becomes inactive; a repeating timer advances to its first
   scheduled deadline strictly after the current clock, preserving the
@@ -1452,8 +1466,8 @@ available; the runtime does not require host ADX or change CPUID.
   or waking a pending unsignaled waiter. Closing an eligible timer
   discards its pending deadline. With --win32-threads, invalid handles,
   parameters and exhausted capacity report synthetic errors 6, 87 and 8;
-  successes preserve last error. Absolute UTC timers, named
-  timers, inheritance, APC callbacks, hardware and host timers are absent.
+  successes preserve last error. Inheritance, APC callbacks, hardware
+  and host timers are absent.
 - `CreateThread` returns a distinct synthetic worker handle. With sync
   enabled it registers a thread-completion wait object, not an ordinary event.
   Only the scheduler can signal it, once the worker halts: both wait APIs can

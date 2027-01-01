@@ -56,7 +56,7 @@ class RepeatedDeviceImportTests(unittest.TestCase):
                                          for j in (i, i+len(batch)))
                         self.assertIs(first, second)
                         self.assertIsNot(first, placeholders[dll, name])
-                        stack_counts = {"WaitForMultipleObjectsEx": 1, "SetWaitableTimer": 2,
+                        stack_counts = {"WaitForMultipleObjectsEx": 1, "SetWaitableTimer": 2, "SetWaitableTimerEx": 3,
                                         "DuplicateHandle": 3}
                         if name in stack_counts:
                             self.assertIsInstance(first, StackArgumentService)
