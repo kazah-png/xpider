@@ -6715,6 +6715,25 @@ without exposing or enumerating another real Windows heap.
   separate 24-byte GetMixBusState layout. Matrix setters and
   snapshot return one on success, zero on failure. There is no
   change to source consumption, voice controls or device state.
+- `SetMixBusAutomationProfile(address, size)` installs all four
+  bus gain/matrix pairs at one output boundary. Read exactly 112 bytes
+  in bus-index order, four 28-byte `<II4iI>` records: Q16 gain target
+  0..65536, gain duration, four signed matrix target coefficients
+  -65536..65536, matrix duration. Both durations are independently
+  bounded to 0..480,000 output frames. Unlike the legacy scalar gain
+  setter, an oversized target is rejected, not clamped. Validate
+  all records before synchronizing once; each envelope then settles
+  immediately or retargets from the actual reached value using
+  the existing ramp rules. No partial profile, voice routing or
+  device-envelope changes. `GetMixBusAutomationProfileState(address,
+  size)` writes a checked exact 216-byte record: one QWORD frame,
+  followed by four 52-byte `<3I8i2I>` records in bus-index order,
+  with the same fields as the existing per-bus snapshot after its
+  frame number. Capture one reached boundary for all four buses;
+  invalid spans/sizes return zero before synchronization; a frame
+  beyond QWORD returns zero with no output. Both APIs return one
+  on success, preserve existing single-bus setter/snapshot semantics
+  and operate only on synthetic numeric PCM, not a host audio endpoint.
 - The final device starts with its own signed Q16.16 identity stereo
   matrix after all unclipped bus sums. `SetDeviceMatrix(address, size)`
   and `SetDeviceMatrixRamp(address, size, frames)` read exactly sixteen

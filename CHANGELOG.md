@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Retarget the four independent virtual mix-bus gains and signed
+  matrices as one checked output-boundary profile, with independent
+  durations. Snapshot all four reached/target/remaining states and
+  routed-voice counts under one frame number; reject malformed
+  profile spans and late invalid constituents before synchronization.
+
 - Query the absolute DOS projection of the single synthetic process
   image with QueryFullProcessImageNameA/W. Validate the in/out count
   and terminated path together, preserve both on a short or inaccessible

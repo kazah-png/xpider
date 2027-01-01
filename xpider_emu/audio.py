@@ -89,6 +89,9 @@ VOICE_AUX_SEND_RAMP_LAYOUT = struct.Struct("<8I")  # four targets, four duration
 VOICE_AUX_SEND_AUTOMATION_LAYOUT = struct.Struct("<Q14I")  # frame, primary, reserved, currents/targets/remaining
 MIX_BUS_STATE_LAYOUT = struct.Struct("<Q4I")  # frame, next/target/remaining gain, live voices
 MIX_BUS_AUTOMATION_LAYOUT = struct.Struct("<Q3I8i2I")  # gain, signed matrix, live voices
+MIX_BUS_PROFILE_RECORD = struct.Struct("<II4iI")  # gain target/duration, matrix target/duration
+MIX_BUS_PROFILE_BYTES = MIX_BUS_COUNT * MIX_BUS_PROFILE_RECORD.size
+MIX_BUS_PROFILE_STATE_LAYOUT = struct.Struct("<Q" + "3I8i2I" * MIX_BUS_COUNT)
 
 
 class VoiceState(NamedTuple):
@@ -682,13 +685,16 @@ class AudioDevice:
             return False
         self.sync()
         target = min(VOLUME_UNITY, target & 0xFFFFFFFF)
+        self._set_bus_gain_at_boundary(bus, target, frames)
+        return True
+
+    def _set_bus_gain_at_boundary(self, bus, target, frames):
         current = self.mix_bus_volumes[bus]
         if frames == 0 or current == target:
             self.mix_bus_volumes[bus] = target
             self.mix_bus_ramps[bus] = None
         else:
             self.mix_bus_ramps[bus] = (current, target, frames, 0)
-        return True
 
     def mix_bus_state(self, bus: int) -> MixBusState | None:
         """Synchronous gain/assignment snapshot including idle voices."""
@@ -714,21 +720,59 @@ class AudioDevice:
                for x in matrix):
             return False
         self.sync()
+        self._set_bus_matrix_at_boundary(bus, matrix, frames)
+        return True
+
+    def _set_bus_matrix_at_boundary(self, bus, matrix, frames):
         current = self.mix_bus_matrices[bus]
         if frames == 0 or current == matrix:
             self.mix_bus_matrices[bus] = matrix
             self.mix_bus_matrix_ramps[bus] = None
         else:
             self.mix_bus_matrix_ramps[bus] = (current, matrix, frames, 0)
+
+    def set_mix_bus_automation_profile(self, records) -> bool:
+        """Replace all four gain/matrix pairs at one reached output boundary."""
+        if not isinstance(records, (tuple, list)) or len(records) != MIX_BUS_COUNT:
+            return False
+        plans = []
+        for record in records:
+            if not isinstance(record, (tuple, list)) or len(record) != 7:
+                return False
+            gain, duration, *coefficients, matrix_duration = record
+            if (type(gain) is not int or not 0 <= gain <= VOLUME_UNITY
+                    or any(type(n) is not int or not 0 <= n <= MAX_VOLUME_RAMP_FRAMES
+                           for n in (duration, matrix_duration))
+                    or any(type(x) is not int or not -VOLUME_UNITY <= x <= VOLUME_UNITY
+                           for x in coefficients)):
+                return False
+            plans.append((gain, duration, tuple(coefficients), matrix_duration))
+        # All values are frozen and checked before any ordinary elapsed
+        # playback; no per-bus setter can observe an intermediate profile.
+        self.sync()
+        for bus, (gain, duration, matrix, matrix_duration) in enumerate(plans):
+            self._set_bus_gain_at_boundary(bus, gain, duration)
+            self._set_bus_matrix_at_boundary(bus, matrix, matrix_duration)
         return True
+
+    def mix_bus_automation_profile_state(self) -> tuple[MixBusAutomationState, ...]:
+        """Snapshot all buses at the same reached output boundary."""
+        self.sync()
+        return tuple(self._mix_bus_snapshot(bus) for bus in range(MIX_BUS_COUNT))
+
+    def _mix_bus_snapshot(self, bus):
+        return MixBusAutomationState(self.rendered, _automation_ramp(
+            self.mix_bus_volumes[bus], self.mix_bus_ramps[bus]), _automation_ramp(
+            self.mix_bus_matrices[bus], self.mix_bus_matrix_ramps[bus]),
+            sum(voice.mix_bus == bus or voice.aux_sends[bus] != 0
+                for voice in self.voices.values()))
 
     def mix_bus_automation_state(self, bus: int) -> MixBusAutomationState | None:
         """One coherent boundary for both independent bus envelopes."""
-        state = self.mix_bus_state(bus)
-        if state is None:
+        if not self._valid_mix_bus(bus):
             return None
-        return MixBusAutomationState(state.frame, state.gain, _automation_ramp(
-            self.mix_bus_matrices[bus], self.mix_bus_matrix_ramps[bus]), state.voices)
+        self.sync()
+        return self._mix_bus_snapshot(bus)
 
     def set_mix_bus_capture_enabled(self, bus: int, enabled: int) -> bool:
         """Start or stop retaining an independent post-bus sample history."""
@@ -1827,6 +1871,7 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "SetDeviceMatrix", "SetDeviceMatrixRamp", "GetDeviceMatrixAutomationState",
                  "SetVoiceBus", "GetVoiceBus", "SetVoiceAuxSends", "GetVoiceAuxSendState", "SetVoiceAuxSendRamps", "GetVoiceAuxSendAutomationState", "SetVoiceRoutingProfile", "SetMixBusVolume", "SetMixBusVolumeRamp", "GetMixBusState",
                  "SetMixBusMatrix", "SetMixBusMatrixRamp", "GetMixBusAutomationState",
+                 "SetMixBusAutomationProfile", "GetMixBusAutomationProfileState",
                  "GetDeviceCaptureRange", "ReadDeviceCapture",
                  "SetMixBusCaptureEnabled", "GetMixBusCaptureRange", "ReadMixBusCapture",
                  "SetVoiceVolume", "SetVoiceVolumeRamp", "SetVoiceChannelVolumes",
@@ -2147,6 +2192,29 @@ def audio_services(device: AudioDevice, memory):
             return 0
         memory.write(pointer, MIX_BUS_AUTOMATION_LAYOUT.pack(
             state.frame, *state.gain.words(), *state.matrix.words(), state.voices))
+        return 1
+
+    def set_mix_bus_automation_profile(pointer=0, size=0, *_rest):
+        size = bus_dword(size)
+        if (memory is None or type(pointer) is not int or pointer <= 0
+                or size != MIX_BUS_PROFILE_BYTES):
+            return 0
+        try:
+            records = tuple(MIX_BUS_PROFILE_RECORD.iter_unpack(memory.read(pointer, size)))
+        except MemoryFault:
+            return 0
+        return int(device.set_mix_bus_automation_profile(records))
+
+    def get_mix_bus_automation_profile_state(pointer=0, size=0, *_rest):
+        if not automation_span(pointer, size, MIX_BUS_PROFILE_STATE_LAYOUT):
+            return 0
+        states = device.mix_bus_automation_profile_state()
+        frame = states[0].frame
+        if frame > COUNTER_MAX:
+            return 0
+        values = tuple(value for state in states for value in
+                       (*state.gain.words(), *state.matrix.words(), state.voices))
+        memory.write(pointer, MIX_BUS_PROFILE_STATE_LAYOUT.pack(frame, *values))
         return 1
 
     def set_device_matrix_ramp(pointer=0, size=0, frames=0, *_rest):
@@ -2621,6 +2689,8 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "SetMixBusMatrix"): set_mix_bus_matrix,
         ("audio.dll", "SetMixBusMatrixRamp"): set_mix_bus_matrix_ramp,
         ("audio.dll", "GetMixBusAutomationState"): get_mix_bus_automation_state,
+        ("audio.dll", "SetMixBusAutomationProfile"): set_mix_bus_automation_profile,
+        ("audio.dll", "GetMixBusAutomationProfileState"): get_mix_bus_automation_profile_state,
         ("audio.dll", "SetDeviceVolume"): set_device_volume,
         ("audio.dll", "SetDeviceVolumeRamp"): set_device_volume_ramp,
         ("audio.dll", "GetDeviceVolume"): get_device_volume,
