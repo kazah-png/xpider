@@ -9339,3 +9339,20 @@ Input moves from 30% to 31% for the new cross-domain projection stage,
 not the number of imports or tests. Weighted 57.86% to 57.89%
 (57.9% displayed); no native input hooks, physical hardware or change
 to the raw XInput ABI.
+
+
+### Fixed-offset dynamic-zone records
+
+The two Ex calendar conversions and annual basic-zone query
+now accept the exact 432-byte dynamic description returned by
+the synthetic clock, or an explicit fixed offset with empty key
+and disabled dynamic DST. Annual queries retain the 172-byte
+basic record across the supported calendar years; both conversion
+directions keep their checked Gregorian domain and snapshot
+semantics. [Five regressions](../tests/test_dynamic_fixed_zone.py)
+cover every signed bounded minute bias with an independent calendar
+reference, year and calendar boundaries, exact record spans, aliases,
+invalid dynamic fields and repeated imports across four engines.
+Kernel50%, weighted57.89% (57.9% displayed) remain unchanged:
+this extends fixed-zone API coverage, not registry, historical or
+seasonal time-zone rules.

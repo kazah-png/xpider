@@ -2375,6 +2375,22 @@ available; the runtime does not require host ADX or change CPUID.
   return zero/error 87; success returns one and preserves last error.
   No host timezone, registry, seasonal transitions, dynamic zone
   database or clock mutation is added.
+- [`SystemTimeToTzSpecificLocalTimeEx`](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/nf-timezoneapi-systemtimetotzspecificlocaltimeex)
+  and [`TzSpecificLocalTimeToSystemTimeEx`](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/nf-timezoneapi-tzspecificlocaltimetosystemtimeex)
+  accept the same bounded calendar conversions with a complete
+  432-byte DYNAMIC_TIME_ZONE_INFORMATION input. The supplied record
+  must have zero transition months, an empty key (first WCHAR zero)
+  and DynamicDaylightTimeDisabled equal to one. Remaining key storage
+  and padding are ignored; a named registry zone or dynamic DST
+  request is rejected. A null zone uses the permanent UTC description.
+  [`GetTimeZoneInformationForYear`](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/nf-timezoneapi-gettimezoneinformationforyear)
+  admits local years 1601..30827 from the low WORD, and publishes the
+  exact 172-byte basic part of the validated fixed description (or the
+  synthetic UTC record for null). The same description applies every
+  supported year; no name localization or historical zone lookup.
+  As above, inputs are snapshotted before publication, and invalid
+  records, years, spans or shifted calendars fail with error 87.
+  Successful calls leave last error and the synthetic clock unchanged.
 - [`Sleep(n)`](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-sleep)
   uses the low DWORD milliseconds. A finite positive sleep suspends a
   scheduled thread until its deadline; if no runnable thread remains,

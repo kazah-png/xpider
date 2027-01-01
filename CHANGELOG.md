@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Admit the fixed-offset subset of dynamic time-zone calendar
+  conversions and annual basic zone queries. Validate the entire
+  432-byte record with empty registry key and disabled dynamic DST;
+  snapshot overlapping inputs and retain the permanent UTC zone.
+
 - Execute the six legacy SSE3 horizontal and alternating FP32/FP64
   arithmetic forms with exact aligned m128 operands and unchanged
   upper YMM halves. Share lane computation with the VEX path in

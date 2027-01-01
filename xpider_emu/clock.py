@@ -226,25 +226,33 @@ def clock_services(cpu, scheduler=None, memory=None, *, set_last_error=None):
 
         return convert(source, output, 8, transform)
 
-    def convert_zone_calendar(zone=0, source=0, output=0, *_args, to_utc=False):
-        # The null zone means the active synthetic UTC zone. An explicit
-        # TIME_ZONE_INFORMATION supports only disabled transitions and
-        # a bounded fixed bias, in minutes. This never consults host time.
-        if (memory is None or type(zone) is not int or zone < 0
+    def read_fixed_zone(zone, *, dynamic=False):
+        if type(zone) is not int or zone < 0:
+            raise ValueError("invalid zone pointer")
+        if not zone:
+            return UTC_ZONE
+        raw = memory.read(zone, len(UTC_DYNAMIC_ZONE) if dynamic else len(UTC_ZONE))
+        bias = struct.unpack_from("<i", raw)[0]
+        if (struct.unpack_from("<H", raw, 70)[0]
+                or struct.unpack_from("<H", raw, 154)[0]
+                or not -MAX_FIXED_BIAS <= bias <= MAX_FIXED_BIAS):
+            raise ValueError("unsupported fixed time zone")
+        if dynamic and (raw[172:174] != b"\0\0" or raw[428] != 1):
+            # An empty key and disabled dynamic DST select only the
+            # supplied fixed-offset description, not a zone database.
+            raise ValueError("unsupported dynamic time zone")
+        return raw[:len(UTC_ZONE)]
+
+    def convert_zone_calendar(zone=0, source=0, output=0, *_args,
+                              to_utc=False, dynamic=False):
+        # Both forms admit only fixed offsets with disabled transitions.
+        # The null zone means the active synthetic UTC zone.
+        if (memory is None
                 or any(type(p) is not int or p <= 0 for p in (source, output))):
             return invalid_conversion()
         try:
-            bias = 0
-            if zone:
-                raw = memory.read(zone, len(UTC_ZONE))
-                bias = struct.unpack_from("<i", raw)[0]
-                standard_month = struct.unpack_from("<H", raw, 70)[0]
-                daylight_month = struct.unpack_from("<H", raw, 154)[0]
-                if (standard_month or daylight_month
-                        or not -MAX_FIXED_BIAS <= bias <= MAX_FIXED_BIAS):
-                    raise ValueError("unsupported fixed time zone")
-                # With both transition months zero the secondary biases
-                # and the remaining transition/name fields are ignored.
+            raw = read_fixed_zone(zone, dynamic=dynamic)
+            bias = struct.unpack_from("<i", raw)[0]
             value = _filetime(memory.read(source, 16))
             delta = bias * FILETIME_PER_MINUTE
             shifted = value + delta if to_utc else value - delta
@@ -255,6 +263,22 @@ def clock_services(cpu, scheduler=None, memory=None, *, set_last_error=None):
             # output is sufficient even if it aliases either input.
             memory.check_write(output, len(result))
             memory.write(output, result)
+        except (MemoryFault, ValueError):
+            return invalid_conversion()
+        return 1
+
+    def get_time_zone_for_year(year=0, zone=0, output=0, *_args):
+        # In this subset the fixed description is identical every year.
+        # The public argument is a WORD, and neither registry reads nor
+        # implicit changes to the current zone are performed.
+        if (memory is None or type(year) is not int
+                or not 0 <= year < 1 << 64 or not 1601 <= (year & 0xffff) <= 30827
+                or type(output) is not int or output <= 0):
+            return invalid_conversion()
+        try:
+            raw = read_fixed_zone(zone, dynamic=True)
+            memory.check_write(output, len(raw))
+            memory.write(output, raw)
         except (MemoryFault, ValueError):
             return invalid_conversion()
         return 1
@@ -321,6 +345,11 @@ def clock_services(cpu, scheduler=None, memory=None, *, set_last_error=None):
         ("kernel32.dll", "SystemTimeToTzSpecificLocalTime"): convert_zone_calendar,
         ("kernel32.dll", "TzSpecificLocalTimeToSystemTime"): (
             lambda *args: convert_zone_calendar(*args, to_utc=True)),
+        ("kernel32.dll", "SystemTimeToTzSpecificLocalTimeEx"): (
+            lambda *args: convert_zone_calendar(*args, dynamic=True)),
+        ("kernel32.dll", "TzSpecificLocalTimeToSystemTimeEx"): (
+            lambda *args: convert_zone_calendar(*args, to_utc=True, dynamic=True)),
+        ("kernel32.dll", "GetTimeZoneInformationForYear"): get_time_zone_for_year,
         ("kernel32.dll", "GetTimeZoneInformation"): get_time_zone_information,
         ("kernel32.dll", "GetDynamicTimeZoneInformation"): get_dynamic_time_zone_information,
         ("kernel32.dll", "FileTimeToDosDateTime"): filetime_to_dos,
@@ -342,7 +371,9 @@ CLOCK_SYMBOLS = ("GetTickCount", "GetTickCount64",
                  "FileTimeToDosDateTime", "DosDateTimeToFileTime",
                  "GetLocalTime", "FileTimeToLocalFileTime", "LocalFileTimeToFileTime",
                  "GetTimeZoneInformation", "GetDynamicTimeZoneInformation",
-                 "SystemTimeToTzSpecificLocalTime", "TzSpecificLocalTimeToSystemTime")
+                 "SystemTimeToTzSpecificLocalTime", "TzSpecificLocalTimeToSystemTime",
+                 "SystemTimeToTzSpecificLocalTimeEx", "TzSpecificLocalTimeToSystemTimeEx",
+                 "GetTimeZoneInformationForYear")
 
 
 def clock_service_placeholders():
