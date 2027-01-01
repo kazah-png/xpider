@@ -75,7 +75,8 @@ def preflight(image: PEImage, services=None, *, load_base=None,
                 add("exception_directory", str(exc))
             continue
         if index == 0:
-            # Exports are parsed and validated but never resolved or called.
+            # Validate metadata. Only the opt-in module runtime can
+            # resolve ordinary exports of the main guest image.
             try:
                 image.exports()
             except PEFormatError as exc:

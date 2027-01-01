@@ -268,6 +268,8 @@ class PEImage:
             raise PEFormatError("too many exports")
         if names_count > addresses_count:
             raise PEFormatError("more export names than export addresses")
+        if addresses_count and ordinal_base + addresses_count - 1 > 0xffffffff:
+            raise PEFormatError("export ordinal base overflows")
         if addresses_count and not addresses_rva:
             raise PEFormatError("export address table missing")
         if names_count and (not names_rva or not ordinals_rva):
@@ -285,12 +287,15 @@ class PEImage:
             for symbol_rva, index in zip(name_rvas, ordinals):
                 if index >= addresses_count:
                     raise PEFormatError("export ordinal out of range")
-                if previous is not None and symbol_rva <= previous:
-                    raise PEFormatError("export names are not sorted")
-                previous = symbol_rva
+                name = self._name_at(symbol_rva, "export name")
+                # The name pointer table is lexically ordered by the
+                # referenced ASCII strings, not by their storage RVAs.
+                if previous is not None and name <= previous:
+                    raise PEFormatError("export names are not strictly sorted")
+                previous = name
                 if index in named:
                     raise PEFormatError("duplicate export ordinal")
-                named[index] = self._name_at(symbol_rva, "export name")
+                named[index] = name
         module = self._name_at(module_rva, "export module name") if module_rva else None
         symbols = []
         for index, address in enumerate(addresses):

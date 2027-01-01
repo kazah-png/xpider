@@ -1032,17 +1032,37 @@ available; the runtime does not require host ADX or change CPUID.
 
 ## Export directory
 
-- The export directory (`IMAGE_EXPORT_DIRECTORY`) is parsed and validated: the
-  directory must fit inside the image, the address and name tables must be
-  file-backed, names must be sorted as linkers emit them, every name ordinal
-  must address an entry of the address table, and no two names may share one.
+- The export directory (`IMAGE_EXPORT_DIRECTORY`) is parsed and validated:
+  the directory must fit inside the image, the address and name tables
+  must be file-backed, referenced ASCII names must be strictly ordered
+  lexically (not by their storage RVA), every name ordinal must address
+  an entry of the address table, and the ordinal base plus last index
+  must fit a DWORD. The current bounded parser still rejects two names
+  sharing one ordinal; alias exports are not modelled.
 - An address table entry whose RVA falls inside the export directory is
-  reported as a forwarder string rather than code, which is how forwarded
-  exports are represented.
-- Exports are never resolved or called: the runtime maps a single image and
-  resolves nothing by name. `inspect-pe --exports` lists the module name,
-  ordinals, RVAs and forwarders, and `check-pe` validates the directory instead
-  of reporting it as unsupported.
+  reported as a forwarder string rather than code. Sparse zero entries
+  are omitted. `inspect-pe --exports` lists module name, ordinals,
+  RVAs and forwarders; `check-pe` validates directory metadata, but
+  inspection does not load or resolve exports.
+- Execution of an explicitly authored export-bearing image requires
+  `--win32-module`. The loader validates the export directory before
+  mapping and freezes only the ordinary (non-forwarded), nonzero export
+  RVAs within actual mapped image sections. The direct
+  [GetProcAddress](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-getprocaddress)
+  synthetic service resolves only that single main module handle. A
+  nonzero WORD value (upper 48 bits zero) selects the ordinal; otherwise
+  the argument is a guest pointer to a NUL-terminated case-sensitive
+  ASCII name, at most 1,024 bytes. Successful lookup returns its
+  relocated guest virtual address, including ordinary data exports.
+  The address must still be mapped; no export payload is read and no
+  code is invoked by the service. Missing names, zero or absent
+  ordinals, forwarders, header/gap/outside addresses and no-longer-mapped
+  targets return NULL and error 127. Wrong module returns 126;
+  malformed pointer or overlong name returns 87. Success preserves
+  last error. No dynamic DLL loading, cross-module resolution,
+  forwarder execution, platform protection or host lookup; this is
+  restricted to the single guest image and does not change ordinary
+  guest memory or execution permissions.
 
 ## Resource directory
 

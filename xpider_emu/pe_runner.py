@@ -312,8 +312,21 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     # Unwind info is descriptive only: guest exceptions are never delivered
     # and stacks are never walked.
     resource_entries = ()
+    local_exports = ()
     for index, (rva, size) in enumerate(image.data_directories):
         if not (rva or size) or index in (1, 5, 6, 9, 12):
+            continue
+        if index == 0 and win32_module:
+            try:
+                # Opt-in only: forwarders and addresses outside a mapped
+                # section remain descriptive, never callable resolutions.
+                local_exports = tuple(symbol for symbol in image.exports().symbols
+                    if symbol.forwarder is None and any(
+                        section.virtual_address <= symbol.rva <
+                        section.virtual_address + section.mapped_size
+                        for section in image.sections))
+            except PEFormatError as exc:
+                raise PEExecutionError(f"invalid export directory: {exc}") from exc
             continue
         if index == 2:
             try:
@@ -681,7 +694,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
         for key, callback in module_services(memory, load_base, image.size_of_image,
                                              entry_rva=image.entry_point_rva,
                                              set_last_error=last_error_setter,
-                                             resources=resource_entries).items():
+                                             resources=resource_entries, exports=local_exports).items():
             if key[1] in ("K32EnumProcessModulesEx", "EnumProcessModulesEx"):
                 callback = StackArgumentService(callback, 1)
             for address in module_addresses.get(key, ()):

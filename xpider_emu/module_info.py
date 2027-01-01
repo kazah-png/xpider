@@ -3,6 +3,8 @@
 from functools import partial
 import struct
 
+from pe_loader import MAX_EXPORT_NAME
+
 from .memory import MemoryFault
 from .resource_info import RESOURCE_KEYS, resource_services
 from .threads import CURRENT_PROCESS, ERROR_INVALID_HANDLE
@@ -16,6 +18,7 @@ PSAPI_NAME_SYMBOLS = tuple(name + suffix for name in
                            for suffix in ("A", "W"))
 PSAPI_SYMBOLS = ("GetModuleInformation", "EnumProcessModules", "EnumProcessModulesEx") + PSAPI_NAME_SYMBOLS
 MODULE_KEYS = (tuple(("kernel32.dll", name) for name in MODULE_SYMBOLS)
+               + (("kernel32.dll", "GetProcAddress"),)
                + tuple(("kernel32.dll", "K32" + name) for name in PSAPI_SYMBOLS)
                + tuple(("psapi.dll", name) for name in PSAPI_SYMBOLS) + RESOURCE_KEYS)
 MODULEINFO_LAYOUT = struct.Struct("<QI4xQ")
@@ -25,6 +28,7 @@ FROM_ADDRESS = 4
 ERROR_INVALID_PARAMETER = 87
 ERROR_INSUFFICIENT_BUFFER = 122
 ERROR_MOD_NOT_FOUND = 126
+ERROR_PROC_NOT_FOUND = 127
 
 
 def module_service_placeholders():
@@ -32,8 +36,8 @@ def module_service_placeholders():
 
 
 def module_services(memory, image_base: int, image_size: int, *, entry_rva=0,
-                    set_last_error=None, resources=()):
-    """Expose the main image identity only; no DLL loading or export lookup."""
+                    set_last_error=None, resources=(), exports=()):
+    """Expose the main image identity and admitted local exports; no DLL loading."""
     if (type(image_base) is not int or type(image_size) is not int
             or image_base <= 0 or not 0 < image_size <= 0xffffffff
             or image_base + image_size > 1 << 64
@@ -70,6 +74,48 @@ def module_services(memory, image_base: int, image_size: int, *, entry_rva=0,
         except (MemoryFault, UnicodeError):
             return ERROR_INVALID_PARAMETER
         return ERROR_INVALID_PARAMETER
+
+    # Freeze the admitted authored export identities at binding. The
+    # runner supplies only the ordinary mapped main-image section RVAs.
+    by_name, by_ordinal = {}, {}
+    for symbol in exports:
+        if symbol.forwarder is not None or not 0 < symbol.rva < image_size:
+            continue
+        address = image_base + symbol.rva
+        if symbol.name is not None:
+            by_name[symbol.name.encode("ascii")] = address
+        if 0 < symbol.ordinal <= 0xffff:
+            by_ordinal[symbol.ordinal] = address
+
+    def get_proc_address(handle=0, name_or_ordinal=0, *_args):
+        if type(handle) is not int or handle != image_base:
+            return fail(ERROR_MOD_NOT_FOUND)
+        if type(name_or_ordinal) is not int or not 0 <= name_or_ordinal < 1 << 64:
+            return fail(ERROR_INVALID_PARAMETER)
+        if name_or_ordinal <= 0xffff:
+            address = by_ordinal.get(name_or_ordinal)
+        else:
+            raw = bytearray()
+            try:
+                for i in range(MAX_EXPORT_NAME + 1):
+                    byte = memory.read(name_or_ordinal + i, 1)
+                    if byte == b"\0":
+                        break
+                    raw.extend(byte)
+                else:
+                    return fail(ERROR_INVALID_PARAMETER)
+            except MemoryFault:
+                return fail(ERROR_INVALID_PARAMETER)
+            address = by_name.get(bytes(raw))
+        if address is None:
+            return fail(ERROR_PROC_NOT_FOUND)
+        try:
+            # Data or code is eligible; do not read payload or bypass
+            # guest page permissions. A hole/unmapped export never resolves.
+            memory.permissions_at(address)
+        except MemoryFault:
+            return fail(ERROR_PROC_NOT_FOUND)
+        return address
 
     def get_module_handle(pointer=0, *_args, wide):
         error = name_error(pointer, wide)
@@ -207,6 +253,7 @@ def module_services(memory, image_base: int, image_size: int, *, entry_rva=0,
     services = {("kernel32.dll", name + suffix): partial(callback, wide=wide)
                 for suffix, wide in (("W", True), ("A", False))
                 for name, callback in callbacks}
+    services["kernel32.dll", "GetProcAddress"] = get_proc_address
     for name, callback in (("GetModuleInformation", get_module_information),
                            ("EnumProcessModules", enum_process_modules),
                            ("EnumProcessModulesEx", enum_process_modules_ex)):

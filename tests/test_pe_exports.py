@@ -64,13 +64,20 @@ class ExportTests(unittest.TestCase):
         self.assertEqual([(symbol.name, symbol.ordinal) for symbol in table.symbols],
                          [("First", 5), ("Second", 6)])
 
+    def test_lexical_names_can_have_nonmonotonic_storage_addresses(self):
+        image = parse_pe(make_export_pe(name_entries=(("b", 0), ("a", 1)),
+                                        name_rva_override=[0x11B0, 0x11A0]))
+        self.assertEqual([(s.name,s.ordinal) for s in image.exports().symbols],
+                         [("a",5),("b",6)])
+
     def test_malformed_export_tables_are_rejected(self):
         cases = {
             "range": make_export_pe(directory_size=0x10),
             "outside image": make_export_pe(addresses=(0x9000,)),
             "ordinal": make_export_pe(name_entries=(("Bad", 9),)),
-            "unsorted": make_export_pe(name_entries=(("b", 0), ("a", 1)),
-                                      name_rva_override=[0x11B0, 0x11A0]),
+            "unsorted": make_export_pe(name_entries=(("b", 0), ("a", 1))),
+            "duplicate name": make_export_pe(name_entries=(("a", 0), ("a", 1))),
+            "ordinal overflow": make_export_pe(ordinal_base=0xffffffff),
             "duplicate ordinal": make_export_pe(name_entries=(("a", 0), ("b", 0))),
             "more names": make_export_pe(names_count=9),
             "name rva": make_export_pe(name_rva_override=[0x1300]),
