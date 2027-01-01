@@ -331,7 +331,6 @@ def _interleave_planes(planes, frames: int, sample_bytes: int = 2) -> bytes | No
             or type(sample_bytes) is not int or sample_bytes not in (1, 2, 3, 4, 8)
             or not isinstance(planes, tuple)
             or len(planes) not in (CHANNELS, SURROUND_51, SURROUND_71)
-            or (len(planes) != CHANNELS and sample_bytes != 2)
             or any(not isinstance(plane, (bytes, bytearray)) or len(plane) != frames * sample_bytes
                    for plane in planes)):
         return None
@@ -352,16 +351,13 @@ def _stereo_pcm(pcm: bytes, frames: int, channels: int,
     if (type(float32) is not bool or type(float64) is not bool
             or (float32 and sample_bytes != 4) or (float64 != (sample_bytes == 8))):
         return None
-    if (type(channels) is not int or channels not in (1, CHANNELS, SURROUND_51, SURROUND_71)
-            or (channels in (SURROUND_51, SURROUND_71) and sample_bytes != 2)):
+    if type(channels) is not int or channels not in (1, CHANNELS, SURROUND_51, SURROUND_71):
         return None
     if type(frames) is not int or not 0 < frames <= MAX_BUFFER_FRAMES:
         return None
     if len(pcm) != frames * channels * sample_bytes:
         return None
     pcm = bytes(pcm)
-    if channels in (SURROUND_51, SURROUND_71):
-        return _downmix_surround(pcm, frames, channels)
     if float32 or float64:
         # Reject nonfinite samples before clipping. Clamping beyond the
         # normalized range before scaling avoids overflow for finite f64.
@@ -387,6 +383,10 @@ def _stereo_pcm(pcm: bytes, frames: int, channels: int,
         expanded[0::2] = pcm[sample_bytes-2::sample_bytes]
         expanded[1::2] = pcm[sample_bytes-1::sample_bytes]
         pcm = bytes(expanded)
+    # All source encodings enter the same existing s16 projection. Even
+    # excluded LFE and samples outside a selected play region were checked.
+    if channels in (SURROUND_51, SURROUND_71):
+        return _downmix_surround(pcm, frames, channels)
     if channels == CHANNELS:
         return pcm
     # Duplicate each *sample*, not each byte, without changing its sign.
@@ -1050,7 +1050,7 @@ class AudioDevice:
                       float32: bool = False, float64: bool = False,
                       loop_region: tuple[int, int, int] | None = None,
                       play_region: tuple[int, int] | None = None) -> bool:
-        """Submit independently stored stereo PCM or signed-16 surround planes."""
+        """Submit independently stored stereo or six/eight-channel PCM planes."""
         if self._completion_voice(handle) is None or type(tag) is not int or not 0 <= tag <= COUNTER_MAX:
             return False
         pcm = _interleave_planes(planes, frames, sample_bytes)
@@ -1700,6 +1700,12 @@ class AudioDevice:
 
 
 # Format suffixes match the untagged imports. The empty suffix is stereo s16.
+_SURROUND_WIDE_FORMATS = tuple(
+    (prefix + suffix, channels, width, floating)
+    for prefix, channels in (("Surround51", SURROUND_51), ("Surround71", SURROUND_71))
+    for suffix, width, floating in (("U8", 1, False), ("S24", 3, False),
+                                    ("S32", 4, False), ("F32", 4, True),
+                                    ("F64", 8, True)))
 _TAGGED_FORMATS = (("", CHANNELS, 2, False), ("Mono", 1, 2, False),
                    ("U8", CHANNELS, 1, False), ("MonoU8", 1, 1, False),
                    ("S24", CHANNELS, 3, False), ("MonoS24", 1, 3, False),
@@ -1707,14 +1713,16 @@ _TAGGED_FORMATS = (("", CHANNELS, 2, False), ("Mono", 1, 2, False),
                    ("F32", CHANNELS, 4, True), ("MonoF32", 1, 4, True),
                    ("F64", CHANNELS, 8, True), ("MonoF64", 1, 8, True),
                    ("Surround51", SURROUND_51, 2, False),
-                   ("Surround71", SURROUND_71, 2, False))
+                   ("Surround71", SURROUND_71, 2, False)) + _SURROUND_WIDE_FORMATS
 
 _PLANAR_FORMATS = (("Planar", CHANNELS, 2, False),
                    ("PlanarSurround51", SURROUND_51, 2, False),
                    ("PlanarSurround71", SURROUND_71, 2, False),
                    ("PlanarU8", CHANNELS, 1, False), ("PlanarS24", CHANNELS, 3, False),
                    ("PlanarS32", CHANNELS, 4, False), ("PlanarF32", CHANNELS, 4, True),
-                   ("PlanarF64", CHANNELS, 8, True))
+                   ("PlanarF64", CHANNELS, 8, True)) + tuple(
+                       ("Planar" + suffix, channels, width, floating)
+                       for suffix, channels, width, floating in _SURROUND_WIDE_FORMATS)
 
 
 # Reuse the published GetVoiceSourceFormats fields as admission selectors.
@@ -1749,6 +1757,8 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "FramesRendered", "GetVoiceState", "GetVoiceQueueState", "GetVoiceSourceFormats", "GetVoiceAutomationState", "GetVoicePlaybackHorizon",
                  "ReadVoiceCompletion", "ReadVoiceCompletions", "GetVoiceCompletionStats", "FlushVoiceQueue", "CancelVoiceQueuedRange", "CancelVoiceQueuedTag", "StopVoice",
                  "SetVoicePosition", "SetVoiceLoopCount", "VoiceLoopCount") + tuple(
+                     f"{action}{suffix}Buffer"
+                     for suffix, *_format in _SURROUND_WIDE_FORMATS for action in ("Submit", "Queue")) + tuple(
                      f"{action}{suffix}TaggedBuffer"
                      for suffix, *_format in _TAGGED_FORMATS for action in ("Submit", "Queue")) + tuple(
                      f"{action}{suffix}{tagged}Buffer"
@@ -2465,6 +2475,11 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "QueueSurround51Buffer"): queue_pcm(SURROUND_51, 2),
         ("audio.dll", "SubmitSurround71Buffer"): submit_pcm(SURROUND_71, 2),
         ("audio.dll", "QueueSurround71Buffer"): queue_pcm(SURROUND_71, 2),
+        **{("audio.dll", f"{name}{suffix}Buffer"): action(
+                channels, width, float32=floating and width == 4,
+                float64=floating and width == 8)
+           for suffix, channels, width, floating in _SURROUND_WIDE_FORMATS
+           for name, action in (("Submit", submit_pcm), ("Queue", queue_pcm))},
         ("audio.dll", "SetVoiceBus"): set_voice_bus,
         ("audio.dll", "GetVoiceBus"): get_voice_bus,
         ("audio.dll", "SetVoiceAuxSends"): set_voice_aux_sends,

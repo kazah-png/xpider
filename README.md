@@ -5,7 +5,7 @@
 # Xpider: experimental x86-64 foundation
 
 [![Tests](https://github.com/kazah-png/xpider/actions/workflows/tests.yml/badge.svg)](https://github.com/kazah-png/xpider/actions/workflows/tests.yml)
-[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-57.8%25%20estimated-orange)](docs/progress.md)
+[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-57.9%25%20estimated-orange)](docs/progress.md)
 
 This project is an early research foundation for a future emulator. **It is not yet a functional Xbox One or Xbox Series X emulator and cannot run games for either console.** It runs synthetic programs and a minimal compiler-built test and can inspect certain 64-bit PE32+ files. Successfully inspecting a file does not mean it can be executed.
 
@@ -33,7 +33,7 @@ experiment, the GPU and the virtual file system stay separate.
 | `--env NAME=VALUE` | initial guest environment entry (repeatable) | combined startup strings fit 4 KiB; no inheritance |
 | `--gpu` | video memory and the device API | synthetic 2D device with points, lines and triangles, not RDNA2 |
 | `--framebuffer PNG` | the rendered frame as an RGBA PNG file | needs `--gpu`; 64x64, no window |
-| `--audio` | voices, a saturating mixer and a capture buffer | 8 voices routed to four stereo mix buses with independent frame-clock gains and signed matrix ramps, unsigned 8-bit, signed 16/24/32-bit or finite binary32/64 mono/stereo PCM (all stereo widths also planar) plus signed-16 5.1/7.1 source downmix, at 8–96 kHz source / 48 kHz stereo capture, hold, linear or area-filtered sampling, signed 2×2 stereo output routing with independent voice, bus and final device matrix/gain ramps, start delays and selective pending-buffer cancellation, no hardware |
+| `--audio` | voices, a saturating mixer and a capture buffer | 8 voices routed to four stereo mix buses with independent frame-clock gains and signed matrix ramps, unsigned 8-bit, signed 16/24/32-bit or finite binary32/64 mono/stereo PCM plus 5.1/7.1 source downmix in all six encodings (stereo and surround also planar), at 8–96 kHz source / 48 kHz stereo capture, hold, linear or area-filtered sampling, signed 2×2 stereo output routing with independent voice, bus and final device matrix/gain ramps, start delays and selective pending-buffer cancellation, no hardware |
 | `--audio-wav WAV` | the captured mix as a PCM WAV file | needs `--audio`; latest two seconds only |
 | `--input` | four controllers with buttons, triggers, sticks, virtual vibration and named XInputGetState/SetState/GetCapabilities | scripted input, coherent four-slot snapshots, filtered analog/digital routing, independent raw and mapped button histories, timed virtual motor requests and captured transitions, never host hardware |
 | `--input-script FILE` | a `tick controller key=value` timeline | needs the device flag; ticks are guest microseconds |

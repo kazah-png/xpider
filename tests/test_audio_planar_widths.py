@@ -80,7 +80,7 @@ class PlanarWidthsTests(unittest.TestCase):
                 self.assertEqual(d.rendered,0)
             m.write(table,struct.pack("<2Q",p,p))
             for action in (d.submit_planar,d.queue_planar):
-                self.assertFalse(action(v,(bytes(3*width),)*6,3,**options(fmt)))
+                self.assertFalse(action(v,(bytes(3*width),)*5,3,**options(fmt)))
                 self.assertFalse(action(v,(bytes(3*width),bytes(3*width-1)),3,**options(fmt)))
             if encoding == 3:
                 code = "<f" if width == 4 else "<d"

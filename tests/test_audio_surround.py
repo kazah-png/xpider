@@ -163,9 +163,9 @@ class SurroundTests(unittest.TestCase):
             clock.set_frames(2)
             current=device.voices[voice].pcm
             for f in (device.submit,device.queue):
-                for count,c,width,data in ((1,channels,1,bytes(channels)),
-                                           (1,channels,3,bytes(channels*3)),
-                                           (1,channels,4,bytes(channels*4)),
+                for count,c,width,data in ((1,channels,0,b""),
+                                           (1,channels,3,bytes(channels*3-1)),
+                                           (1,channels,4,bytes(channels*4+1)),
                                            (1,channels,8,bytes(channels*8)),
                                            (1,channels,2,bytes(channels*2-1)),
                                            (1,channels,2,bytes(channels*2+1)),

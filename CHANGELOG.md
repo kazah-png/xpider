@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Admit all six original PCM encodings in both interleaved and planar
+  5.1/7.1 layouts. Normalize every channel (even excluded LFE and
+  out-of-region samples) before the existing fixed s16 stereo
+  projection; preserve original format metadata, finite loop plans,
+  tagged queueing and complete-span checks for 20 additional layouts.
+
 - Inspect bounded PE debug-directory descriptors on explicit request.
   Validate reserved fields, complete mapped/file-only extents and
   matching RVA/file coordinates without interpreting data contents.

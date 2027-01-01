@@ -23,6 +23,11 @@ FORMATS += [("Surround51",(6,2,2,1)),("Surround71",(8,2,2,1)),
             ("Planar",(2,2,2,2)),("PlanarSurround51",(6,2,2,2)),("PlanarSurround71",(8,2,2,2))]
 FORMATS += [("PlanarU8",(2,1,1,2)),("PlanarS24",(2,3,2,2)),
             ("PlanarS32",(2,4,2,2)),("PlanarF32",(2,4,3,2)),("PlanarF64",(2,8,3,2))]
+FORMATS += [(layout_name + prefix + suffix, (ch,n,k,layout))
+            for layout_name,layout in (("",1),("Planar",2))
+            for prefix,ch in (("Surround51",6),("Surround71",8))
+            for suffix,n,k in (("U8",1,1),("S24",3,2),("S32",4,2),("F32",4,3),("F64",8,3))]
+
 
 
 

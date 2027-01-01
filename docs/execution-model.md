@@ -6752,10 +6752,17 @@ without exposing or enumerating another real Windows heap.
   or codec changes accompany this input conversion.
 - `SubmitSurround51Buffer` / `QueueSurround51Buffer` and
   `SubmitSurround71Buffer` / `QueueSurround71Buffer` accept signed
-  little-endian 16-bit source samples only (12 or 16 bytes per frame).
+  little-endian 16-bit source samples (12 or 16 bytes per frame).
+  Append U8, S24, S32, F32 or F64 to either Surround51 or Surround71
+  suffix to admit the other five existing encodings; each source
+  sample is normalized independently to signed 16-bit by the same
+  byte/integer/finite-float rules above **before** the fixed surround
+  projection. All channels, including omitted LFE, must validate;
+  even nonfinite excluded or inaudible float samples reject before
+  synchronization.
   Tagged counterparts take the same full-QWORD tag as other formats;
   untagged submission retains the loop flag. Python callers select
-  `channels=6` or `channels=8` with `sample_bytes=2`.
+  `channels=6` or `channels=8` with the corresponding sample width and float flags.
   Source order is FL, FR, FC, LFE, BL, BR and, for eight channels,
   SL, SR, matching ascending speaker-bit order in the
   [Windows channel-mask description](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/channel-mask).
@@ -6780,20 +6787,22 @@ without exposing or enumerating another real Windows heap.
   independently stored planes. The matching submit/queue suffixes
   PlanarU8, PlanarS24, PlanarS32, PlanarF32 and PlanarF64 admit stereo
   unsigned 8-bit, signed 24/32-bit and finite binary32/64 samples.
+  The PlanarSurround51 and PlanarSurround71 prefixes also take those
+  five suffixes, preserving the six/eight-plane source order.
   The second argument is a pointer to an exact array of 2, 6 or 8
   little-endian QWORD guest addresses; each nonzero address names a
   readable span of exactly frames × original bytes per sample
   (1..48,000 frames per plane). Unaligned and aliased read-only
   inputs are accepted; a split mapping, invalid table, an invalid
   plane (including LFE), or a nonfinite float rejects admission before sync.
-  All 32 tagged/untagged submit/queue imports snapshot the planes
+  All 72 tagged/untagged submit/queue imports snapshot the planes
   before normalizing through the existing stereo projection and FIFO;
   tagged variants use the full fourth QWORD tag and untagged submits
   use bit 0 as the loop flag. Python callers can use
   `submit_planar(handle, tuple_of_planes, frames, loop=False, tag=0)`
   or `queue_planar(handle, tuple_of_planes, frames, tag=0)`.
   The optional sample_bytes, float32 and float64 keywords select
-  the same widths and encodings as interleaved PCM; surround remains s16.
+  the same widths and encodings as interleaved PCM.
   Each complete plane is interleaved in frame order before applying the
   existing normalization, so the recorded original format still describes
   the source planes. This adds source layouts, not a new output stage.
@@ -6892,7 +6901,9 @@ without exposing or enumerating another real Windows heap.
   for every supported original PCM format: the empty suffix for signed-16
   stereo, Mono, U8, MonoU8, S24, MonoS24, S32, MonoS32, F32, MonoF32,
   F64, MonoF64, Surround51, Surround71, Planar, PlanarSurround51,
-  PlanarSurround71, PlanarU8, PlanarS24, PlanarS32, PlanarF32 and PlanarF64.
+  PlanarSurround71, PlanarU8, PlanarS24, PlanarS32, PlanarF32 and PlanarF64,
+  plus the five U8/S24/S32/F32/F64 variants of each of the four
+  Surround51, Surround71, PlanarSurround51 and PlanarSurround71 prefixes.
   Planar forms take the existing channel-pointer table
   instead of an interleaved PCM pointer. The exact 24-byte descriptor
   (`<Q4I`) is tag, inclusive source start, exclusive source end,
@@ -6914,7 +6925,7 @@ without exposing or enumerating another real Windows heap.
   with the legacy unbounded-loop flag.
 - `SubmitPCMRegion(handle, address, frames, descriptor)` and
   `QueuePCMRegion` select an independent playback interval in any of
-  the twenty-two supported PCM layouts. The exact 48-byte descriptor
+  the forty-two supported PCM layouts. The exact 48-byte descriptor
   (`<Q10I`) contains the QWORD tag and ten DWORDs: channels, bytes per
   sample, encoding (1 unsigned byte, 2 signed integer, 3 finite float),
   layout (1 interleaved, 2 planar), inclusive play start,
