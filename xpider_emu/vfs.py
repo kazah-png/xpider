@@ -82,6 +82,7 @@ FILE_SHARE_READ = 1
 FILE_SHARE_MASK = 7
 INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
 MAX_SEARCHES = 32
+MAX_RANGE_LOCKS = 256
 MAX_TREE_DEPTH = 8
 TREE_ROOT = "C:\\Xpider"
 EXTENDED_DOS_PREFIX = "\\\\?\\"
@@ -104,9 +105,11 @@ ERROR_ACCESS_DENIED = 5
 ERROR_NOT_ENOUGH_MEMORY = 8
 ERROR_NO_MORE_FILES = 18
 ERROR_SHARING_VIOLATION = 32
+ERROR_LOCK_VIOLATION = 33
 ERROR_HANDLE_EOF = 38
 ERROR_INSUFFICIENT_BUFFER = 122
 ERROR_NEGATIVE_SEEK = 131
+ERROR_NOT_LOCKED = 158
 ERROR_MORE_DATA = 234
 ERROR_DIRECTORY = 267
 ERROR_INVALID_ADDRESS = 487
@@ -248,6 +251,8 @@ class VirtualFiles:
             name: i for i, name in enumerate(sorted(self._directories), len(self._file_indexes)+1)}
         self._handles: dict[int, _FileHandle] = {}
         self._searches: dict[int, deque[bytes]] = {}
+        # Exclusive ranges belong to open objects, not numeric aliases.
+        self._range_locks: list[tuple[_FileHandle, int, int]] = []
         self._stream_searches: set[int] = set()
         self._next_handle = FILE_HANDLE_BASE
         self._mappings: dict[int, tuple[bytes, int]] = {}
@@ -724,19 +729,61 @@ class VirtualFiles:
             return ERROR_ACCESS_DENIED
         return 0
 
+    def _range_conflict(self, entry, start, end, *, include_owner=False):
+        return start < end and any(
+            owner.file_index == entry.file_index
+            and (include_owner or owner is not entry)
+            and start < stop and first < end
+            for owner, first, stop in self._range_locks)
+
+    def range_lock(self, handle: int, start: int, length: int, *, unlock=False) -> int:
+        """Immediate exclusive lock or exact unlock in the private file table."""
+        error = self.handle_error(handle, require_readable=True)
+        if error:
+            return error
+        if (type(start) is not int or type(length) is not int
+                or not 0 <= start <= MAX_FILE_POSITION
+                or not 0 < length <= MAX_FILE_POSITION + 1 - start):
+            return ERROR_INVALID_PARAMETER
+        entry = self._handles[handle]
+        end = start + length
+        if unlock:
+            for i, (owner, first, stop) in enumerate(self._range_locks):
+                if owner is entry and (first, stop) == (start, end):
+                    del self._range_locks[i]
+                    return 0
+            return ERROR_NOT_LOCKED
+        if self._range_conflict(entry, start, end, include_owner=True):
+            return ERROR_LOCK_VIOLATION
+        if len(self._range_locks) >= MAX_RANGE_LOCKS:
+            return ERROR_NOT_ENOUGH_MEMORY
+        self._range_locks.append((entry, start, end))
+        return 0
+
     def read(self, handle: int, size: int, *, advance: bool = True,
              position: int | None = None) -> bytes | None:
+        return self.read_checked(handle, size, advance=advance, position=position)[0]
+
+    def read_checked(self, handle: int, size: int, *, advance: bool = True,
+                     position: int | None = None) -> tuple[bytes | None, int]:
         """Read at the shared cursor or an explicit bounded byte position."""
-        entry = self._handles.get(handle)
-        if entry is None or entry.directory or not entry.readable or size < 0:
-            return None
+        error = self.handle_error(handle, require_readable=True)
+        if error:
+            return None, error
+        entry = self._handles[handle]
         start = entry.position if position is None else position
-        if type(start) is not int or not 0 <= start <= MAX_FILE_POSITION:
-            return None
-        chunk = entry.data[start:start + size]
+        if (type(start) is not int or not 0 <= start <= MAX_FILE_POSITION
+                or type(size) is not int or size < 0):
+            return None, ERROR_INVALID_PARAMETER
+        # Only the actual immutable byte span participates; EOF/empty
+        # transfers have no bytes to conflict with. Do not copy on failure.
+        end = min(start + size, len(entry.data))
+        if self._range_conflict(entry, start, end):
+            return None, ERROR_LOCK_VIOLATION
+        chunk = entry.data[start:end]
         if advance:
             entry.position = start + len(chunk)
-        return chunk
+        return chunk, 0
 
     def seek(self, handle: int, offset: int, method: int = 0,
              *, allow_past_end: bool = False,
@@ -1047,7 +1094,11 @@ class VirtualFiles:
         return alias, 0
 
     def close(self, handle: int) -> int:
-        if self._handles.pop(handle, None) is not None:
+        entry = self._handles.pop(handle, None)
+        if entry is not None:
+            if (self._range_locks
+                    and not any(other is entry for other in self._handles.values())):
+                self._range_locks = [lock for lock in self._range_locks if lock[0] is not entry]
             return 1
         return int(self._mappings.pop(handle, None) is not None)
 
@@ -1152,6 +1203,14 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             share=share)
         return fail(error, INVALID_HANDLE) if error else result
 
+    def range_lock(handle, low, high, length_low, length_high, *, unlock=False):
+        # Four DWORD arguments in five Win64 slots.
+        low, high, length_low, length_high = (
+            v & 0xFFFFFFFF for v in (low, high, length_low, length_high))
+        error = table.range_lock(handle, (high << 32) | low,
+                                 (length_high << 32) | length_low, unlock=unlock)
+        return fail(error) if error else 1
+
     def read_file(handle, buffer, size, read_pointer, overlapped):
         # The opt-in file table only opens synchronous immutable handles.
         # A nonnull fifth argument supplies an explicit position in a
@@ -1170,7 +1229,9 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
                 return fail(ERROR_INVALID_PARAMETER)
             if event or position > MAX_FILE_POSITION:
                 return fail(ERROR_INVALID_PARAMETER)
-        data = table.read(handle, size, advance=False, position=position)
+        data, error = table.read_checked(handle, size, advance=False, position=position)
+        if error:
+            return fail(error)
         if position is not None and size and not data:
             # Positive explicit reads at or beyond EOF fail, with no
             # publication (the synthetic checked-error convention).
@@ -1830,6 +1891,8 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         ("kernel32.dll", "CreateFileW"): create_file,
         ("kernel32.dll", "CreateFileA"): partial(create_file, wide=False),
         ("kernel32.dll", "ReadFile"): read_file,
+        ("kernel32.dll", "LockFile"): range_lock,
+        ("kernel32.dll", "UnlockFile"): partial(range_lock, unlock=True),
         ("kernel32.dll", "SetFilePointer"): set_file_pointer,
         ("kernel32.dll", "SetFilePointerEx"): set_file_pointer_ex,
         ("kernel32.dll", "GetFileSize"): get_file_size,
@@ -1905,7 +1968,7 @@ FILE_TREE_SYMBOLS = ("GetCurrentDirectoryW", "SetCurrentDirectoryW", "GetFullPat
                      "GetVolumePathNameW", "GetVolumePathNameA",
                      "GetDiskFreeSpaceW", "GetDiskFreeSpaceA",
                      "GetDiskFreeSpaceExW", "GetDiskFreeSpaceExA")
-FILE_SYMBOLS = ("CreateFileW", "CreateFileA", "ReOpenFile", "ReadFile", "SetFilePointer", "SetFilePointerEx",
+FILE_SYMBOLS = ("CreateFileW", "CreateFileA", "ReOpenFile", "ReadFile", "LockFile", "UnlockFile", "SetFilePointer", "SetFilePointerEx",
                 "GetFileSize", "GetFileSizeEx", "GetFileType", "GetFileAttributesW",
                 "GetFileAttributesA", "GetFileAttributesExW", "GetFileAttributesExA",
                 "GetCompressedFileSizeW", "GetCompressedFileSizeA", "GetFileTime", "GetFileInformationByHandle",

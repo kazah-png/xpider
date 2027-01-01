@@ -2833,9 +2833,31 @@ without exposing or enumerating another real Windows heap.
   numeric reference closes. Independent immutable mapping snapshots
   and views do not keep an open share alive, and directory sharing
   does not lock child objects. This is a bounded process-local
-  read-share model, not a host lock, byte-range lock, cross-process
+  read-share model, not a host lock, cross-process
   file table or mutable volume semantics. Direct Python opens share
   all supported modes by default.
+  [`LockFile`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-lockfile)
+  and [`UnlockFile`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-unlockfile)
+  now provide immediate exclusive byte-range arbitration in both flat
+  and tree tables. Four low DWORD arguments compose the unsigned
+  offset and length through the real fifth Win64 argument. The
+  supported range has positive length and a last byte at or below
+  the existing signed-64-bit cursor limit; it may extend past EOF.
+  There are at most 256 live ranges across the private table.
+  Overlapping acquisition fails with error 33 (including overlap with
+  the same owner); adjacent ranges remain separate. Unlock requires the
+  exact interval and owning open object or returns 158. Numeric
+  duplicates share ownership, independent/reopened files at the same
+  canonical identity do not, and closing the last alias releases all
+  its ranges immediately. Access requires a live readable regular-file
+  handle. Malformed ranges return 87 and exhausted quota returns 8.
+  Both sequential and positioned ReadFile reject an actual nonempty
+  transfer overlapping another open's exclusive range with error 33,
+  without publishing bytes, count, OVERLAPPED, cursor or completion
+  statistics. Zero-byte transfers and metadata queries do not conflict;
+  immutable mapped views remain independent of range locks. No shared
+  locks, LockFileEx, blocking acquisition, host locks, interprocess
+  coordination, writes or asynchronous I/O are modelled.
   [`ReOpenFile`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-reopenfile)
   provides a separate immutable regular-file open object at the
   original live handle's canonical identity, with position zero and
@@ -3378,6 +3400,7 @@ without exposing or enumerating another real Windows heap.
   handles report 6 (INVALID_HANDLE); exhaustion of the monotonic handle
   namespace reports 8 (NOT_ENOUGH_MEMORY); an exhausted search reports
   18 (NO_MORE_FILES); conflicting read-share opens report 32;
+  byte-range conflicts report 33 and exact unlock misses report 158;
   unsupported arguments, bad output spans or
   unrepresentable cursor positions report 87 (INVALID_PARAMETER);
   negative resulting positions report 131 (NEGATIVE_SEEK). Successful
@@ -3390,8 +3413,8 @@ without exposing or enumerating another real Windows heap.
 - Limits: 32 files, 16 MiB each and 64 MiB in total. The explicit tree
   has at most 481 directories including its root (225 without explicit
   declarations). The CLI
-  remains flat. No writes, deletion, cross-process sharing or byte-range
-  locking semantics; only the bounded read-share rules above apply.
+  remains flat. No writes, deletion or cross-process sharing; only the
+  bounded guest-local read-share and exclusive range rules above apply.
 
 ## Synthetic services
 
