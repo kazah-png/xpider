@@ -1432,6 +1432,28 @@ available; the runtime does not require host ADX or change CPUID.
   Close is conservatively refused for any alias with a registered
   waiter on the shared object. A multiple wait mentioning two aliases
   of the same object is rejected before acquisition, with error 87.
+  The corresponding four Create*A and Open*A calls accept only
+  NUL-terminated ASCII names of 1..259 bytes, widened into exactly
+  the same UTF-16 identity as the W calls. Null creation names remain
+  unnamed; non-ASCII narrow bytes, backslashes, empty or unterminated
+  names fail with error 87. No host code page is consulted.
+  [CreateEventExA/W](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createeventexw),
+  [CreateMutexExA/W](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createmutexexw),
+  [CreateSemaphoreExA/W](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createsemaphoreexw)
+  and [CreateWaitableTimerExA/W](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createwaitabletimerexw)
+  select the same objects through explicit checked low-DWORD flags
+  and desired-access masks. Event flags are manual reset (1) and
+  initial set (2), combinable; mutex initial owner and timer manual
+  reset each use bit 0; semaphore flags must be zero. SemaphoreEx
+  receives flags and access in the genuine fifth and sixth Win64
+  slots. Access must match the existing complete modeled mask,
+  attributes must be null, and unmodeled flags (including timer high
+  resolution) are rejected before object creation or alias publication.
+  Existing same-kind objects retain original state/counts even if the
+  new request selects different valid creation flags; as for legacy
+  semaphore creation, initial/maximum counts are ignored on a named
+  reopen. No host handles, security descriptors, inheritance, access
+  checks or external names are implemented.
   Names are not required for handle aliases: with the sync opt-in,
   the same checked seven-argument `DuplicateHandle` service described
   below can duplicate an ordinary live event, mutex, semaphore or

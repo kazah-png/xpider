@@ -8,6 +8,7 @@ clock deadline across every retry. Zero polls, INFINITE has no deadline.
 """
 
 from dataclasses import dataclass, field
+from functools import partial
 
 from .handle_services import duplicate_handle_service
 from .memory import MemoryFault
@@ -1137,31 +1138,37 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
             set_last_error(code)
         return result
 
-    def read_name(pointer):
-        # Keep exact guest UTF-16 code units (no host names or conversion).
+    def read_name(pointer, *, wide=True):
+        # Keep exact guest UTF-16 code units; the narrow projection
+        # accepts only ASCII and widens into the same local namespace.
         if memory is None or type(pointer) is not int or not 0 < pointer < 1 << 64:
             return None
         raw = bytearray()
+        width = 2 if wide else 1
         try:
             for i in range(MAX_OBJECT_NAME_UNITS + 1):
-                unit = memory.read(pointer + 2*i, 2)
-                if unit == b"\0\0":
+                unit = memory.read(pointer + width*i, width)
+                if unit == bytes(width):
                     return bytes(raw) if raw else None
-                if unit == b"\\\0" or i == MAX_OBJECT_NAME_UNITS:
+                if unit == (b"\\\0" if wide else b"\\") or i == MAX_OBJECT_NAME_UNITS:
                     return None  # no global, local, or private namespace syntax
+                if not wide:
+                    if unit[0] > 127:
+                        return None
+                    unit += b"\0"
                 raw.extend(unit)
         except MemoryFault:
             return None
         return None
 
-    def create_object(kind, attributes, pointer, create, *, valid=True):
+    def create_object(kind, attributes, pointer, create, *, valid=True, wide=True):
         if attributes:
             return fail(ERROR_INVALID_PARAMETER)
         if not pointer:
             if not valid:
                 return fail(ERROR_INVALID_PARAMETER)
             return create() or fail(ERROR_NOT_ENOUGH_MEMORY)
-        name = read_name(pointer)
+        name = read_name(pointer, wide=wide)
         if name is None:
             return fail(ERROR_INVALID_PARAMETER)
         # Existing objects retain their creation parameters. New invalid
@@ -1169,35 +1176,58 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
         handle, error = table.named_create(kind, name, create, valid=valid)
         return fail(error, handle)  # named creation sets 0 or ALREADY_EXISTS
 
-    def open_object(kind, all_access, access, inherit, pointer):
-        # The synthetic model has no security descriptor or inheritance.
-        # Only the full modeled access is supported; never silently grant
-        # an unrestricted handle when the caller requests a limited one.
+    def open_object(kind, all_access, access=0, inherit=0, pointer=0, *_rest, wide=True):
+        # Only the existing complete modeled access mask is admissible.
+        # Do not silently widen requested rights or enable inheritance.
         if (access & 0xFFFFFFFF) != all_access or inherit & 0xFFFFFFFF:
             return fail(ERROR_INVALID_PARAMETER)
-        name = read_name(pointer)
+        name = read_name(pointer, wide=wide)
         if name is None:
             return fail(ERROR_INVALID_PARAMETER)
         handle, error = table.named_open(kind, name)
         return handle if handle else fail(error)
 
-    def create_event(attributes=0, manual_reset=0, initial_state=0, name=0, *_rest):
+    def create_event(attributes=0, manual_reset=0, initial_state=0, name=0, *_rest, wide=True):
         return create_object(Event, attributes, name, lambda: table.create(
-            bool(manual_reset & 0xFFFFFFFF), bool(initial_state & 0xFFFFFFFF)))
+            bool(manual_reset & 0xFFFFFFFF), bool(initial_state & 0xFFFFFFFF)), wide=wide)
 
-    def create_mutex(attributes=0, initial_owner=0, name=0, *_rest):
+    def create_mutex(attributes=0, initial_owner=0, name=0, *_rest, wide=True):
         return create_object(Mutex, attributes, name, lambda: table.create_mutex(
-            bool(initial_owner & 0xFFFFFFFF)))
+            bool(initial_owner & 0xFFFFFFFF)), wide=wide)
 
-    def create_semaphore(attributes=0, initial=0, maximum=0, name=0, *_rest):
+    def create_semaphore(attributes=0, initial=0, maximum=0, name=0, *_rest, wide=True):
         initial, maximum = _signed_long(initial), _signed_long(maximum)
         return create_object(Semaphore, attributes, name,
                              lambda: table.create_semaphore(initial, maximum),
-                             valid=_valid_semaphore_counts(initial, maximum))
+                             valid=_valid_semaphore_counts(initial, maximum), wide=wide)
 
-    def create_timer(attributes=0, manual_reset=0, name=0, *_rest):
+    def create_timer(attributes=0, manual_reset=0, name=0, *_rest, wide=True):
         return create_object(WaitableTimer, attributes, name, lambda: table.create_timer(
-            bool(manual_reset & 0xFFFFFFFF)))
+            bool(manual_reset & 0xFFFFFFFF)), wide=wide)
+
+    def create_event_ex(attributes=0, name=0, flags=0, access=0, *_rest, wide=True):
+        flags &= 0xFFFFFFFF
+        if flags & ~3 or (access & 0xFFFFFFFF) != 0x1F0003:
+            return fail(ERROR_INVALID_PARAMETER)
+        return create_event(attributes, flags & 1, flags & 2, name, wide=wide)
+
+    def create_mutex_ex(attributes=0, name=0, flags=0, access=0, *_rest, wide=True):
+        flags &= 0xFFFFFFFF
+        if flags & ~1 or (access & 0xFFFFFFFF) != 0x1F0001:
+            return fail(ERROR_INVALID_PARAMETER)
+        return create_mutex(attributes, flags, name, wide=wide)
+
+    def create_semaphore_ex(attributes, initial, maximum, name, flags, access, *_rest, wide=True):
+        if flags & 0xFFFFFFFF or (access & 0xFFFFFFFF) != 0x1F0003:
+            return fail(ERROR_INVALID_PARAMETER)
+        return create_semaphore(attributes, initial, maximum, name, wide=wide)
+
+    def create_timer_ex(attributes=0, name=0, flags=0, access=0, *_rest, wide=True):
+        flags &= 0xFFFFFFFF
+        # No high-resolution hardware/host timer flag in the virtual clock.
+        if flags & ~1 or (access & 0xFFFFFFFF) != 0x1F0003:
+            return fail(ERROR_INVALID_PARAMETER)
+        return create_timer(attributes, flags, name, wide=wide)
 
     def set_timer(handle, due_pointer, period, completion, argument, resume, *_rest):
         if not isinstance(table.get(handle), WaitableTimer):
@@ -1304,18 +1334,17 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
         return wait_for_multiple_objects(count, handles_pointer, wait_all, timeout)
 
     return {
-        ("kernel32.dll", "CreateEventW"): create_event,
-        ("kernel32.dll", "CreateMutexW"): create_mutex,
-        ("kernel32.dll", "CreateSemaphoreW"): create_semaphore,
-        ("kernel32.dll", "CreateWaitableTimerW"): create_timer,
-        ("kernel32.dll", "OpenEventW"): lambda access=0, inherit=0, name=0, *_rest: open_object(
-            Event, 0x1F0003, access, inherit, name),
-        ("kernel32.dll", "OpenMutexW"): lambda access=0, inherit=0, name=0, *_rest: open_object(
-            Mutex, 0x1F0001, access, inherit, name),
-        ("kernel32.dll", "OpenSemaphoreW"): lambda access=0, inherit=0, name=0, *_rest: open_object(
-            Semaphore, 0x1F0003, access, inherit, name),
-        ("kernel32.dll", "OpenWaitableTimerW"): lambda access=0, inherit=0, name=0, *_rest: open_object(
-            WaitableTimer, 0x1F0003, access, inherit, name),
+        **{("kernel32.dll", name + suffix): partial(callback, wide=suffix == "W")
+           for suffix in ("W", "A")
+           for name, callback in (
+               ("CreateEvent", create_event), ("CreateMutex", create_mutex),
+               ("CreateSemaphore", create_semaphore), ("CreateWaitableTimer", create_timer),
+               ("CreateEventEx", create_event_ex), ("CreateMutexEx", create_mutex_ex),
+               ("CreateSemaphoreEx", create_semaphore_ex), ("CreateWaitableTimerEx", create_timer_ex),
+               ("OpenEvent", partial(open_object, Event, 0x1F0003)),
+               ("OpenMutex", partial(open_object, Mutex, 0x1F0001)),
+               ("OpenSemaphore", partial(open_object, Semaphore, 0x1F0003)),
+               ("OpenWaitableTimer", partial(open_object, WaitableTimer, 0x1F0003)))},
         ("kernel32.dll", "SetWaitableTimer"): set_timer,
         ("kernel32.dll", "SetWaitableTimerEx"): set_timer_ex,
         ("kernel32.dll", "CancelWaitableTimer"): cancel_timer,
@@ -1338,9 +1367,11 @@ def event_services(table: EventTable, memory=None, *, set_last_error=None):
     }
 
 
-SYNC_SYMBOLS = ("CreateEventW", "CreateMutexW", "CreateSemaphoreW",
-                "CreateWaitableTimerW", "OpenEventW", "OpenMutexW", "OpenSemaphoreW",
-                "OpenWaitableTimerW", "SetWaitableTimer", "SetWaitableTimerEx", "CancelWaitableTimer", "SetEvent",
+SYNC_SYMBOLS = tuple(name + suffix for suffix in ("W", "A") for name in (
+    "CreateEvent", "CreateMutex", "CreateSemaphore", "CreateWaitableTimer",
+    "OpenEvent", "OpenMutex", "OpenSemaphore", "OpenWaitableTimer",
+    "CreateEventEx", "CreateMutexEx", "CreateSemaphoreEx", "CreateWaitableTimerEx")) + (
+                "SetWaitableTimer", "SetWaitableTimerEx", "CancelWaitableTimer", "SetEvent",
                 "ResetEvent", "ReleaseMutex", "ReleaseSemaphore",
                 "WaitForSingleObject", "WaitForMultipleObjects",
                 "WaitForSingleObjectEx", "WaitForMultipleObjectsEx",

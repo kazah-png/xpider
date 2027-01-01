@@ -624,7 +624,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                                                 set_last_error=last_error_setter).items():
                 if key[1] == "DuplicateHandle":
                     continue  # shared object-table routing installed below
-                if key[1] == "SetWaitableTimer":
+                if key[1] in ("SetWaitableTimer", "CreateSemaphoreExA", "CreateSemaphoreExW"):
                     callback = StackArgumentService(callback, 2)
                 elif key[1] == "SetWaitableTimerEx":
                     callback = StackArgumentService(callback, 3)

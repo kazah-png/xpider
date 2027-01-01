@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Admit ASCII A variants and checked A/W Ex creation for private
+  synthetic events, mutexes, semaphores and waitable timers. Share
+  the existing case-sensitive namespace; reject unsupported flags
+  and access masks before publication.
+
 - Sequence up to 32 finite virtual motor pairs per controller.
   Freeze the validated duration/level records, advance exact boundaries
   in chronological slot order and expose one checked sequence snapshot.
