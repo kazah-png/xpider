@@ -37,7 +37,7 @@ experiment, the GPU and the virtual file system stay separate.
 | `--audio-wav WAV` | the captured mix as a PCM WAV file | needs `--audio`; latest two seconds only |
 | `--input` | four controllers with buttons, triggers, sticks, virtual vibration and named XInputGetState/SetState/GetCapabilities | scripted input, coherent four-slot snapshots, filtered analog/digital routing, timed virtual motor requests and captured transitions, never host hardware |
 | `--input-script FILE` | a `tick controller key=value` timeline | needs the device flag; ticks are guest microseconds |
-| `--vfs-dir DIR` | read-only guest files from an explicit directory, with independent data/attribute rights, bounded read sharing and exclusive byte-range locks | 32 files, 16 MiB each, 64 MiB total |
+| `--vfs-dir DIR` | read-only guest files from an explicit directory, with independent data/attribute rights, bounded read sharing and immediate shared/exclusive byte-range locks | 32 files, 16 MiB each, 64 MiB total |
 | `--jit` | the block recompiler for integer code | falls back to the interpreter for everything else |
 | `--backend native` | the C core for integer code | needs `scripts/build_native.py`; everything else stays in Python |
 | `--backend block` | the block engine: guest bytes compiled to host code and chained | needs the core built; an instruction it cannot decode is interpreted one at a time |

@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Extend private read-only file range arbitration with nonblocking
+  LockFileEx/UnlockFileEx shared and exclusive requests, checked
+  Win64 offset records, exact one-record unlock and last-alias
+  cleanup. Shared ranges allow reads; no host or asynchronous locks.
+
 - Add optional independent paired radial threshold/saturation curves
   after axial stick calibration and before analog routing. Preserve
   the legacy profile and raw input; an extended 68-byte profile

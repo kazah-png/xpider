@@ -2897,9 +2897,23 @@ without exposing or enumerating another real Windows heap.
   transfer overlapping another open's exclusive range with error 33,
   without publishing bytes, count, OVERLAPPED, cursor or completion
   statistics. Zero-byte transfers and metadata queries do not conflict;
-  immutable mapped views remain independent of range locks. No shared
-  locks, LockFileEx, blocking acquisition, host locks, interprocess
-  coordination, writes or asynchronous I/O are modelled.
+  immutable mapped views remain independent of range locks.
+  [`LockFileEx`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-lockfileex)
+  and [`UnlockFileEx`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-unlockfileex)
+  extend the same 256-record table with immediate shared acquisition
+  (flags 1) and exclusive acquisition (flags 3). The reserved DWORD
+  must be zero; a complete readable 32-byte Win64 OVERLAPPED record
+  supplies its QWORD offset in the fifth (unlock) or sixth (lock)
+  argument. Its event must be null; the record is not rewritten,
+  because no pending operation or completion event is created.
+  Shared locks allow all readers and may overlap other shared locks
+  or the same open object's exclusive range. Exclusive acquisition
+  conflicts with every overlapping range, regardless of owner;
+  a shared request conflicts with another object's exclusive range.
+  Either exact unlock API removes one record, exclusive first if
+  an identical shared overlay exists; quota and last-alias cleanup
+  apply to both kinds. No blocking acquisition, host locks,
+  interprocess coordination, writes or asynchronous I/O are modelled.
   [`ReOpenFile`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-reopenfile)
   provides a separate immutable regular-file open object at the
   original live handle's canonical identity, with position zero and

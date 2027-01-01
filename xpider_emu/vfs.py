@@ -83,6 +83,8 @@ FILE_SHARE_MASK = 7
 INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
 MAX_SEARCHES = 32
 MAX_RANGE_LOCKS = 256
+LOCKFILE_FAIL_IMMEDIATELY = 1
+LOCKFILE_EXCLUSIVE_LOCK = 2
 MAX_TREE_DEPTH = 8
 TREE_ROOT = "C:\\Xpider"
 EXTENDED_DOS_PREFIX = "\\\\?\\"
@@ -251,8 +253,9 @@ class VirtualFiles:
             name: i for i, name in enumerate(sorted(self._directories), len(self._file_indexes)+1)}
         self._handles: dict[int, _FileHandle] = {}
         self._searches: dict[int, deque[bytes]] = {}
-        # Exclusive ranges belong to open objects, not numeric aliases.
-        self._range_locks: list[tuple[_FileHandle, int, int]] = []
+        # Ranges belong to open objects, not numeric aliases. The final
+        # field distinguishes exclusive from shared acquisition.
+        self._range_locks: list[tuple[_FileHandle, int, int, bool]] = []
         self._stream_searches: set[int] = set()
         self._next_handle = FILE_HANDLE_BASE
         self._mappings: dict[int, tuple[bytes, int]] = {}
@@ -729,35 +732,46 @@ class VirtualFiles:
             return ERROR_ACCESS_DENIED
         return 0
 
-    def _range_conflict(self, entry, start, end, *, include_owner=False):
+    def _range_conflict(self, entry, start, end):
+        # Shared locks allow all readers. Only another object's exclusive
+        # range can block an actual nonempty read.
         return start < end and any(
-            owner.file_index == entry.file_index
-            and (include_owner or owner is not entry)
-            and start < stop and first < end
-            for owner, first, stop in self._range_locks)
+            owner.file_index == entry.file_index and owner is not entry
+            and exclusive and start < stop and first < end
+            for owner, first, stop, exclusive in self._range_locks)
 
-    def range_lock(self, handle: int, start: int, length: int, *, unlock=False) -> int:
-        """Immediate exclusive lock or exact unlock in the private file table."""
+    def range_lock(self, handle: int, start: int, length: int, *,
+                   unlock=False, exclusive=True) -> int:
+        """Immediate shared/exclusive acquisition or exact private unlock."""
         error = self.handle_error(handle, require_readable=True)
         if error:
             return error
         if (type(start) is not int or type(length) is not int
                 or not 0 <= start <= MAX_FILE_POSITION
-                or not 0 < length <= MAX_FILE_POSITION + 1 - start):
+                or not 0 < length <= MAX_FILE_POSITION + 1 - start
+                or type(exclusive) is not bool):
             return ERROR_INVALID_PARAMETER
         entry = self._handles[handle]
         end = start + length
         if unlock:
-            for i, (owner, first, stop) in enumerate(self._range_locks):
-                if owner is entry and (first, stop) == (start, end):
-                    del self._range_locks[i]
-                    return 0
-            return ERROR_NOT_LOCKED
-        if self._range_conflict(entry, start, end, include_owner=True):
+            # An identical owner-exclusive lock (if present) precedes
+            # any shared overlay; release it first, then one shared lock
+            # per call. Adjacent/partially overlapping records stay distinct.
+            matches = [(not mode, i) for i, (owner, first, stop, mode)
+                       in enumerate(self._range_locks)
+                       if owner is entry and (first, stop) == (start, end)]
+            if not matches:
+                return ERROR_NOT_LOCKED
+            del self._range_locks[min(matches)[1]]
+            return 0
+        if any(owner.file_index == entry.file_index
+               and start < stop and first < end
+               and (exclusive or (mode and owner is not entry))
+               for owner, first, stop, mode in self._range_locks):
             return ERROR_LOCK_VIOLATION
         if len(self._range_locks) >= MAX_RANGE_LOCKS:
             return ERROR_NOT_ENOUGH_MEMORY
-        self._range_locks.append((entry, start, end))
+        self._range_locks.append((entry, start, end, exclusive))
         return 0
 
     def read(self, handle: int, size: int, *, advance: bool = True,
@@ -1210,6 +1224,33 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         error = table.range_lock(handle, (high << 32) | low,
                                  (length_high << 32) | length_low, unlock=unlock)
         return fail(error) if error else 1
+
+    def range_lock_ex(handle, flags, reserved, length_low, length_high, overlapped,
+                      *, unlock=False):
+        flags, reserved, length_low, length_high = (
+            v & 0xFFFFFFFF for v in (flags, reserved, length_low, length_high))
+        # Only nonblocking synchronous acquisitions are modeled. The
+        # OVERLAPPED record supplies a position, not an async completion;
+        # no event or pending operation is created.
+        if (reserved or not overlapped
+                or (not unlock and flags not in (
+                    LOCKFILE_FAIL_IMMEDIATELY,
+                    LOCKFILE_FAIL_IMMEDIATELY | LOCKFILE_EXCLUSIVE_LOCK))):
+            return fail(ERROR_INVALID_PARAMETER)
+        try:
+            _, _, start, event = struct.unpack("<4Q", memory.read(overlapped, 32))
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        if event:
+            return fail(ERROR_INVALID_PARAMETER)
+        error = table.range_lock(
+            handle, start, (length_high << 32) | length_low, unlock=unlock,
+            exclusive=bool(flags & LOCKFILE_EXCLUSIVE_LOCK))
+        return fail(error) if error else 1
+
+    def range_unlock_ex(handle, reserved, length_low, length_high, overlapped):
+        return range_lock_ex(handle, 0, reserved, length_low, length_high,
+                             overlapped, unlock=True)
 
     def read_file(handle, buffer, size, read_pointer, overlapped):
         # The opt-in file table only opens synchronous immutable handles.
@@ -1893,6 +1934,8 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         ("kernel32.dll", "ReadFile"): read_file,
         ("kernel32.dll", "LockFile"): range_lock,
         ("kernel32.dll", "UnlockFile"): partial(range_lock, unlock=True),
+        ("kernel32.dll", "LockFileEx"): range_lock_ex,
+        ("kernel32.dll", "UnlockFileEx"): range_unlock_ex,
         ("kernel32.dll", "SetFilePointer"): set_file_pointer,
         ("kernel32.dll", "SetFilePointerEx"): set_file_pointer_ex,
         ("kernel32.dll", "GetFileSize"): get_file_size,
@@ -1968,7 +2011,7 @@ FILE_TREE_SYMBOLS = ("GetCurrentDirectoryW", "SetCurrentDirectoryW", "GetFullPat
                      "GetVolumePathNameW", "GetVolumePathNameA",
                      "GetDiskFreeSpaceW", "GetDiskFreeSpaceA",
                      "GetDiskFreeSpaceExW", "GetDiskFreeSpaceExA")
-FILE_SYMBOLS = ("CreateFileW", "CreateFileA", "ReOpenFile", "ReadFile", "LockFile", "UnlockFile", "SetFilePointer", "SetFilePointerEx",
+FILE_SYMBOLS = ("CreateFileW", "CreateFileA", "ReOpenFile", "ReadFile", "LockFile", "UnlockFile", "LockFileEx", "UnlockFileEx", "SetFilePointer", "SetFilePointerEx",
                 "GetFileSize", "GetFileSizeEx", "GetFileType", "GetFileAttributesW",
                 "GetFileAttributesA", "GetFileAttributesExW", "GetFileAttributesExA",
                 "GetCompressedFileSizeW", "GetCompressedFileSizeA", "GetFileTime", "GetFileInformationByHandle",
