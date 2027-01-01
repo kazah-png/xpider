@@ -12,6 +12,7 @@ always observes the same states in the same order.
 """
 
 import struct
+from math import isqrt
 from collections import deque
 from dataclasses import dataclass
 from itertools import islice
@@ -106,6 +107,10 @@ STICK_MIN = -0x8000
 STICK_MAX = 0x7FFF
 CALIBRATION_BYTES = 24
 FILTER_PROFILE_LAYOUT = struct.Struct("<12H14H2B4bH")
+RADIAL_CALIBRATION_LAYOUT = struct.Struct("<4H")
+FILTER_PROFILE_EX_LAYOUT = struct.Struct("<12H14H2B4bH4H")
+_DEFAULT_RADIAL = ((0, 0), (0, 0))
+_RADIAL_SCALE = 1 << 16
 _DEFAULT_CALIBRATION = ((0, TRIGGER_MAX),) * 2 + ((0, -STICK_MIN),) * 4
 _AXES = ("lt", "rt", "lx", "ly", "rx", "ry")
 _CHANGE_KEYS = frozenset(("buttons", "connected", *_AXES))
@@ -176,6 +181,29 @@ def _axis_calibration(value: int, calibration: tuple[int, int], limit: int) -> i
 
 def _stick_calibration(value: int, calibration: tuple[int, int]) -> int:
     return _axis_calibration(value, calibration, -STICK_MIN if value < 0 else STICK_MAX)
+
+
+def _radial_calibration(x: int, y: int, calibration: tuple[int, int]) -> tuple[int, int]:
+    """Project a calibrated stick pair through one fixed-point radial curve."""
+    threshold, saturation = calibration
+    if not saturation:
+        return x, y  # Disabled is bit-exact, including -32768.
+    radius = isqrt((x*x + y*y) << 32)
+    if radius <= threshold * _RADIAL_SCALE:
+        return 0, 0
+    # Radius is floor(sqrt(x²+y²)*65536). Compose the radial magnitude
+    # and original direction before rounding either signed component.
+    if radius >= saturation * _RADIAL_SCALE:
+        numerator = STICK_MAX * _RADIAL_SCALE
+        denominator = radius
+    else:
+        numerator = STICK_MAX * (radius - threshold * _RADIAL_SCALE)
+        denominator = (saturation - threshold) * radius
+    result = []
+    for value in (x, y):
+        magnitude = min(STICK_MAX, (abs(value)*numerator + denominator//2)//denominator)
+        result.append(-magnitude if value < 0 else magnitude)
+    return tuple(result)
 
 
 def parse_buttons(text: str) -> int:
@@ -282,6 +310,7 @@ class InputDevice:
         self._calibrations = [_DEFAULT_CALIBRATION] * MAX_CONTROLLERS
         self._button_maps = [_BUTTON_MAP_SOURCES] * MAX_CONTROLLERS
         self._analog_maps = [_DEFAULT_ANALOG_MAP] * MAX_CONTROLLERS
+        self._radial_calibrations = [_DEFAULT_RADIAL] * MAX_CONTROLLERS
         self._packet_revision = [0] * MAX_CONTROLLERS
         self._xinput_revision = [0] * MAX_CONTROLLERS
         self._packet_tick = [0] * MAX_CONTROLLERS
@@ -922,7 +951,31 @@ class InputDevice:
             return None
         return snapshot
 
-    def _install_filter(self, index, *, calibration=None, buttons=None, analog=None):
+    @staticmethod
+    def _radial_snapshot(calibration):
+        if not isinstance(calibration, (tuple, list)) or len(calibration) != 2:
+            return None
+        snapshot = []
+        for pair in calibration:
+            if (not isinstance(pair, (tuple, list)) or len(pair) != 2
+                    or any(type(v) is not int for v in pair)):
+                return None
+            low, high = pair
+            if (low, high) != (0, 0) and not 0 <= low < high <= STICK_MAX:
+                return None
+            snapshot.append((low, high))
+        return tuple(snapshot)
+
+    def set_radial_calibration(self, index: int, calibration) -> bool:
+        if not self._valid_index(index):
+            return False
+        snapshot = self._radial_snapshot(calibration)
+        return snapshot is not None and self._install_filter(index, radial=snapshot)
+
+    def radial_calibration(self, index: int):
+        return self._radial_calibrations[index] if self._valid_index(index) else None
+
+    def _install_filter(self, index, *, calibration=None, buttons=None, analog=None, radial=None):
         # Due script transitions use the old configuration. Replace only
         # validated fields, then publish the final filtered state once.
         tick = int(self.now())
@@ -934,6 +987,8 @@ class InputDevice:
             self._button_maps[index] = buttons
         if analog is not None:
             self._analog_maps[index] = analog
+        if radial is not None:
+            self._radial_calibrations[index] = radial
         self._record_filtered_packet(index, previous, tick)
         return True
 
@@ -970,7 +1025,7 @@ class InputDevice:
         """Read configuration, also for disconnected slots, without polling."""
         return self._analog_maps[index] if self._valid_index(index) else None
 
-    def set_filter_profile(self, index: int, calibration, buttons, analog) -> bool:
+    def set_filter_profile(self, index: int, calibration, buttons, analog, *, radial=None) -> bool:
         """Validate all parts before publishing at most one filtered change."""
         if not self._valid_index(index):
             return False
@@ -979,7 +1034,12 @@ class InputDevice:
         analog = self._analog_map_snapshot(analog)
         if calibration is None or buttons is None or analog is None:
             return False
-        return self._install_filter(index, calibration=calibration, buttons=buttons, analog=analog)
+        if radial is not None:
+            radial = self._radial_snapshot(radial)
+            if radial is None:
+                return False
+        return self._install_filter(index, calibration=calibration, buttons=buttons,
+                                    analog=analog, radial=radial)
 
     def filter_profile(self, index: int):
         """Return the three immutable configuration records without polling."""
@@ -989,6 +1049,11 @@ class InputDevice:
 
     def _filtered_analog(self, index: int, triggers, sticks):
         left, right, *routes = self._analog_maps[index]
+        # Optional paired radial calibration acts on the source sticks
+        # after axial calibration, before the independent output routes.
+        left_radial, right_radial = self._radial_calibrations[index]
+        sticks = (*_radial_calibration(*sticks[:2], left_radial),
+                  *_radial_calibration(*sticks[2:], right_radial))
         # All routes read the same already-calibrated sources. Repeated
         # selectors duplicate a value; zero disables that output.
         mapped_triggers = tuple(triggers[route-1] if route else 0 for route in (left, right))
@@ -1043,6 +1108,8 @@ INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
                  "SetControllerButtonMap", "GetControllerButtonMap",
                  "SetControllerAnalogMap", "GetControllerAnalogMap",
                  "SetControllerFilterProfile", "GetControllerFilterProfile",
+                 "SetControllerRadialCalibration", "GetControllerRadialCalibration",
+                 "SetControllerFilterProfileEx", "GetControllerFilterProfileEx",
                  "GetControllerFilteredState", "GetControllerPacket", "GetControllerDeviceSnapshot",
                  "ReadControllerPacketEvent", "GetControllerPacketEventStats",
                  "ReadControllerPacketEvents", "ReadControllerButtonEvents",
@@ -1378,6 +1445,56 @@ def input_services(device: InputDevice, memory):
             return 0
         return 1
 
+    def radial_args(index, pointer, size, layout):
+        return (device._valid_index(index) and type(pointer) is int
+                and 0 < pointer <= (1 << 64)-layout.size
+                and type(size) is int and size == layout.size
+                and memory is not None)
+
+    def set_radial_calibration(index=0, pointer=0, size=0, *_rest):
+        if not radial_args(index, pointer, size, RADIAL_CALIBRATION_LAYOUT):
+            return 0
+        try:
+            values = RADIAL_CALIBRATION_LAYOUT.unpack(memory.read(pointer, size))
+        except MemoryFault:
+            return 0
+        return int(device.set_radial_calibration(index, (values[:2], values[2:])))
+
+    def get_radial_calibration(index=0, pointer=0, size=0, *_rest):
+        if not radial_args(index, pointer, size, RADIAL_CALIBRATION_LAYOUT):
+            return 0
+        try:
+            memory.write(pointer, RADIAL_CALIBRATION_LAYOUT.pack(
+                *(v for pair in device.radial_calibration(index) for v in pair)))
+        except MemoryFault:
+            return 0
+        return 1
+
+    def set_filter_profile_ex(index=0, pointer=0, size=0, *_rest):
+        if not radial_args(index, pointer, size, FILTER_PROFILE_EX_LAYOUT):
+            return 0
+        try:
+            values = FILTER_PROFILE_EX_LAYOUT.unpack(memory.read(pointer, size))
+        except MemoryFault:
+            return 0
+        if values[32] != 0:
+            return 0
+        calibration = tuple((values[i], values[i+1]) for i in range(0, 12, 2))
+        return int(device.set_filter_profile(index, calibration, values[12:26],
+                                           values[26:32], radial=(values[33:35], values[35:37])))
+
+    def get_filter_profile_ex(index=0, pointer=0, size=0, *_rest):
+        if not radial_args(index, pointer, size, FILTER_PROFILE_EX_LAYOUT):
+            return 0
+        calibration, buttons, analog = device.filter_profile(index)
+        try:
+            memory.write(pointer, FILTER_PROFILE_EX_LAYOUT.pack(
+                *(v for pair in calibration for v in pair), *buttons, *analog, 0,
+                *(v for pair in device.radial_calibration(index) for v in pair)))
+        except MemoryFault:
+            return 0
+        return 1
+
     def filter_profile_args(index, pointer, size):
         return (device._valid_index(index) and type(pointer) is int
                 and 0 < pointer <= (1 << 64)-FILTER_PROFILE_LAYOUT.size
@@ -1548,6 +1665,10 @@ def input_services(device: InputDevice, memory):
         ("input.dll", "GetControllerAnalogMap"): get_analog_map,
         ("input.dll", "SetControllerFilterProfile"): set_filter_profile,
         ("input.dll", "GetControllerFilterProfile"): get_filter_profile,
+        ("input.dll", "SetControllerRadialCalibration"): set_radial_calibration,
+        ("input.dll", "GetControllerRadialCalibration"): get_radial_calibration,
+        ("input.dll", "SetControllerFilterProfileEx"): set_filter_profile_ex,
+        ("input.dll", "GetControllerFilterProfileEx"): get_filter_profile_ex,
         ("input.dll", "GetControllerFilteredState"): get_controller_filtered_state,
         ("input.dll", "ReadControllerButtonEvent"): read_button_event,
         ("input.dll", "GetControllerButtonEventStats"): get_button_event_stats,

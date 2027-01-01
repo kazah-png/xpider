@@ -7107,7 +7107,7 @@ without exposing or enumerating another real Windows heap.
   slot or invalid index/output span. Values at or inside each threshold
   become zero. Outside it, the remaining interval is linearly rescaled
   to the full range, rounding magnitudes to the nearest integer (ties
-  upward). Stick axes are independent, not radial: negative magnitudes
+  upward). The axial stage treats stick axes independently: negative magnitudes
   use endpoint 32768 and positive magnitudes 32767; triggers use 255.
   Zero thresholds reproduce raw axis values exactly. Button masks, raw
   `GetControllerState` results, raw packet and button queues and virtual
@@ -7134,8 +7134,8 @@ without exposing or enumerating another real Windows heap.
   The setter snapshots and validates every pair before applying due
   script events and replacing the configuration. Only changes to the
   visible calibrated bytes can publish a new filtered packet; raw
-  history, buttons and motors are unaffected. No radial curve or host
-  calibration is provided.
+  history, buttons and motors are unaffected. An optional subsequent
+  radial stage is described below; neither uses host calibration.
 - `SetControllerButtonMap(index, pointer, size)` replaces the filtered
   view's fourteen digital routes for one slot. The exact 28-byte
   little-endian record contains one u16 destination bit (or zero) for
@@ -7164,7 +7164,7 @@ without exposing or enumerating another real Windows heap.
   LY=2, RX=3, RY=4, with zero disabling an output. A negative stick
   selector negates that selected value, saturating -32768 to +32767
   instead of wrapping. Each mapped destination reads the same source
-  snapshot after source-specific calibration, so duplication, swapping
+  snapshot after source-specific axial and optional radial calibration, so duplication, swapping
   and crossing stick axes do not feed back into other routes. Identity
   (1,2,1,2,3,4) is the default. `GetControllerAnalogMap` reads the
   immutable record without polling, even while disconnected. Both
@@ -7185,7 +7185,8 @@ without exposing or enumerating another real Windows heap.
   or sizes return 0 without synchronizing or installing any field.
   A valid setter snapshots the entire configuration, applies already
   due script events under the old configuration, then replaces all
-  three constituents at once. Only a change to the final visible
+  three constituents at once, leaving the optional radial configuration
+  unchanged. Only a change to the final visible
   filtered state publishes a packet; no intermediate projections
   appear, even if sequential individual setters would have emitted
   transitions. The getter returns a coherent immutable configuration
@@ -7193,6 +7194,41 @@ without exposing or enumerating another real Windows heap.
   1 on success. Existing individual setters and getters share the
   same validators and state. No raw input, XInput key/state history
   or virtual motor behavior changes; no host input or action generation.
+- `SetControllerRadialCalibration(index, pointer, size)` installs
+  two independent optional radial curves (left/right) on the already
+  axially calibrated source stick pairs, before the analog destination
+  map. The exact eight-byte little-endian record is four u16s: left
+  threshold/saturation followed by right threshold/saturation. (0,0)
+  disables that curve and retains every signed input value, including
+  -32768; otherwise 0 <= threshold < saturation <= 32767. Triggers
+  and buttons do not participate. For an enabled pair (x,y), compute
+  radius R = floor(sqrt(x²+y²)*65536) using an integer square root.
+  If R <= threshold*65536 the pair is zero. Otherwise the output
+  magnitude increases linearly to 32767 at saturation and remains
+  capped there. Each component is obtained by multiplying its original
+  direction by that magnitude, composing the ratio before rounding
+  nearest with ties away from zero and clamping to ±32767. In-between
+  component ratio is 32767*(R-threshold*65536)/((saturation-threshold)*R);
+  saturated ratio is 32767*65536/R. This is a fixed-point paired
+  projection, not a physical controller response. Independent component
+  rounding can quantize the final radius by a small amount.
+  The getter returns the immutable record without polling, including
+  disconnected slots. Exact size, complete span and both checked
+  threshold/saturation pairs are required before synchronization.
+  Scripted inputs due earlier use the old configuration, then one
+  filtered transition is recorded only if visible bytes change.
+  Raw data, raw XInput thresholds and key FIFO, motors and raw events
+  remain unchanged.
+- `SetControllerFilterProfileEx(index, pointer, size)` and
+  `GetControllerFilterProfileEx(index, pointer, size)` add the radial
+  record to the end of the existing 60-byte layout (reserved u16
+  still zero), for an exact 68 bytes. All four constituents are
+  validated/snapshotted before applying due events and publishing
+  one final filtered projection, never intermediate changes.
+  The getter is non-polling; the legacy 60-byte profile and individual
+  setters retain their existing layouts and leave the radial stage
+  unchanged. All four new APIs return 1 for success or 0 for invalid
+  arguments; no host input hooks or action generation.
 - `GetControllerFilteredPacket(index, pointer)` returns a separate
   coherent 40-byte calibrated snapshot in the same header and payload
   layout as the raw packet. Its revision and last-change tick start at
@@ -7201,7 +7237,7 @@ without exposing or enumerating another real Windows heap.
   the raw revision; changing calibration can advance only the
   calibrated revision. Duplicate or no-effect changes and hidden
   latches do not emit events; reconnection uses the current calibration.
-  Every scripted update and valid calibration, analog-map, button-map or profile change records at most
+  Every scripted update and valid calibration (axial or radial), analog-map, button-map or profile change records at most
   one filtered transition at its original or current guest tick.
   `ReadControllerFilteredPacketEvent(index, pointer)`,
   `ReadControllerFilteredPacketEvents(index, pointer, capacity)` and

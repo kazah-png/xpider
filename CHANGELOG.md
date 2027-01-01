@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Add optional independent paired radial threshold/saturation curves
+  after axial stick calibration and before analog routing. Preserve
+  the legacy profile and raw input; an extended 68-byte profile
+  installs all filter fields atomically, with checked individual
+  eight-byte radial records.
+
 - Route a single synthetic PCM voice simultaneously to its primary
   stereo bus and up to three independent Q16 auxiliary destinations.
   Keep source advancement and completion accounting singular; checked
