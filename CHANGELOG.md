@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Execute five ordinary FP16 integral and fractional rounding
+  operations in compact VOP1 and promoted VOP3A. Round on the exact
+  binary16 grid with signed zero and bounded nonnegative FRACT,
+  preserving the existing typed constants and EXEC mask semantics.
+
 - Admit the fixed-offset subset of dynamic time-zone calendar
   conversions and annual basic zone queries. Validate the entire
   432-byte record with empty registry key and disabled dynamic DST;

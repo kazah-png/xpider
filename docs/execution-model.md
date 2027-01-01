@@ -4463,6 +4463,21 @@ without exposing or enumerating another real Windows heap.
   No modifiers, selectable FP mode, exception flags, payload
   guarantees or physical GPU validation are added by these ordinary
   arithmetic forms.
+  Five ordinary [FP16 VOP1 rounding opcodes 91–95](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=157)
+  and their promoted VOP3A forms 475–479 match the public
+  LLVM 19.1.7 GFX10 assembly fixture: V_FLOOR_F16, V_CEIL_F16,
+  V_TRUNC_F16, V_RNDNE_F16 and V_FRACT_F16. Use the exact
+  binary16 fixed-point grid for integral rounding toward negative
+  infinity, positive infinity, zero or nearest-even. Retain the
+  sign of zero and infinity for integral rounding and use canonical
+  arithmetic NaN. FRACT computes the nonnegative signed modulus,
+  rounds once nearest-even and caps at 0x3bff below unity, like
+  the existing F32 operation; zero is positive and infinity/NaN
+  produce canonical NaN. Float inline constants use half precision;
+  ordinary operands are low-half words. The fixed ordinary model
+  clears the active destination high half, leaves inactive dwords
+  and VCC/SCC unchanged and rejects modifiers and unused fields.
+  No programmable FP mode or hardware parity is asserted.
   Unmodified [V_LDEXP_F16](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=144)
   (VOP2 59, promoted VOP3A 315) and
   [V_LDEXP_F32](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=192)

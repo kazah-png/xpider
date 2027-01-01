@@ -9356,3 +9356,19 @@ invalid dynamic fields and repeated imports across four engines.
 Kernel50%, weighted57.89% (57.9% displayed) remain unchanged:
 this extends fixed-zone API coverage, not registry, historical or
 seasonal time-zone rules.
+
+
+### Ordinary half-precision rounding
+
+The compact and promoted encodings of floor, ceiling, truncation,
+nearest-even and DX fractional part now operate on exact binary16
+units, including subnormal operands, signed integral zeros,
+infinities and canonical NaNs. The fractional result is nonnegative
+and bounded below unity under the fixed model. [Five regressions](../tests/test_rdna_half_round.py)
+compare all 65,536 half patterns for each instruction and encoding
+against independent binary64/struct arithmetic, check directed
+ties, predicates, source/target aliases and typed constants,
+reject unsupported operand fields and render an authored
+two-channel texture through all four engines. GPU89%, weighted
+57.89% (57.9% displayed) remain unchanged: broader unary arithmetic
+coverage, not a new execution pipeline or physical GPU validation.

@@ -270,6 +270,10 @@ V_FFBL_B32 = 58
 V_FFBH_I32 = 59
 V_FREXP_EXP_I32_F32 = 63
 V_FREXP_MANT_F32 = 64
+V_FLOOR_F16, V_CEIL_F16, V_TRUNC_F16 = 91, 92, 93
+V_RNDNE_F16, V_FRACT_F16 = 94, 95
+HALF_ROUND = frozenset((V_FLOOR_F16, V_CEIL_F16, V_TRUNC_F16,
+                        V_RNDNE_F16, V_FRACT_F16))
 V_ADD_F32 = 3
 V_SUB_F32 = 4
 V_SUBREV_F32 = 5
@@ -605,6 +609,31 @@ def _round_half_units(magnitude: int, fractional_bits: int, sign: int) -> int:
 
 
 
+def _round_f16(op: int, value: int) -> int:
+    """Integral or DX fractional rounding on the exact binary16 grid."""
+    sign, magnitude = value & 0x8000, value & 0x7fff
+    if magnitude > 0x7c00:
+        return 0x7e00
+    if magnitude == 0x7c00:
+        return 0x7e00 if op == V_FRACT_F16 else sign | magnitude
+    unit = 1 << 24
+    units = _half_units(magnitude)
+    whole, remainder = divmod(units, unit)
+    if op == V_FRACT_F16:
+        # Exact nonnegative modulus of the signed value, with one
+        # nearest-even rounding. As for F32 fract, remain below unity.
+        fraction = (-units if sign else units) % unit
+        return min(0x3bff, _round_half_units(fraction, 24, 0))
+    if (op == V_FLOOR_F16 and sign and remainder
+            or op == V_CEIL_F16 and not sign and remainder
+            or op == V_RNDNE_F16 and (remainder > unit // 2
+                                      or remainder == unit // 2 and whole & 1)):
+        whole += 1
+    # Integral results of finite halves are exact. Zero retains its
+    # input sign, including ceil of a small negative or a tie to zero.
+    return _round_half_units(whole * unit, 24, sign)
+
+
 def _ldexp_bits(value: int, power: int, *, half=False) -> int:
     """Scale a finite IEEE word by a signed integral power of two, once."""
     width, fraction_bits, bias = (16, 10, 15) if half else (32, 23, 127)
@@ -854,6 +883,7 @@ UNARY_BITS = {
 UNARY_VOP1 = {V_MOV_B32: "move",
               **dict.fromkeys(CONVERSIONS, "convert"),
               **dict.fromkeys(FLOAT_ROUND, "float-round"),
+              **dict.fromkeys(HALF_ROUND, "half-round"),
               **dict.fromkeys(FLOAT_DECOMPOSE, "float-decompose"),
               **dict.fromkeys(UNARY_BITS, "unary-bits")}
 VOP3_UNARY = {384 + op: op for op in UNARY_VOP1}
@@ -2261,6 +2291,10 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
             values = tuple(CONVERSIONS[op](a) for a in left)
         elif kind == "float-round":
             values = tuple(_round_float(a, FLOAT_ROUND[op]) for a in left)
+        elif kind == "half-round":
+            if src0 in FLOAT_INLINE:
+                left = (single_to_half(FLOAT_INLINE[src0], 0),) * WAVE_LANES
+            values = tuple(_round_f16(op, a) for a in left)
         elif kind == "float-decompose":
             values = tuple(FLOAT_DECOMPOSE[op](a) for a in left)
         elif kind == "unary-bits":
