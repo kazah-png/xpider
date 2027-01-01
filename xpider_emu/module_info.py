@@ -10,9 +10,11 @@ from .resource_info import RESOURCE_KEYS, resource_services
 from .threads import CURRENT_PROCESS, ERROR_INVALID_HANDLE
 
 MODULE_PATH = "Xpider\\fixture.exe"
+PROCESS_IMAGE_PATH = "C:\\" + MODULE_PATH
 MODULE_BASENAME = MODULE_PATH.rsplit("\\", 1)[-1]
 MODULE_SYMBOLS = tuple(name + suffix for suffix in ("W", "A")
-                       for name in ("GetModuleHandle", "GetModuleHandleEx", "GetModuleFileName"))
+                       for name in ("GetModuleHandle", "GetModuleHandleEx", "GetModuleFileName",
+                                    "QueryFullProcessImageName"))
 PSAPI_NAME_SYMBOLS = tuple(name + suffix for name in
                            ("GetModuleBaseName", "GetModuleFileNameEx")
                            for suffix in ("A", "W"))
@@ -43,7 +45,7 @@ def module_services(memory, image_base: int, image_size: int, *, entry_rva=0,
             or image_base + image_size > 1 << 64
             or type(entry_rva) is not int or not 0 <= entry_rva < image_size):
         raise ValueError("invalid module extent")
-    names = {MODULE_PATH.casefold(), MODULE_BASENAME.casefold()}
+    names = {MODULE_PATH.casefold(), MODULE_BASENAME.casefold(), PROCESS_IMAGE_PATH.casefold()}
     ansi_names = {name.encode("ascii") for name in names}
     paths = {True: MODULE_PATH.encode("utf-16-le"), False: MODULE_PATH.encode("ascii")}
 
@@ -204,6 +206,34 @@ def module_services(memory, image_base: int, image_size: int, *, entry_rva=0,
         # of characters actually copied, even for the truncated prefix.
         return copied
 
+    def query_full_process_image_name(process=0, flags=0, output=0, size_pointer=0,
+                                      *_args, wide):
+        if type(process) is not int or process != CURRENT_PROCESS:
+            return fail(ERROR_INVALID_HANDLE)
+        # One synthetic DOS identity. No native device path or other
+        # process/host lookup, and no dependency on the current VFS path.
+        if dword(flags) != 0 or not span(size_pointer, 4) or not span(output, 1):
+            return fail(ERROR_INVALID_PARAMETER)
+        width = 2 if wide else 1
+        data = PROCESS_IMAGE_PATH.encode("utf-16-le" if wide else "ascii") + bytes(width)
+        units = len(data) // width - 1
+        try:
+            capacity = int.from_bytes(memory.read(size_pointer, 4), "little")
+            memory.check_write(size_pointer, 4)
+            if capacity <= units:
+                return fail(ERROR_INSUFFICIENT_BUFFER)
+            if (not span(output, len(data))
+                    or output < size_pointer + 4 and size_pointer < output + len(data)):
+                return fail(ERROR_INVALID_PARAMETER)
+            memory.check_write(output, len(data))
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        # Both outputs were preflighted and are disjoint. No partial
+        # path/count on a short capacity or an inaccessible span.
+        memory.write(output, data)
+        memory.write(size_pointer, units.to_bytes(4, "little"))
+        return 1
+
     def get_module_information(process=0, module=0, output=0, capacity=0, *_args):
         if type(process) is not int or process != CURRENT_PROCESS:
             return fail(ERROR_INVALID_HANDLE)
@@ -249,7 +279,8 @@ def module_services(memory, image_base: int, image_size: int, *, entry_rva=0,
 
     callbacks = (("GetModuleHandle", get_module_handle),
                  ("GetModuleHandleEx", get_module_handle_ex),
-                 ("GetModuleFileName", get_module_file_name))
+                 ("GetModuleFileName", get_module_file_name),
+                 ("QueryFullProcessImageName", query_full_process_image_name))
     services = {("kernel32.dll", name + suffix): partial(callback, wide=wide)
                 for suffix, wide in (("W", True), ("A", False))
                 for name, callback in callbacks}

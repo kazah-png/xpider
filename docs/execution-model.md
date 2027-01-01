@@ -1973,7 +1973,8 @@ available; the runtime does not require host ADX or change CPUID.
   constants used for the loader list and image path in ProcessParameters;
   a caller-supplied command line does not alter them.
   [GetModuleHandleW](https://learn.microsoft.com/windows/win32/api/libloaderapi/nf-libloaderapi-getmodulehandlew)
-  accepts a null name or either exact case-folded synthetic name and
+  accepts a null name or any of the exact case-folded synthetic names
+  (including the fixed absolute alias C:\Xpider\fixture.exe) and
   returns the actual (possibly relocated) nonzero image base. The
   lookup reads up to 260 UTF-16 code units including NUL. No path search,
   DLL names, aliases from unrelated directories, extension inference,
@@ -2014,6 +2015,23 @@ available; the runtime does not require host ADX or change CPUID.
   A nonzero image base is required by this opt-in service.
   These are synthetic data queries only: no DLL loading, symbol resolution,
   reference counting, unloading or host paths are provided.
+
+- [QueryFullProcessImageNameA/W](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-queryfullprocessimagenamew)
+  accepts only the current-process pseudo-handle and flags DWORD zero.
+  The absolute DOS projection is the single synthetic name
+  `C:\Xpider\fixture.exe`: it adds the fixed virtual drive to the
+  existing module identity, independently of VFS opt-in, current
+  directory, command line or mapped base. The existing relative
+  module/PEB/Toolhelp spellings are unchanged; both module handle
+  lookup variants accept this one exact case-insensitive alias too.
+  Input capacity comes from a complete readable/writable DWORD in
+  bytes (A) or WCHAR units (W). On success, the full terminated path
+  and count excluding NUL are published only after both disjoint
+  actual output spans are checked. Insufficient capacity fails
+  0/122 without changing either output; invalid process 0/6,
+  invalid flags or pointers/spans/overlap 0/87. Success retains last
+  error. The path is descriptive only, not a promise of an existing
+  virtual file. Native paths and host or remote processes are absent.
 
 - [GetModuleBaseNameW](https://learn.microsoft.com/windows/win32/api/psapi/nf-psapi-getmodulebasenamew)
   and [GetModuleFileNameExW](https://learn.microsoft.com/windows/win32/api/psapi/nf-psapi-getmodulefilenameexw),

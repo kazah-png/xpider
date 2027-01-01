@@ -51,7 +51,7 @@ class ModuleInfoTests(unittest.TestCase):
             self.assertEqual(self.call(HANDLE,self.name(mixed)),BASE)
         self.assertEqual(self.call(HANDLE,0),BASE)
         self.assertEqual(self.errors,[42])
-        for bad in ("","fixture","other/fixture.exe","C:\\Xpider\\fixture.exe",
+        for bad in ("","fixture","other/fixture.exe","D:\\Xpider\\fixture.exe",
                     "Xpider/fixture.exe","kernel32.dll","fixture.exe."):
             self.assertEqual(self.call(HANDLE,self.name(bad)),0)
             self.assertEqual(self.errors[-1],126)

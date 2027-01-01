@@ -46,7 +46,7 @@ class ModuleAnsiTests(unittest.TestCase):
         self.assertEqual(self.call(HANDLE, 0), BASE)
         self.assertEqual(self.errors, [42])
         for bad in (b"", b"fixture", b"fixture.exe.", b"kernel32.dll",
-                    b"Xpider/fixture.exe", b"C:\\Xpider\\fixture.exe",
+                    b"Xpider/fixture.exe", b"D:\\Xpider\\fixture.exe",
                     b"fixture.ex\xff", b"\x80", b"\xfffixture.exe"):
             self.assertEqual(self.call(HANDLE, self.name(bad)), 0)
             self.assertEqual(self.errors[-1], 126)

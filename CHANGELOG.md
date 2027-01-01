@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Query the absolute DOS projection of the single synthetic process
+  image with QueryFullProcessImageNameA/W. Validate the in/out count
+  and terminated path together, preserve both on a short or inaccessible
+  buffer, and admit that one exact absolute alias in module lookup.
+
 - Execute the four ordinary signed/unsigned short and FP16 conversions
   in compact VOP1 and promoted VOP3A. Round exact integer inputs once
   nearest-even; truncate finite half inputs toward zero with defined
