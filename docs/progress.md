@@ -9070,6 +9070,18 @@ carry/wrap and preserved flags across four engines. CPU stays 41%,
 weighted 57.83%: incremental scalar operations, not general
 address-size decoding, host timing or additional machine state.
 
+### Portable XLAT reference output review
+
+The first XLAT hardware-reference job passed on Linux but failed on
+both Windows Python versions (CI run 53101394420) because the C
+runtime's text-mode stdout translated a binary 0x0A to CRLF.
+The oracle now prints exactly 256 fixed-width hexadecimal uint64
+words; the strict decoder checks every word and count, with an
+additional LF/CRLF and malformed-output regression. Instruction
+implementation and expected register values are unchanged. This is
+a portable fixture transport correction, not new CPU functionality;
+the weighted estimate remains 57.83%.
+
 ## Related work: decomp.dev
 
 [decomp.dev](https://decomp.dev/) tracks **matching decompilation** projects:

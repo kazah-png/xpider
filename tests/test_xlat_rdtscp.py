@@ -22,6 +22,15 @@ def table():
     return bytes((i*73+19)&255 for i in range(256))
 
 
+def hardware_words(raw):
+    """Decode fixed-width hexadecimal lines, independent of host text EOL."""
+    rows = raw.splitlines()
+    if (len(rows) != 256 or any(len(row) != 16 or
+            any(c not in b"0123456789abcdef" for c in row) for row in rows)):
+        raise ValueError("invalid XLAT oracle output")
+    return tuple(int(row, 16) for row in rows)
+
+
 class XlatTests(unittest.TestCase):
     def test_seeded_four_engine_lookup_low_byte_only(self):
         rng=random.Random(63170)
@@ -135,6 +144,7 @@ class XlatTests(unittest.TestCase):
     def test_real_hardware_every_table_index(self):
         source=r"""
 #include <stdint.h>
+#include <inttypes.h>
 #include <stdio.h>
 int main(void) {
     unsigned char table[256];
@@ -142,7 +152,7 @@ int main(void) {
     for (unsigned i=0;i<256;i++) {
         uint64_t value=UINT64_C(0xfedcba9876543200)|i;
         __asm__ volatile ("xlatb" : "+a"(value) : "b"(table) : "memory");
-        if (fwrite(&value,8,1,stdout)!=1) return 2;
+        if (printf("%016" PRIx64 "\n", value) != 17) return 2;
     }
     return 0;
 }
@@ -152,7 +162,21 @@ int main(void) {
             (p/"oracle.c").write_text(source)
             subprocess.run([shutil.which("cc"),"-O2",str(p/"oracle.c"),"-o",str(p/"oracle")],check=True)
             actual=subprocess.check_output([str(p/"oracle")])
-        self.assertEqual(actual,b"".join(struct.pack("<Q",0xfedcba9876543200|i) for i in table()))
+        # Windows CRT text streams translate LF bytes to CR LF. Printing
+        # fixed-width hex rather than binary keeps every register word exact.
+        self.assertEqual(hardware_words(actual),
+                         tuple(0xfedcba9876543200|i for i in table()))
+
+    def test_hardware_oracle_text_transport_is_portable_and_strict(self):
+        expected=tuple(0xfedcba9876543200|i for i in table())
+        rows=[f"{word:016x}".encode("ascii") for word in expected]
+        for ending in (b"\n",b"\r\n"):
+            self.assertEqual(hardware_words(ending.join(rows)+ending),expected)
+        for malformed in (rows[:-1],rows+[rows[0]],rows[:19]+[b"xyz"]+rows[20:],
+                          rows[:19]+[b"0"+rows[19]]+rows[20:],
+                          rows[:19]+[b"g"+rows[19][1:]]+rows[20:]):
+            with self.assertRaises(ValueError):
+                hardware_words(b"\r\n".join(malformed)+b"\r\n")
 
 
 class RdtscpTests(unittest.TestCase):
