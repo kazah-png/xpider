@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Atomically narrow and replace loop plans of up to four distinct
+  pending PCM records at the same virtual output boundary. Check the
+  complete guest descriptor array and all retained intervals before
+  publishing any edit; promoted buffers remain outside the transaction.
+
 - Switch the synthetic voice primary and four auxiliary targets
   atomically at one output boundary. A demoted primary starts at
   unity, other sends retarget from their reached gains, and the

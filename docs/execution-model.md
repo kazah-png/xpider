@@ -7189,6 +7189,25 @@ without exposing or enumerating another real Windows heap.
   for ordinary elapsed playback. Future lookahead uses the edited plan;
   return 1 for success or 0 for failure. This is a synthetic queue API.
 
+- `SetVoiceQueuedPlaybackPlan(handle, pointer, count)` atomically narrows
+  and replaces the finite loop plans of 1..4 distinct still-pending
+  records. The input is a contiguous readable array of exact 32-byte
+  `<8I` records: zero-based pending index, original-source first and
+  exclusive last frame, new relative loop start/end, finite additional
+  wraps, and two reserved zero DWORDs. Three zero loop fields clear the
+  loop; otherwise the new loop must fit the newly selected interval and
+  wraps must be 1..0xfffffffe. Full-width count and complete descriptor
+  array, distinct indices, reserved fields and syntax are validated
+  before synchronizing. At the one reached boundary, each addressed
+  record must still be pending and the new interval must lie within its
+  retained source interval; even the final invalid record rejects the
+  whole edit. Ordinary elapsed playback (including promotion) is not
+  undone. Old loops may be replaced or cleared even if they would
+  prevent separate trimming. PCM slices, original format and extent,
+  tag and FIFO order are retained; current playback and unrelated
+  records are not edited. Return 1 on success, 0 on failure; no partial
+  publication or restoration of previously trimmed samples.
+
 - `GetVoiceQueueState(handle, output, size)` synchronizes once and
   returns a non-consuming, fixed 96-byte metadata snapshot. The low
   DWORD of size must be 96. The complete writable range and voice handle

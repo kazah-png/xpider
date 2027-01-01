@@ -9454,3 +9454,19 @@ current-block sources, allocation and ownership rollback, and
 repeated authored imports through all four engines. Kernel50%,
 weighted57.89% (57.9% displayed) remain unchanged: broader environment
 mutation, not host or cross-process environment access.
+
+
+### Transactional pending playback plans
+
+The synthetic audio queue now accepts a checked batch of one to four
+distinct pending playback edits. New retained source regions and
+relative finite loop plans publish together at one output boundary,
+including replacement or clearing of a previously incompatible loop.
+Late target validation rejects every edit without undoing ordinary
+elapsed playback. [Five regressions](../tests/test_audio_playback_plan.py)
+cover independent 1,024 seeded four-record ledgers, exact descriptors
+and promotion, late rollback, numeric lookahead against expanded
+sequences at five rates and three modes, and repeated authored imports
+through all four engines. Audio stays 35%, weighted 57.89% (57.9%
+displayed): richer control of existing synthetic PCM, not new physical
+audio support.

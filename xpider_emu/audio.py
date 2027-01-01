@@ -68,6 +68,7 @@ REGION_ADMISSION_LAYOUT = struct.Struct("<Q10I")
 LOOP_PLAN_HEADER = struct.Struct("<II")
 LOOP_PLAN_RECORD = struct.Struct("<Q4I")
 VOICE_LOOP_PLAN_BYTES = LOOP_PLAN_HEADER.size + (1 + MAX_PENDING_BUFFERS) * LOOP_PLAN_RECORD.size
+QUEUED_PLAYBACK_EDIT = struct.Struct("<8I")  # index, region, loop plan, two reserved
 PLAY_REGION_HEADER = struct.Struct("<II")
 PLAY_REGION_RECORD = struct.Struct("<Q4I")
 VOICE_PLAY_REGION_BYTES = PLAY_REGION_HEADER.size + (1 + MAX_PENDING_BUFFERS) * PLAY_REGION_RECORD.size
@@ -1210,6 +1211,46 @@ class AudioDevice:
         voice.pending[index] = (pcm, frames, tag, source_format, plan, play)
         return True
 
+    def set_queued_playback_plan(self, handle: int, edits: tuple) -> bool:
+        """Atomically narrow and replace loop plans of distinct pending records."""
+        voice = self._completion_voice(handle)
+        if voice is None or type(edits) is not tuple or not 1 <= len(edits) <= MAX_PENDING_BUFFERS:
+            return False
+        indices = set()
+        for edit in edits:
+            if type(edit) is not tuple or len(edit) != 6 or any(type(v) is not int for v in edit):
+                return False
+            index, first, last, start, end, repeats = edit
+            if (not 0 <= index < MAX_PENDING_BUFFERS or index in indices
+                    or not 0 <= first < last <= MAX_BUFFER_FRAMES):
+                return False
+            if repeats == 0:
+                if start or end:
+                    return False
+            elif not (0 <= start < end <= last - first and 1 <= repeats < LOOP_INFINITE):
+                return False
+            indices.add(index)
+        self.sync()
+        # Validate all target identities and retained source intervals before
+        # performing any edit. Pending indices are resolved after promotion.
+        pending = list(voice.pending)
+        for index, first, last, start, end, repeats in edits:
+            if index >= len(pending):
+                return False
+            pcm, frames, tag, source_format, old_plan, play = pending[index]
+            if not play.first <= first < last <= play.last:
+                return False
+            plan = (start, end, repeats) if repeats else None
+            if first == play.first and last == play.last and plan == old_plan:
+                continue
+            lo, hi = first - play.first, last - play.first
+            pending[index] = (pcm[lo * BYTES_PER_FRAME:hi * BYTES_PER_FRAME],
+                              last - first, tag, source_format, plan,
+                              PlayRegionInfo(tag, play.original_frames, first, last))
+        voice.pending.clear()
+        voice.pending.extend(pending)
+        return True
+
     def stop_voice(self, handle: int) -> bool:
         """Cancel current and pending PCM, retaining controls and history."""
         voice = self.voices.get(handle) if type(handle) is int else None
@@ -1774,7 +1815,7 @@ _REGION_FORMATS = frozenset(
 
 AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "QueueBuffer", "SubmitMonoBuffer", "QueueMonoBuffer",
-                 "GetVoiceLoopPlan", "SetVoiceQueuedLoopPlan", "MoveVoiceQueuedRange", "TrimVoiceQueuedRegion", "GetVoicePlayRegions", "SubmitPCMRegion", "QueuePCMRegion",
+                 "GetVoiceLoopPlan", "SetVoiceQueuedLoopPlan", "SetVoiceQueuedPlaybackPlan", "MoveVoiceQueuedRange", "TrimVoiceQueuedRegion", "GetVoicePlayRegions", "SubmitPCMRegion", "QueuePCMRegion",
                  "SubmitU8Buffer", "QueueU8Buffer", "SubmitMonoU8Buffer", "QueueMonoU8Buffer",
                  "SubmitS24Buffer", "QueueS24Buffer", "SubmitMonoS24Buffer", "QueueMonoS24Buffer",
                  "SubmitS32Buffer", "QueueS32Buffer", "SubmitMonoS32Buffer", "QueueMonoS32Buffer",
@@ -2396,6 +2437,22 @@ def audio_services(device: AudioDevice, memory):
         return int(device.set_queued_loop_plan(
             handle, index, (start, end, repeats) if repeats else None))
 
+    def set_voice_queued_playback_plan(handle=0, pointer=0, count=0, *_rest):
+        if (memory is None or device._completion_voice(handle) is None
+                or type(count) is not int or not 1 <= count <= MAX_PENDING_BUFFERS
+                or type(pointer) is not int or not 0 < pointer <= COUNTER_MAX):
+            return 0
+        try:
+            raw = memory.read(pointer, count * QUEUED_PLAYBACK_EDIT.size)
+        except MemoryFault:
+            return 0
+        edits = []
+        for record in QUEUED_PLAYBACK_EDIT.iter_unpack(raw):
+            if record[-2:] != (0, 0):
+                return 0
+            edits.append(record[:6])
+        return int(device.set_queued_playback_plan(handle, tuple(edits)))
+
     def get_voice_loop_plan(handle=0, pointer=0, size=0, *_rest):
         if (memory is None or device._completion_voice(handle) is None
                 or type(pointer) is not int or pointer <= 0
@@ -2502,6 +2559,7 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "QueueBuffer"): queue_buffer,
         ("audio.dll", "GetVoiceLoopPlan"): get_voice_loop_plan,
         ("audio.dll", "SetVoiceQueuedLoopPlan"): set_voice_queued_loop_plan,
+        ("audio.dll", "SetVoiceQueuedPlaybackPlan"): set_voice_queued_playback_plan,
         ("audio.dll", "MoveVoiceQueuedRange"): move_voice_queued_range,
         ("audio.dll", "TrimVoiceQueuedRegion"): trim_voice_queued_region,
         ("audio.dll", "GetVoicePlayRegions"): get_voice_play_regions,
