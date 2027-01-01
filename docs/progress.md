@@ -9158,3 +9158,19 @@ There is no Xbox Series X decompilation entry, and decomp.dev is winding down:
 project pages and history stay online, but the index and new project
 submissions are closed. Xpider links those pages as related research only and
 does not consume their data, host any game code, or claim any of their results.
+
+
+### Independent post-bus sample observation
+
+Each of the four synthetic stereo buses can independently retain an
+opt-in bounded absolute frame history of its rounded, still-unclipped
+contribution before the final device matrix and saturation. A repeated
+enable preserves that interval; disabling discards it. Exact QWORD
+range queries and signed stereo DWORD reads share the device's output
+clock, bulk retention limit and checked non-consuming publication.
+[Six regressions](../tests/test_audio_bus_capture.py) cover an
+independent seeded four-bus sample ledger, output equivalence, separate
+activation, full retained windows, exact spans and repeated authored
+imports through the four execution selections. The audio estimate
+remains 34% (weighted total 57.83%): this is observability for the
+existing mixer, not a new codec, physical device or XAudio2 service.

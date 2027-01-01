@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Retain opt-in non-consuming absolute sample histories separately for
+  each synthetic mix bus. Observe signed unclipped post-bus stereo samples
+  before device routing, preserving the original mixed PCM and clocks;
+  checked reads retain no more than two seconds per enabled bus.
+
 - Broadcast ordinary RGBA8 and D32/S8 rectangles to every explicit
   multisample plane using checked complete spans, source snapshots
   and exact row writes. Keep draw state and untouched bytes unchanged,

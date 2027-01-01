@@ -7044,6 +7044,28 @@ without exposing or enumerating another real Windows heap.
   does not reserve the range: time advancing between calls can
   expire the old prefix. No host recording or playback is accessed.
 
+- `SetMixBusCaptureEnabled(bus, enabled)` enables or disables an
+  independent observation history for one of the four existing buses.
+  Both arguments are low DWORDs, the bus is 0..3, and enabled is exactly
+  0 or 1. Synchronize before changing the setting; the first enable
+  begins with an empty range at the current absolute frame boundary.
+  Repeated enable is idempotent; disable discards that bus history.
+  All buses are disabled initially. Neither routing, envelope progression,
+  source consumption nor the device capture changes with observation.
+  `GetMixBusCaptureRange(bus, pointer, size)` uses the same exact
+  16-byte inclusive/exclusive QWORD range as the device capture.
+  `ReadMixBusCapture(bus, first, frames, pointer)` takes an absolute
+  QWORD first frame and a low DWORD count of 1..96,000. Each output
+  frame is two signed little-endian DWORDs (8 bytes), the actual
+  rounded but **unclipped** post-bus-matrix/gain contributions before
+  device routing/gain/saturation, including silence. Each enabled bus
+  retains at most 96,000 frames (768,000 bytes), with the same bulk
+  clock-skip policy as device capture. The query/read fails on disabled
+  buses; invalid arguments and incomplete writable spans are rejected
+  before synchronization. Expired/future intervals fail without writing.
+  These synthetic observations are non-consuming and are not a host audio
+  input, monitoring device or new mixing route.
+
 - `--audio-wav out.wav` writes the capture as 16-bit PCM WAV with the project's
   own writer in `xpider_emu/wav.py`. There is no codec other than PCM, no
   band-limited resampling, no effects, no device enumeration and no hardware.

@@ -57,6 +57,7 @@ MAX_COMPLETIONS = 256
 COMPLETION_LAYOUT = struct.Struct("<4Q")
 COMPLETION_STATS_LAYOUT = struct.Struct("<IIQ")
 CAPTURE_RANGE_LAYOUT = struct.Struct("<QQ")
+BUS_CAPTURE_FRAME = struct.Struct("<ii")  # unclipped post-bus stereo samples
 QUEUE_HEADER_LAYOUT = struct.Struct("<4I")
 QUEUE_BUFFER_LAYOUT = struct.Struct("<QII")
 VOICE_QUEUE_BYTES = QUEUE_HEADER_LAYOUT.size + (1 + MAX_PENDING_BUFFERS) * QUEUE_BUFFER_LAYOUT.size
@@ -548,6 +549,7 @@ class AudioDevice:
         self.voices = {}
         self.rendered = 0
         self.capture = bytearray()
+        self.bus_captures = [None] * MIX_BUS_COUNT
         self.device_volume = VOLUME_UNITY
         self.device_volume_ramp = None
         self.device_matrix = OUTPUT_MATRIX_IDENTITY
@@ -704,6 +706,39 @@ class AudioDevice:
             return None
         return MixBusAutomationState(state.frame, state.gain, _automation_ramp(
             self.mix_bus_matrices[bus], self.mix_bus_matrix_ramps[bus]), state.voices)
+
+    def set_mix_bus_capture_enabled(self, bus: int, enabled: int) -> bool:
+        """Start or stop retaining an independent post-bus sample history."""
+        if (not self._valid_mix_bus(bus) or type(enabled) is not int
+                or enabled not in (0, 1)):
+            return False
+        self.sync()
+        if enabled and self.bus_captures[bus] is None:
+            self.bus_captures[bus] = bytearray()
+        elif not enabled:
+            self.bus_captures[bus] = None
+        return True
+
+    def mix_bus_capture_range(self, bus: int) -> tuple[int, int] | None:
+        if not self._valid_mix_bus(bus) or self.bus_captures[bus] is None:
+            return None
+        self.sync()
+        capture = self.bus_captures[bus]
+        return self.rendered - len(capture) // BUS_CAPTURE_FRAME.size, self.rendered
+
+    def read_mix_bus_capture(self, bus: int, first: int, frames: int) -> bytes | None:
+        if (type(first) is not int or type(frames) is not int
+                or not 1 <= frames <= MAX_CAPTURE_FRAMES
+                or not 0 <= first <= COUNTER_MAX - frames):
+            return None
+        interval = self.mix_bus_capture_range(bus)
+        if interval is None:
+            return None
+        begin, end = interval
+        if first < begin or first + frames > end:
+            return None
+        offset = (first - begin) * BUS_CAPTURE_FRAME.size
+        return bytes(self.bus_captures[bus][offset:offset + frames * BUS_CAPTURE_FRAME.size])
 
     def set_device_volume(self, volume: int) -> bool:
         """Set the independent post-sum, pre-saturation output gain."""
@@ -1411,6 +1446,14 @@ class AudioDevice:
                 l, r = _route_frame(l, r, matrix, gain, (VOLUME_UNITY, VOLUME_UNITY))
             elif gain != VOLUME_UNITY:
                 l, r = _scale(l, gain), _scale(r, gain)
+            capture = self.bus_captures[bus]
+            if capture is not None:
+                # The bounded voice count and matrices keep each bus sample
+                # well within signed 32 bits; do not clip before the device sum.
+                capture += BUS_CAPTURE_FRAME.pack(l, r)
+                overflow = len(capture) - MAX_CAPTURE_FRAMES * BUS_CAPTURE_FRAME.size
+                if overflow > 0:
+                    del capture[:overflow]
             left += l
             right += r
         self._advance_mix_buses(1)
@@ -1697,6 +1740,7 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "SetVoiceBus", "GetVoiceBus", "SetVoiceAuxSends", "GetVoiceAuxSendState", "SetVoiceAuxSendRamps", "GetVoiceAuxSendAutomationState", "SetMixBusVolume", "SetMixBusVolumeRamp", "GetMixBusState",
                  "SetMixBusMatrix", "SetMixBusMatrixRamp", "GetMixBusAutomationState",
                  "GetDeviceCaptureRange", "ReadDeviceCapture",
+                 "SetMixBusCaptureEnabled", "GetMixBusCaptureRange", "ReadMixBusCapture",
                  "SetVoiceVolume", "SetVoiceVolumeRamp", "SetVoiceChannelVolumes",
                  "SetVoiceChannelVolumeRamp", "SetVoiceOutputMatrix", "GetVoiceOutputMatrix",
                  "SetVoiceOutputMatrixRamp",
@@ -2080,6 +2124,37 @@ def audio_services(device: AudioDevice, memory):
             return 0
         return 1
 
+    def set_mix_bus_capture_enabled(bus=0, enabled=0, *_rest):
+        return int(device.set_mix_bus_capture_enabled(bus_dword(bus), bus_dword(enabled)))
+
+    def get_mix_bus_capture_range(bus=0, pointer=0, size=0, *_rest):
+        bus = bus_dword(bus)
+        if not device._valid_mix_bus(bus) or not automation_span(pointer, size, CAPTURE_RANGE_LAYOUT):
+            return 0
+        interval = device.mix_bus_capture_range(bus)
+        if interval is None or interval[1] > COUNTER_MAX:
+            return 0
+        memory.write(pointer, CAPTURE_RANGE_LAYOUT.pack(*interval))
+        return 1
+
+    def read_mix_bus_capture(bus=0, first=0, frames=0, pointer=0, *_rest):
+        bus, frames = bus_dword(bus), bus_dword(frames)
+        if (not device._valid_mix_bus(bus) or device.bus_captures[bus] is None
+                or memory is None or type(pointer) is not int or pointer <= 0
+                or type(first) is not int or frames is None
+                or not 1 <= frames <= MAX_CAPTURE_FRAMES
+                or not 0 <= first <= COUNTER_MAX - frames):
+            return 0
+        try:
+            memory.check_write(pointer, frames * BUS_CAPTURE_FRAME.size)
+            data = device.read_mix_bus_capture(bus, first, frames)
+            if data is None:
+                return 0
+            memory.write(pointer, data)
+        except MemoryFault:
+            return 0
+        return 1
+
     def set_voice_volume(handle=0, volume=0, *_rest):
         return 1 if device.set_volume(handle, volume) else 0
 
@@ -2411,6 +2486,9 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "GetDeviceMatrixAutomationState"): get_device_matrix_automation_state,
         ("audio.dll", "GetDeviceCaptureRange"): get_device_capture_range,
         ("audio.dll", "ReadDeviceCapture"): read_device_capture,
+        ("audio.dll", "SetMixBusCaptureEnabled"): set_mix_bus_capture_enabled,
+        ("audio.dll", "GetMixBusCaptureRange"): get_mix_bus_capture_range,
+        ("audio.dll", "ReadMixBusCapture"): read_mix_bus_capture,
         ("audio.dll", "SetVoiceVolume"): set_voice_volume,
         ("audio.dll", "SetVoiceVolumeRamp"): set_voice_volume_ramp,
         ("audio.dll", "SetVoiceChannelVolumes"): set_voice_channel_volumes,
