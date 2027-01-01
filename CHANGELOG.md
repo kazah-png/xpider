@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Execute the four ordinary signed/unsigned short and FP16 conversions
+  in compact VOP1 and promoted VOP3A. Round exact integer inputs once
+  nearest-even; truncate finite half inputs toward zero with defined
+  saturation and NaN handling. Retain the low WORD, clear active high
+  halves and preserve inactive lanes and scalar flags.
+
 - Query the one explicit UTF-8 code page through IsValidCodePage,
   GetCPInfo and both GetCPInfoEx layouts. Report fixed descriptive
   metadata and a bounded nonlocalized name, with complete checked

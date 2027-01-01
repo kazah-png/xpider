@@ -4494,6 +4494,20 @@ without exposing or enumerating another real Windows heap.
   and FP64 remain outside this conversion subset.
   The six ordinary encodings match the LLVM 19.1.7 GFX10 assembly
   fixtures (`gfx10_asm_vop1.s` and `gfx10_asm_vop2.s`).
+  Four ordinary [VOP1 short/FP16 conversion opcodes 80–83](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=154)
+  and promoted VOP3A 464–467 match the LLVM 19.1.7 GFX10 assembly fixture.
+  V_CVT_F16_U16/I16 interpret only the source low WORD as unsigned/signed,
+  then round the exact integer once to nearest-even binary16 (overflow
+  produces infinity in the fixed synthetic mode). V_CVT_U16/I16_F16
+  read the low half; finite inputs truncate toward zero and clamp to
+  [0,65535] or [-32768,32767], infinities choose the respective endpoint
+  and NaN maps to zero. Signed results occupy the low WORD rather than
+  sign-extending; every active destination clears its upper half.
+  FP inline constants on the half-input side use binary16 precision;
+  integer-input forms admit integer constants and raw literals, not
+  ambiguous FP inline selectors. Inactive dwords, VCC and SCC remain
+  unchanged. No modifiers, programmable rounding/exception mode or
+  physical GPU parity is claimed.
   Four unmodified [VOP2 FP16 arithmetic forms](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=143)
   (`V_ADD_F16`, `V_SUB_F16`, `V_SUBREV_F16`, `V_MUL_F16`,
   opcodes 50–53 and corresponding VOP3A 306–309) evaluate the

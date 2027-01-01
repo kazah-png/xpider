@@ -270,6 +270,10 @@ V_FFBL_B32 = 58
 V_FFBH_I32 = 59
 V_FREXP_EXP_I32_F32 = 63
 V_FREXP_MANT_F32 = 64
+V_CVT_F16_U16, V_CVT_F16_I16 = 80, 81
+V_CVT_U16_F16, V_CVT_I16_F16 = 82, 83
+SHORT_TO_HALF = frozenset((V_CVT_F16_U16, V_CVT_F16_I16))
+HALF_TO_SHORT = frozenset((V_CVT_U16_F16, V_CVT_I16_F16))
 V_FREXP_MANT_F16, V_FREXP_EXP_I16_F16 = 89, 90
 V_FLOOR_F16, V_CEIL_F16, V_TRUNC_F16 = 91, 92, 93
 V_RNDNE_F16, V_FRACT_F16 = 94, 95
@@ -861,6 +865,20 @@ HALF_TERNARY = frozenset((V_FMA_F16, V_MIN3_F16, V_MAX3_F16, V_MED3_F16))
 HALF_BINARY = frozenset((V_ADD_F16, V_SUB_F16, V_SUBREV_F16, V_MUL_F16, V_LDEXP_F16)) | HALF_SELECTION
 
 
+def _short_to_half(word: int, signed: bool) -> int:
+    value = word & 0xffff
+    if signed:
+        value = _signed16(value)
+    return _round_half_units(abs(value), 0, 0x8000 if value < 0 else 0)
+
+
+def _half_to_short(word: int, signed: bool) -> int:
+    # Binary16 widening is exact. Use the existing fixed truncate/clamp
+    # rule on that value, then retain only the result's low WORD.
+    low, high = (-32768, 32767) if signed else (0, 65535)
+    return _float_to_int(_wave_half_to_single(word), low, high) & 0xffff
+
+
 CONVERSIONS = {
     V_CVT_F32_I32: lambda a: _float_bits(float(_signed32(a))),
     V_CVT_F32_U32: lambda a: _float_bits(float(a)),
@@ -868,6 +886,10 @@ CONVERSIONS = {
     V_CVT_I32_F32: lambda a: _float_to_int(a, -(1 << 31), (1 << 31) - 1),
     V_CVT_F16_F32: _wave_single_to_half,
     V_CVT_F32_F16: _wave_half_to_single,
+    V_CVT_F16_U16: lambda a: _short_to_half(a, False),
+    V_CVT_F16_I16: lambda a: _short_to_half(a, True),
+    V_CVT_U16_F16: lambda a: _half_to_short(a, False),
+    V_CVT_I16_F16: lambda a: _half_to_short(a, True),
     # The RPI name denotes nearest with ties toward +infinity, not
     # nearest-even, and floor moves negative fractions toward -infinity.
     V_CVT_RPI_I32_F32: lambda a: _float_to_int(
@@ -1525,6 +1547,8 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
             if op - 256 in PRODUCT24 and any(
                     src in FLOAT_INLINE for src in selectors):
                 raise WaveProgramError("unsupported float inline 24-bit product source")
+            if unary and VOP3_UNARY[op] in SHORT_TO_HALF and src0 in FLOAT_INLINE:
+                raise WaveProgramError("unsupported float inline short integer conversion source")
             if short_mad and any(src in FLOAT_INLINE for src in selectors):
                 raise WaveProgramError("unsupported float inline short MAD source")
             if (compare and (op in COMPARE_CLASS or op - CMPX_OPCODE_OFFSET in COMPARE_CLASS)
@@ -1647,6 +1671,8 @@ def _decode(words: tuple[int, ...]) -> dict[int, _Instruction]:
                 raise WaveProgramError(f"unsupported vector word {word:#010x}")
             register_source = (src0 < SGPR_COUNT
                                or VGPR_SELECTOR_BASE <= src0 < VGPR_SELECTOR_BASE + VGPR_COUNT)
+        if kind == "convert" and op in SHORT_TO_HALF and src0 in FLOAT_INLINE:
+            raise WaveProgramError("unsupported float inline short integer conversion source")
         if kind == "binary" and (op in PRODUCT24 or op == V_DOT4C_I32_I8):
             # Ordinary compact VOP2 sources, including the two modeled
             # named mask words. Integer inline and raw literal data only.
@@ -2312,7 +2338,7 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
         if kind == "move":
             values = left
         elif kind == "convert":
-            if op == V_CVT_F32_F16 and src0 in FLOAT_INLINE:
+            if (op == V_CVT_F32_F16 or op in HALF_TO_SHORT) and src0 in FLOAT_INLINE:
                 # The same inline selectors carry a value in the input
                 # precision. For half input, do not truncate FP32 bits.
                 left = (single_to_half(FLOAT_INLINE[src0], 0),) * WAVE_LANES
