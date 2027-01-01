@@ -1,4 +1,4 @@
-"""Opt-in resource identity and mapped spans of the one authored PE module."""
+"""Opt-in resource identity, mapped spans and counted strings of the authored PE."""
 
 from functools import partial
 
@@ -7,20 +7,25 @@ from .memory import MemoryFault
 
 RESOURCE_KEYS = tuple(("kernel32.dll", name) for name in (
     "FindResourceW", "FindResourceA", "FindResourceExW", "FindResourceExA",
-    "SizeofResource", "LoadResource", "LockResource"))
+    "SizeofResource", "LoadResource", "LockResource")) + (
+    ("user32.dll", "LoadStringW"), ("user32.dll", "LoadStringA"))
 ERROR_INVALID_PARAMETER = 87
 ERROR_MOD_NOT_FOUND = 126
 ERROR_RESOURCE_DATA_NOT_FOUND = 1812
 ERROR_RESOURCE_TYPE_NOT_FOUND = 1813
 ERROR_RESOURCE_NAME_NOT_FOUND = 1814
 ERROR_RESOURCE_LANG_NOT_FOUND = 1815
+ERROR_NO_UNICODE_TRANSLATION = 1113
+RT_STRING = 6
+MAX_STRING_BLOCK_BYTES = 16 * (2 + 2 * 0xffff)
 
 
 def resource_services(memory, image_base, image_size, entries, *, set_last_error=None):
     """Use only the loader's frozen, validated resource metadata.
 
     Returned values refer to the current guest's own mapped bytes. There
-    is no host module, resource decoding, allocation or payload copying.
+    is no host module, allocation or resource export. Only the explicit
+    counted-string service interprets guest-local RT_STRING records.
     """
     types = {}
     descriptors = {}
@@ -142,10 +147,75 @@ def resource_services(memory, image_base, image_size, entries, *, set_last_error
             return fail(ERROR_RESOURCE_DATA_NOT_FOUND)
         return handle
 
+    def load_string(module=0, string_id=0, output=0, capacity=0, *_args, wide):
+        error = module_error(module)
+        if error:
+            return fail(error)
+        if (type(string_id) is not int or not 0 <= string_id < 1 << 64
+                or type(capacity) is not int or not 0 <= capacity < 1 << 64
+                or type(output) is not int or not 0 < output < 1 << 64):
+            return fail(ERROR_INVALID_PARAMETER)
+        # UINT identifier and signed int character count. This bounded
+        # model admits the ordinary 16-bit string ID domain, no aliases.
+        string_id &= 0xffffffff
+        capacity &= 0xffffffff
+        if string_id > 0xffff or capacity >= 0x80000000 or (not wide and not capacity):
+            return fail(ERROR_INVALID_PARAMETER)
+        handle = find(module, RT_STRING, string_id // 16 + 1, None, wide=True)
+        if not handle:
+            return 0
+        entry = descriptors[handle]
+        address = image_base + entry.rva
+        if not 32 <= entry.size <= MAX_STRING_BLOCK_BYTES or entry.size % 2:
+            return fail(ERROR_RESOURCE_DATA_NOT_FOUND)
+        try:
+            # Snapshot only the one selected block, validate all sixteen
+            # length-prefixed UTF-16 code-unit spans before any output.
+            raw = memory.read(address, entry.size)
+        except MemoryFault:
+            return fail(ERROR_RESOURCE_DATA_NOT_FOUND)
+        cursor = 0
+        for slot in range(16):
+            if cursor + 2 > len(raw):
+                return fail(ERROR_RESOURCE_DATA_NOT_FOUND)
+            units = int.from_bytes(raw[cursor:cursor + 2], "little")
+            start = cursor + 2
+            cursor = start + 2 * units
+            if cursor > len(raw):
+                return fail(ERROR_RESOURCE_DATA_NOT_FOUND)
+            if slot == string_id % 16:
+                selected_start, selected_units = start, units
+        if cursor != len(raw):
+            return fail(ERROR_RESOURCE_DATA_NOT_FOUND)
+        if wide and not capacity:
+            # A non-owning guest pointer, no implicit terminator or
+            # permission changes. Empty slots deterministically give NULL.
+            result = selected_units
+            data = (address + selected_start if result else 0).to_bytes(8, "little")
+        elif wide:
+            result = min(selected_units, capacity - 1)
+            data = raw[selected_start:selected_start + result * 2] + b"\0\0"
+        else:
+            # ASCII-only profile, no dependency on a host code page.
+            try:
+                ascii_bytes = raw[selected_start:selected_start + selected_units * 2].decode(
+                    "utf-16-le").encode("ascii")
+            except UnicodeError:
+                return fail(ERROR_NO_UNICODE_TRANSLATION)
+            result = min(len(ascii_bytes), capacity - 1)
+            data = ascii_bytes[:result] + b"\0"
+        try:
+            memory.write(output, data)
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        return result
+
     return {("kernel32.dll", "FindResourceW"): find_resource,
             ("kernel32.dll", "FindResourceA"): partial(find_resource, wide=False),
             ("kernel32.dll", "FindResourceExW"): find_resource_ex,
             ("kernel32.dll", "FindResourceExA"): partial(find_resource_ex, wide=False),
             ("kernel32.dll", "SizeofResource"): sizeof_resource,
             ("kernel32.dll", "LoadResource"): load_resource,
-            ("kernel32.dll", "LockResource"): lock_resource}
+            ("kernel32.dll", "LockResource"): lock_resource,
+            ("user32.dll", "LoadStringW"): partial(load_string, wide=True),
+            ("user32.dll", "LoadStringA"): partial(load_string, wide=False)}

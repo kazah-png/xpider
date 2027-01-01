@@ -1080,7 +1080,26 @@ available; the runtime does not require host ADX or change CPUID.
   Success preserves last error; invalid parameters report 87, other main
   module identities 126, missing type/name/language 1813/1814/1815 and
   invalid resource/data handles 1812. No host paths, protected content,
-  resource payload extraction, unload, update or decoder is added.
+  resource payload extraction, unload or update is added.
+- The bounded [LoadStringW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-loadstringw) and
+  [LoadStringA](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-loadstringa) imports
+  from user32.dll work only against the same single guest module. Ordinary
+  string IDs 0–65535 resolve RT_STRING block number (ID // 16 + 1)
+  and slot ID modulo 16 using the same stable language choice. The complete
+  block must contain exactly sixteen WORD-counted UTF-16 code-unit records
+  (including zero-length slots), with no trailing bytes; its size is bounded
+  by sixteen maximum WORD lengths. A positive signed DWORD capacity copies
+  at most capacity minus one code units and adds a terminator. Embedded
+  zero units are counted; W can copy individual surrogate units. A requires
+  the whole selected string to be ASCII-representable (1113 otherwise),
+  not a host code page. A zero capacity is rejected for A; for W it writes
+  one guest QWORD pointing into the current mapped string, without implying
+  a terminator or changing section permissions (NULL for an empty slot).
+  Empty copies write just a terminator; success preserves last error.
+  Invalid parameters or output spans (87), missing resource types/names
+  (1813/1814), and malformed or unreadable blocks (1812) leave output
+  untouched. No host files, external MUI, resource export or other resource
+  payload interpreters; tests use original authored strings.
 
 ## TLS directory
 

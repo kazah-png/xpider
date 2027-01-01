@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Admit user32 LoadStringA/W in the one synthetic guest module: exact
+  sixteen-record counted UTF-16 blocks, bounded ordinary IDs and output
+  spans, ASCII-only A copies and non-owning W pointers without requiring
+  terminators in the source. No external files or locale services.
+
 - Admit the unmodified V_CVT_RPI_I32_F32, V_CVT_FLR_I32_F32
   and V_CVT_OFF_F32_I4 in both wave32 encodings. Distinguish
   half-up ties from nearest-even, use exact signed saturation, and
