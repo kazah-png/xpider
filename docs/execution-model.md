@@ -598,6 +598,20 @@ This does not advertise complete SSE4.1, SSE4.2 or AVX2 support.
   The native structural path checks the same exact operands; emitted
   VEX blocks still delegate. Real GNU AVX2 register/memory executions
   verify the guest instruction bytes.
+- The six legacy SSE3 `66/F2 0F 7C/7D/D0` horizontal and
+  alternating FP forms (HADDPS/PD, HSUBPS/PD, ADDSUBPS/PD) use
+  the same checked arithmetic as the VEX counterparts, with the
+  old XMM destination as the first source. The entire m128 must
+  be readable in one span and 16-byte aligned, as in the
+  [Intel SDM](https://cdrdv2-public.intel.com/868140/253666-089-sdm-vol-2a.pdf#page=549).
+  The destination's high YMM half and integer flags remain unchanged.
+  Reject LOCK, missing or conflicting mandatory prefixes; legacy
+  FS/GS addressing follows the interpreter path. The Python JIT and
+  direct native core handle ordinary forms, sharing one native lane
+  computation with VEX. Finite GNU x86-64 oracle runs compare the
+  exact register and aligned memory guest bytes. The existing
+  deterministic FP policy, not hardware exception/rounding state,
+  governs special values.
 - All twelve VEX.66/F2.0F horizontal and alternating floating-point
   forms (VHADDPS/PD, VHSUBPS/PD and VADDSUBPS/PD at both widths)
   use one interpreter helper and direct decoded Python JIT operands.

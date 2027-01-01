@@ -2216,6 +2216,14 @@ class CPU:
                                          (source >> shift) & mask, lane_bits) << shift
         self._write_vector(reg, result, bits)
 
+    def _legacy_horizontal_fp(self, opcode, reg, operand, lane_bits):
+        """Legacy two-source SSE3, aligned m128 and unchanged YMM high."""
+        source = self._read_xmm_operand(operand, aligned=True)
+        name = f"xmm{reg}"
+        left = self.xmm[name]
+        self.xmm[name] = (self._xmm_fp_addsub(left, source, lane_bits) if opcode == 0xD0
+                          else self._xmm_fp_horizontal(left, source, lane_bits, opcode == 0x7D))
+
     def _vex_horizontal_fp(self, opcode, reg, first, operand, bits, lane_bits):
         """Alternating and horizontal floating-point pairs in each half."""
         source = self._read_vex_operand(operand, bits, aligned=False)
@@ -3259,6 +3267,13 @@ class CPU:
                     else:
                         value = self._read_xmm_operand(rm, aligned=False)
                     self.xmm[f"xmm{reg}"] = self._xmm_duplicate(value, kind)
+                    return
+                if second in (0xD0, 0x7C, 0x7D):
+                    if lock_prefix or not ((operand16 and repeat_prefix == 0)
+                                           or (not operand16 and repeat_prefix == 0xF2)):
+                        raise UnsupportedInstruction(f"unsupported SSE3 horizontal prefix at {start:#x}")
+                    _, reg, rm = self._modrm(rex)
+                    self._legacy_horizontal_fp(second, reg, rm, 64 if operand16 else 32)
                     return
                 if second == 0xC2:
                     _, reg, rm = self._modrm(rex)

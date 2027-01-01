@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Execute the six legacy SSE3 horizontal and alternating FP32/FP64
+  arithmetic forms with exact aligned m128 operands and unchanged
+  upper YMM halves. Share lane computation with the VEX path in
+  the direct native core and decode ordinary forms in the Python JIT.
+
 - Route ten calibrated analog directions into the synthetic filtered
   controller's digital mask with individually checked thresholds and
   destination bits. Preserve raw/XInput state; publish merged digital

@@ -472,6 +472,17 @@ def _decode(window, address):
         return None
     if lock and opcode == 0x0F and length < len(window) and window[length] in (0x2B, 0xE7, 0xF7):
         return None
+    if opcode == 0x0F and length < len(window) and window[length] in (0xD0, 0x7C, 0x7D):
+        if lock or not ((operand16 and repeat == 0) or (not operand16 and repeat == 0xF2)):
+            return None
+        second = window[length]
+        decoded = _decode_modrm(window, length + 1, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        return length, _call_method("_legacy_horizontal_fp",
+                                    (second, reg, operand, 64 if operand16 else 32),
+                                    address + length), False
     if opcode == 0x0F and length < len(window) and window[length] == 0xF0:
         if mandatory != 0xF2 or operand16 or lock:
             return None

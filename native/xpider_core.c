@@ -1320,6 +1320,10 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
     int reg;
     if (!fetch8(cpu, &second)) return 0;
     if (lock && (second == 0x2B || second == 0xE7 || second == 0xF7)) return -1;
+    if (second == 0xD0 || second == 0x7C || second == 0x7D) {
+        if (lock || !((operand16 && repeat == 0) || (!operand16 && repeat == 0xF2))) return -1;
+        return run_sse(cpu, rex, mandatory, second);
+    }
     if (second == 0xF0) {
         /* LDDQU: memory-only unaligned m128, no adjacent cache-line reads. */
         if (mandatory != 0xF2 || operand16 || lock) return -1;
@@ -2664,12 +2668,58 @@ static int maskmovdqu(xpider_cpu *cpu, int source, int mask) {
     return 1;
 }
 
+/* Shared SSE3/AVX lane arithmetic. The caller snapshots the complete
+ * sources before invoking this function, and publishes with its own
+ * legacy or VEX upper-half rule. */
+static void fp_horizontal(unsigned opcode, unsigned bits, unsigned lane_bits,
+                          const uint64_t *left, const uint64_t *source,
+                          uint64_t *result) {
+    unsigned index, lane;
+    for (index = 0; index < 4; index++) result[index] = 0;
+    unsigned lanes = 128 / lane_bits;
+    uint64_t mask = width_mask(lane_bits);
+    for (index = 0; index < bits / 128; index++) {
+        for (lane = 0; lane < lanes; lane++) {
+            unsigned a, b, op_kind;
+            const uint64_t *first, *second;
+            if (opcode == 0xD0) {
+                a = b = index * lanes + lane;
+                first = left;
+                second = source;
+                op_kind = lane % 2 == 0 ? 0x5C : 0x58;
+            } else {
+                a = index * lanes + 2 * (lane % (lanes / 2));
+                b = a + 1;
+                first = second = lane < lanes / 2 ? left : source;
+                op_kind = opcode == 0x7D ? 0x5C : 0x58;
+            }
+            uint64_t x = (first[a * lane_bits / 64] >> (a * lane_bits % 64)) & mask;
+            uint64_t y = (second[b * lane_bits / 64] >> (b * lane_bits % 64)) & mask;
+            unsigned out = index * lanes + lane;
+            result[out * lane_bits / 64] |=
+                (fp_operation(op_kind, x, y, lane_bits) & mask) << (out * lane_bits % 64);
+        }
+    }
+}
+
 static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
                    unsigned second) {
     struct operand op;
     uint64_t next_rip, low = 0, high = 0, source = 0;
     unsigned width = (rex & 8) ? 64 : 32;
     int reg, store, aligned = 0, scalar = 0;
+    if (second == 0xD0 || second == 0x7C || second == 0x7D) {
+        uint64_t left[4] = {0}, right[4] = {0}, result[4];
+        if (mandatory != 0x66 && mandatory != 0xF2) return -1;
+        if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+        if (!read_vector(cpu, &op, cpu->rip, 1, &right[0], &right[1])) return 0;
+        left[0] = cpu->xmm[reg][0];
+        left[1] = cpu->xmm[reg][1];
+        fp_horizontal(second, 128, mandatory == 0x66 ? 64 : 32, left, right, result);
+        cpu->xmm[reg][0] = result[0];
+        cpu->xmm[reg][1] = result[1];
+        return 1;
+    }
     if (second == 0x10 || second == 0x11) {
         store = second == 0x11;
         if (mandatory == 0xF3) scalar = 32;
@@ -4058,31 +4108,7 @@ static int run_vex_fp_ops3(xpider_cpu *cpu, struct vex_prefix *vex,
         }
         if (!read_vec_operand(cpu, &op, vex->bits, 0, next_rip, source)) return 0;
         read_vec(cpu, (int)vex->vvvv, vex->bits, left);
-        for (index = 0; index < 4; index++) result[index] = 0;
-        unsigned lanes = 128 / lane_bits;
-        uint64_t mask = width_mask(lane_bits);
-        for (index = 0; index < vex->bits / 128; index++) {
-            for (lane = 0; lane < lanes; lane++) {
-                unsigned a, b, op_kind;
-                const uint64_t *first, *second;
-                if (opcode == 0xD0) {
-                    a = b = index * lanes + lane;
-                    first = left;
-                    second = source;
-                    op_kind = lane % 2 == 0 ? 0x5C : 0x58;
-                } else {
-                    a = index * lanes + 2 * (lane % (lanes / 2));
-                    b = a + 1;
-                    first = second = lane < lanes / 2 ? left : source;
-                    op_kind = opcode == 0x7D ? 0x5C : 0x58;
-                }
-                uint64_t x = (first[a * lane_bits / 64] >> (a * lane_bits % 64)) & mask;
-                uint64_t y = (second[b * lane_bits / 64] >> (b * lane_bits % 64)) & mask;
-                unsigned out = index * lanes + lane;
-                result[out * lane_bits / 64] |=
-                    (fp_operation(op_kind, x, y, lane_bits) & mask) << (out * lane_bits % 64);
-            }
-        }
+        fp_horizontal(opcode, vex->bits, lane_bits, left, source, result);
         write_vec(cpu, reg, vex->bits, result);
         return 1;
     }
