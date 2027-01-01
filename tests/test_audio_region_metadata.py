@@ -36,7 +36,7 @@ class RegionMetadataTests(unittest.TestCase):
             m.map(address, size, "rw")
         return d, c, v, m, audio_services(d, m)
 
-    def test_all_seventeen_layouts_and_legacy_full_extent(self):
+    def test_all_twenty_two_layouts_and_legacy_full_extent(self):
         for suffix, fmt in FORMATS:
             d, c, v, m, api = self.make()
             address = prepare(m, fmt, 7)

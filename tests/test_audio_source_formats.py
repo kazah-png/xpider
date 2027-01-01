@@ -21,6 +21,9 @@ FORMATS = [(suffix, (ch, n, k, 1)) for name, n, k in
            for suffix,ch in ((name,2),("Mono"+name,1))]
 FORMATS += [("Surround51",(6,2,2,1)),("Surround71",(8,2,2,1)),
             ("Planar",(2,2,2,2)),("PlanarSurround51",(6,2,2,2)),("PlanarSurround71",(8,2,2,2))]
+FORMATS += [("PlanarU8",(2,1,1,2)),("PlanarS24",(2,3,2,2)),
+            ("PlanarS32",(2,4,2,2)),("PlanarF32",(2,4,3,2)),("PlanarF64",(2,8,3,2))]
+
 
 
 def expected(current=None,pending=()):
@@ -35,7 +38,8 @@ def admission(device, voice, item, append=False, loop=False):
     if layout==2:
         f=device.queue_planar if append else device.submit_planar
         args=(voice,tuple(bytes(count*n) for _ in range(ch)),count)
-        kwargs={"tag":tag}
+        kwargs=dict(tag=tag,sample_bytes=n,float32=kind==3 and n==4,
+                    float64=kind==3 and n==8)
     else:
         f=device.queue if append else device.submit
         args=(voice,bytes(count*ch*n),count)
@@ -67,7 +71,7 @@ class SourceFormatTests(unittest.TestCase):
             m.map(0x20000,256,"rw")
             address=0x20000
             if layout==2:
-                m.write(address,struct.pack("<"+"Q"*ch,*(address+128+4*i for i in range(ch))))
+                m.write(address,struct.pack("<"+"Q"*ch,*(address+128+2*n*i for i in range(ch))))
             api=audio_services(d,m)
             for tag_setting in ("","Tagged"):
                 a="Submit"+suffix+tag_setting+"Buffer"

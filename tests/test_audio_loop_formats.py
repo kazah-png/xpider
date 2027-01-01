@@ -41,7 +41,8 @@ def direct(d, v, fmt, frames, data, *, queue=False, plan=None, tag=0, loop=False
     if not queue:
         opts["loop"] = loop
     if layout == 2:
-        return (d.queue_planar if queue else d.submit_planar)(v, data, frames, **opts)
+        return (d.queue_planar if queue else d.submit_planar)(v, data, frames, sample_bytes=width,
+            float32=kind == 3 and width == 4, float64=kind == 3 and width == 8, **opts)
     return (d.queue if queue else d.submit)(
         v, data, frames, channels=channels, sample_bytes=width,
         float32=kind == 3 and width == 4, float64=kind == 3 and width == 8, **opts)
@@ -235,8 +236,8 @@ class LoopFormatTests(unittest.TestCase):
         self.assertEqual(d.completions(v),((1,MAX,5,5),))
 
 
-def guest():
-    names=("CreateVoice","SetVoicePaused","SubmitF32LoopedBuffer","QueuePlanarLoopedBuffer",
+def guest(planar="Planar"):
+    names=("CreateVoice","SetVoicePaused","SubmitF32LoopedBuffer","Queue"+planar+"LoopedBuffer",
            "SubmitF32LoopedBuffer","GetVoiceLoopPlan","GetVoiceLoopPlan")
     code=bytearray.fromhex("48 83 ec 28")
     def emit(s):code.extend(bytes.fromhex(s))

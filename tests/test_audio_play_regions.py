@@ -27,7 +27,8 @@ def admission(device, voice, fmt, frames, data, region, *, queue=False, plan=Non
     kwargs=dict(play_region=region,loop_region=plan,tag=tag)
     if not queue:kwargs["loop"]=loop
     if layout==2:
-        return (device.queue_planar if queue else device.submit_planar)(voice,data,frames,**kwargs)
+        return (device.queue_planar if queue else device.submit_planar)(voice,data,frames,sample_bytes=width,
+            float32=encoding==3 and width==4,float64=encoding==3 and width==8,**kwargs)
     return (device.queue if queue else device.submit)(
         voice,data,frames,channels=channels,sample_bytes=width,
         float32=encoding==3 and width==4,float64=encoding==3 and width==8,**kwargs)
