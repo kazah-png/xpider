@@ -9222,3 +9222,19 @@ round-robin/accounting invariance, and repeated authored imports
 through all execution selections. Kernel50%, weighted57.83% stay
 unchanged: descriptive service coverage, not a working-set manager,
 page trimming, scheduling, host priority or platform policy.
+
+
+### Independently captured mapped button edges
+
+Filtered digital transitions now have their own bounded per-slot
+FIFO, single and batch consumers and exact lifetime loss statistics.
+Configuration changes and scripted/button/connection transitions
+publish the difference of the old and new mapped masks, including
+many-to-one routing, opaque bits and hidden latch restoration.
+[Five regressions](../tests/test_input_filtered_buttons.py) cover
+same-tick ordering, a 4,096-operation independent four-slot ledger,
+combined profile changes, saturating loss, checked output spans and
+sink failures, and repeated authored imports in all four engines.
+Input remains 30% (weighted 57.83%): an independent observation
+of the existing digital projection, not a physical device or new
+input driver.

@@ -7527,6 +7527,24 @@ without exposing or enumerating another real Windows heap.
   by draining the filtered stream; later calibration never changes
   previously recorded bytes. The filtered stream remains independent
   from the raw XInput state projection.
+- `ReadControllerFilteredButtonEvent(index, pointer)`,
+  `ReadControllerFilteredButtonEvents(index, pointer, capacity)` and
+  `GetControllerFilteredButtonEventStats(index, pointer)` mirror the
+  raw button edge ABI below for the **mapped** digital mask only.
+  Each slot has a separate 256-record FIFO and saturating lifetime
+  loss count. A valid script/update, connection change or complete
+  filter installation emits one edge only if the visible mapped
+  mask changes; pressing another source routed to an already held
+  destination does not duplicate that edge. Opaque raw bits pass
+  through, disconnected masks are zero and hidden latches reappear
+  under the current map on reconnect. Due script lines precede a
+  guest map change at the same tick. Analogue-only changes, unchanged
+  maps and XInput output gating do not emit digital edges.
+  Identical 16-byte `<QII>` records and `<IIQ>` stats, checked
+  complete capacities and exact prefix writes preserve independent
+  raw button, raw/filtered packet and XInput keystroke queues.
+  The Python device exposes `filtered_button_events(index)` and
+  `filtered_button_event_stats(index)`; this is not host input.
 - `GetControllerDeviceSnapshot(pointer, size)` is a synthetic
   input.dll query for all four controller slots and their three
   existing projections at one observation boundary. Its exact

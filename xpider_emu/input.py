@@ -314,6 +314,8 @@ class InputDevice:
         self._unread_vibration_dropped = 0
         self._button_events = [deque(maxlen=MAX_BUTTON_EVENTS) for _ in range(MAX_CONTROLLERS)]
         self._button_dropped = [0] * MAX_CONTROLLERS
+        self._filtered_button_events = [deque(maxlen=MAX_BUTTON_EVENTS) for _ in range(MAX_CONTROLLERS)]
+        self._filtered_button_dropped = [0] * MAX_CONTROLLERS
         self._calibrations = [_DEFAULT_CALIBRATION] * MAX_CONTROLLERS
         self._button_maps = [_BUTTON_MAP_SOURCES] * MAX_CONTROLLERS
         self._analog_maps = [_DEFAULT_ANALOG_MAP] * MAX_CONTROLLERS
@@ -615,6 +617,10 @@ class InputDevice:
         current = self._visible_filtered_packet_state(index)
         if current == previous:
             return
+        before_buttons = int.from_bytes(previous[:4], "little") if previous is not None else 0
+        after_buttons = int.from_bytes(current[:4], "little") if current is not None else 0
+        self._append_button_transition(self._filtered_button_events, self._filtered_button_dropped,
+                                       index, before_buttons, after_buttons, tick)
         revision = (self._filtered_packet_revision[index] + 1) & _MAX_U64
         stamp = tick & _MAX_U64
         self._filtered_packet_revision[index] = revision
@@ -739,13 +745,37 @@ class InputDevice:
         return self.states[index].buttons & 0xFFFFFFFF if self.connected[index] else 0
 
     def _record_buttons(self, index: int, previous: int, tick: int) -> None:
-        current = self._visible_buttons(index)
+        self._append_button_transition(self._button_events, self._button_dropped,
+                                       index, previous, self._visible_buttons(index), tick)
+
+    @staticmethod
+    def _append_button_transition(queues, dropped, index, previous, current, tick):
         if current == previous:
             return
-        queue = self._button_events[index]
+        queue = queues[index]
         if len(queue) == MAX_BUTTON_EVENTS:
-            self._button_dropped[index] = min(_MAX_U64, self._button_dropped[index] + 1)
+            dropped[index] = min(_MAX_U64, dropped[index] + 1)
         queue.append((tick & _MAX_U64, current & ~previous, previous & ~current))
+
+    def filtered_button_events(self, index: int):
+        """Observe unread mapped button transitions without draining."""
+        if not self._valid_index(index):
+            return None
+        self.sync()
+        return tuple(self._filtered_button_events[index])
+
+    def filtered_button_event_stats(self, index: int):
+        if not self._valid_index(index):
+            return None
+        self.sync()
+        return len(self._filtered_button_events[index]), self._filtered_button_dropped[index]
+
+    def read_filtered_button_events(self, index: int, capacity: int, consumer) -> int:
+        return self._read_events(self._filtered_button_events, index, capacity,
+                                 MAX_BUTTON_EVENTS, consumer)
+
+    def read_filtered_button_event(self, index: int, consumer) -> bool:
+        return bool(self.read_filtered_button_events(index, 1, lambda batch: consumer(batch[0])))
 
     @staticmethod
     def _valid_index(index: int) -> bool:
@@ -1201,6 +1231,8 @@ INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
                  "ReadControllerPacketEvents", "ReadControllerButtonEvents",
                  "GetControllerFilteredPacket", "ReadControllerFilteredPacketEvent",
                  "ReadControllerFilteredPacketEvents", "GetControllerFilteredPacketEventStats",
+                 "ReadControllerFilteredButtonEvent", "ReadControllerFilteredButtonEvents",
+                 "GetControllerFilteredButtonEventStats",
                  "SetXInputKeyRepeat", "GetXInputKeyRepeat",
                  "ReadXInputKeystrokes", "PeekXInputKeystrokes", "GetXInputKeystrokeStats")
 
@@ -1701,10 +1733,10 @@ def input_services(device: InputDevice, memory):
         return read_event_batch(index, pointer, capacity, PACKET_BYTES,
                                 MAX_PACKET_EVENTS, read, b"".join)
 
-    def read_button_events(index=0, pointer=0, capacity=0, *_rest):
+    def read_button_events(index=0, pointer=0, capacity=0, *_rest, filtered=False):
         return read_event_batch(
             index, pointer, capacity, BUTTON_EVENT_BYTES, MAX_BUTTON_EVENTS,
-            device.read_button_events,
+            device.read_filtered_button_events if filtered else device.read_button_events,
             lambda batch: b"".join(struct.pack("<QII", *event) for event in batch))
 
     def get_packet_event_stats(index=0, pointer=0, *_rest, filtered=False):
@@ -1719,22 +1751,24 @@ def input_services(device: InputDevice, memory):
             return 0
         return 1
 
-    def read_button_event(index=0, pointer=0, *_rest):
+    def read_button_event(index=0, pointer=0, *_rest, filtered=False):
         if not device._valid_index(index) or not pointer or memory is None:
             return 0
         try:
             memory.check_write(pointer, BUTTON_EVENT_BYTES)
-            return int(device.read_button_event(
+            read = device.read_filtered_button_event if filtered else device.read_button_event
+            return int(read(
                 index, lambda event: memory.write(pointer, struct.pack("<QII", *event))))
         except MemoryFault:
             return 0
 
-    def get_button_event_stats(index=0, pointer=0, *_rest):
+    def get_button_event_stats(index=0, pointer=0, *_rest, filtered=False):
         if not device._valid_index(index) or not pointer or memory is None:
             return 0
         try:
             memory.check_write(pointer, BUTTON_EVENT_STATS_BYTES)
-            pending, dropped = device.button_event_stats(index)
+            stats = device.filtered_button_event_stats if filtered else device.button_event_stats
+            pending, dropped = stats(index)
             memory.write(pointer, struct.pack("<IIQ", pending, 0, dropped))
         except MemoryFault:
             return 0
@@ -1770,6 +1804,12 @@ def input_services(device: InputDevice, memory):
         ("input.dll", "ReadControllerPacketEvent"): read_packet_event,
         ("input.dll", "ReadControllerPacketEvents"): read_packet_events,
         ("input.dll", "ReadControllerButtonEvents"): read_button_events,
+        ("input.dll", "ReadControllerFilteredButtonEvent"):
+            lambda *args: read_button_event(*args, filtered=True),
+        ("input.dll", "ReadControllerFilteredButtonEvents"):
+            lambda *args: read_button_events(*args, filtered=True),
+        ("input.dll", "GetControllerFilteredButtonEventStats"):
+            lambda *args: get_button_event_stats(*args, filtered=True),
         ("input.dll", "GetControllerPacketEventStats"): get_packet_event_stats,
         ("input.dll", "SetControllerDeadZones"): set_controller_dead_zones,
         ("input.dll", "SetControllerAxisCalibration"): set_axis_calibration,

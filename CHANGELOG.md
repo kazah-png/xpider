@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Capture independent mapped digital button edges, including held-button
+  remapping, many-to-one routes and disconnect/reconnect. Read one
+  transition or a checked batch with a separate per-slot overflow count;
+  raw buttons, packet queues and named XInput remain independent.
+
 - Admit class-zero process/thread memory-priority information as
   descriptive guest metadata: checked four-byte values, process default
   and independent explicit thread overrides, retained exit history.
