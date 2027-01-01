@@ -7794,6 +7794,29 @@ without exposing or enumerating another real Windows heap.
   publish at most one final projected transition; both older profiles
   and their setters leave this new map unchanged. The new getters
   return immutable configuration even for disconnected slots.
+- `SetControllerResponseCurves(index, pointer, size)` and
+  `GetControllerResponseCurves(index, pointer, size)` operate on a
+  72-byte little-endian array of 18 DWORDs: three Q16 output magnitude
+  knots per source axis in LT, RT, LX, LY, RX, RY order. The knots
+  correspond to normalized input magnitudes 1/4, 1/2 and 3/4; endpoint
+  knots are fixed at 0 and 65536. Each triple must be nondecreasing
+  and within 0..65536. Default (16384,32768,49152) is bit-exact identity.
+  Apply the curve after individual axial and paired stick radial
+  calibration but before analog routing, and before final axis-to-button
+  projection. For magnitude m and sign-dependent limit L (255, 32767
+  or 32768), take segment j=min(3,floor(4m/L)), remainder r=4m-jL.
+  With endpoint-extended knots K, output magnitude is the nearest
+  integer to (K[j]*(L-r)+K[j+1]*r)/65536 (ties upward); retain
+  the original sign. No host input, time smoothing or additional
+  event generation; raw/XInput state and motor history are independent.
+  Exact spans, all six curves and index are validated before polling;
+  due scripted updates use old settings, then a single final filtered
+  transition is published if the bytes changed. The getter is non-polling.
+- `SetControllerFilterProfileV4` and `GetControllerFilterProfileV4`
+  append that 72-byte record to V3 for exactly 180 bytes. All six
+  constituents validate before one installation; previous profiles
+  and individual setters leave the new stage unchanged. All four
+  APIs return 1 on success, 0 on invalid arguments.
 - `GetControllerFilteredPacket(index, pointer)` returns a separate
   coherent 40-byte calibrated snapshot in the same header and payload
   layout as the raw packet. Its revision and last-change tick start at
@@ -7802,7 +7825,7 @@ without exposing or enumerating another real Windows heap.
   the raw revision; changing calibration can advance only the
   calibrated revision. Duplicate or no-effect changes and hidden
   latches do not emit events; reconnection uses the current calibration.
-  Every scripted update and valid calibration (axial or radial), analog-map, button-map, axis-button-map or profile change records at most
+  Every scripted update and valid calibration (axial or radial), response-curve, analog-map, button-map, axis-button-map or profile change records at most
   one filtered transition at its original or current guest tick.
   `ReadControllerFilteredPacketEvent(index, pointer)`,
   `ReadControllerFilteredPacketEvents(index, pointer, capacity)` and

@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Configure independent monotone analog response curves for six
+  virtual controller axes after axial/radial calibration. Preserve
+  exact endpoints and raw/XInput state, then route the projected values
+  through the existing maps. A V4 profile installs all six constituents
+  together before emitting a filtered transition.
+
 - Sample signed BC4 and BC5 component blocks through synthetic texture
   IDs 29 and 30. Interpolate signed normalized endpoints exactly before
   projecting to the existing linear byte sampler; retain full block

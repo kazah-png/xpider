@@ -118,6 +118,11 @@ RADIAL_CALIBRATION_LAYOUT = struct.Struct("<4H")
 FILTER_PROFILE_EX_LAYOUT = struct.Struct("<12H14H2B4bH4H")
 AXIS_BUTTON_MAP_LAYOUT = struct.Struct("<20H")
 FILTER_PROFILE_V3_LAYOUT = struct.Struct("<12H14H2B4bH4H20H")
+RESPONSE_CURVE_LAYOUT = struct.Struct("<18I")
+FILTER_PROFILE_V4_LAYOUT = struct.Struct("<12H14H2B4bH4H20H18I")
+_RESPONSE_SCALE = 65536
+_LINEAR_CURVE = (16384, 32768, 49152)
+_DEFAULT_RESPONSE_CURVES = (_LINEAR_CURVE,) * 6
 # Final projected trigger magnitudes, then positive/negative direction
 # of each final projected stick axis. Each can drive one digital bit.
 _AXIS_BUTTON_LIMITS = (TRIGGER_MAX, TRIGGER_MAX) + (STICK_MAX, -STICK_MIN) * 4
@@ -217,6 +222,21 @@ def _radial_calibration(x: int, y: int, calibration: tuple[int, int]) -> tuple[i
         magnitude = min(STICK_MAX, (abs(value)*numerator + denominator//2)//denominator)
         result.append(-magnitude if value < 0 else magnitude)
     return tuple(result)
+
+
+def _response_curve(value: int, knots: tuple[int, int, int], limit: int) -> int:
+    """Map calibrated magnitude through a Q16 monotone piecewise-linear curve."""
+    if knots == _LINEAR_CURVE:
+        return value
+    points = (0, *knots, _RESPONSE_SCALE)
+    scaled = abs(value) * 4
+    segment = min(3, scaled // limit)
+    fraction = scaled - segment * limit
+    # Compose normalized interpolation and conversion back to axis units,
+    # then round only once. The endpoint scale depends on the input sign.
+    magnitude = (points[segment] * (limit - fraction)
+                 + points[segment + 1] * fraction + _RESPONSE_SCALE // 2) // _RESPONSE_SCALE
+    return -magnitude if value < 0 else magnitude
 
 
 def parse_buttons(text: str) -> int:
@@ -328,6 +348,7 @@ class InputDevice:
         self._analog_maps = [_DEFAULT_ANALOG_MAP] * MAX_CONTROLLERS
         self._radial_calibrations = [_DEFAULT_RADIAL] * MAX_CONTROLLERS
         self._axis_button_maps = [_DEFAULT_AXIS_BUTTON_MAP] * MAX_CONTROLLERS
+        self._response_curves = [_DEFAULT_RESPONSE_CURVES] * MAX_CONTROLLERS
         self._packet_revision = [0] * MAX_CONTROLLERS
         self._xinput_revision = [0] * MAX_CONTROLLERS
         self._packet_tick = [0] * MAX_CONTROLLERS
@@ -1143,8 +1164,29 @@ class InputDevice:
         """Read the immutable configuration, without polling the timeline."""
         return self._axis_button_maps[index] if self._valid_index(index) else None
 
+    @staticmethod
+    def _response_snapshot(curves):
+        if not isinstance(curves, (tuple, list)) or len(curves) != 6:
+            return None
+        for knots in curves:
+            if (not isinstance(knots, (tuple, list)) or len(knots) != 3
+                    or any(type(value) is not int for value in knots)):
+                return None
+            if not 0 <= knots[0] <= knots[1] <= knots[2] <= _RESPONSE_SCALE:
+                return None
+        return tuple(tuple(knots) for knots in curves)
+
+    def set_response_curves(self, index: int, curves) -> bool:
+        if not self._valid_index(index):
+            return False
+        snapshot = self._response_snapshot(curves)
+        return snapshot is not None and self._install_filter(index, response=snapshot)
+
+    def response_curves(self, index: int):
+        return self._response_curves[index] if self._valid_index(index) else None
+
     def _install_filter(self, index, *, calibration=None, buttons=None, analog=None, radial=None,
-                        axis_buttons=None):
+                        axis_buttons=None, response=None):
         # Due script transitions use the old configuration. Replace only
         # validated fields, then publish the final filtered state once.
         tick = int(self.now())
@@ -1160,6 +1202,8 @@ class InputDevice:
             self._radial_calibrations[index] = radial
         if axis_buttons is not None:
             self._axis_button_maps[index] = axis_buttons
+        if response is not None:
+            self._response_curves[index] = response
         self._record_filtered_packet(index, previous, tick)
         return True
 
@@ -1197,7 +1241,7 @@ class InputDevice:
         return self._analog_maps[index] if self._valid_index(index) else None
 
     def set_filter_profile(self, index: int, calibration, buttons, analog, *, radial=None,
-                           axis_buttons=None) -> bool:
+                           axis_buttons=None, response=None) -> bool:
         """Validate all parts before publishing at most one filtered change."""
         if not self._valid_index(index):
             return False
@@ -1214,8 +1258,13 @@ class InputDevice:
             axis_buttons = self._axis_button_map_snapshot(axis_buttons)
             if axis_buttons is None:
                 return False
+        if response is not None:
+            response = self._response_snapshot(response)
+            if response is None:
+                return False
         return self._install_filter(index, calibration=calibration, buttons=buttons,
-                                    analog=analog, radial=radial, axis_buttons=axis_buttons)
+                                    analog=analog, radial=radial, axis_buttons=axis_buttons,
+                                    response=response)
 
     def filter_profile(self, index: int):
         """Return the three immutable configuration records without polling."""
@@ -1230,6 +1279,10 @@ class InputDevice:
         left_radial, right_radial = self._radial_calibrations[index]
         sticks = (*_radial_calibration(*sticks[:2], left_radial),
                   *_radial_calibration(*sticks[2:], right_radial))
+        curves = self._response_curves[index]
+        triggers = tuple(_response_curve(v, k, TRIGGER_MAX) for v, k in zip(triggers, curves[:2]))
+        sticks = tuple(_response_curve(v, k, -STICK_MIN if v < 0 else STICK_MAX)
+                       for v, k in zip(sticks, curves[2:]))
         # All routes read the same already-calibrated sources. Repeated
         # selectors duplicate a value; zero disables that output.
         mapped_triggers = tuple(triggers[route-1] if route else 0 for route in (left, right))
@@ -1300,6 +1353,8 @@ INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
                  "SetControllerFilterProfileEx", "GetControllerFilterProfileEx",
                  "SetControllerAxisButtonMap", "GetControllerAxisButtonMap",
                  "SetControllerFilterProfileV3", "GetControllerFilterProfileV3",
+                 "SetControllerResponseCurves", "GetControllerResponseCurves",
+                 "SetControllerFilterProfileV4", "GetControllerFilterProfileV4",
                  "GetControllerFilteredState", "GetControllerPacket", "GetControllerDeviceSnapshot",
                  "ReadControllerPacketEvent", "GetControllerPacketEventStats",
                  "ReadControllerPacketEvents", "ReadControllerButtonEvents",
@@ -1715,8 +1770,27 @@ def input_services(device: InputDevice, memory):
             return 0
         return 1
 
-    def set_filter_profile_ex(index=0, pointer=0, size=0, *_rest, v3=False):
-        layout = FILTER_PROFILE_V3_LAYOUT if v3 else FILTER_PROFILE_EX_LAYOUT
+    def set_response_curves(index=0, pointer=0, size=0, *_rest):
+        if not radial_args(index, pointer, size, RESPONSE_CURVE_LAYOUT):
+            return 0
+        try:
+            values = RESPONSE_CURVE_LAYOUT.unpack(memory.read(pointer, size))
+        except MemoryFault:
+            return 0
+        return int(device.set_response_curves(index, tuple(values[i:i+3] for i in range(0, 18, 3))))
+
+    def get_response_curves(index=0, pointer=0, size=0, *_rest):
+        if not radial_args(index, pointer, size, RESPONSE_CURVE_LAYOUT):
+            return 0
+        try:
+            memory.write(pointer, RESPONSE_CURVE_LAYOUT.pack(
+                *(v for knots in device.response_curves(index) for v in knots)))
+        except MemoryFault:
+            return 0
+        return 1
+
+    def set_filter_profile_ex(index=0, pointer=0, size=0, *_rest, version=2):
+        layout = (FILTER_PROFILE_EX_LAYOUT, FILTER_PROFILE_V3_LAYOUT, FILTER_PROFILE_V4_LAYOUT)[version-2]
         if not radial_args(index, pointer, size, layout):
             return 0
         try:
@@ -1726,22 +1800,25 @@ def input_services(device: InputDevice, memory):
         if values[32] != 0:
             return 0
         calibration = tuple((values[i], values[i+1]) for i in range(0, 12, 2))
-        axis_buttons = tuple(zip(values[37::2], values[38::2])) if v3 else None
+        axis_buttons = tuple(zip(values[37:57:2], values[38:57:2])) if version >= 3 else None
+        response = tuple(values[i:i+3] for i in range(57, 75, 3)) if version == 4 else None
         return int(device.set_filter_profile(index, calibration, values[12:26],
                                            values[26:32], radial=(values[33:35], values[35:37]),
-                                           axis_buttons=axis_buttons))
+                                           axis_buttons=axis_buttons, response=response))
 
-    def get_filter_profile_ex(index=0, pointer=0, size=0, *_rest, v3=False):
-        layout = FILTER_PROFILE_V3_LAYOUT if v3 else FILTER_PROFILE_EX_LAYOUT
+    def get_filter_profile_ex(index=0, pointer=0, size=0, *_rest, version=2):
+        layout = (FILTER_PROFILE_EX_LAYOUT, FILTER_PROFILE_V3_LAYOUT, FILTER_PROFILE_V4_LAYOUT)[version-2]
         if not radial_args(index, pointer, size, layout):
             return 0
         calibration, buttons, analog = device.filter_profile(index)
-        axis_buttons = device.axis_button_map(index) if v3 else ()
+        axis_buttons = device.axis_button_map(index) if version >= 3 else ()
+        response = device.response_curves(index) if version == 4 else ()
         try:
             memory.write(pointer, layout.pack(
                 *(v for pair in calibration for v in pair), *buttons, *analog, 0,
                 *(v for pair in device.radial_calibration(index) for v in pair),
-                *(v for pair in axis_buttons for v in pair)))
+                *(v for pair in axis_buttons for v in pair),
+                *(v for knots in response for v in knots)))
         except MemoryFault:
             return 0
         return 1
@@ -1958,8 +2035,12 @@ def input_services(device: InputDevice, memory):
         ("input.dll", "GetControllerFilterProfileEx"): get_filter_profile_ex,
         ("input.dll", "SetControllerAxisButtonMap"): set_axis_button_map,
         ("input.dll", "GetControllerAxisButtonMap"): get_axis_button_map,
-        ("input.dll", "SetControllerFilterProfileV3"): lambda *args: set_filter_profile_ex(*args, v3=True),
-        ("input.dll", "GetControllerFilterProfileV3"): lambda *args: get_filter_profile_ex(*args, v3=True),
+        ("input.dll", "SetControllerFilterProfileV3"): lambda *args: set_filter_profile_ex(*args, version=3),
+        ("input.dll", "GetControllerFilterProfileV3"): lambda *args: get_filter_profile_ex(*args, version=3),
+        ("input.dll", "SetControllerResponseCurves"): set_response_curves,
+        ("input.dll", "GetControllerResponseCurves"): get_response_curves,
+        ("input.dll", "SetControllerFilterProfileV4"): lambda *args: set_filter_profile_ex(*args, version=4),
+        ("input.dll", "GetControllerFilterProfileV4"): lambda *args: get_filter_profile_ex(*args, version=4),
         ("input.dll", "GetControllerFilteredState"): get_controller_filtered_state,
         ("input.dll", "ReadControllerButtonEvent"): read_button_event,
         ("input.dll", "GetControllerButtonEventStats"): get_button_event_stats,
