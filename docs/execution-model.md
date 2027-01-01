@@ -3422,10 +3422,17 @@ without exposing or enumerating another real Windows heap.
 - `FindFirstFileW(pattern, output)`, `FindNextFileW(search, output)`
   and `FindClose(search)` enumerate the same virtual contents without
   opening any data file. The base-name pattern is case-folded and supports
-  `*` (zero or more characters), `?` (one case-folded character), and
-  `*.*` (all files); brackets are literal. This is a bounded glob subset:
-  flat paths collapse to a base name, and DOS wildcard edge cases are
-  not implemented. Tree mode resolves the parent exactly and applies
+  `*` (zero or more characters), `?` (one case-folded character except
+  that it consumes nothing at a period or end of name), and `*.*`
+  (all files); brackets are literal. A period immediately before a
+  wildcard may match end of name, so `readme.*` also finds `readme`
+  and `file.t??` finds `file.t`, `file.tx` and `file.txt`.
+  Matching uses bounded iterative reachability, not shell globs or
+  regex backtracking. This is a subset of the documented
+  [Win32 DOS matching rules](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fsa/0b034646-4e23-4874-8488-2adac231ff23):
+  case-folded Unicode code points are retained, raw DOS wildcard
+  operators and trailing-period tree paths are not admitted, and flat
+  paths still collapse to a base name. Tree mode resolves the parent exactly and applies
   the pattern only to immediate child names, including directories with
   directory attributes and zero extent. No recursive glob or implicit
   dot entries are created; `dir/*` lists that directory, `dir` matches

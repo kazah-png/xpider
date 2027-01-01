@@ -189,7 +189,7 @@ class ExtendedFindTests(unittest.TestCase):
                 if cpu.native_runner is not None:cpu.native_runner.close()
 
 
-def guest():
+def guest(pattern="*"):
     names=("FindFirstFileExA","FindFirstFileExA","FindFirstFileExW","FindFirstFileExW",
            "FindClose","GetLastError")
     code=bytearray.fromhex("48 83 ec 38")
@@ -223,6 +223,9 @@ def guest():
         struct.pack_into("<Q",data,0x600+i*8,rva)
         raw=b"\0\0"+name.encode()+b"\0";at=0x400+rva-0x2000
         data[at:at+len(raw)]=raw
-    data[0x980:0x982]=b"*\0"
-    data[0x990:0x994]=b"*\0\0\0"
+    narrow=pattern.encode("ascii")+b"\0"
+    wide=pattern.encode("utf-16-le")+b"\0\0"
+    assert len(narrow)<=16 and len(wide)<=16
+    data[0x980:0x980+len(narrow)]=narrow
+    data[0x990:0x990+len(wide)]=wide
     return parse_pe(data)

@@ -10,7 +10,6 @@ import struct
 from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass
-from fnmatch import fnmatchcase
 from functools import partial
 
 from .handle_services import DUPLICATE_SAME_ACCESS, duplicate_handle_service
@@ -151,6 +150,45 @@ def normalize_name(name: str) -> str:
         name = name[4:]
     return name.rsplit("\\", 1)[-1].casefold()
 
+
+
+def _matches_find_pattern(name: str, pattern: str) -> bool:
+    """Match the admitted case-folded Win32 wildcard subset, without regex.
+
+    Keep one row of reachable name positions for each pattern character.
+    The input and result names are both bounded before this is called.
+    """
+    if pattern in ("*", "*.*"):
+        return bool(name)
+    if "*" not in pattern and "?" not in pattern:
+        return name == pattern
+    n = len(name)
+    reachable = [True] + [False] * n
+    for i, char in enumerate(pattern):
+        following = [False] * (n + 1)
+        if char == "*":
+            # Any position at or after the first reachable one.
+            first = next((j for j, valid in enumerate(reachable) if valid), n + 1)
+            following[first:] = [True] * (n + 1 - first)
+        elif char == "?":
+            # DOS question marks consume one non-period character, but
+            # collapse at a period or at end of name.
+            for j, valid in enumerate(reachable):
+                if valid:
+                    following[j if j == n or name[j] == "." else j + 1] = True
+        else:
+            for j, valid in enumerate(reachable[:-1]):
+                if valid and name[j] == char:
+                    following[j + 1] = True
+            # A dot immediately before a wildcard can match the end of
+            # the name, e.g. readme.* also matches "readme".
+            if (char == "." and i + 1 < len(pattern)
+                    and pattern[i + 1] in "*?" and reachable[n]):
+                following[n] = True
+        if not any(following):
+            return False
+        reachable = following
+    return reachable[n]
 
 def _tree_path(name: str, *, search: bool = False) -> str:
     """Canonical relative path in the explicit tree, never a host path."""
@@ -653,20 +691,19 @@ class VirtualFiles:
                 return INVALID_HANDLE, None, ERROR_INVALID_PARAMETER
         except UnicodeEncodeError:
             return INVALID_HANDLE, None, ERROR_INVALID_PARAMETER
-        # Unlike shell globs, brackets are ordinary filename characters.
-        # The common Win32 all-files expression includes extensionless files.
-        pattern = "*" if pattern == "*.*" else pattern.replace("[", "[[]")
+        # Keep brackets literal, and match only bounded canonical leaf names.
         matches = deque()
         for name, size, attributes in sorted(entries):
             if directories_only and not attributes & FILE_ATTRIBUTE_DIRECTORY:
                 continue
-            if not name or "\0" in name or not fnmatchcase(name, pattern):
+            if not name or "\0" in name:
                 continue
             try:
                 encoded = name.encode("utf-16-le")
             except UnicodeEncodeError:
                 continue
-            if len(encoded) >= 2 * FIND_NAME_UNITS:
+            if (len(encoded) >= 2 * FIND_NAME_UNITS
+                    or not _matches_find_pattern(name, pattern)):
                 continue
             # 44-byte fixed header, WCHAR[260] name, WCHAR[14] alternate
             # name. Synthetic fixed timestamps, no reserved values or short names.

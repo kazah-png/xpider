@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Match more Win32-style filename patterns against the immutable
+  virtual namespace: question marks collapse at periods/end of name,
+  and a dot before a wildcard can match end of name. Keep literal
+  brackets, checked leaf bounds and shared A/W enumeration; use
+  iterative matching rather than translating patterns into regexes.
+
 - Report nominal installed capacity in rounded-up KiB and available
   bytes for the single synthetic NUMA node through three checked
   Win32 memory queries. Share the existing backing-budget ledger,
