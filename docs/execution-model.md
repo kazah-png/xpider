@@ -6555,6 +6555,23 @@ without exposing or enumerating another real Windows heap.
   snapshot still reports only reached current gains. Bus voice counts
   therefore rise when a ramp first reaches a nonzero gain, not at
   its installation, and fall when it arrives at zero.
+  `SetVoiceRoutingProfile(handle, address, size)` installs a new
+  unity primary and all auxiliary targets/durations in one operation.
+  Its exact 40-byte little-endian record contains DWORD primary (0..3),
+  DWORD reserved zero, four Q16 target gains and four durations in
+  the same bounds as SetVoiceAuxSendRamps. Both entries for the new
+  primary must be zero. After complete source and field checks it
+  synchronizes once. The promoted bus becomes unity immediately and
+  its auxiliary state is cleared; any demoted primary starts its
+  requested envelope at unity. Other auxiliary ramps start from
+  their reached gain, not the old target. Duration zero or equal
+  endpoints settle immediately, and keeping the same primary has
+  the existing ramp setter semantics. No intermediate routing state
+  or duplicate primary send is published. Returns one on success,
+  zero with no synchronization on invalid admission. The existing
+  automation snapshot reports the resulting primary and auxiliaries;
+  legacy SetVoiceBus still cancels all sends, and no source, queue,
+  playback or completion controls change.
   No recursive routing, effects, native API or host endpoint.
 - Each bus starts with its own signed Q16.16 identity stereo
   matrix. `SetMixBusMatrix(bus, address, size)` and

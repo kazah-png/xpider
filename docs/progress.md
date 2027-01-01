@@ -9372,3 +9372,19 @@ reject unsupported operand fields and render an authored
 two-channel texture through all four engines. GPU89%, weighted
 57.89% (57.9% displayed) remain unchanged: broader unary arithmetic
 coverage, not a new execution pipeline or physical GPU validation.
+
+
+### Atomic primary and auxiliary routing profiles
+
+SetVoiceRoutingProfile installs the unity primary and all four
+auxiliary target/duration pairs in one checked 40-byte admission.
+A demoted primary begins at its previous effective unity gain;
+a promoted send clears its auxiliary state and becomes the primary.
+Other ramps start from the reached gain, preserving output-clock
+progress and queue semantics. [Five regressions](../tests/test_audio_routing_profile.py)
+cover same-boundary retargeting, an independent 768-frame/four-voice
+routing and output ledger, invalid complete-span admission,
+pause/delay/source completions, and repeated imports across four
+engines. Audio35%, weighted57.89% (57.9% displayed) remain unchanged:
+this improves route transitions within the existing mixer, not
+device or endpoint emulation.

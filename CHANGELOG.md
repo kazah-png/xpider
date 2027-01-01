@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Switch the synthetic voice primary and four auxiliary targets
+  atomically at one output boundary. A demoted primary starts at
+  unity, other sends retarget from their reached gains, and the
+  promoted primary clears its auxiliary envelope.
+
 - Execute five ordinary FP16 integral and fractional rounding
   operations in compact VOP1 and promoted VOP3A. Round on the exact
   binary16 grid with signed zero and bounded nonnegative FRACT,

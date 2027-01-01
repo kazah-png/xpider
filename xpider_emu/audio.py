@@ -83,6 +83,7 @@ DEVICE_AUTOMATION_LAYOUT = struct.Struct("<Q4I")
 DEVICE_MATRIX_AUTOMATION_LAYOUT = struct.Struct("<Q3I8iI")  # gain and signed matrix
 VOICE_AUX_SEND_LAYOUT = struct.Struct("<4I")  # Q16 gains, zero at primary bus
 VOICE_AUX_SEND_STATE_LAYOUT = struct.Struct("<Q6I")  # frame, primary, reserved, gains
+VOICE_ROUTING_PROFILE_LAYOUT = struct.Struct("<10I")  # primary, reserved, four targets and durations
 VOICE_AUX_SEND_RAMP_LAYOUT = struct.Struct("<8I")  # four targets, four durations
 VOICE_AUX_SEND_AUTOMATION_LAYOUT = struct.Struct("<Q14I")  # frame, primary, reserved, currents/targets/remaining
 MIX_BUS_STATE_LAYOUT = struct.Struct("<Q4I")  # frame, next/target/remaining gain, live voices
@@ -606,7 +607,20 @@ class AudioDevice:
     def set_voice_aux_send_ramps(self, handle: int, targets, durations) -> bool:
         """Atomically replace all independent auxiliary output-clock envelopes."""
         voice = self._completion_voice(handle)
-        if (voice is None or not isinstance(targets, (tuple, list))
+        if voice is None:
+            return False
+        return self.set_voice_routing_profile(handle, voice.mix_bus, targets, durations)
+
+    def set_voice_routing_profile(self, handle: int, primary: int, targets, durations) -> bool:
+        """Switch the unity route and all auxiliary envelopes at one boundary.
+
+        A demoted primary starts its new ramp at unity; a promoted
+        auxiliary becomes unity immediately. Other routes start from
+        their reached gain, never from their previous target.
+        """
+        voice = self._completion_voice(handle)
+        if (voice is None or not self._valid_mix_bus(primary)
+                or not isinstance(targets, (tuple, list))
                 or not isinstance(durations, (tuple, list))
                 or len(targets) != MIX_BUS_COUNT or len(durations) != MIX_BUS_COUNT):
             return False
@@ -614,17 +628,25 @@ class AudioDevice:
         if (any(type(gain) is not int or not 0 <= gain <= VOLUME_UNITY for gain in targets)
                 or any(type(n) is not int or not 0 <= n <= MAX_VOLUME_RAMP_FRAMES
                        for n in durations)
-                or targets[voice.mix_bus] or durations[voice.mix_bus]):
+                or targets[primary] or durations[primary]):
             return False
         self.sync()
+        previous = voice.mix_bus
         currents, ramps = [], []
-        for current, target, duration in zip(voice.aux_sends, targets, durations):
+        for bus, (current, target, duration) in enumerate(zip(voice.aux_sends, targets, durations)):
+            if bus == primary:
+                currents.append(0)
+                ramps.append(None)
+                continue
+            if bus == previous:
+                current = VOLUME_UNITY
             if duration and current != target:
                 currents.append(current)
                 ramps.append((current, target, duration, 0))
             else:
                 currents.append(target)
                 ramps.append(None)
+        voice.mix_bus = primary
         voice.aux_sends = tuple(currents)
         voice.aux_send_ramps = tuple(ramps)
         return True
@@ -1762,7 +1784,7 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "SubmitSurround71Buffer", "QueueSurround71Buffer",
                  "SetDeviceVolume", "SetDeviceVolumeRamp", "GetDeviceVolume", "GetDeviceAutomationState",
                  "SetDeviceMatrix", "SetDeviceMatrixRamp", "GetDeviceMatrixAutomationState",
-                 "SetVoiceBus", "GetVoiceBus", "SetVoiceAuxSends", "GetVoiceAuxSendState", "SetVoiceAuxSendRamps", "GetVoiceAuxSendAutomationState", "SetMixBusVolume", "SetMixBusVolumeRamp", "GetMixBusState",
+                 "SetVoiceBus", "GetVoiceBus", "SetVoiceAuxSends", "GetVoiceAuxSendState", "SetVoiceAuxSendRamps", "GetVoiceAuxSendAutomationState", "SetVoiceRoutingProfile", "SetMixBusVolume", "SetMixBusVolumeRamp", "GetMixBusState",
                  "SetMixBusMatrix", "SetMixBusMatrixRamp", "GetMixBusAutomationState",
                  "GetDeviceCaptureRange", "ReadDeviceCapture",
                  "SetMixBusCaptureEnabled", "GetMixBusCaptureRange", "ReadMixBusCapture",
@@ -2013,6 +2035,21 @@ def audio_services(device: AudioDevice, memory):
         except MemoryFault:
             return 0
         return int(device.set_voice_aux_send_ramps(handle, values[:4], values[4:]))
+
+    def set_voice_routing_profile(handle=0, pointer=0, size=0, *_rest):
+        size = bus_dword(size)
+        if (device._completion_voice(handle) is None or memory is None
+                or type(pointer) is not int or pointer <= 0
+                or size != VOICE_ROUTING_PROFILE_LAYOUT.size):
+            return 0
+        try:
+            primary, reserved, *values = VOICE_ROUTING_PROFILE_LAYOUT.unpack(
+                memory.read(pointer, size))
+        except MemoryFault:
+            return 0
+        if reserved:
+            return 0
+        return int(device.set_voice_routing_profile(handle, primary, values[:4], values[4:]))
 
     def get_voice_aux_send_automation_state(handle=0, pointer=0, size=0, *_rest):
         if (device._completion_voice(handle) is None
@@ -2518,6 +2555,7 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "SetVoiceAuxSends"): set_voice_aux_sends,
         ("audio.dll", "GetVoiceAuxSendState"): get_voice_aux_send_state,
         ("audio.dll", "SetVoiceAuxSendRamps"): set_voice_aux_send_ramps,
+        ("audio.dll", "SetVoiceRoutingProfile"): set_voice_routing_profile,
         ("audio.dll", "GetVoiceAuxSendAutomationState"): get_voice_aux_send_automation_state,
         ("audio.dll", "SetMixBusVolume"): set_mix_bus_volume,
         ("audio.dll", "SetMixBusVolumeRamp"): set_mix_bus_volume_ramp,
