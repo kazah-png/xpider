@@ -576,7 +576,8 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
     event_table = None
     last_error_setter = None
     if win32_threads or win32_sync:
-        scheduler = Scheduler(memory, cpu)
+        scheduler = Scheduler(memory, cpu,
+                              main_stack_bounds=(STACK_BASE, STACK_BASE + STACK_SIZE))
         cpu.scheduler = scheduler
         if win32_sync:
             event_table = EventTable(scheduler)

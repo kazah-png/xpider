@@ -1102,9 +1102,14 @@ available; the runtime does not require host ADX or change CPUID.
 ## Synthetic threads
 
 - With `--win32-threads`, `kernel32!CreateThread` starts a second guest thread
-  on its own 256 KiB stack, with its own TEB (self pointer, stack limits, PEB
-  pointer) swapped into the GS base. Up to eight thread records are allocated
-  per run; records are not recycled.
+  on its own bounded fully backed stack (256 KiB by default, requested
+  sizes rounded up to 4 KiB, at most 1 MiB), with its own TEB (self
+  pointer, allocated stack limits, PEB pointer) swapped into GS. The
+  initial RSP is eight modulo sixteen and has a return slot plus all four
+  Win64 argument-home slots. The scheduler leaves one unallocated page
+  between successive worker stacks but does not implement guard faults or
+  stack growth. Up to eight thread records are allocated per run; records
+  and their backing are not recycled.
 - One interpreter serves every thread. A thread runs for a fixed quantum of
   2000 instructions and then the scheduler captures its registers, flags, XMM
   state and RIP and restores the next runnable thread, so shared-memory
@@ -1410,8 +1415,24 @@ available; the runtime does not require host ADX or change CPUID.
   The low DWORD of the flags can be zero or `CREATE_SUSPENDED` (4). A
   non-null output pointer receives the four-byte synthetic thread ID;
   unknown flags or an unwritable output fail before allocation and set
-  synthetic `ERROR_INVALID_PARAMETER` (87). Stack sizes and security
-  attributes remain ignored.
+  synthetic `ERROR_INVALID_PARAMETER` (87). The full SIZE_T stack-size
+  request is now checked: zero retains the synthetic default, nonzero
+  requests up to 1 MiB are rounded up and fully mapped. A larger value
+  fails with 87 rather than truncating. Backing quota/collision or thread
+  and wait-object exhaustion return zero with synthetic error 8;
+  if TEB backing fails after stack backing, release that exact staged
+  mapping without consuming the thread identity or its addresses.
+  Security attributes are ignored; reserve-size flags, PE-specific
+  stack-size defaults and demand commitment are not modeled.
+- [GetCurrentThreadStackLimits](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getcurrentthreadstacklimits)
+  writes two disjoint checked native-width (eight-byte) outputs for the
+  current allocated half-open stack extent. The main thread uses its
+  existing fixed 1 MiB mapping and every worker uses its admitted extent,
+  consistent with the TEB's initial StackLimit and StackBase. Results are
+  independent of stack pointer movement and thread switching. Invalid
+  output spans or overlap write neither output and set error 87; the
+  synthetic VOID callback returns zero and preserves last error on success.
+  No host stack inspection is involved.
 - An initially suspended worker starts with a suspend count of one.
   [`SuspendThread`](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-suspendthread)
   increments a live synthetic thread's count;

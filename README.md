@@ -5,7 +5,7 @@
 # Xpider: experimental x86-64 foundation
 
 [![Tests](https://github.com/kazah-png/xpider/actions/workflows/tests.yml/badge.svg)](https://github.com/kazah-png/xpider/actions/workflows/tests.yml)
-[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-57.2%25%20estimated-orange)](docs/progress.md)
+[![Estimated progress](https://img.shields.io/badge/Xbox%20Series%20X%20emulation-57.4%25%20estimated-orange)](docs/progress.md)
 
 This project is an early research foundation for a future emulator. **It is not yet a functional Xbox One or Xbox Series X emulator and cannot run games for either console.** It runs synthetic programs and a minimal compiler-built test and can inspect certain 64-bit PE32+ files. Successfully inspecting a file does not mean it can be executed.
 
@@ -24,7 +24,7 @@ experiment, the GPU and the virtual file system stay separate.
 | --- | --- | --- |
 | `--experimental-kernelx` | `kernelx.dll!GetConsoleType` | one reference-derived experiment |
 | `--win32-tls` | `TlsAlloc`, `TlsFree`, `TlsSetValue`, `TlsGetValue`, `FlsAlloc`, `FlsFree`, `FlsSetValue`, `FlsGetValue` | independent 64-index TLS and implicit-fiber FLS tables; no FLS callbacks, values private to each synthetic thread; last-error reporting with thread services |
-| `--win32-threads` | cooperative threads, identity/status, thread/process/system timing, fixed single-processor affinity, frozen process/thread inventories and per-thread last-error; thread descriptions with `--win32-memory` | 8 threads, 2000-instruction quantum, no parallelism |
+| `--win32-threads` | cooperative threads, identity/status, thread/process/system timing, fixed single-processor affinity, frozen process/thread inventories and per-thread last-error; thread descriptions with `--win32-memory` | 8 threads, page-rounded requested worker stacks up to 1 MiB, 2000-instruction quantum, no parallelism |
 | `--win32-sync` | events, mutexes, semaphores, relative one-shot/periodic timers, single/multiple waits (including nonalertable Ex variants), critical sections, SRW locks and condition variables (critical-section and SRW modes) | 24 wait objects, 16 handles per wait, 64 opaque sections and 64 live SRW locks, synthetic finite timeouts |
 | `--win32-memory` | `VirtualAlloc`, `VirtualFree`, `VirtualQuery`, `VirtualProtect`, `GetProcessHeap`, `HeapAlloc`, `HeapReAlloc`, `HeapSize`, `HeapFree`, `HeapCreate`, `HeapDestroy`, `GetProcessHeaps`, fixed and movable local-memory object services (`LocalAlloc`, `LocalReAlloc`, `LocalFree`, size/handle/lock/flags), fixed and movable global-memory object services (`GlobalAlloc`, `GlobalReAlloc`, `GlobalFree`, size/handle/lock/flags); `GetSystemInfo`, `GetNativeSystemInfo`, processor/group counts, affinity and topology queries | 16 MiB reservation arena with whole-allocation data protections, checked queries of owned file views when virtual files are also enabled, default and private heaps, fixed allocations and counted movable local/global objects with discard/revival; one synthetic logical processor, 4 KiB pages and 64 KiB allocation granularity; no host queries |
 | `--win32-clock` | `GetTickCount`, `GetTickCount64`, `QueryPerformanceCounter`/`Frequency`, `GetSystemTime[AsFileTime/PreciseAsFileTime]`, `Sleep` | fixed-epoch UTC/local calendar, fixed UTC zone records, FILETIME comparison and elapsed interrupt time derived from the instruction counter |

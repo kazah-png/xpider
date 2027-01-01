@@ -15,6 +15,9 @@ QUANTUM_STEPS = 2000
 # Synthetic clock: one instruction is one microsecond.
 TICKS_PER_MILLISECOND = 1000
 THREAD_STACK_SIZE = 0x40000
+THREAD_STACK_PAGE = 0x1000
+MAX_THREAD_STACK_SIZE = 0x100000
+THREAD_ENTRY_FRAME_BYTES = 0x28  # return slot + Win64 home space
 THREAD_STACK_BASE = 0x7FFB00000000
 THREAD_TEB_BASE = 0x7FFB10000000
 THREAD_TEB_SIZE = 0x2000
@@ -33,6 +36,7 @@ MAX_SUSPEND_COUNT = 127  # bounded synthetic suspend counter
 RESUME_FAILED = 0xFFFFFFFF
 LAST_ERROR_OFFSET = 0x68  # DWORD in the synthetic TEB
 ERROR_INVALID_HANDLE = 6
+ERROR_NOT_ENOUGH_MEMORY = 8
 ERROR_INVALID_PARAMETER = 87
 # Descriptive process class and conventional thread-relative priority.
 # These values never participate in cooperative scheduling.
@@ -56,6 +60,7 @@ FILETIME_PER_TICK = 10
 FILETIME_MAX = (1 << 64) - 1
 THREAD_SYMBOLS = frozenset(("CreateThread", "GetCurrentThread", "GetCurrentThreadId",
                             "GetThreadId", "GetExitCodeThread", "GetThreadTimes", "ExitThread", "CloseHandle",
+                            "GetCurrentThreadStackLimits",
                             "GetLastError", "SetLastError", "GetCurrentProcess",
                             "GetCurrentProcessId", "GetProcessId", "GetProcessIdOfThread", "GetProcessTimes",
                             "GetProcessHandleCount", "GetProcessIoCounters", "GetThreadIOPendingFlag",
@@ -67,6 +72,15 @@ THREAD_SYMBOLS = frozenset(("CreateThread", "GetCurrentThread", "GetCurrentThrea
                             "GetThreadGroupAffinity", "SetThreadGroupAffinity", "SetThreadAffinityMask",
                             "GetThreadIdealProcessorEx", "SetThreadIdealProcessorEx",
                             "SetThreadIdealProcessor"))
+
+
+def thread_stack_extent(requested: int) -> int | None:
+    """Bound and page-round an explicit synthetic stack backing request."""
+    if type(requested) is not int or not 0 <= requested <= MAX_THREAD_STACK_SIZE:
+        return None
+    if requested == 0:
+        return THREAD_STACK_SIZE
+    return (requested + THREAD_STACK_PAGE - 1) & ~(THREAD_STACK_PAGE - 1)
 
 
 def thread_base_priority(priority_class: int, relative: int) -> int:
@@ -108,6 +122,7 @@ class ThreadState:
         self.priority = 0  # normal relative priority, not inherited from the creator
         self.priority_boost_disabled = False
         self.description = b""  # guest WCHAR units, independently assigned
+        self.stack_bounds: tuple[int, int] | None = None  # immutable allocation geometry
 
     def base_priority(self, priority_class: int) -> int:
         return thread_base_priority(priority_class, self.priority)
@@ -140,7 +155,8 @@ class ThreadState:
 class Scheduler:
     """Round-robin scheduler over threads that share one interpreter."""
 
-    def __init__(self, memory: Memory, cpu) -> None:
+    def __init__(self, memory: Memory, cpu, *,
+                 main_stack_bounds: tuple[int, int] | None = None) -> None:
         self.memory = memory
         self.cpu = cpu
         self.threads: list[ThreadState] = []
@@ -156,6 +172,7 @@ class Scheduler:
         self.priority_class = NORMAL_PRIORITY_CLASS
         self.priority_boost_disabled = False
         self.adopt_current()
+        self.threads[0].stack_bounds = main_stack_bounds
 
     def adopt_current(self) -> None:
         """Record the running CPU as the first thread."""
@@ -166,23 +183,40 @@ class Scheduler:
         self.threads.append(thread)
 
     def create_thread(self, start: int, parameter: int = 0,
-                      return_address: int = 0, *, start_suspended: bool = False) -> int:
-        """Prepare ``start(parameter)`` on its own stack; return its ID or 0."""
-        if not start or len(self.threads) >= MAX_THREADS:
+                      return_address: int = 0, *, start_suspended: bool = False,
+                      stack_size: int = 0) -> int:
+        """Prepare a bounded fully backed synthetic stack and its own TEB."""
+        size = thread_stack_extent(stack_size)
+        if (type(start) is not int or not 0 < start <= CURRENT_PROCESS
+                or type(return_address) is not int or not 0 <= return_address <= CURRENT_PROCESS
+                or type(parameter) is not int or size is None
+                or len(self.threads) >= MAX_THREADS):
             return 0
         stack = self._next_stack
-        self._next_stack += THREAD_STACK_SIZE
+        top = stack + size
         teb = self._next_teb
+        # The scheduler does not allocate the page between successive
+        # stacks. No demand commitment or real guard-page semantics.
+        # On quota/collision failure, do not consume either address or ID.
+        stack_token = None
+        try:
+            stack_token = self.memory.map(stack, size, "rw")
+            self.memory.map(teb, THREAD_TEB_SIZE, "rw")
+        except (MemoryError, ValueError):
+            if stack_token is not None:
+                self.memory.unmap(stack, size, token=stack_token)
+            return 0
+        self._next_stack = top + THREAD_STACK_PAGE
         self._next_teb += THREAD_TEB_SIZE
-        self.memory.map(stack, THREAD_STACK_SIZE, "rw")
-        self.memory.map(teb, THREAD_TEB_SIZE, "rw")
 
         thread = ThreadState()
+        thread.stack_bounds = stack, top
         thread.priority_boost_disabled = self.priority_boost_disabled
         thread.capture(self.cpu)          # inherit the current register file
         thread.creation_tick = self.cpu.tsc
         thread.regs["rcx"] = parameter & ((1 << 64) - 1)
-        thread.regs["rsp"] = stack + THREAD_STACK_SIZE - 8
+        # RSP is 8 mod 16; the worker may spill into all four home slots.
+        thread.regs["rsp"] = top - THREAD_ENTRY_FRAME_BYTES
         thread.rip = start
         thread.gs_base = teb
         thread.halted = False
@@ -206,8 +240,9 @@ class Scheduler:
             self.memory.write(teb + offset, value.to_bytes(size, "little"))
 
         put(0x00, (1 << 64) - 1)                       # ExceptionList
-        put(0x08, thread.regs["rsp"] + 8)              # StackBase
-        put(0x10, thread.regs["rsp"] + 8 - THREAD_STACK_SIZE)  # StackLimit
+        low, high = thread.stack_bounds
+        put(0x08, high)                              # StackBase
+        put(0x10, low)                               # StackLimit
         put(0x30, teb)                                 # Self
         put(CLIENT_PROCESS_OFFSET, SYNTHETIC_PROCESS_ID)
         put(CLIENT_THREAD_OFFSET, index + MAIN_THREAD_ID)
@@ -360,31 +395,34 @@ def make_create_thread(scheduler: Scheduler, peb_base: int, return_address: int,
                        events=None):
     """Return a CreateThread-shaped callback for the service registry.
 
-    Attributes and stack size are ignored. Creation accepts immediate or
-    initially suspended execution and an optional DWORD output ID. Thread
+    Security attributes are ignored. Stack requests are bounded and
+    fully backed. Creation accepts immediate or initially suspended
+    execution and an optional DWORD output ID. Thread
     handles remain distinct from event and file handle ranges.
     """
-    def invalid_parameter():
+    def fail(error):
         scheduler.memory.write(scheduler.cpu.gs_base + LAST_ERROR_OFFSET,
-                               ERROR_INVALID_PARAMETER.to_bytes(4, "little"))
+                               error.to_bytes(4, "little"))
         return 0
 
-    def create_thread(_attributes=0, _stack_size=0, start=0, parameter=0,
+    def create_thread(_attributes=0, stack_size=0, start=0, parameter=0,
                       flags=0, thread_id_ptr=0, *_rest):
         flags &= 0xFFFFFFFF
-        if flags not in (0, CREATE_SUSPENDED):
-            return invalid_parameter()
+        if (flags not in (0, CREATE_SUSPENDED) or not start
+                or thread_stack_extent(stack_size) is None):
+            return fail(ERROR_INVALID_PARAMETER)
         if thread_id_ptr:
             try:
                 scheduler.memory.check_write(thread_id_ptr, 4)
             except MemoryFault:
-                return invalid_parameter()
+                return fail(ERROR_INVALID_PARAMETER)
         if events is not None and not events.can_add():
-            return 0
+            return fail(ERROR_NOT_ENOUGH_MEMORY)
         thread_id = scheduler.create_thread(start, parameter, return_address,
-                                            start_suspended=bool(flags & CREATE_SUSPENDED))
+                                            start_suspended=bool(flags & CREATE_SUSPENDED),
+                                            stack_size=stack_size)
         if not thread_id:
-            return 0
+            return fail(ERROR_NOT_ENOUGH_MEMORY)
         scheduler.describe_thread_environment(thread_id, peb_base)
         handle = THREAD_HANDLE_BASE + thread_id
         scheduler.thread_handles[handle] = thread_id - 1
@@ -419,6 +457,20 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None, *
         scheduler.memory.write(scheduler.cpu.gs_base + LAST_ERROR_OFFSET,
                                (code & 0xFFFFFFFF).to_bytes(4, "little"))
         return 0  # VOID service; the synthetic ABI needs an integer result.
+
+    def get_current_thread_stack_limits(low=0, high=0, *_args):
+        bounds = scheduler.threads[scheduler.index].stack_bounds
+        if (bounds is None or not all(type(p) is int and p > 0 for p in (low, high))
+                or abs(low - high) < 8):
+            return set_last_error(ERROR_INVALID_PARAMETER)
+        try:
+            scheduler.memory.check_write(low, 8)
+            scheduler.memory.check_write(high, 8)
+        except MemoryFault:
+            return set_last_error(ERROR_INVALID_PARAMETER)
+        for pointer, value in zip((low, high), bounds):
+            scheduler.memory.write(pointer, value.to_bytes(8, "little"))
+        return 0  # VOID; preserve last error on success.
 
     def get_thread_id(handle, *_args):
         index = thread_index(handle)
@@ -845,6 +897,7 @@ def thread_services(scheduler=None, peb_base=0, return_address=0, events=None, *
         "CreateThread": make_create_thread(scheduler, peb_base, return_address, events),
         "GetCurrentThread": lambda *_args: CURRENT_THREAD,
         "GetCurrentThreadId": lambda *_args: scheduler.index + MAIN_THREAD_ID,
+        "GetCurrentThreadStackLimits": get_current_thread_stack_limits,
         "GetThreadId": get_thread_id,
         "GetCurrentProcess": lambda *_args: CURRENT_PROCESS,
         "GetCurrentProcessId": lambda *_args: SYNTHETIC_PROCESS_ID,
