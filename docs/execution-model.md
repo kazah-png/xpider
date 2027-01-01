@@ -5313,7 +5313,12 @@ without exposing or enumerating another real Windows heap.
   alignment rather than full-texel alignment; the packed DWORD requires
   four-byte alignment. IDs 19 B5G6R5_UNORM, 20 B5G5R5A1_UNORM and
   21 B4G4R4A4_UNORM add ordinary packed two-byte linear views, with
-  two-byte alignment for both offset and pitch. Other uncompressed colour offsets and pitches
+  two-byte alignment for both offset and pitch. IDs 22 R16_FLOAT,
+  23 RG16_FLOAT, 24 RGBA16_FLOAT, 25 R32_FLOAT, 26 RG32_FLOAT,
+  27 RGB32_FLOAT and 28 RGBA32_FLOAT add linear IEEE floating-channel
+  views, respectively 2, 4, 8, 4, 8, 12 and 16 bytes per texel.
+  These require natural channel alignment (2 or 4 bytes), not full
+  texel alignment. Other uncompressed colour offsets and pitches
   must be multiples of the texel size;
   D32/S8 offsets and pitches require DWORD alignment (the snapshot
   command uses this alignment). For uncompressed formats, each visible row
@@ -5355,6 +5360,19 @@ without exposing or enumerating another real Windows heap.
   tests just as for other byte views. Encoded pitched, mip and array spans
   remain two bytes per texel, checked before binding and drawing. The
   sampler reads live bytes; it does not unpack or modify VRAM in place.
+- The floating-channel layouts follow the component order and
+  binary16/binary32 encodings of the public
+  [DXGI format descriptions](https://learn.microsoft.com/en-us/windows/win32/api/dxgiformat/ne-dxgiformat-dxgi_format),
+  with synthetic local IDs, not DXGI enums. Project each present
+  component by clamping to [0, 1] and rounding the exact scaled
+  value (255 times the clamped value) to the nearest byte, ties
+  upward. Negative values (including negative zero and infinity)
+  and all NaNs become zero; positive infinity becomes 255. Missing
+  RGB are zero, missing alpha opaque. Decode complete live encoded
+  texels before swizzle, filtering, mip selection or fragment tests;
+  feedback checks use the original encoded spans. This deterministic
+  byte-domain projection is not a full floating-point sampler, HDR
+  output, hardware rounding guarantee or floating-point render target.
 - BC1 stores an eight-byte little-endian block per 4x4 logical texels:
   two RGB565 endpoints followed by sixteen two-bit selectors, low bits
   first in row-major order. Expand endpoints by repeating the high bits

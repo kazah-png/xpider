@@ -163,7 +163,7 @@ class SRGBTests(unittest.TestCase):
                 self.assertEqual(gpu.set_texture_format(offset,1,1,size,fmt),available==size)
                 if available==size:
                     before=(gpu.texture,gpu.texture_format,gpu.texture_layers)
-                    self.assertFalse(gpu.set_texture_format(offset,1,1,size,22))
+                    self.assertFalse(gpu.set_texture_format(offset,1,1,size,29))
                     self.assertFalse(gpu.set_texture_format(offset+1,1,1,size,fmt))
                     self.assertFalse(gpu.set_texture_array(offset,1,1,1,fmt,2))
                     self.assertEqual((gpu.texture,gpu.texture_format,gpu.texture_layers),before)

@@ -221,6 +221,22 @@ TEXTURE_RGB10A2_UNORM = 18
 TEXTURE_B5G6R5_UNORM = 19
 TEXTURE_B5G5R5A1_UNORM = 20
 TEXTURE_B4G4R4A4_UNORM = 21
+TEXTURE_R16_FLOAT = 22
+TEXTURE_RG16_FLOAT = 23
+TEXTURE_RGBA16_FLOAT = 24
+TEXTURE_R32_FLOAT = 25
+TEXTURE_RG32_FLOAT = 26
+TEXTURE_RGB32_FLOAT = 27
+TEXTURE_RGBA32_FLOAT = 28
+_FLOAT_TEXTURE_WORDS = {
+    TEXTURE_R16_FLOAT: (2, 1),
+    TEXTURE_RG16_FLOAT: (2, 2),
+    TEXTURE_RGBA16_FLOAT: (2, 4),
+    TEXTURE_R32_FLOAT: (4, 1),
+    TEXTURE_RG32_FLOAT: (4, 2),
+    TEXTURE_RGB32_FLOAT: (4, 3),
+    TEXTURE_RGBA32_FLOAT: (4, 4),
+}
 _SRGB_BASE_FORMATS = {
     TEXTURE_RGBA8_SRGB: TEXTURE_RGBA8,
     TEXTURE_BGRA8_SRGB: TEXTURE_BGRA8,
@@ -237,6 +253,9 @@ _TEXTURE_LAYOUTS += tuple(_TEXTURE_LAYOUTS[fmt]
 _TEXTURE_LAYOUTS += ((1, 2, 2), (1, 4, 2), (1, 8, 2), (1, 4, 4))
 # Packed blue-low 16-bit words, not block-compressed views.
 _TEXTURE_LAYOUTS += ((1, 2, 2),) * 3
+# Linear IEEE half/single channels, with natural channel alignment.
+_TEXTURE_LAYOUTS += tuple((1, width * count, width)
+                          for width, count in _FLOAT_TEXTURE_WORDS.values())
 
 
 def _srgb_linear_value(encoded: int, maximum: int) -> int:
@@ -1981,6 +2000,30 @@ class GpuDevice:
             channels[i] = (value * 255 + maximum // 2) // maximum
         return int.from_bytes(bytes(channels), "little")
 
+    @staticmethod
+    def _float_texel(data: bytes, format_id: int) -> int:
+        """Project little-endian IEEE channels into the synthetic RGBA8 domain."""
+        width, count = _FLOAT_TEXTURE_WORDS[format_id]
+        fraction_bits, exponent_bits, bias = (10, 5, 15) if width == 2 else (23, 8, 127)
+        exponent_max = (1 << exponent_bits) - 1
+        fraction_mask = (1 << fraction_bits) - 1
+        channels = [0, 0, 0, 255]
+        for i in range(count):
+            word = int.from_bytes(data[i*width:(i+1)*width], "little")
+            fraction = word & fraction_mask
+            exponent = (word >> fraction_bits) & exponent_max
+            if (word >> (width*8-1)) or (exponent == exponent_max and fraction):
+                value = 0  # Negative values/zeros and all NaNs map to zero.
+            elif exponent >= bias:
+                value = 255  # +1, greater finite values and +infinity.
+            else:
+                significand = fraction | ((1 << fraction_bits) if exponent else 0)
+                denominator = 1 << (fraction_bits + bias - max(1, exponent))
+                # Exact nearest-byte rounding, ties toward the higher byte.
+                value = (255 * significand + denominator // 2) // denominator
+            channels[i] = value
+        return int.from_bytes(bytes(channels), "little")
+
     def _texel(self, offset: int, pitch: int, u: int | None, v: int | None) -> int:
         if u is None or v is None:
             rgba = (self._depth_texel(self.depth_texture_compare[3])
@@ -2010,6 +2053,8 @@ class GpuDevice:
                            TEXTURE_B5G6R5_UNORM, TEXTURE_B5G5R5A1_UNORM,
                            TEXTURE_B4G4R4A4_UNORM):
             rgba = self._wide_unorm_texel(data, format_id)
+        elif format_id in _FLOAT_TEXTURE_WORDS:
+            rgba = self._float_texel(data, format_id)
         elif format_id == TEXTURE_D32S8:
             # The full eight-byte record was read, but its stencil DWORD
             # is not sampled. Compare before bilinear or mip filtering.

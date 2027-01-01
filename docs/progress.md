@@ -9271,3 +9271,21 @@ source-format, finite-loop and region ledgers now cover the larger
 inventory. Audio 34→35%, weighted 57.83→57.86% (57.9% displayed):
 the first wide-format multichannel admission, not hardware surround
 output, a new downmix matrix or a codec.
+
+
+### Linear IEEE floating texture views
+
+Seven local formats admit ordinary little-endian R/RG/RGBA binary16
+or R/RG/RGB/RGBA binary32 channels. The exact bit-level conversion
+clamps to [0,1] and rounds to the nearest byte, ties upward; negative
+values and NaNs become zero, positive infinity becomes 255
+for the selected component. Missing components, pitch alignment and
+complete encoded feedback spans remain explicit. [Six regressions](../tests/test_gpu_float_textures.py)
+exhaust all 65,536 half patterns through every present half lane,
+compare single-precision quantization thresholds and adjacent
+encodings plus seeded raw words, and check live pitched bytes,
+array/mip and raster equivalence, all three sample counts, exact
+span rejection and authored command streams in four engines.
+GPU stays 89% (weighted 57.86%): additional source representations
+within a byte-domain sampler, not full floating-point shader
+sampling, native formats or HDR render targets.

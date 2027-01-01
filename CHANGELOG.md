@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Sample seven linear IEEE binary16/binary32 texture channel layouts.
+  Project each exact clamped component to a byte before swizzle and
+  filtering, with deterministic NaN/infinity handling. Preserve
+  natural channel alignment and complete live encoded pitched,
+  mip, array and multisample spans.
+
 - Admit all six original PCM encodings in both interleaved and planar
   5.1/7.1 layouts. Normalize every channel (even excluded LFE and
   out-of-region samples) before the existing fixed s16 stereo
