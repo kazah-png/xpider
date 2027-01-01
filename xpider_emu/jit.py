@@ -20,7 +20,7 @@ bytes were overwritten.
 """
 
 from .cpu import (BMI2_NEUTRAL_FORMS, BMI_FLAG_FORMS, BMI_FLAG_GROUP, DivideError, PACKED_COUNT_SHIFTS, PACKED_WIDEN_SIZES, REGISTERS,
-                  VEX_BROADCAST_WIDTHS, VEX_IMMEDIATE_SHIFTS, VEX_PACKED_MOVES, VEX_PACKED_LANES, VEX_PACKED_LANES_MAP2, VEX_PACK_UNPACK, VEX_HORIZONTAL_INT, VEX_SIGN_MASK_FORMS, VEX_SHUFFLE_FORMS, VEX_VARIABLE_SHIFTS)
+                  VEX_BROADCAST_WIDTHS, VEX_IMMEDIATE_SHIFTS, VEX_PACKED_MOVES, VEX_NONTEMPORAL_STORES, VEX_PACKED_LANES, VEX_PACKED_LANES_MAP2, VEX_PACK_UNPACK, VEX_HORIZONTAL_INT, VEX_SIGN_MASK_FORMS, VEX_SHUFFLE_FORMS, VEX_VARIABLE_SHIFTS)
 from .memory import MemoryFault
 
 
@@ -462,6 +462,8 @@ def _decode(window, address):
                 return None
             return decoded[0], _nop, False
         return None
+    if lock and opcode == 0x0F and length < len(window) and window[length] in (0x2B, 0xE7, 0xF7):
+        return None
     if opcode == 0x0F and window[length:length+2] == b"\x38\xf6":
         if lock or not ((operand16 and repeat == 0) or (not operand16 and repeat == 0xF3)):
             return None
@@ -799,10 +801,18 @@ def _decode_vex(window, address):
         return length + 1, _fp_mask_compare(reg, vvvv, operand, bits,
                                               64 if prefix in (1, 3) else 32,
                                               window[length], scalar, next_rip + 1), False
+    if prefix == 1 and opcode == 0xF7:
+        if bits != 128 or vvvv != 0 or operand[0] != "reg":
+            return None
+        return length, _call_method("_maskmovdqu", (reg, operand[1]), next_rip), True
     move = VEX_PACKED_MOVES.get((prefix, opcode))
     if move is not None:
         if vvvv != 0:
             return None
+        if (prefix, opcode) in VEX_NONTEMPORAL_STORES:
+            if operand[0] == "reg":
+                return None
+            return length, _stream_store(reg, operand, bits, next_rip), True
         aligned, load = move
         return length, _vex_move(reg, operand, bits, aligned, load,
                                  next_rip), False
@@ -981,7 +991,7 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
         return length, handler, False
     if second in (0x10, 0x11, 0x12, 0x13, 0x16, 0x17, 0x28, 0x29, 0x57, 0x6F, 0x7F, 0x6E, 0x7E,
                   0xD7, 0xC2, 0xC4, 0xC5, 0xC6, 0x14, 0x15, 0x50, 0xEF, 0xFE, 0x76, 0x70, 0x71, 0x72, 0x73, 0x58, 0x59, 0x5C, 0x5E,
-                  0x2E, 0x2F, 0x5A, 0x5B, 0x2A, 0x2C, 0x2D) or second in _LANEWISE:
+                  0x2E, 0x2F, 0x5A, 0x5B, 0x2A, 0x2C, 0x2D, 0x2B, 0xE7, 0xF7) or second in _LANEWISE:
         return _decode_sse(window, address, length, rex, width, mandatory, second)
     if 0x40 <= second <= 0x4F or 0x90 <= second <= 0x9F or second == 0xAF:
         decoded = _decode_modrm(window, length, rex)
@@ -1923,6 +1933,21 @@ _LANEWISE = {
 
 def _decode_sse(window, address, length, rex, width, mandatory, second):
     """Vector moves, PXOR/PADDD/PCMPEQD/PSHUFD and MOVD/MOVQ/PMOVMSKB."""
+    if second in (0x2B, 0xE7, 0xF7):
+        if mandatory not in ((0, 0x66) if second == 0x2B else (0x66,)):
+            return None
+        decoded = _decode_modrm(window, length, rex)
+        if decoded is None:
+            return None
+        length, reg, operand = decoded
+        next_rip = address + length
+        if second == 0xF7:
+            if operand[0] != "reg":
+                return None
+            return length, _call_method("_maskmovdqu", (reg, operand[1]), next_rip), True
+        if operand[0] == "reg":
+            return None
+        return length, _stream_store(reg, operand, 128, next_rip), True
     if (mandatory, second) in ((0xF3, 0x12), (0xF3, 0x16), (0xF2, 0x12)):
         decoded = _decode_modrm(window, length, rex)
         if decoded is None:
@@ -2593,6 +2618,17 @@ def _vex_zero(bits):
         else:
             for index in range(16):
                 cpu.ymm_high[index] = 0
+        return False
+    return handler
+
+
+def _stream_store(reg, operand, bits, next_rip):
+    def handler(cpu):
+        cpu.rip = next_rip
+        address = _address(cpu, operand, next_rip)
+        if address & (bits // 8 - 1):
+            raise MemoryFault(f"unaligned {bits}-bit vector operand at {address:#x}")
+        cpu.memory.write(address, cpu._read_vector(reg, bits).to_bytes(bits // 8, "little"))
         return False
     return handler
 

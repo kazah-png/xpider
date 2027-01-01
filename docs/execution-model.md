@@ -99,7 +99,8 @@ any specific processor's undefined behavior.
   code sections are executable, and writable sections require explicit flags.
 - Guest memory has per-region and total quotas; mapping is all-or-nothing.
 - Only the explicitly aligned moves (MOVAPS/MOVAPD/MOVDQA and their VEX
-  forms) and the non-temporal stores require aligned memory operands. Every
+  forms) and the full-width non-temporal loads/stores require aligned
+  memory operands. Every
   other supported SSE/AVX memory form accepts unaligned operands,
   so compiler output that mixes vector loads with unaligned arithmetic runs
   unchanged.
@@ -420,6 +421,37 @@ Legacy preserves upper YMM, VEX.128 clears it and VEX.256 replaces
 both halves. Flags are unchanged; the synthetic memory system
 does not model the non-temporal cache hint or memory types.
 See [Intel SDM, MOVNTDQA](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+
+MOVNTPS/MOVNTPD/MOVNTDQ and VMOVNTPS/VMOVNTPD/VMOVNTDQ
+use memory-only destinations, with 16-byte legacy/VEX.128 and 32-byte
+VEX.256 alignment and a complete writable span. The legacy 0F 2B,
+66 0F 2B and 66 0F E7 encodings match VEX map 1 counterparts; VEX
+encoded vvvv must be all ones and W is ignored. Register destinations
+are rejected rather than being treated as an ordinary SIMD register
+move. No vector or flag changes; neighbor bytes and memory on failed
+preflight are preserved. Legacy stores run in decoded JIT, direct
+native core and emitted code; VEX stores use decoded JIT and direct
+native execution with the existing block-engine delegation.
+No cache policy or weakly ordered memory behavior is modeled.
+
+MASKMOVDQU (`66 0F F7 /r`) and VMASKMOVDQU (VEX.128.66.0F.WIG
+F7 /r) select individual bytes using the high bit of the register mask.
+Both ModRM operands are registers, the destination is implicit RDI,
+and legacy FS/GS overrides use the existing interpreter address path.
+The VEX form rejects L=1 and nonreserved vvvv. Active byte spans are
+checked independently before any write, even across adjacent mappings;
+no destination read or unselected access occurs. A zero mask is a
+synthetic no-op even at unmapped addresses; an overflowing selected
+byte faults rather than wrapping. The Intel reference permits some
+address faults on hardware even when all mask bits are zero, so the
+synthetic policy is not a hardware fault-equivalence claim.
+Both vector registers (including YMM upper halves), RDI and flags
+remain unchanged. Decoded Python JIT and direct native core implement
+the unprefixed address path; the emitted block engine delegates the
+byte-mask operation. A write-only span is supported by the interpreter,
+Python JIT and direct native core; the existing hybrid memory mirror
+still needs readable or executable backing for its initial copy.
+See the [Intel SDM, MASKMOVDQU and MOVNT*](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 
 The four SSE4.2 packed string fragment forms PCMPESTRM/I and
 PCMPISTRM/I (`66 0F 3A 60/61/62/63 /r ib`) and their

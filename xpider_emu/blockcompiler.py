@@ -338,6 +338,12 @@ def _decode_one(reader):
             if operand.is_register:
                 return codegen.xmm_alu(kind, field, src=operand.register)
             return codegen.xmm_alu(kind, field, **_address_fields(operand, reader))
+        if (second == 0x2B or (second == 0xE7 and operand_size)) and not code_segment:
+            operand, field = _modrm(reader, rex)
+            if operand.is_register:
+                raise DecoderError("streaming store requires memory")
+            return codegen.xmm_memory(field, store=True, aligned=True,
+                                      **_address_fields(operand, reader))
         if second in (0x10, 0x11, 0x28, 0x29) and not code_segment:
             # MOVUPS/MOVAPS and their 66-prefixed packed-double forms.
             # Both move bits; only the memory alignment rule differs.

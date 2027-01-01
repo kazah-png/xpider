@@ -30,7 +30,9 @@ arithmetic and comparisons, and integer/float conversions. The 0F 38 and
 0F 3A maps add PSHUFB, PTEST, PABS, PMOVSX/PMOVZX, SSE4.1 min/max, PMULDQ,
 PMULLD, PHMINPOSUW, PCMPEQQ/PCMPGTQ, PACKUSDW, PEXTR/PINSR, PALIGNR, ROUND*, the
 immediate and variable blends, all four packed string fragment compare forms, PCLMULQDQ, MOVBE and CRC32. Non-temporal
-MOVNTPS/MOVNTPD/MOVNTDQ stores and MOVNTDQA loads are accepted with alignment checks. Rounding
+MOVNTPS/MOVNTPD/MOVNTDQ stores (and VEX counterparts) and MOVNTDQA loads
+are accepted with alignment checks. MASKMOVDQU/VMASKMOVDQU select bytes at
+the implicit guest RDI destination. Rounding
 is fixed to round-to-nearest-even and MXCSR exceptions are not modeled. x87
 is absent.
 VEX-encoded AVX forms of the supported instructions are available for 128-
@@ -97,6 +99,10 @@ VEX_PACKED_MOVES.update({
     (p, op): (p == 1, op == 0x6F)
     for p in (1, 2) for op in (0x6F, 0x7F)
 })
+# Streaming stores share the packed move data path but have no register
+# destination. The cache and ordering hint is outside the synthetic model.
+VEX_NONTEMPORAL_STORES = frozenset(((0, 0x2B), (1, 0x2B), (1, 0xE7)))
+VEX_PACKED_MOVES.update({key: (True, False) for key in VEX_NONTEMPORAL_STORES})
 # Map-1 packed arithmetic, comparisons and raw bitwise operations.
 VEX_PACKED_LANES = {
     (1, op): (width, kind)
@@ -2054,6 +2060,19 @@ class CPU:
             result |= value << shift
         self._write_vector(reg, result, bits)
 
+    def _maskmovdqu(self, source_reg: int, mask_reg: int, segment_base: int = 0):
+        """Store only selected bytes at the implicit RDI address."""
+        address = (self.regs["rdi"] + segment_base) & MASK64
+        mask = self._read_vector(mask_reg, 128)
+        source = self._read_vector(source_reg, 128)
+        active = [i for i in range(16) if mask & (0x80 << (8 * i))]
+        # Match the checked lane-store policy; no read of the destination,
+        # no access for an unselected byte and no partial store on fault.
+        for i in active:
+            self.memory.check_write(address + i, 1)
+        for i in active:
+            self.memory.write(address + i, bytes(((source >> (8 * i)) & 255,)))
+
     def _vex_masked_move(self, reg, first, operand, bits, lane_bits, store):
         """Use only the active lane spans of a memory-only masked move."""
         address = self._operand_address(operand)
@@ -2560,11 +2579,21 @@ class CPU:
                     raise UnsupportedInstruction(f"reserved VEX move vvvv at {start:#x}")
                 aligned, load = move
                 _, reg, rm = self._modrm(rex)
+                if (prefix, opcode) in VEX_NONTEMPORAL_STORES and rm[0] == "reg":
+                    raise UnsupportedInstruction(f"streaming store requires memory at {start:#x}")
                 if load:
                     self._write_vector(reg, self._read_vex_operand(rm, bits, aligned), bits)
                 else:
                     self._write_vex_operand(rm, self._read_vector(reg, bits),
                                             bits, aligned)
+                return
+            if prefix == 1 and opcode == 0xF7:
+                if bits != 128 or vvvv != 0:
+                    raise UnsupportedInstruction(f"reserved VMASKMOVDQU encoding at {start:#x}")
+                _, reg, rm = self._modrm(rex)
+                if rm[0] != "reg":
+                    raise UnsupportedInstruction(f"VMASKMOVDQU requires a register mask at {start:#x}")
+                self._maskmovdqu(reg, rm[1], self._segment_base)
                 return
             if prefix == 1 and opcode in (0x6E, 0x7E):
                 # VMOVD/VMOVQ move one integer between a GPR or memory and
@@ -3339,9 +3368,17 @@ class CPU:
                         self._write_xmm_operand(rm, self.xmm[f"xmm{reg}"], aligned=aligned)
                     return
                 if mandatory_prefix == 0x66:
+                    if second == 0xF7:
+                        _, reg, rm = self._modrm(rex)
+                        if rm[0] != "reg" or lock_prefix:
+                            raise UnsupportedInstruction(f"invalid MASKMOVDQU encoding at {start:#x}")
+                        self._maskmovdqu(reg, rm[1], self._segment_base)
+                        return
                     if second in (0x2B, 0xE7):
                         # MOVNTPD/MOVNTDQ store a full aligned register.
                         _, reg, rm = self._modrm(rex)
+                        if rm[0] == "reg" or lock_prefix:
+                            raise UnsupportedInstruction(f"streaming store requires memory at {start:#x}")
                         self._write_xmm_operand(rm, self.xmm[f"xmm{reg}"],
                                                 aligned=True)
                         return
@@ -4225,6 +4262,8 @@ class CPU:
                 # MOVNTPS stores a full aligned register with a non-temporal
                 # hint; cache effects are not modeled.
                 _, reg, rm = self._modrm(rex)
+                if rm[0] == "reg" or lock_prefix:
+                    raise UnsupportedInstruction(f"streaming store requires memory at {start:#x}")
                 self._write_xmm_operand(rm, self.xmm[f"xmm{reg}"], aligned=True)
                 return
             if second == 0x5B:

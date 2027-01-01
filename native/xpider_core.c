@@ -1319,6 +1319,7 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
     unsigned source_width;
     int reg;
     if (!fetch8(cpu, &second)) return 0;
+    if (lock && (second == 0x2B || second == 0xE7 || second == 0xF7)) return -1;
     if (second == 0x1F) {
         /* The multi-byte NOP is a no-op whatever prefixes it carries. */
         if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
@@ -1472,6 +1473,7 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
             || packed_xmm_kind(second) >= 0 || packed_narrow_kind(second) >= 0
             || packed_unpack_kind(second) >= 0
             || second == 0x6F || second == 0x7F
+            || second == 0x2B || second == 0xE7 || second == 0xF7
             || second == 0x6E || second == 0x7E || second == 0xD7
             || second == 0xC4 || second == 0xC5 || second == 0xC6
             || second == 0x14 || second == 0x15 || second == 0x50
@@ -2623,6 +2625,28 @@ static int packed_shift_kind(unsigned opcode, unsigned extension) {
     return -1;
 }
 
+/* Byte-masked writes through the implicit RDI address. Check every
+ * selected byte before publication; unselected bytes are not accessed. */
+static int maskmovdqu(xpider_cpu *cpu, int source, int mask) {
+    uint64_t address = cpu->regs[7];
+    unsigned active = 0;
+    for (unsigned i = 0; i < 16; ++i) {
+        if (!(cpu->xmm[mask][i / 8] & (UINT64_C(0x80) << ((i % 8) * 8)))) continue;
+        if (address > UINT64_MAX - i
+                || find_segment(cpu, address + i, 1, XPIDER_PERM_WRITE) == NULL) {
+            raise_fault(cpu, XPIDER_FAULT_WRITE, address > UINT64_MAX - i ? address : address + i);
+            return 0;
+        }
+        active |= 1u << i;
+    }
+    for (unsigned i = 0; i < 16; ++i) {
+        if ((active & (1u << i))
+                && !store_n(cpu, address + i, 1, cpu->xmm[source][i / 8] >> ((i % 8) * 8)))
+            return 0;
+    }
+    return 1;
+}
+
 static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
                    unsigned second) {
     struct operand op;
@@ -2638,6 +2662,12 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
         if (mandatory != 0 && mandatory != 0x66) return -1;
         store = second == 0x29;
         aligned = 1;
+    } else if (second == 0x2B || second == 0xE7) {
+        if (mandatory != 0x66 && (second != 0x2B || mandatory != 0)) return -1;
+        store = 1;
+        aligned = 1;
+    } else if (second == 0xF7) {
+        if (mandatory != 0x66) return -1;
     } else if (second == 0x6F || second == 0x7F) {
         if (mandatory == 0x66) aligned = 1;
         else if (mandatory != 0xF3) return -1;
@@ -2672,6 +2702,11 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
     }
     if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
     next_rip = cpu->rip;
+    if (second == 0xF7) {
+        if (op.kind != OP_REG) return -1;
+        return maskmovdqu(cpu, reg, op.reg);
+    }
+    if ((second == 0x2B || second == 0xE7) && op.kind == OP_REG) return -1;
     if ((mandatory == 0xF2 && second == 0x12)
             || (mandatory == 0xF3 && (second == 0x12 || second == 0x16))) {
         unsigned kind = mandatory == 0xF2 ? 2 : (unsigned)(second == 0x16);
@@ -4975,13 +5010,18 @@ static int run_vex(xpider_cpu *cpu, uint8_t first) {
     if (vex.map != 1) return -1;
     if (!decode_modrm(cpu, vex.rex, &reg, &op)) return 0;
     next_rip = cpu->rip;
+    if (vex.pp == 1 && opcode == 0xF7) {
+        if (vex.bits != 128 || vex.vvvv != 0 || op.kind != OP_REG) return -1;
+        return maskmovdqu(cpu, reg, op.reg);
+    }
     if (((vex.pp == 0 || vex.pp == 1)
-            && (opcode == 0x10 || opcode == 0x11 || opcode == 0x28 || opcode == 0x29))
-            || ((vex.pp == 1 || vex.pp == 2) && (opcode == 0x6F || opcode == 0x7F))) {
+            && (opcode == 0x10 || opcode == 0x11 || opcode == 0x28 || opcode == 0x29 || opcode == 0x2B))
+            || ((vex.pp == 1 || vex.pp == 2) && (opcode == 0x6F || opcode == 0x7F))
+            || (vex.pp == 1 && opcode == 0xE7)) {
         int load = opcode == 0x10 || opcode == 0x28 || opcode == 0x6F;
-        aligned = opcode == 0x28 || opcode == 0x29
+        aligned = opcode == 0x28 || opcode == 0x29 || opcode == 0x2B || opcode == 0xE7
                   || ((opcode == 0x6F || opcode == 0x7F) && vex.pp == 1);
-        if (vex.vvvv != 0) return -1;
+        if (vex.vvvv != 0 || ((opcode == 0x2B || opcode == 0xE7) && op.kind == OP_REG)) return -1;
         if (op.kind != OP_REG) {
             uint64_t address = address_of(cpu, &op, next_rip);
             unsigned permission = load ? XPIDER_PERM_READ : XPIDER_PERM_WRITE;
@@ -5645,7 +5685,7 @@ static int run_one(xpider_cpu *cpu) {
         write_reg(cpu, (int)((opcode & 7) | ((rex & 1) ? 8 : 0)), value, width);
         return 1;
     }
-    if (opcode == 0xC4 || opcode == 0xC5) return run_vex(cpu, opcode);
+    if (opcode == 0xC4 || opcode == 0xC5) return lock ? -1 : run_vex(cpu, opcode);
     if (opcode == 0x0F) return run_escaped(cpu, rex, width, mandatory, operand16, repeat, lock);
     if (opcode == 0xA4 || opcode == 0xA5 || opcode == 0xA6
             || opcode == 0xA7 || opcode == 0xAA || opcode == 0xAB
