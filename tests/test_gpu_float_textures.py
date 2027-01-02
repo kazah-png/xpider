@@ -175,7 +175,7 @@ class FloatTexturesTests(unittest.TestCase):
             state=(gpu.texture_layers,gpu.texture,gpu.texture_format,gpu.texture_layer,gpu.texture_lod_fraction)
             for args in ((VRAM_SIZE-size+1,1,1,size,fmt),(VRAM_SIZE-size,1,1,size-1,fmt),
                          (VRAM_SIZE-size,2,1,size*2,fmt),(VRAM_SIZE-size*2,1,2,size+1,fmt),
-                         (VRAM_SIZE-size,1,1,size,37)):
+                         (VRAM_SIZE-size,1,1,size,39)):
                 self.assertFalse(gpu.set_texture_format(*args))
             self.assertFalse(gpu.set_texture_array(VRAM_SIZE-6*size,2,1,2,fmt,3))
             self.assertEqual((gpu.texture_layers,gpu.texture,gpu.texture_format,

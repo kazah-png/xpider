@@ -236,6 +236,8 @@ TEXTURE_RGBA8_SNORM = 33
 TEXTURE_R16_SNORM = 34
 TEXTURE_RG16_SNORM = 35
 TEXTURE_RGBA16_SNORM = 36
+TEXTURE_R11G11B10_FLOAT = 37
+TEXTURE_R9G9B9E5_SHAREDEXP = 38
 _SNORM_TEXTURE_WORDS = {
     TEXTURE_R8_SNORM: (1, 1),
     TEXTURE_RG8_SNORM: (1, 2),
@@ -277,6 +279,8 @@ _TEXTURE_LAYOUTS += ((4, 8, 8), (4, 16, 16))
 # Match the unsigned byte/word views' encoded sizes and alignment.
 _TEXTURE_LAYOUTS += ((1, 1, 1), (1, 2, 2), (1, 4, 4),
                      (1, 2, 2), (1, 4, 2), (1, 8, 2))
+# Two unsigned floating-point layouts, each one packed DWORD.
+_TEXTURE_LAYOUTS += ((1, 4, 4),) * 2
 
 
 def _srgb_linear_value(encoded: int, maximum: int) -> int:
@@ -2068,6 +2072,37 @@ class GpuDevice:
         return int.from_bytes(bytes(channels), "little")
 
     @staticmethod
+    def _packed_float_texel(data: bytes, format_id: int) -> int:
+        """Decode packed unsigned floats into the existing linear byte domain."""
+        word = int.from_bytes(data, "little")
+
+        def project(significand, power):
+            # An exact nonnegative significand * 2**power, rounded
+            # once to a byte with ties upward and clamped at unity.
+            if power >= 0:
+                return 255 if significand else 0
+            divisor = 1 << -power
+            return min(255, (255 * significand + divisor // 2) // divisor)
+
+        if format_id == TEXTURE_R9G9B9E5_SHAREDEXP:
+            # All exponent values are finite and there is no implicit bit.
+            power = (word >> 27) - 24
+            channels = [project((word >> offset) & 511, power)
+                        for offset in (0, 9, 18)]
+        else:
+            channels = []
+            for offset, fraction_bits in ((0, 6), (11, 6), (22, 5)):
+                exponent = (word >> (offset + fraction_bits)) & 31
+                fraction = (word >> offset) & ((1 << fraction_bits) - 1)
+                if exponent == 31:
+                    value = 0 if fraction else 255  # NaN / positive infinity
+                else:
+                    significand = fraction + ((1 << fraction_bits) if exponent else 0)
+                    value = project(significand, max(1, exponent) - 15 - fraction_bits)
+                channels.append(value)
+        return int.from_bytes(bytes((*channels, 255)), "little")
+
+    @staticmethod
     def _snorm_texel(data: bytes, format_id: int) -> int:
         """Decode signed channels, then project into linear RGBA8 taps."""
         width, count = _SNORM_TEXTURE_WORDS[format_id]
@@ -2117,6 +2152,8 @@ class GpuDevice:
             rgba = self._wide_unorm_texel(data, format_id)
         elif format_id in _FLOAT_TEXTURE_WORDS:
             rgba = self._float_texel(data, format_id)
+        elif format_id in (TEXTURE_R11G11B10_FLOAT, TEXTURE_R9G9B9E5_SHAREDEXP):
+            rgba = self._packed_float_texel(data, format_id)
         elif format_id in _SNORM_TEXTURE_WORDS:
             rgba = self._snorm_texel(data, format_id)
         elif format_id == TEXTURE_D32S8:

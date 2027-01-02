@@ -5663,7 +5663,9 @@ without exposing or enumerating another real Windows heap.
   channels (one, two and four bytes respectively, with corresponding
   texel alignment). IDs 34 R16_SNORM, 35 RG16_SNORM and 36 RGBA16_SNORM
   add signed little-endian word channels (two, four and eight bytes,
-  all with two-byte alignment). These are local synthetic format IDs,
+  all with two-byte alignment). IDs 37 R11G11B10_FLOAT and 38
+  R9G9B9E5_SHAREDEXP add two packed unsigned-float DWORD views with
+  four-byte alignment. These are local synthetic format IDs,
   not DXGI enum values.
   Other uncompressed colour offsets and pitches
   must be multiples of the texel size;
@@ -5707,6 +5709,23 @@ without exposing or enumerating another real Windows heap.
   tests just as for other byte views. Encoded pitched, mip and array spans
   remain two bytes per texel, checked before binding and drawing. The
   sampler reads live bytes; it does not unpack or modify VRAM in place.
+- The two packed unsigned-float layouts use little-endian DWORDs
+  (R least significant) as described by the public
+  [Khronos Data Format specification](https://registry.khronos.org/DataFormat/specs/1.4/dataformat.1.4.html)
+  and DXGI format descriptions. R11G11B10 has independent five-bit
+  exponents, bias 15, with six fraction bits for R/G and five for B,
+  implicit leading one only for normal values. Exponent zero uses
+  gradual underflow; exponent 31 denotes positive infinity for a
+  zero fraction and NaN otherwise. R9G9B9E5 has consecutive unsigned
+  nine-bit significands and one shared five-bit exponent in bits 27..31.
+  Every shared exponent is finite; each component equals its stored
+  significand times 2^(E-24), without an implicit bit. Decode each
+  component exactly, clamp to [0,1] and project to nearest byte with
+  upward ties, infinity to 255 and NaNs to zero. Missing alpha is 255.
+  This projection precedes swizzle and the existing RGBA8 filters,
+  including mip, array and sample-plane draws. It is not a
+  precision-preserving HDR sampler, encoder, float render target or
+  hardware descriptor.
 - The floating-channel layouts follow the component order and
   binary16/binary32 encodings of the public
   [DXGI format descriptions](https://learn.microsoft.com/en-us/windows/win32/api/dxgiformat/ne-dxgiformat-dxgi_format),

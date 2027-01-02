@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Sample packed unsigned R11G11B10 and shared-exponent R9G9B9E5
+  texture views with exact linear-byte projection, including subnormal,
+  infinity and NaN handling for independent exponents. Preserve four-byte
+  storage geometry, alpha defaults, mip/array spans and existing filters.
+
 - Enumerate the single synthetic CPU set through
   GetSystemCpuSetInformation, with an exact 32-byte record, separate
   writable length, checked fifth argument and explicit size queries.
