@@ -230,6 +230,20 @@ TEXTURE_RGB32_FLOAT = 27
 TEXTURE_RGBA32_FLOAT = 28
 TEXTURE_BC4_SNORM = 29
 TEXTURE_BC5_SNORM = 30
+TEXTURE_R8_SNORM = 31
+TEXTURE_RG8_SNORM = 32
+TEXTURE_RGBA8_SNORM = 33
+TEXTURE_R16_SNORM = 34
+TEXTURE_RG16_SNORM = 35
+TEXTURE_RGBA16_SNORM = 36
+_SNORM_TEXTURE_WORDS = {
+    TEXTURE_R8_SNORM: (1, 1),
+    TEXTURE_RG8_SNORM: (1, 2),
+    TEXTURE_RGBA8_SNORM: (1, 4),
+    TEXTURE_R16_SNORM: (2, 1),
+    TEXTURE_RG16_SNORM: (2, 2),
+    TEXTURE_RGBA16_SNORM: (2, 4),
+}
 _FLOAT_TEXTURE_WORDS = {
     TEXTURE_R16_FLOAT: (2, 1),
     TEXTURE_RG16_FLOAT: (2, 2),
@@ -260,6 +274,9 @@ _TEXTURE_LAYOUTS += tuple((1, width * count, width)
                           for width, count in _FLOAT_TEXTURE_WORDS.values())
 # Signed BC4/BC5 share the encoded block geometry of their unsigned counterparts.
 _TEXTURE_LAYOUTS += ((4, 8, 8), (4, 16, 16))
+# Match the unsigned byte/word views' encoded sizes and alignment.
+_TEXTURE_LAYOUTS += ((1, 1, 1), (1, 2, 2), (1, 4, 4),
+                     (1, 2, 2), (1, 4, 2), (1, 8, 2))
 
 
 def _srgb_linear_value(encoded: int, maximum: int) -> int:
@@ -2050,6 +2067,19 @@ class GpuDevice:
             channels[i] = value
         return int.from_bytes(bytes(channels), "little")
 
+    @staticmethod
+    def _snorm_texel(data: bytes, format_id: int) -> int:
+        """Decode signed channels, then project into linear RGBA8 taps."""
+        width, count = _SNORM_TEXTURE_WORDS[format_id]
+        maximum = (1 << (width*8-1)) - 1
+        channels = [0, 0, 0, 255]
+        for i in range(count):
+            value = int.from_bytes(data[i*width:(i+1)*width], "little", signed=True)
+            # Both negative endpoints denote -1. All nonpositive
+            # values project to zero in this unsigned sampler.
+            channels[i] = (max(0, value)*255 + maximum//2)//maximum
+        return int.from_bytes(bytes(channels), "little")
+
     def _texel(self, offset: int, pitch: int, u: int | None, v: int | None) -> int:
         if u is None or v is None:
             rgba = (self._depth_texel(self.depth_texture_compare[3])
@@ -2087,6 +2117,8 @@ class GpuDevice:
             rgba = self._wide_unorm_texel(data, format_id)
         elif format_id in _FLOAT_TEXTURE_WORDS:
             rgba = self._float_texel(data, format_id)
+        elif format_id in _SNORM_TEXTURE_WORDS:
+            rgba = self._snorm_texel(data, format_id)
         elif format_id == TEXTURE_D32S8:
             # The full eight-byte record was read, but its stencil DWORD
             # is not sampled. Compare before bilinear or mip filtering.

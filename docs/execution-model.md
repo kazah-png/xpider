@@ -5550,6 +5550,12 @@ without exposing or enumerating another real Windows heap.
   These require natural channel alignment (2 or 4 bytes), not full
   texel alignment. IDs 29 BC4_SNORM and 30 BC5_SNORM share the eight-
   and sixteen-byte 4x4 block geometry of the unsigned component views.
+  IDs 31 R8_SNORM, 32 RG8_SNORM and 33 RGBA8_SNORM add signed byte
+  channels (one, two and four bytes respectively, with corresponding
+  texel alignment). IDs 34 R16_SNORM, 35 RG16_SNORM and 36 RGBA16_SNORM
+  add signed little-endian word channels (two, four and eight bytes,
+  all with two-byte alignment). These are local synthetic format IDs,
+  not DXGI enum values.
   Other uncompressed colour offsets and pitches
   must be multiples of the texel size;
   D32/S8 offsets and pitches require DWORD alignment (the snapshot
@@ -5673,6 +5679,22 @@ without exposing or enumerating another real Windows heap.
   Swizzle and filtering still operate on projected RGBA8 taps. No
   signed render target, normal-map reconstruction, encoder, hardware
   sampler precision or native descriptor is implied.
+- The six uncompressed SNORM views use the
+  [DXGI channel layouts](https://learn.microsoft.com/en-us/windows/win32/api/dxgiformat/ne-dxgiformat-dxgi_format)
+  and [signed normalization rule](https://learn.microsoft.com/en-us/windows/win32/direct3d10/d3d10-graphics-programming-guide-resources-data-conversion):
+  interpret each stored byte or word as two's complement, divide by
+  127 or 32767 respectively, and clamp to [-1,1]. In the synthetic
+  unsigned RGBA8 sampler, project nonpositive values to zero, and
+  round the positive normalized value times 255 to the nearest byte.
+  Compute this projection exactly with integer arithmetic; both negative
+  endpoints map to zero, maximum positive maps to 255. Unstored green
+  and blue are zero and absent alpha is 255; signed stored alpha follows
+  the same rule as RGB. Full live encoded rows and packed array/mip
+  spans, feedback, swizzle, filtering, alpha tests and ordinary or
+  explicit per-sample rasterization use the existing paths. This is
+  a byte-domain projection before filtering, not interpolation in a
+  signed domain, signed render targets, normal-map reconstruction,
+  encoding, hardware descriptors or native precision.
 - The five sRGB variants first decode each tap using its ordinary byte
   or block palette. Each decoded R/G/B byte c is normalized by 255,
   then converted using the inverse [sRGB transfer function](https://www.w3.org/Graphics/Color/srgb):
