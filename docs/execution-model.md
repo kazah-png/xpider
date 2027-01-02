@@ -7980,7 +7980,8 @@ without exposing or enumerating another real Windows heap.
   for negative sticks. Evaluate the final calibrated, radial and
   routed analog outputs, not the raw sources. All active destinations
   are ORed into the already mapped digital buttons; no second digital
-  remap, no separate generated device event or hysteresis. Multiple
+  remap or separate generated device event; without supplemental
+  release thresholds this is a single-boundary comparison. Multiple
   sources holding one bit produce one edge when it first appears or
   finally disappears. The state and associated filtered packet/edge
   FIFOs reflect the result. Raw inputs, named XInput, opaque bits and
@@ -8018,6 +8019,37 @@ without exposing or enumerating another real Windows heap.
   constituents validate before one installation; previous profiles
   and individual setters leave the new stage unchanged. All four
   APIs return 1 on success, 0 on invalid arguments.
+- `SetControllerAxisButtonReleaseThresholds(index, pointer, size)`
+  and `GetControllerAxisButtonReleaseThresholds` admit exactly 20
+  bytes (ten little-endian WORDs in the axis-button map order).
+  Zero selects the existing inclusive press threshold for release,
+  and a nonzero value must be at most that route's press threshold
+  (disabled routes require zero). An inactive direction activates
+  at or above its press threshold. An active direction stays held
+  at or above its selected release threshold and clears below it.
+  Track each of the ten independent directions, not the combined
+  button bit; a second route or digital button can hide an edge
+  without losing that direction's own state. The routed calibrated
+  magnitudes are used, not raw input. Latches update once per
+  scripted or configuration transition, not during repeated reads.
+  Disconnection clears them but retains configuration and raw
+  latched values; reconnection uses the press threshold. A changed
+  route or release threshold resets only its latch before the
+  final projection. Legacy map or V3/V4 profile updates clear the
+  supplemental release value for changed routes and keep it for
+  identical routes; earlier profiles preserve the axis map and its
+  supplemental thresholds. Other calibration stages evaluate the
+  existing latch against the newly projected magnitude.
+- `SetControllerFilterProfileV5` and `GetControllerFilterProfileV5`
+  append those 20 bytes to the 180-byte V4 for exactly 200 bytes.
+  Validate all seven configuration constituents together (release
+  thresholds against the new map) before polling. Due script
+  changes see the old configuration, then publish at most one
+  final filtered packet/merged edge. Both new getters are
+  non-polling and valid for disconnected slots; setters and
+  getters return 1 for success or 0 for invalid index, size, span
+  or configuration. This is solely a synthetic filtered projection;
+  raw packets, raw buttons, named XInput and motors are unaffected.
 - `GetControllerFilteredPacket(index, pointer)` returns a separate
   coherent 40-byte calibrated snapshot in the same header and payload
   layout as the raw packet. Its revision and last-change tick start at
@@ -8026,7 +8058,7 @@ without exposing or enumerating another real Windows heap.
   the raw revision; changing calibration can advance only the
   calibrated revision. Duplicate or no-effect changes and hidden
   latches do not emit events; reconnection uses the current calibration.
-  Every scripted update and valid calibration (axial or radial), response-curve, analog-map, button-map, axis-button-map or profile change records at most
+  Every scripted update and valid calibration (axial or radial), response-curve, analog-map, button-map, axis-button-map, release-threshold or profile change records at most
   one filtered transition at its original or current guest tick.
   `ReadControllerFilteredPacketEvent(index, pointer)`,
   `ReadControllerFilteredPacketEvents(index, pointer, capacity)` and

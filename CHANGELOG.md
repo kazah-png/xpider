@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Configure independent release thresholds and latches for ten final
+  synthetic analog-to-button routes. Preserve each latch even when
+  merged destinations obscure a transition; clear on disconnect or
+  changed rule. A V5 filter profile installs all seven constituents
+  together, preserving raw input and legacy single-threshold defaults.
+
 - Enumerate the single descriptive virtual volume with tree-only
   FindFirstVolumeA/W, FindNextVolumeA/W and FindVolumeClose.
   Validate the complete GUID output before issuing a typed reference,

@@ -120,6 +120,8 @@ AXIS_BUTTON_MAP_LAYOUT = struct.Struct("<20H")
 FILTER_PROFILE_V3_LAYOUT = struct.Struct("<12H14H2B4bH4H20H")
 RESPONSE_CURVE_LAYOUT = struct.Struct("<18I")
 FILTER_PROFILE_V4_LAYOUT = struct.Struct("<12H14H2B4bH4H20H18I")
+AXIS_BUTTON_RELEASE_LAYOUT = struct.Struct("<10H")
+FILTER_PROFILE_V5_LAYOUT = struct.Struct("<12H14H2B4bH4H20H18I10H")
 _RESPONSE_SCALE = 65536
 _LINEAR_CURVE = (16384, 32768, 49152)
 _DEFAULT_RESPONSE_CURVES = (_LINEAR_CURVE,) * 6
@@ -127,6 +129,7 @@ _DEFAULT_RESPONSE_CURVES = (_LINEAR_CURVE,) * 6
 # of each final projected stick axis. Each can drive one digital bit.
 _AXIS_BUTTON_LIMITS = (TRIGGER_MAX, TRIGGER_MAX) + (STICK_MAX, -STICK_MIN) * 4
 _DEFAULT_AXIS_BUTTON_MAP = ((0, 0),) * len(_AXIS_BUTTON_LIMITS)
+_DEFAULT_AXIS_BUTTON_RELEASE = (0,) * len(_AXIS_BUTTON_LIMITS)
 _DEFAULT_RADIAL = ((0, 0), (0, 0))
 _RADIAL_SCALE = 1 << 16
 _DEFAULT_CALIBRATION = ((0, TRIGGER_MAX),) * 2 + ((0, -STICK_MIN),) * 4
@@ -348,6 +351,8 @@ class InputDevice:
         self._analog_maps = [_DEFAULT_ANALOG_MAP] * MAX_CONTROLLERS
         self._radial_calibrations = [_DEFAULT_RADIAL] * MAX_CONTROLLERS
         self._axis_button_maps = [_DEFAULT_AXIS_BUTTON_MAP] * MAX_CONTROLLERS
+        self._axis_button_release = [_DEFAULT_AXIS_BUTTON_RELEASE] * MAX_CONTROLLERS
+        self._axis_button_latches = [0] * MAX_CONTROLLERS
         self._response_curves = [_DEFAULT_RESPONSE_CURVES] * MAX_CONTROLLERS
         self._packet_revision = [0] * MAX_CONTROLLERS
         self._xinput_revision = [0] * MAX_CONTROLLERS
@@ -362,7 +367,9 @@ class InputDevice:
     def _set_connection(self, index: int, connected: bool, tick: int) -> None:
         self.connected[index] = connected
         if not connected:
-            # Inputs remain latched, but output requests do not survive disconnect.
+            # Raw inputs remain latched; filtered hysteresis and output requests
+            # do not survive disconnect.
+            self._axis_button_latches[index] = 0
             self._motor_requests[index] = (0, 0)
             self._motor_deadlines[index] = None
             self._motor_sequences[index] = None
@@ -643,7 +650,10 @@ class InputDevice:
         return None if state is None else state.packed()
 
     def _record_filtered_packet(self, index: int, previous, tick: int) -> None:
-        current = self._visible_filtered_packet_state(index)
+        # Update independent analog route latches even when merged output
+        # bits do not change (another route or raw button can hold a bit).
+        state = self._filtered_state(index, update_latches=True)
+        current = None if state is None else state.packed()
         if current == previous:
             return
         before_buttons = int.from_bytes(previous[:4], "little") if previous is not None else 0
@@ -1179,6 +1189,26 @@ class InputDevice:
         return self._axis_button_maps[index] if self._valid_index(index) else None
 
     @staticmethod
+    def _axis_button_release_snapshot(release, mapping):
+        if not isinstance(release, (tuple, list)) or len(release) != len(mapping):
+            return None
+        release = tuple(release)
+        if any(type(value) is not int or not 0 <= value <= press
+               for value, (press, _) in zip(release, mapping)):
+            return None
+        return release
+
+    def set_axis_button_release_thresholds(self, index: int, release) -> bool:
+        """Configure independent release boundaries; zero inherits the press threshold."""
+        if not self._valid_index(index):
+            return False
+        snapshot = self._axis_button_release_snapshot(release, self._axis_button_maps[index])
+        return snapshot is not None and self._install_filter(index, axis_release=snapshot)
+
+    def axis_button_release_thresholds(self, index: int):
+        return self._axis_button_release[index] if self._valid_index(index) else None
+
+    @staticmethod
     def _response_snapshot(curves):
         if not isinstance(curves, (tuple, list)) or len(curves) != 6:
             return None
@@ -1200,7 +1230,7 @@ class InputDevice:
         return self._response_curves[index] if self._valid_index(index) else None
 
     def _install_filter(self, index, *, calibration=None, buttons=None, analog=None, radial=None,
-                        axis_buttons=None, response=None):
+                        axis_buttons=None, response=None, axis_release=None):
         # Due script transitions use the old configuration. Replace only
         # validated fields, then publish the final filtered state once.
         tick = int(self.now())
@@ -1214,8 +1244,20 @@ class InputDevice:
             self._analog_maps[index] = analog
         if radial is not None:
             self._radial_calibrations[index] = radial
-        if axis_buttons is not None:
-            self._axis_button_maps[index] = axis_buttons
+        old_routes = self._axis_button_maps[index]
+        old_release = self._axis_button_release[index]
+        new_routes = old_routes if axis_buttons is None else axis_buttons
+        # Legacy changed routes revert to their original single threshold.
+        # Unchanged routes retain their supplemental setting and latch.
+        if axis_release is None:
+            axis_release = tuple(release if old == new else 0 for
+                                 old, new, release in zip(old_routes, new_routes, old_release))
+        for i, (old, new, release_before, release_after) in enumerate(
+                zip(old_routes, new_routes, old_release, axis_release)):
+            if old != new or release_before != release_after:
+                self._axis_button_latches[index] &= ~(1 << i)
+        self._axis_button_maps[index] = new_routes
+        self._axis_button_release[index] = axis_release
         if response is not None:
             self._response_curves[index] = response
         self._record_filtered_packet(index, previous, tick)
@@ -1255,7 +1297,7 @@ class InputDevice:
         return self._analog_maps[index] if self._valid_index(index) else None
 
     def set_filter_profile(self, index: int, calibration, buttons, analog, *, radial=None,
-                           axis_buttons=None, response=None) -> bool:
+                           axis_buttons=None, response=None, axis_release=None) -> bool:
         """Validate all parts before publishing at most one filtered change."""
         if not self._valid_index(index):
             return False
@@ -1276,9 +1318,14 @@ class InputDevice:
             response = self._response_snapshot(response)
             if response is None:
                 return False
+        if axis_release is not None:
+            axis_release = self._axis_button_release_snapshot(
+                axis_release, self._axis_button_maps[index] if axis_buttons is None else axis_buttons)
+            if axis_release is None:
+                return False
         return self._install_filter(index, calibration=calibration, buttons=buttons,
                                     analog=analog, radial=radial, axis_buttons=axis_buttons,
-                                    response=response)
+                                    response=response, axis_release=axis_release)
 
     def filter_profile(self, index: int):
         """Return the three immutable configuration records without polling."""
@@ -1321,7 +1368,7 @@ class InputDevice:
         self.sync()
         return self._filtered_state(index)
 
-    def _filtered_state(self, index: int) -> ControllerState | None:
+    def _filtered_state(self, index: int, *, update_latches=False) -> ControllerState | None:
         # Never synchronize recursively during a timeline transition.
         if not self.connected[index]:
             return None
@@ -1341,9 +1388,18 @@ class InputDevice:
             # These are final destination bits, not raw source bits.
             # OR multiple routes and mapped digital inputs before the
             # existing filtered packet/button transition is recorded.
-            for value, (threshold, target) in zip(magnitudes, axis_buttons):
-                if target and value >= threshold:
+            release = self._axis_button_release[index]
+            before = self._axis_button_latches[index]
+            after = 0
+            for i, (value, (threshold, target)) in enumerate(zip(magnitudes, axis_buttons)):
+                boundary = (release[i] or threshold) if before & (1 << i) else threshold
+                if target and value >= boundary:
                     buttons |= target
+                    after |= 1 << i
+            if update_latches:
+                self._axis_button_latches[index] = after
+        elif update_latches:
+            self._axis_button_latches[index] = 0
         return ControllerState(buttons, *values)
 
     def packed(self, index: int):
@@ -1370,6 +1426,8 @@ INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
                  "SetControllerFilterProfileV3", "GetControllerFilterProfileV3",
                  "SetControllerResponseCurves", "GetControllerResponseCurves",
                  "SetControllerFilterProfileV4", "GetControllerFilterProfileV4",
+                 "SetControllerAxisButtonReleaseThresholds", "GetControllerAxisButtonReleaseThresholds",
+                 "SetControllerFilterProfileV5", "GetControllerFilterProfileV5",
                  "GetControllerFilteredState", "GetControllerPacket", "GetControllerDeviceSnapshot",
                  "ReadControllerPacketEvent", "GetControllerPacketEventStats",
                  "ReadControllerPacketEvents", "ReadControllerButtonEvents",
@@ -1814,8 +1872,27 @@ def input_services(device: InputDevice, memory):
             return 0
         return 1
 
+    def set_axis_button_release_thresholds(index=0, pointer=0, size=0, *_rest):
+        if not radial_args(index, pointer, size, AXIS_BUTTON_RELEASE_LAYOUT):
+            return 0
+        try:
+            values = AXIS_BUTTON_RELEASE_LAYOUT.unpack(memory.read(pointer, size))
+        except MemoryFault:
+            return 0
+        return int(device.set_axis_button_release_thresholds(index, values))
+
+    def get_axis_button_release_thresholds(index=0, pointer=0, size=0, *_rest):
+        if not radial_args(index, pointer, size, AXIS_BUTTON_RELEASE_LAYOUT):
+            return 0
+        try:
+            memory.write(pointer, AXIS_BUTTON_RELEASE_LAYOUT.pack(
+                *device.axis_button_release_thresholds(index)))
+        except MemoryFault:
+            return 0
+        return 1
+
     def set_filter_profile_ex(index=0, pointer=0, size=0, *_rest, version=2):
-        layout = (FILTER_PROFILE_EX_LAYOUT, FILTER_PROFILE_V3_LAYOUT, FILTER_PROFILE_V4_LAYOUT)[version-2]
+        layout = (FILTER_PROFILE_EX_LAYOUT, FILTER_PROFILE_V3_LAYOUT, FILTER_PROFILE_V4_LAYOUT, FILTER_PROFILE_V5_LAYOUT)[version-2]
         if not radial_args(index, pointer, size, layout):
             return 0
         try:
@@ -1826,24 +1903,26 @@ def input_services(device: InputDevice, memory):
             return 0
         calibration = tuple((values[i], values[i+1]) for i in range(0, 12, 2))
         axis_buttons = tuple(zip(values[37:57:2], values[38:57:2])) if version >= 3 else None
-        response = tuple(values[i:i+3] for i in range(57, 75, 3)) if version == 4 else None
+        response = tuple(values[i:i+3] for i in range(57, 75, 3)) if version >= 4 else None
         return int(device.set_filter_profile(index, calibration, values[12:26],
                                            values[26:32], radial=(values[33:35], values[35:37]),
-                                           axis_buttons=axis_buttons, response=response))
+                                           axis_buttons=axis_buttons, response=response,
+                                           axis_release=values[75:85] if version == 5 else None))
 
     def get_filter_profile_ex(index=0, pointer=0, size=0, *_rest, version=2):
-        layout = (FILTER_PROFILE_EX_LAYOUT, FILTER_PROFILE_V3_LAYOUT, FILTER_PROFILE_V4_LAYOUT)[version-2]
+        layout = (FILTER_PROFILE_EX_LAYOUT, FILTER_PROFILE_V3_LAYOUT, FILTER_PROFILE_V4_LAYOUT, FILTER_PROFILE_V5_LAYOUT)[version-2]
         if not radial_args(index, pointer, size, layout):
             return 0
         calibration, buttons, analog = device.filter_profile(index)
         axis_buttons = device.axis_button_map(index) if version >= 3 else ()
-        response = device.response_curves(index) if version == 4 else ()
+        response = device.response_curves(index) if version >= 4 else ()
+        release = device.axis_button_release_thresholds(index) if version == 5 else ()
         try:
             memory.write(pointer, layout.pack(
                 *(v for pair in calibration for v in pair), *buttons, *analog, 0,
                 *(v for pair in device.radial_calibration(index) for v in pair),
                 *(v for pair in axis_buttons for v in pair),
-                *(v for knots in response for v in knots)))
+                *(v for knots in response for v in knots), *release))
         except MemoryFault:
             return 0
         return 1
@@ -2066,6 +2145,10 @@ def input_services(device: InputDevice, memory):
         ("input.dll", "GetControllerResponseCurves"): get_response_curves,
         ("input.dll", "SetControllerFilterProfileV4"): lambda *args: set_filter_profile_ex(*args, version=4),
         ("input.dll", "GetControllerFilterProfileV4"): lambda *args: get_filter_profile_ex(*args, version=4),
+        ("input.dll", "SetControllerAxisButtonReleaseThresholds"): set_axis_button_release_thresholds,
+        ("input.dll", "GetControllerAxisButtonReleaseThresholds"): get_axis_button_release_thresholds,
+        ("input.dll", "SetControllerFilterProfileV5"): lambda *args: set_filter_profile_ex(*args, version=5),
+        ("input.dll", "GetControllerFilterProfileV5"): lambda *args: get_filter_profile_ex(*args, version=5),
         ("input.dll", "GetControllerFilteredState"): get_controller_filtered_state,
         ("input.dll", "ReadControllerButtonEvent"): read_button_event,
         ("input.dll", "GetControllerButtonEventStats"): get_button_event_stats,
