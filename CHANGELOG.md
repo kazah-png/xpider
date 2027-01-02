@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Read the fixed virtual processor index through register-only RDPID
+  across the interpreter, decoded JIT and native core. The whole
+  destination is cleared independently of operand size; no host
+  identity or counter is queried, and unsupported encodings remain
+  rejected.
+
 - Switch the primary bus and all auxiliary send envelopes for up to
   eight distinct voices at one output boundary, with complete
   validation before synchronization. Observe the shared frame and

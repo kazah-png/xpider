@@ -1325,6 +1325,14 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
     if ((second == 0x51 || second == 0x5D || second == 0x5F
             || second == 0x5B || second == 0xE6)
             && (lock || (operand16 && repeat))) return -1;
+    if (second == 0xC7 && repeat == 0xF3) {
+        uint8_t modrm;
+        if (!fetch8(cpu, &modrm)) return 0;
+        if (lock || (modrm & 0xF8) != 0xF8) return -1;
+        /* Fixed synthetic auxiliary index; never execute host RDPID. */
+        write_reg(cpu, (modrm & 7) | ((rex & 1) ? 8 : 0), 0, 64);
+        return 1;
+    }
     if (second == 0xC3) {
         /* MOVNTI: r32/r64 to one checked writable memory span. Cache
          * hints and write-combining hardware are not modeled. */

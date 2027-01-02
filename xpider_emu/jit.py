@@ -475,6 +475,11 @@ def _decode(window, address):
     if (opcode == 0x0F and length < len(window) and window[length] in (0x51, 0x5D, 0x5F, 0x5B, 0xE6)
             and (lock or (operand16 and repeat))):
         return None
+    if opcode == 0x0F and window[length:length+1] == b"\xc7" and repeat == 0xF3:
+        if lock or length + 2 > len(window) or window[length+1] & 0xF8 != 0xF8:
+            return None
+        register = (window[length+1] & 7) | (8 if rex & 1 else 0)
+        return length + 2, _mov_immediate(register, 0, 64), False
     if opcode == 0x0F and length < len(window) and window[length] == 0xC3:
         if mandatory or lock:
             return None

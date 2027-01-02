@@ -8456,6 +8456,17 @@ without exposing or enumerating another real Windows heap.
   engine delegate at an instruction boundary so a block-level clock
   update cannot shift its timestamp. The counter is unrelated to
   wall-clock time or physical cycles.
+- Register-only RDPID (F3 0F C7 /7) reads the same fixed zero auxiliary
+  value without returning the timestamp. All sixteen destinations get
+  a complete 64-bit zero, including with ignored 66 and REX.W operand
+  sizes; only REX.B extends the encoded register. Flags, memory and
+  other registers are unchanged. The ordinary instruction tick still
+  advances. Memory forms and LOCK are rejected; the other 0F C7
+  encodings are unchanged. The interpreter, decoded Python JIT and
+  direct native core implement the operation; the compiled block
+  boundary delegates to the interpreter. No host instruction or
+  auxiliary register is read, and the conservative CPUID contract
+  does not add a new basic leaf. See Intel's [instruction reference](https://cdrdv2-public.intel.com/825743/325462-sdm-vol-1-2abcd-3abcd-4.pdf#page=1753).
 
 These values identify this research runtime. They are not a claim about Xbox
 hardware and must not be used to infer compatibility with commercial titles.

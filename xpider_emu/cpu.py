@@ -58,7 +58,8 @@ The scalar BMI1 subset (ANDN, BEXTR, BLSI/BLSMSK/BLSR) and BMI2 subset
 encodings; only the VEX.L=0 form is accepted and the flag-only variants leave
 RFLAGS untouched. CPUID returns a documented synthetic identity with a
 conservative feature set, and RDTSC/RDTSCP read a deterministic per-instruction
-counter (RDTSCP also returns synthetic processor index zero). Neither value represents real hardware. No interrupts, OS services,
+counter (RDTSCP also returns synthetic processor index zero). RDPID reads
+that same fixed index without reading the counter. These values never represent real hardware. No interrupts, OS services,
 or privilege modes.
 """
 
@@ -3232,6 +3233,14 @@ class CPU:
                 second = self._fetch(1)
                 if second in (0x51, 0x5D, 0x5F, 0x5B, 0xE6) and (lock_prefix or (operand16 and repeat_prefix)):
                     raise UnsupportedInstruction(f"unsupported SSE floating prefix at {start:#x}")
+                if second == 0xC7 and repeat_prefix == 0xF3:
+                    # RDPID reads the same fixed auxiliary value as RDTSCP.
+                    # Its operand is a register, regardless of 66 or REX.W.
+                    modrm = self._fetch(1)
+                    if lock_prefix or modrm & 0xF8 != 0xF8:
+                        raise UnsupportedInstruction(f"unsupported RDPID form at {start:#x}")
+                    self._write_reg((modrm & 7) | (8 if rex & 1 else 0), 0, 64)
+                    return
                 if second == 0xC3:
                     raise UnsupportedInstruction(f"unsupported MOVNTI prefix at {start:#x}")
                 if second in (0x38, 0x3A):
