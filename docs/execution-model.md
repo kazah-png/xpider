@@ -8095,6 +8095,20 @@ without exposing or enumerating another real Windows heap.
   u64 max), returning 1 or 0. No initial event is emitted. Reads also work
   after disconnect and never alter motor levels, button/packet FIFOs, or the
   original nondestructive Python capture and its separate loss counter.
+- `PeekControllerVibrationEvents(pointer, capacity)` uses the same global
+  record format, full writable-capacity check and returned count without
+  consuming any records. `AcknowledgeControllerVibrationEvents(pointer, count)`
+  snapshots exactly 1–256 complete readable records before synchronizing.
+  It returns 1 and removes exactly that prefix only if every tick, slot
+  and motor value agrees with the current unread FIFO; otherwise it returns
+  0 without consuming or modifying the input bytes. New tail records do
+  not invalidate a matching prefix, but an overflow-discarded or already
+  consumed prefix fails unless the remaining record values match exactly.
+  This is a value comparison, not a unique token. Invalid spans and counts
+  fail before advancing the guest timeline. A well-formed stale request
+  may still advance due transitions and loss counters before comparison.
+  Neither operation affects the separate Python capture, motor settings,
+  schedules or other input FIFOs beyond normal elapsed virtual time.
 - There is no host gamepad, keyboard or mouse hook, no hardware output,
   wireless protocol or full XInput compatibility layer.
 

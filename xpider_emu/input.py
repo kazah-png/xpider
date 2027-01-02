@@ -1040,8 +1040,8 @@ class InputDevice:
         self.sync()
         return len(self._unread_vibration_events), self._unread_vibration_dropped
 
-    def read_vibration_events(self, capacity: int, consumer) -> int:
-        """Drain a global batch only after consumer success; keep host capture."""
+    def read_vibration_events(self, capacity: int, consumer, *, consume=True) -> int:
+        """Observe a global batch; optionally drain only after sink success."""
         if type(capacity) is not int or not 1 <= capacity <= MAX_VIBRATION_EVENTS:
             return 0
         self.sync()
@@ -1050,9 +1050,23 @@ class InputDevice:
         if not batch:
             return 0
         consumer(batch)
-        for _ in batch:
-            queue.popleft()
+        if consume:
+            for _ in batch:
+                queue.popleft()
         return len(batch)
+
+    def acknowledge_vibration_events(self, records) -> bool:
+        """Consume only an exact current prefix of the global guest FIFO."""
+        records = tuple(records)
+        if not 1 <= len(records) <= MAX_VIBRATION_EVENTS:
+            return False
+        self.sync()
+        queue = self._unread_vibration_events
+        if tuple(islice(queue, len(records))) != records:
+            return False
+        for _ in records:
+            queue.popleft()
+        return True
 
     def read_vibration_event(self, consumer) -> bool:
         return bool(self.read_vibration_events(1, lambda batch: consumer(batch[0])))
@@ -1343,6 +1357,7 @@ INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
                  "GetControllerVibrationSchedule", "SetControllerVibrationSequence",
                  "GetControllerVibrationSequenceState", "ReadControllerButtonEvent",
                  "ReadControllerVibrationEvent", "ReadControllerVibrationEvents",
+                 "PeekControllerVibrationEvents", "AcknowledgeControllerVibrationEvents",
                  "GetControllerVibrationEventStats",
                  "GetControllerButtonEventStats", "SetControllerDeadZones",
                  "SetControllerAxisCalibration", "GetControllerAxisCalibration",
@@ -1624,7 +1639,7 @@ def input_services(device: InputDevice, memory):
             return 0
         return 1
 
-    def read_vibration_events(pointer=0, capacity=0, *_rest):
+    def read_vibration_events(pointer=0, capacity=0, *_rest, consume=True):
         if (type(pointer) is not int or pointer <= 0 or memory is None
                 or type(capacity) is not int or not 1 <= capacity <= MAX_VIBRATION_EVENTS):
             return 0
@@ -1632,9 +1647,19 @@ def input_services(device: InputDevice, memory):
             memory.check_write(pointer, capacity * VIBRATION_EVENT_BYTES)
             return device.read_vibration_events(
                 capacity, lambda batch: memory.write(pointer, b"".join(
-                    struct.pack("<QIHH", *event) for event in batch)))
+                    struct.pack("<QIHH", *event) for event in batch)), consume=consume)
         except MemoryFault:
             return 0
+
+    def acknowledge_vibration_events(pointer=0, count=0, *_rest):
+        if (type(pointer) is not int or pointer <= 0 or memory is None
+                or type(count) is not int or not 1 <= count <= MAX_VIBRATION_EVENTS):
+            return 0
+        try:
+            raw = memory.read(pointer, count * VIBRATION_EVENT_BYTES)
+        except MemoryFault:
+            return 0
+        return int(device.acknowledge_vibration_events(tuple(struct.iter_unpack("<QIHH", raw))))
 
     def read_vibration_event(pointer=0, *_rest):
         return read_vibration_events(pointer, 1)
@@ -2046,6 +2071,8 @@ def input_services(device: InputDevice, memory):
         ("input.dll", "GetControllerButtonEventStats"): get_button_event_stats,
         ("input.dll", "ReadControllerVibrationEvent"): read_vibration_event,
         ("input.dll", "ReadControllerVibrationEvents"): read_vibration_events,
+        ("input.dll", "PeekControllerVibrationEvents"): partial(read_vibration_events, consume=False),
+        ("input.dll", "AcknowledgeControllerVibrationEvents"): acknowledge_vibration_events,
         ("input.dll", "GetControllerVibrationEventStats"): get_vibration_event_stats,
         ("input.dll", "GetControllerVibration"): get_controller_vibration,
         ("input.dll", "SetControllerVibration"): set_controller_vibration,
