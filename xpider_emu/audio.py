@@ -48,6 +48,7 @@ VOICE_ACTIVE, VOICE_PAUSED, VOICE_LOOPING, VOICE_DELAYED = (1, 2, 4, 8)
 VOICE_STATE_LAYOUT = struct.Struct("<8I2Q")
 VOICE_STATE_BYTES = VOICE_STATE_LAYOUT.size
 VOICE_GATE_RECORD = struct.Struct("<4I")  # handle, paused, delay, reserved
+VOICE_SEEK_RECORD = struct.Struct("<4I")  # handle, position, phase, reserved
 VOICE_GROUP_HEADER = struct.Struct("<QII")  # frame, live handle mask, reserved
 VOICE_GROUP_STATE_BYTES = VOICE_GROUP_HEADER.size + MAX_VOICES * VOICE_STATE_BYTES
 # Output boundary, flags, pending count, fractional source numerator,
@@ -1415,15 +1416,36 @@ class AudioDevice:
         synchronization. Its endpoint is excluded, even for one-shots.
         A loop's intro may be revisited but its unused suffix cannot be.
         """
-        voice = self.voices.get(handle) if type(handle) is int else None
-        if (voice is None or type(position) is not int or type(phase) is not int
-                or not 0 <= position < MAX_BUFFER_FRAMES
-                or not 0 <= phase < SAMPLE_RATE):
+        return self.seek_voice_group(((handle, position, phase, 0),))
+
+    def seek_voice_group(self, records) -> bool:
+        """Reposition distinct live voices together, or change no direct cursor.
+
+        Validate the static records first. Synchronization may finish or
+        promote buffers, so all dynamic bounds must be checked afterwards
+        before applying even the first requested cursor.
+        """
+        if not isinstance(records, (tuple, list)) or not 1 <= len(records) <= MAX_VOICES:
             return False
+        plans, seen = [], set()
+        for record in records:
+            if (not isinstance(record, (tuple, list)) or len(record) != 4
+                    or any(type(value) is not int for value in record)):
+                return False
+            handle, position, phase, reserved = record
+            voice = self._completion_voice(handle)
+            if (voice is None or handle in seen or reserved != 0
+                    or not 0 <= position < MAX_BUFFER_FRAMES
+                    or not 0 <= phase < SAMPLE_RATE):
+                return False
+            seen.add(handle)
+            plans.append((voice, position, phase))
         self.sync()
-        if not voice.active or position >= (voice.loop_end if voice.loop else voice.frames):
+        if any(not voice.active or position >= (voice.loop_end if voice.loop else voice.frames)
+               for voice, position, _ in plans):
             return False
-        voice.position, voice.phase = position, phase
+        for voice, position, phase in plans:
+            voice.position, voice.phase = position, phase
         return True
 
     @staticmethod
@@ -1987,7 +2009,7 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "SetVoicePlaybackGates", "GetVoiceGroupState",
                  "FramesRendered", "GetVoiceState", "GetVoiceQueueState", "GetVoiceSourceFormats", "GetVoiceAutomationState", "GetVoicePlaybackHorizon",
                  "ReadVoiceCompletion", "ReadVoiceCompletions", "PeekVoiceCompletions", "AcknowledgeVoiceCompletions", "GetVoiceCompletionStats", "FlushVoiceQueue", "CancelVoiceQueuedRange", "CancelVoiceQueuedTag", "StopVoice",
-                 "SetVoicePosition", "SetVoiceLoopCount", "VoiceLoopCount") + tuple(
+                 "SetVoicePosition", "SetVoicePositionGroup", "SetVoiceLoopCount", "VoiceLoopCount") + tuple(
                      f"{action}{suffix}Buffer"
                      for suffix, *_format in _SURROUND_WIDE_FORMATS for action in ("Submit", "Queue")) + tuple(
                      f"{action}{suffix}TaggedBuffer"
@@ -2790,6 +2812,18 @@ def audio_services(device: AudioDevice, memory):
     def set_voice_position(handle=0, position=0, phase=0, *_rest):
         return int(device.seek_voice(handle, position, phase))
 
+    def set_voice_position_group(pointer=0, count=0, *_rest):
+        count = bus_dword(count)
+        if (memory is None or type(pointer) is not int or pointer <= 0
+                or count is None or not 1 <= count <= MAX_VOICES):
+            return 0
+        try:
+            records = tuple(VOICE_SEEK_RECORD.iter_unpack(
+                memory.read(pointer, count * VOICE_SEEK_RECORD.size)))
+        except MemoryFault:
+            return 0
+        return int(device.seek_voice_group(records))
+
     def set_voice_loop_count(handle=0, repeats=0, *_rest):
         return int(device.set_loop_count(handle, repeats))
 
@@ -2818,6 +2852,7 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "CancelVoiceQueuedTag"): cancel_voice_queued_tag,
         ("audio.dll", "StopVoice"): stop_voice,
         ("audio.dll", "SetVoicePosition"): set_voice_position,
+        ("audio.dll", "SetVoicePositionGroup"): set_voice_position_group,
         ("audio.dll", "SetVoiceLoopCount"): set_voice_loop_count,
         ("audio.dll", "VoiceLoopCount"): voice_loop_count,
         ("audio.dll", "ReadVoiceCompletion"): read_voice_completion,

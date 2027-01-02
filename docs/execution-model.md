@@ -7139,6 +7139,20 @@ without exposing or enumerating another real Windows heap.
   repeated playback after a rewind. Linear and box lookahead use the
   selected phase immediately. There is no cross-buffer seek,
   resurrection of a finished/stopped buffer or native audio API.
+- `SetVoicePositionGroup(address, count)` applies the same seek
+  semantics to one to eight distinct live handles. Low DWORD count
+  selects contiguous 16-byte little-endian records: DWORD handle,
+  source position, fractional numerator (0..47999) and reserved
+  zero. Reject a bad complete readable span, repeated or absent
+  handle, reserved field, or impossible cursor before synchronizing.
+  Render elapsed time once, then check every current active buffer
+  and exclusive endpoint (including loop ends) before writing any
+  cursor. If a buffer finishes or promotes to a shorter buffer, a
+  failed dynamic check changes no requested cursor; natural elapsed
+  playback and completions remain. On success only selected cursors
+  are changed, without counting skipped source frames, advancing
+  time, reviving a stopped voice or touching queued buffers.
+  Returns 1 on success, otherwise 0; no physical audio device.
 - `SetVoicePlaybackGates(address, count)` installs pause and delay
   controls across one to eight distinct live voices at the same
   reached output-frame boundary. The low DWORD count selects

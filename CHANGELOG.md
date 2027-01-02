@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Reposition the rational source cursors of up to eight live PCM
+  voices at one output-frame boundary. Check the entire request before
+  synchronization and all reached buffer bounds before changing a
+  cursor; ordinary elapsed playback survives a failed dynamic check.
+
 - Replace one-shot or indefinite motor requests for a selected subset
   of the four virtual controllers at a shared tick, with one checked
   four-slot observation covering existing sequence boundaries and
