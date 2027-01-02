@@ -104,6 +104,19 @@ any specific processor's undefined behavior.
 - Conversions cover `CVTSI2SS/SD`, `CVTSS2SI`/`CVTSD2SI` (round to nearest
   even), `CVTTSS2SI`/`CVTTSD2SI` (truncate), `CVTSS2SD`/`CVTSD2SS`, and the
   packed `CVTDQ2PS`/`CVTPS2DQ`/`CVTTPS2DQ` forms.
+- The five legacy packed forms `66/F3 0F 5B` (CVTPS2DQ and CVTTPS2DQ)
+  and `F3/F2/66 0F E6` (CVTDQ2PD, CVTPD2DQ and CVTTPD2DQ) now execute
+  directly through decoded Python and the portable native core, reusing
+  the interpreter's fixed nearest-even or truncating numeric rules.
+  CVTDQ2PD consumes the two low signed dwords (exact m64) and produces
+  two doubles; the other forms consume a complete m128. Double-to-dword
+  narrows to the two low dwords and clears XMM bits 64..127.
+  NaN, infinity and out-of-range converted integers return 0x80000000.
+  The upper YMM half, integer flags and non-destination registers are
+  preserved. Complete permitted source spans are required before
+  publication, using the existing relaxed alignment model. Reject
+  LOCK, conflicting 66 plus F2/F3 and unsupported mandatory prefixes.
+  No MXCSR state or floating exception behavior is added.
 - Single precision is rounded once from the exact double intermediate, which is
   correctly rounded for these operations. The rounding mode is fixed; MXCSR
   exception flags, masks and denormal control are not modeled.

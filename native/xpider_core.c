@@ -1189,6 +1189,8 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
                    unsigned second);
 static int run_conversion(xpider_cpu *cpu, unsigned rex,
                           unsigned mandatory, unsigned second);
+static uint64_t fp_to_int_round(uint64_t bits, unsigned fp_width,
+                                unsigned dest_width, int truncate);
 static int run_mpsad(xpider_cpu *cpu, unsigned rex, unsigned bits, int first);
 static int run_fp_mask_compare(xpider_cpu *cpu, unsigned rex, unsigned bits,
                                int first, unsigned width, int scalar);
@@ -1320,7 +1322,8 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
     int reg;
     if (!fetch8(cpu, &second)) return 0;
     if (lock && (second == 0x2B || second == 0xE7 || second == 0xF7)) return -1;
-    if ((second == 0x51 || second == 0x5D || second == 0x5F)
+    if ((second == 0x51 || second == 0x5D || second == 0x5F
+            || second == 0x5B || second == 0xE6)
             && (lock || (operand16 && repeat))) return -1;
     if (second == 0xC3) {
         /* MOVNTI: r32/r64 to one checked writable memory span. Cache
@@ -1497,7 +1500,7 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
             op.kind == OP_REG ? (uint64_t)op.reg : address_of(cpu, &op, cpu->rip),
             (unsigned)reg, (unsigned)kind | (op.kind == OP_REG ? 0 : XPIDER_VEC_MEMORY));
     }
-    if (second == 0x5A || second == 0x5B || second == 0x2A || second == 0x2C)
+    if (second == 0x5A || second == 0x5B || second == 0xE6 || second == 0x2A || second == 0x2C)
         return run_conversion(cpu, rex, mandatory, second);
     if (second == 0x10 || second == 0x11 || second == 0x28 || second == 0x29
             || second == 0x12 || second == 0x13 || second == 0x16 || second == 0x17
@@ -2505,7 +2508,7 @@ static uint64_t fp_to_int_bits(uint64_t bits, unsigned fp_width,
     return (uint64_t)integer & 0xFFFFFFFFu;
 }
 
-/* CVTPS2PD/CVTSD2SS/CVTSS2SD, CVTDQ2PS, CVTTSD2SI and CVTSI2SD. */
+/* Legacy floating-point precision and signed-integer conversions. */
 static int run_conversion(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
                           unsigned second) {
     struct operand op;
@@ -2542,19 +2545,41 @@ static int run_conversion(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
     }
     if (second == 0x5B) {
         unsigned lane;
-        if (mandatory != 0) return -1;
+        if (mandatory != 0 && mandatory != 0x66 && mandatory != 0xF3) return -1;
         if (!read_vector(cpu, &op, next_rip, 0, &low, &high)) return 0;
         cpu->xmm[reg][0] = 0;
         cpu->xmm[reg][1] = 0;
         for (lane = 0; lane < 4; lane++) {
             uint32_t raw = (uint32_t)(((lane < 2 ? low : high)
                                        >> (32 * (lane % 2))) & 0xFFFFFFFFu);
-            float single = (float)(int32_t)raw;
             uint32_t bits;
-            memcpy(&bits, &single, sizeof bits);
+            if (mandatory == 0) {
+                float single = (float)(int32_t)raw;
+                memcpy(&bits, &single, sizeof bits);
+            } else {
+                bits = (uint32_t)fp_to_int_round(raw, 32, 32, mandatory == 0xF3);
+            }
             if (lane < 2) cpu->xmm[reg][0] |= (uint64_t)bits << (32 * lane);
             else cpu->xmm[reg][1] |= (uint64_t)bits << (32 * (lane - 2));
         }
+        return 1;
+    }
+    if (second == 0xE6) {
+        if (mandatory == 0xF3) {
+            /* CVTDQ2PD reads precisely two low signed dwords. */
+            if (op.kind == OP_REG) low = cpu->xmm[op.reg][0];
+            else if (!load_n(cpu, address_of(cpu, &op, next_rip), 8, &low)) return 0;
+            cpu->xmm[reg][0] = fp_to_bits((double)(int32_t)(uint32_t)low, 64);
+            cpu->xmm[reg][1] = fp_to_bits((double)(int32_t)(uint32_t)(low >> 32), 64);
+            return 1;
+        }
+        if (mandatory != 0x66 && mandatory != 0xF2) return -1;
+        /* Narrow the complete m128/register snapshot and clear XMM[127:64].
+         * Legacy encodings leave the upper YMM half untouched. */
+        if (!read_vector(cpu, &op, next_rip, 0, &low, &high)) return 0;
+        cpu->xmm[reg][0] = (fp_to_int_round(low, 64, 32, mandatory == 0x66) & UINT32_MAX)
+            | ((fp_to_int_round(high, 64, 32, mandatory == 0x66) & UINT32_MAX) << 32);
+        cpu->xmm[reg][1] = 0;
         return 1;
     }
     if (second == 0x2C || second == 0x2A) {

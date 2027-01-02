@@ -472,7 +472,7 @@ def _decode(window, address):
         return None
     if lock and opcode == 0x0F and length < len(window) and window[length] in (0x2B, 0xE7, 0xF7):
         return None
-    if (opcode == 0x0F and length < len(window) and window[length] in (0x51, 0x5D, 0x5F)
+    if (opcode == 0x0F and length < len(window) and window[length] in (0x51, 0x5D, 0x5F, 0x5B, 0xE6)
             and (lock or (operand16 and repeat))):
         return None
     if opcode == 0x0F and length < len(window) and window[length] == 0xC3:
@@ -1039,7 +1039,7 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
         return length, handler, False
     if second in (0x10, 0x11, 0x12, 0x13, 0x16, 0x17, 0x28, 0x29, 0x57, 0x6F, 0x7F, 0x6E, 0x7E,
                   0xD7, 0xC2, 0xC4, 0xC5, 0xC6, 0x14, 0x15, 0x50, 0xEF, 0xFE, 0x76, 0x70, 0x71, 0x72, 0x73, 0x51, 0x58, 0x59, 0x5C, 0x5D, 0x5E, 0x5F,
-                  0x2E, 0x2F, 0x5A, 0x5B, 0x2A, 0x2C, 0x2D, 0x2B, 0xE7, 0xF7) or second in _LANEWISE:
+                  0x2E, 0x2F, 0x5A, 0x5B, 0xE6, 0x2A, 0x2C, 0x2D, 0x2B, 0xE7, 0xF7) or second in _LANEWISE:
         return _decode_sse(window, address, length, rex, width, mandatory, second)
     if 0x40 <= second <= 0x4F or 0x90 <= second <= 0x9F or second == 0xAF:
         decoded = _decode_modrm(window, length, rex)
@@ -2149,12 +2149,15 @@ def _decode_sse(window, address, length, rex, width, mandatory, second):
             return length, _sse_movmskb(reg, operand, 8, next_rip), False
         return (length, _sse_movd(reg, operand, width, second == 0x7E,
                                   next_rip), False)
-    if second in (0x5A, 0x5B, 0x2A, 0x2C, 0x2D):
+    if second in (0x5A, 0x5B, 0xE6, 0x2A, 0x2C, 0x2D):
         if second == 0x5A:
             if mandatory not in (0, 0x66, 0xF2, 0xF3):
                 return None
         elif second == 0x5B:
-            if mandatory != 0:
+            if mandatory not in (0, 0x66, 0xF3):
+                return None
+        elif second == 0xE6:
+            if mandatory not in (0x66, 0xF2, 0xF3):
                 return None
         elif mandatory not in (0xF2, 0xF3):
             return None
@@ -2172,9 +2175,16 @@ def _decode_sse(window, address, length, rex, width, mandatory, second):
                                          (operand, reg) + widths, next_rip),
                     False)
         if second == 0x5B:
-            return (length, _call_method("_convert_packed_int_to_float",
-                                         (operand, reg, 32, 32), next_rip),
-                    False)
+            if mandatory == 0:
+                return (length, _call_method("_convert_packed_int_to_float",
+                                             (operand, reg, 32, 32), next_rip), False)
+            return (length, _call_method("_convert_packed_float_to_int",
+                                         (operand, reg, 32, 32, mandatory == 0xF3),
+                                         next_rip), False)
+        if second == 0xE6:
+            return (length, _call_method("_convert_dword_double",
+                                         (operand, reg, mandatory == 0xF3,
+                                          mandatory == 0x66), next_rip), False)
         fp_width = 64 if mandatory == 0xF2 else 32
         register_width = 64 if rex & 8 else 32
         if second == 0x2A:

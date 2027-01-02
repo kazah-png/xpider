@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Execute legacy packed CVTPS2DQ/CVTTPS2DQ and CVTDQ2PD/CVTPD2DQ/CVTTPD2DQ
+  directly in decoded Python and the portable native core. Retain the
+  fixed conversion mode, exact m64/m128 sources, integer indefinite
+  values, cleared narrow-result lanes and preserved upper YMM halves.
+
 - Sample packed unsigned R11G11B10 and shared-exponent R9G9B9E5
   texture views with exact linear-byte projection, including subnormal,
   infinity and NaN handling for independent exponents. Preserve four-byte
