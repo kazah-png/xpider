@@ -3104,6 +3104,22 @@ without exposing or enumerating another real Windows heap.
   handle creation, alias generation or file cursor changes occur.
   An ASCII relative name stays ASCII even within a wide-only directory,
   unlike an absolute canonical-output query.
+- [`kernel32!CreateFile2`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfile2)
+  opens the same explicit immutable files and, in tree mode only,
+  directories with the existing directory marker. Four ordinary Win64
+  arguments and the fifth optional pointer select the UTF-16 path,
+  access, share, disposition and
+  [CREATEFILE2_EXTENDED_PARAMETERS](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/ns-fileapi-createfile2_extended_parameters).
+  Null uses zero attributes/flags. Otherwise snapshot the complete
+  32-byte x64 record (four DWORDs: size=32, attributes, flags, QoS;
+  two QWORDs: security attributes and template). Allow attributes 0,
+  NORMAL or READONLY only; flags zero or the existing
+  BACKUP_SEMANTICS directory marker only. QoS and both QWORDs must be
+  zero. Reject unsupported fields and incomplete spans before opening.
+  Reuse CreateFileW's OPEN_EXISTING, read-only access/share rules,
+  identity, quota, checked name handling, independent open cursor and
+  error semantics. No new namespace, host file access, security
+  descriptor or privilege, async I/O or file creation is introduced.
 - [`kernel32!CreateFileW`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)
   resolves a guest path to its base name (full canonical relative path
   in tree mode) and reads all seven Win64

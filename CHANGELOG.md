@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Open existing immutable virtual files or explicit tree directories
+  through CreateFile2, with a checked optional 32-byte x64 parameter
+  record and fifth Win64 argument. Reuse existing named-open rights,
+  sharing, cursor and identity semantics; do not introduce host access.
+
 - Install selected controller V5 filter profiles as one checked bank
   at a shared guest tick, with due script events under the old bank,
   independent latch rules and one final publication per selected slot.

@@ -72,6 +72,7 @@ FILE_READ_ATTRIBUTES = 0x80
 FILE_READ_DATA = 1
 FILE_LIST_DIRECTORY = FILE_READ_DATA
 FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+CREATEFILE2_LAYOUT = struct.Struct("<4I2Q")
 FILE_TYPE_DISK = 1
 VOLUME_NAME_DOS = 0
 VOLUME_NAME_NONE = 4
@@ -1292,6 +1293,27 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             name, readable=read_data, read_attributes=read_attributes, share=share)
         return fail(error, INVALID_HANDLE) if error else handle
 
+    def create_file2(name_pointer=0, access=0, share=0, disposition=0, params=0, *_rest):
+        # Modern opening ABI for the same immutable manifest. Snapshot and
+        # validate the optional x64 parameter record before allocating a
+        # reference, and never admit a new access right or namespace.
+        if (type(name_pointer) is not int or not 0 < name_pointer < 1 << 64
+                or any(type(value) is not int or not 0 <= value < 1 << 64
+                       for value in (access, share, disposition, params))):
+            return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
+        flags = attributes = 0
+        if params:
+            try:
+                size, attributes, flags, qos, security, template = CREATEFILE2_LAYOUT.unpack(
+                    memory.read(params, CREATEFILE2_LAYOUT.size))
+            except MemoryFault:
+                return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
+            if (size != CREATEFILE2_LAYOUT.size or qos or security or template
+                    or attributes not in (0, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY)
+                    or flags not in (0, FILE_FLAG_BACKUP_SEMANTICS)):
+                return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE)
+        return create_file(name_pointer, access, share, 0, disposition, attributes | flags, 0)
+
     def reopen_file(handle, access, share, flags):
         # Only zero flags and the existing synthetic read-only rights
         # are modeled. No backup/privilege, write or other open flags.
@@ -2161,6 +2183,7 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
     callbacks = {
         ("kernel32.dll", "ReOpenFile"): reopen_file,
         ("kernel32.dll", "OpenFileById"): open_file_by_id,
+        ("kernel32.dll", "CreateFile2"): create_file2,
         ("kernel32.dll", "CreateFileW"): create_file,
         ("kernel32.dll", "CreateFileA"): partial(create_file, wide=False),
         ("kernel32.dll", "ReadFile"): read_file,
@@ -2258,7 +2281,7 @@ FILE_TREE_SYMBOLS = ("GetCurrentDirectoryW", "SetCurrentDirectoryW", "GetFullPat
                      "GetDiskFreeSpaceW", "GetDiskFreeSpaceA",
                      "GetDiskFreeSpaceExW", "GetDiskFreeSpaceExA",
                      "GetDiskSpaceInformationW", "GetDiskSpaceInformationA")
-FILE_SYMBOLS = ("CreateFileW", "CreateFileA", "ReOpenFile", "OpenFileById", "ReadFile", "LockFile", "UnlockFile", "LockFileEx", "UnlockFileEx", "SetFilePointer", "SetFilePointerEx",
+FILE_SYMBOLS = ("CreateFileW", "CreateFileA", "CreateFile2", "ReOpenFile", "OpenFileById", "ReadFile", "LockFile", "UnlockFile", "LockFileEx", "UnlockFileEx", "SetFilePointer", "SetFilePointerEx",
                 "GetFileSize", "GetFileSizeEx", "GetFileType", "GetFileAttributesW",
                 "GetFileAttributesA", "GetFileAttributesExW", "GetFileAttributesExA",
                 "GetCompressedFileSizeW", "GetCompressedFileSizeA", "GetFileTime", "GetFileInformationByHandle",

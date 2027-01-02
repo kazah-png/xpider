@@ -739,7 +739,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                             "FindFirstFileExW", "FindFirstFileExA", "SearchPathW", "SearchPathA",
                             "LockFileEx", "OpenFileById"):
                 callback = StackArgumentService(callback, 2)
-            elif key[1] in ("ReadFile", "LockFile", "UnlockFile", "UnlockFileEx", "MapViewOfFile",
+            elif key[1] in ("CreateFile2", "ReadFile", "LockFile", "UnlockFile", "UnlockFileEx", "MapViewOfFile",
                             "GetDiskFreeSpaceW", "GetDiskFreeSpaceA"):
                 callback = StackArgumentService(callback, 1)
             for address in file_addresses.get(key[1], ()):
