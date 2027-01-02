@@ -8013,6 +8013,22 @@ without exposing or enumerating another real Windows heap.
   named XInput state revisions. This is purely a synthetic timing
   policy, not native timing, real HID input, host hooks or physical
   controller interaction.
+- Synthetic `input.dll!GetXInputRepeatSchedule(address, size)` writes
+  one exact 1,176-byte observation of the virtual held-key schedule.
+  The low DWORD size must equal that extent; the entire writable span
+  is checked before observing the clock or processing due events. A
+  24-byte `<Q4I>` header contains the observed virtual tick, repeat
+  delay, repeat period, active entry count and XInput enabled flag.
+  Up to 72 packed `<IHHQ>` records contain slot, VK_PAD key, reserved
+  zero and next absolute virtual microsecond deadline, sorted by slot
+  and key; unused records are entirely zero. A successful observation
+  returns one after one synchronization and never dequeues the FIFO,
+  changes requested timers or alters packet revisions except for normal
+  due events. Disabled repeat or XInput yields an empty schedule; a
+  clock or outstanding deadline outside unsigned QWORD range returns
+  zero without publishing a partial record. Already processed virtual
+  events are not rolled back. This is diagnostic synthetic metadata,
+  not access to a physical controller or host input timing.
 - Synthetic `input.dll!ReadXInputKeystrokes(index, address, capacity)`
   and `PeekXInputKeystrokes(index, address, capacity)` use the same
   shared cross-slot FIFO as named XInputGetKeystroke. Checked low DWORD

@@ -106,6 +106,13 @@ _XINPUT_KEYS = ((0x1000, 0x5800), (0x2000, 0x5801), (0x4000, 0x5802),
                 (0x0001, 0x5810), (0x0002, 0x5811), (0x0004, 0x5812),
                 (0x0008, 0x5813), (0x0010, 0x5814), (0x0020, 0x5815),
                 (0x0040, 0x5816), (0x0080, 0x5817))
+# Fixed observation of the bounded held-key schedule (14 digital keys,
+# two triggers and at most one direction per stick, for each slot).
+XINPUT_REPEAT_SCHEDULE_HEADER = struct.Struct("<Q4I")
+XINPUT_REPEAT_SCHEDULE_RECORD = struct.Struct("<IHHQ")
+MAX_XINPUT_REPEAT_RECORDS = MAX_CONTROLLERS * (len(_XINPUT_KEYS) + 4)
+XINPUT_REPEAT_SCHEDULE_BYTES = (XINPUT_REPEAT_SCHEDULE_HEADER.size +
+                               MAX_XINPUT_REPEAT_RECORDS * XINPUT_REPEAT_SCHEDULE_RECORD.size)
 # Synthetic axis classification uses the public XInput threshold magnitudes.
 # One direction per stick, not radial native device quantization.
 _XINPUT_STICK_DIRECTIONS = {
@@ -523,6 +530,23 @@ class InputDevice:
 
     def xinput_repeat_config(self) -> tuple[int, int]:
         return self._xinput_repeat
+
+    def xinput_repeat_schedule(self) -> bytes | None:
+        """Observe the next outstanding synthetic repeat for each held key."""
+        tick = int(self.now())
+        if not 0 <= tick <= _MAX_U64:
+            return None
+        self._sync_to(tick)
+        entries = sorted(self._xinput_repeat_due.items())
+        if (len(entries) > MAX_XINPUT_REPEAT_RECORDS
+                or any(not 0 <= due <= _MAX_U64 for _, due in entries)):
+            return None
+        delay, period = self._xinput_repeat
+        header = XINPUT_REPEAT_SCHEDULE_HEADER.pack(
+            tick, delay, period, len(entries), int(self._xinput_enabled))
+        records = b"".join(XINPUT_REPEAT_SCHEDULE_RECORD.pack(slot, key, 0, due)
+                           for (slot, key), due in entries)
+        return header + records + bytes(XINPUT_REPEAT_SCHEDULE_BYTES - len(header) - len(records))
 
     def _record_xinput_repeats(self, tick: int) -> None:
         # Count all owed repeats without stepping through an arbitrarily
@@ -1525,7 +1549,7 @@ INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
                  "ReadControllerFilteredPacketEvents", "GetControllerFilteredPacketEventStats",
                  "ReadControllerFilteredButtonEvent", "ReadControllerFilteredButtonEvents",
                  "GetControllerFilteredButtonEventStats",
-                 "SetXInputKeyRepeat", "GetXInputKeyRepeat",
+                 "SetXInputKeyRepeat", "GetXInputKeyRepeat", "GetXInputRepeatSchedule",
                  "ReadXInputKeystrokes", "PeekXInputKeystrokes", "GetXInputKeystrokeStats")
 EVENT_CONFIRMATION_SYMBOLS = tuple(verb + "Controller" + view + kind + "Events"
                                    for verb in ("Peek", "Acknowledge")
@@ -1590,6 +1614,21 @@ def input_services(device: InputDevice, memory):
             return 0
         try:
             memory.write(pointer, struct.pack("<II", *device.xinput_repeat_config()))
+        except MemoryFault:
+            return 0
+        return 1
+
+    def get_xinput_repeat_schedule(pointer=0, size=0, *_rest):
+        if (type(pointer) is not int or not 0 < pointer <= _MAX_U64 or memory is None
+                or type(size) is not int or not 0 <= size <= _MAX_U64
+                or (size & 0xFFFFFFFF) != XINPUT_REPEAT_SCHEDULE_BYTES):
+            return 0
+        try:
+            memory.check_write(pointer, XINPUT_REPEAT_SCHEDULE_BYTES)
+            record = device.xinput_repeat_schedule()
+            if record is None:
+                return 0
+            memory.write(pointer, record)
         except MemoryFault:
             return 0
         return 1
@@ -2255,6 +2294,7 @@ def input_services(device: InputDevice, memory):
         **{key: xinput_get_dsound_audio_device_guids for key in XINPUT_AUDIO_KEYS[1:]},
         ("input.dll", "SetXInputKeyRepeat"): set_xinput_key_repeat,
         ("input.dll", "GetXInputKeyRepeat"): get_xinput_key_repeat,
+        ("input.dll", "GetXInputRepeatSchedule"): get_xinput_repeat_schedule,
         ("input.dll", "ReadXInputKeystrokes"): xinput_keystroke_batch,
         ("input.dll", "PeekXInputKeystrokes"):
             lambda *args: xinput_keystroke_batch(*args, consume=False),

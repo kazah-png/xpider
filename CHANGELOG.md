@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Observe the bounded synthetic XInput held-key repeat schedule in
+  one checked fixed-size record, with sorted next virtual deadlines,
+  current configuration and zero-filled unused entries. Process the
+  virtual timeline once without draining keystrokes.
+
 - Query the temporary directory through GetTempPathA/W using the
   current explicit guest TMP, TEMP, USERPROFILE order and synthetic
   Windows-directory fallback. Return exact character counts and
