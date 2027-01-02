@@ -4701,6 +4701,23 @@ without exposing or enumerating another real Windows heap.
   modifiers and unused fields are rejected. This deterministic
   result is not a claim about hardware approximation bits,
   programmable FP mode, exception flags or a physical GPU.
+  Ordinary [V_RCP_F32](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=149)
+  and [V_RCP_F16](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=155)
+  use VOP1 opcodes 42 and 84, promoted VOP3A 426 and 468. The
+  unmodified encodings match the [LLVM 19.1.7 GFX10 assembly fixture](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/test/MC/AMDGPU/gfx10_asm_vop1.s).
+  The synthetic reciprocal of each finite nonzero lane is computed
+  by dividing exact integers on the destination significand grid,
+  with a single nearest-even rounding, including overflow and
+  the normal/subnormal boundary. FP32 flushes subnormal operands
+  and results to signed zero (a flushed input reciprocates to
+  signed infinity); FP16 retains subnormals in both directions.
+  Signed zeros and infinities exchange with signs preserved, and
+  NaNs give the canonical arithmetic NaN. Binary16 takes the low
+  source half, converts typed inline constants at half precision,
+  and clears the high half only in active destinations. The
+  ordinary forms preserve inactive lanes and VCC/SCC and reject
+  input/output modifiers. Deterministic reference values are not a
+  claim of hardware approximation bit parity or FP exception modes.
   Four unmodified [VOP2 FP16 arithmetic forms](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=143)
   (`V_ADD_F16`, `V_SUB_F16`, `V_SUBREV_F16`, `V_MUL_F16`,
   opcodes 50–53 and corresponding VOP3A 306–309) evaluate the

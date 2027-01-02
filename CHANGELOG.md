@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Execute ordinary GFX10 binary32 and binary16 reciprocals using
+  exact integer division and one nearest-even rounding. Both
+  compact and promoted unmodified encodings handle signed zero,
+  infinity, NaNs, precision-specific denormals and masked lanes.
+
 - Read the fixed virtual processor index through register-only RDPID
   across the interpreter, decoded JIT and native core. The whole
   destination is cleared independently of operand size; no host
