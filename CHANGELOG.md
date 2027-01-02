@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Execute ordinary GFX10 binary32 and binary16 reciprocal square
+  roots in compact and promoted forms, with one nearest-even rounding
+  from exact integer squared-grid comparisons rather than a rounded
+  intermediate root. Preserve the fixed signed-zero and denormal
+  conventions and the inactive lanes.
+
 - Report fixed synthetic Windows and system directory paths through
   the three A/W system-directory query pairs. Count characters, not
   bytes, and return the required capacity without truncating output;

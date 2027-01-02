@@ -4734,6 +4734,24 @@ without exposing or enumerating another real Windows heap.
   ordinary forms preserve inactive lanes and VCC/SCC and reject
   input/output modifiers. Deterministic reference values are not a
   claim of hardware approximation bit parity or FP exception modes.
+  Ordinary [V_RSQ_F32](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=150)
+  and V_RSQ_F16 use VOP1 opcodes 46 and 86 and promoted VOP3A
+  430 and 470. Both unmodified encodings match the same
+  [LLVM 19.1.7 GFX10 assembly fixture](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/test/MC/AMDGPU/gfx10_asm_vop1.s).
+  For positive finite inputs compute the reciprocal square root
+  directly: represent its squared destination-grid magnitude as
+  an integer ratio, take the floor root and compare the squared
+  midpoint exactly before one nearest-even rounding. Both result
+  formats are normal for admitted positive finite inputs. FP32
+  flushes subnormal operands to their signed zero; FP16 retains
+  subnormal inputs. A signed zero gives a signed infinity,
+  positive infinity gives positive zero, and negative nonzero
+  values and NaNs give the canonical arithmetic NaN. Binary16
+  consumes the low half, uses half-typed inline constants and
+  clears high halves of active destinations. Other EXEC lanes and
+  VCC/SCC remain unchanged; source/output modifiers are rejected.
+  The deterministic mathematical result is not a hardware
+  approximation, configurable exception or physical GPU claim.
   Four unmodified [VOP2 FP16 arithmetic forms](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=143)
   (`V_ADD_F16`, `V_SUB_F16`, `V_SUBREV_F16`, `V_MUL_F16`,
   opcodes 50–53 and corresponding VOP3A 306–309) evaluate the

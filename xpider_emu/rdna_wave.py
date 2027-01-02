@@ -264,6 +264,7 @@ V_CEIL_F32 = 34
 V_RNDNE_F32 = 35
 V_FLOOR_F32 = 36
 V_RCP_F32 = 42
+V_RSQ_F32 = 46
 V_SQRT_F32 = 51
 V_NOT_B32 = 55
 V_BFREV_B32 = 56
@@ -278,6 +279,7 @@ SHORT_TO_HALF = frozenset((V_CVT_F16_U16, V_CVT_F16_I16))
 HALF_TO_SHORT = frozenset((V_CVT_U16_F16, V_CVT_I16_F16))
 V_RCP_F16 = 84
 V_SQRT_F16 = 85
+V_RSQ_F16 = 86
 V_FREXP_MANT_F16, V_FREXP_EXP_I16_F16 = 89, 90
 V_FLOOR_F16, V_CEIL_F16, V_TRUNC_F16 = 91, 92, 93
 V_RNDNE_F16, V_FRACT_F16 = 94, 95
@@ -988,6 +990,44 @@ def _reciprocal_float(word: int, half: bool) -> int:
     return sign | ((grid_exponent + bias) << fraction_bits) | (rounded & fraction_mask)
 
 
+def _reciprocal_sqrt_float(word: int, half: bool) -> int:
+    """Round 1/sqrt(x) directly, without rounding an intermediate root."""
+    fraction_bits, exponent_bits, bias = (10, 5, 15) if half else (23, 8, 127)
+    sign_mask = 1 << (fraction_bits + exponent_bits)
+    exponent_max = (1 << exponent_bits) - 1
+    fraction_mask = (1 << fraction_bits) - 1
+    sign = word & sign_mask
+    fraction = word & fraction_mask
+    exponent = (word >> fraction_bits) & exponent_max
+    infinity = exponent_max << fraction_bits
+    nan = infinity | (1 << (fraction_bits - 1))
+    # Ordinary FP32 flushes input denormals; FP16 retains them.
+    if exponent == 0 and (not fraction or not half):
+        return sign | infinity
+    if sign or (exponent == exponent_max and fraction):
+        return nan
+    if exponent == exponent_max:
+        return 0
+    significand = ((1 << fraction_bits) | fraction) if exponent else fraction
+    scale = max(1, exponent) - bias - fraction_bits
+    # floor(log2(1/x)) = -scale-ceil(log2(significand)).
+    # Halve that floor to get the output exponent. Every positive
+    # finite input supported here has a normal reciprocal square root.
+    result_exponent = (-scale - (significand - 1).bit_length()) // 2
+    # In squared destination-grid units y*y is exactly num/den.
+    power = 2 * (fraction_bits - result_exponent) - scale
+    numerator = 1 << max(power, 0)
+    denominator = significand << max(-power, 0)
+    rounded = math.isqrt(numerator // denominator)
+    midpoint = denominator * (2 * rounded + 1) ** 2
+    if 4 * numerator > midpoint or (4 * numerator == midpoint and rounded & 1):
+        rounded += 1
+    if rounded == 1 << (fraction_bits + 1):
+        rounded >>= 1
+        result_exponent += 1
+    return ((result_exponent + bias) << fraction_bits) | (rounded & fraction_mask)
+
+
 def _reverse_bits(value: int) -> int:
     for shift, mask in ((1, 0x55555555), (2, 0x33333333), (4, 0x0F0F0F0F),
                         (8, 0x00FF00FF), (16, 0x0000FFFF)):
@@ -1016,6 +1056,7 @@ UNARY_VOP1 = {V_MOV_B32: "move",
               **dict.fromkeys(FLOAT_ROUND, "float-round"),
               V_SQRT_F32: "sqrt-float", V_SQRT_F16: "sqrt-float",
               V_RCP_F32: "rcp-float", V_RCP_F16: "rcp-float",
+              V_RSQ_F32: "rsq-float", V_RSQ_F16: "rsq-float",
               **dict.fromkeys(HALF_ROUND, "half-round"),
               **dict.fromkeys(HALF_DECOMPOSE, "half-decompose"),
               **dict.fromkeys(FLOAT_DECOMPOSE, "float-decompose"),
@@ -2439,6 +2480,11 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
             if half and src0 in FLOAT_INLINE:
                 left = (single_to_half(FLOAT_INLINE[src0], 0),) * WAVE_LANES
             values = tuple(_reciprocal_float(a, half) for a in left)
+        elif kind == "rsq-float":
+            half = op == V_RSQ_F16
+            if half and src0 in FLOAT_INLINE:
+                left = (single_to_half(FLOAT_INLINE[src0], 0),) * WAVE_LANES
+            values = tuple(_reciprocal_sqrt_float(a, half) for a in left)
         elif kind == "half-round":
             if src0 in FLOAT_INLINE:
                 left = (single_to_half(FLOAT_INLINE[src0], 0),) * WAVE_LANES
