@@ -682,7 +682,7 @@ def create_pe_cpu(image: PEImage, services=None, *, load_base=None,
                                                   set_last_error=last_error_setter,
                                                   environment_pointer=PROCESS_PARAMS_BASE + 0x80,
                                                   standard_handles_address=PROCESS_PARAMS_BASE + 0x20).items():
-            if key[1] in ("MultiByteToWideChar", "FindStringOrdinal"):
+            if key[1] in ("MultiByteToWideChar", "FindStringOrdinal", "LCMapStringA", "LCMapStringW"):
                 callback = StackArgumentService(callback, 2)
             elif key[1] == "CompareStringOrdinal":
                 callback = StackArgumentService(callback, 1)

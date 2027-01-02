@@ -1,7 +1,7 @@
-"""Bounded explicit UTF-8/UTF-16LE conversions and ordinal guest text.
+"""Bounded explicit UTF-8/UTF-16LE conversions and invariant guest text.
 
-Only the explicit UTF-8 code page and ASCII ordinal case mapping are
-modeled. No locale, ACP, OEMCP or host-provided text behavior is queried.
+Only the explicit UTF-8 code page and ASCII ordinal/invariant case mapping
+are modeled. No locale, ACP, OEMCP or host-provided text behavior is queried.
 """
 
 import struct
@@ -10,8 +10,11 @@ from .memory import MemoryFault
 
 TEXT_SYMBOLS = ("MultiByteToWideChar", "WideCharToMultiByte",
                 "lstrlenA", "lstrlenW", "CompareStringOrdinal", "FindStringOrdinal",
-                "IsValidCodePage", "GetCPInfo", "GetCPInfoExA", "GetCPInfoExW")
+                "IsValidCodePage", "GetCPInfo", "GetCPInfoExA", "GetCPInfoExW",
+                "LCMapStringA", "LCMapStringW")
 CP_UTF8 = 65001
+LOCALE_INVARIANT = 0x7f
+LCMAP_LOWERCASE, LCMAP_UPPERCASE = 0x100, 0x200
 # Descriptive metadata of the only admitted encoding. UTF-8 has no
 # DBCS lead-byte pairs. The name is fixed, not a localized host string.
 CPINFO_UTF8 = struct.pack("<I2s12x2x", 4, b"?")
@@ -158,6 +161,46 @@ def text_services(memory, *, set_last_error=None):
             return fail(ERROR_INVALID_PARAMETER)
         return convert(code_page, flags, source, count, output, capacity, wide_to_utf8=True)
 
+    def map_invariant_string(locale=0, flags=0, source=0, count=0,
+                             output=0, capacity=0, *_args, width):
+        locale, flags, count, capacity = map(_dword, (locale, flags, count, capacity))
+        if (locale != LOCALE_INVARIANT or count is None or capacity is None
+                or capacity > 0x7fffffff):
+            return fail(ERROR_INVALID_PARAMETER)
+        if flags not in (LCMAP_LOWERCASE, LCMAP_UPPERCASE):
+            return fail(ERROR_INVALID_FLAGS)
+        # LCMapString's signed negative count denotes a terminated string
+        # (not just -1). Other text APIs retain their existing count rules.
+        if count & 0x80000000:
+            count = 0xffffffff
+        try:
+            raw = _counted_input(memory, source, count, width)
+            decoded = raw.decode("ascii" if width == 1 else "utf-16-le")
+        except (MemoryFault, ValueError):
+            return fail(ERROR_INVALID_PARAMETER)
+        if not decoded.isascii():
+            return fail(ERROR_INVALID_PARAMETER)
+        # Case changes in this admitted domain are fixed-width, including
+        # counted NULs. A complete source is frozen before exact in-place
+        # mapping or output to a disjoint span.
+        mapped = decoded.lower() if flags == LCMAP_LOWERCASE else decoded.upper()
+        result = mapped.encode("ascii" if width == 1 else "utf-16-le")
+        required = len(result) // width
+        if not capacity:
+            return required
+        if (type(output) is not int or not 0 < output <= (1 << 64)-len(result)
+                or (output != source and source < output + len(result)
+                    and output < source + len(raw))):
+            return fail(ERROR_INVALID_PARAMETER)
+        if capacity < required:
+            return fail(ERROR_INSUFFICIENT_BUFFER)
+        try:
+            memory.check_write(output, len(result))
+            memory.write(output, result)
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        return required
+
     def string_length(pointer=0, *_args, width):
         # Both APIs explicitly accept null; count raw bytes or WCHARs,
         # not decoded Unicode scalars or host code-page characters.
@@ -223,4 +266,6 @@ def text_services(memory, *, set_last_error=None):
             ("kernel32.dll", "IsValidCodePage"): is_valid_code_page,
             ("kernel32.dll", "GetCPInfo"): get_cp_info,
             ("kernel32.dll", "GetCPInfoExA"): lambda *args: get_cp_info_ex(*args, wide=False),
-            ("kernel32.dll", "GetCPInfoExW"): lambda *args: get_cp_info_ex(*args, wide=True)}
+            ("kernel32.dll", "GetCPInfoExW"): lambda *args: get_cp_info_ex(*args, wide=True),
+            ("kernel32.dll", "LCMapStringA"): lambda *args: map_invariant_string(*args, width=1),
+            ("kernel32.dll", "LCMapStringW"): lambda *args: map_invariant_string(*args, width=2)}

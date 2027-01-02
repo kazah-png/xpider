@@ -2301,6 +2301,29 @@ available; the runtime does not require host ADX or change CPUID.
   zero/87 and successful queries preserve last error. ACP/OEM aliases
   are not resolved, and no new conversion or host locale is exposed.
 
+- [LCMapStringW](https://learn.microsoft.com/en-us/windows/win32/api/winnls/nf-winnls-lcmapstringw)
+  and its [A alias](https://learn.microsoft.com/en-us/windows/win32/api/winnls/nf-winnls-lcmapstringa)
+  admit only the explicit invariant LCID 0x7f and one of LCMAP_LOWERCASE
+  (0x100) or LCMAP_UPPERCASE (0x200). The bounded subset uses ASCII
+  characters only, as single bytes or UTF-16LE WCHARs, changing only
+  the selected alphabetic range; every other admitted code unit,
+  including counted NUL, is retained. Non-ASCII or malformed Unicode,
+  other locales, linguistic casing, sort keys and code-page aliases
+  are unsupported. Low DWORD flags and counts are checked; a positive
+  source count reads at most 64 KiB in one span, and any signed negative
+  count requests a complete NUL-terminated input within that bound.
+  The result includes a consumed terminator and does not append one
+  to a counted prefix. Zero output capacity probes the exact required
+  character count without accessing the destination; nonzero capacity
+  must fit the whole result. A complete source is snapshotted before
+  publication, permitting exact in-place mapping or disjoint storage,
+  but not partial overlap. No partial output on failure. Invalid
+  parameters, source text or spans return 0/87, unsupported flags
+  0/1004 and short capacity 0/122. Success returns the exact character
+  count and preserves last error. Both fifth/sixth arguments are read
+  from the guest stack under the environment opt-in. No host locale,
+  normalization, sorting, or ANSI code-page lookup is added.
+
 ## Bounded ordinal text queries
 
 - The same environment opt-in exposes

@@ -9591,3 +9591,20 @@ signed zeros, NaN and infinity rules, complete memory spans and
 prefix rejection. CPU stays 41%, recompiler 98%, weighted 57.95%
 (58.0% displayed): direct execution of already modeled instructions,
 not a new CPU mode or complete FP exception environment.
+
+
+### Fixed invariant ASCII string mapping
+
+The environment opt-in now includes LCMapStringA/W for the explicit
+invariant LCID and ordinary ASCII uppercase/lowercase operations.
+Counted input and any signed negative terminated count retain all
+consumed units, with exact sizing, checked in-place mapping or
+disjoint output and no partial writes on failure. No host locale,
+linguistic transformation or ANSI code-page lookup.
+[Five regressions](../tests/test_text_invariant_map.py) cover all
+ASCII units and seeded sequences, every rejected non-ASCII BMP/byte
+input, terminated and in-place transformations, exact spans and
+64-KiB bounds, and repeated authored six-argument imports through
+all four engines. Kernel stays 50%, weighted 57.95% (58.0%
+displayed): a bounded case transformation adjoining existing
+ASCII ordinal text and explicit UTF-8 conversion, not general NLS.

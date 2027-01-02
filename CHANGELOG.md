@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Map explicit invariant ASCII strings to uppercase or lowercase
+  through LCMapStringA/W, retaining counted NULs and supporting
+  exact length probes and in-place snapshots. Validate source,
+  flags, capacity and complete output before publication; reject
+  partial overlaps, other locales and non-ASCII text.
+
 - Decode twelve legacy SSE SQRT/MIN/MAX PS/PD/SS/SD forms directly
   in the Python JIT and portable native core. Reuse existing
   arithmetic and checked scalar/packed reads; preserve old scalar
