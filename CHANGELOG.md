@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Coordinate synthetic pause and start-delay gates across up to
+  eight distinct live voices at one output boundary, validating
+  every record before synchronization. Observe the shared frame,
+  live mask and all eight transport-state slots in one exact
+  snapshot; retain the individual controls, queues and counters.
+
 - Map explicit invariant ASCII strings to uppercase or lowercase
   through LCMapStringA/W, retaining counted NULs and supporting
   exact length probes and in-place snapshots. Validate source,

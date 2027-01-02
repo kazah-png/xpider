@@ -7025,6 +7025,31 @@ without exposing or enumerating another real Windows heap.
   repeated playback after a rewind. Linear and box lookahead use the
   selected phase immediately. There is no cross-buffer seek,
   resurrection of a finished/stopped buffer or native audio API.
+- `SetVoicePlaybackGates(address, count)` installs pause and delay
+  controls across one to eight distinct live voices at the same
+  reached output-frame boundary. The low DWORD count selects
+  contiguous 16-byte little-endian records: DWORD handle, paused
+  (exactly 0 or 1), delay (0..480000 output frames), reserved zero.
+  Validate every live handle, unique selection, complete readable
+  record span and final constituent before synchronizing once.
+  Each selected voice receives both controls without intermediate
+  playback; other voices are untouched except ordinary elapsed
+  playback. Delay still elapses even during pause, and no source
+  cursor, queue, rate, routing or completion is directly edited.
+  This permits coordinated starts/resumes despite separate guest
+  instruction times; no physical audio device is involved.
+- `GetVoiceGroupState(output, size)` reports all eight possible
+  voice handles at one reached boundary. Low DWORD size is exactly
+  400 bytes: a QWORD absolute next output-frame index, DWORD live
+  mask (bits 0..7 represent handles 1..8), reserved DWORD zero,
+  then eight consecutive 48-byte VoiceState records in handle
+  order. Missing slots are entirely zero; idle live slots retain
+  their ordinary state (including rate and pause/delay). Reuse
+  the same state layout as the individual getter and do not consume
+  completions. Validate the entire writable span before one sync;
+  if the absolute frame cannot fit a QWORD, write nothing. Both
+  group calls return 1 for success or 0 for invalid arguments.
+  Handles retain their existing reuse semantics, not generations.
 - `GetVoiceState(handle, output, size)` supplies one coherent
   snapshot after synchronizing to the current guest clock. The low
   DWORD of size must equal 48; the output is a little-endian record

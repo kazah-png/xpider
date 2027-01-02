@@ -47,6 +47,9 @@ RESAMPLE_BOX = 2
 VOICE_ACTIVE, VOICE_PAUSED, VOICE_LOOPING, VOICE_DELAYED = (1, 2, 4, 8)
 VOICE_STATE_LAYOUT = struct.Struct("<8I2Q")
 VOICE_STATE_BYTES = VOICE_STATE_LAYOUT.size
+VOICE_GATE_RECORD = struct.Struct("<4I")  # handle, paused, delay, reserved
+VOICE_GROUP_HEADER = struct.Struct("<QII")  # frame, live handle mask, reserved
+VOICE_GROUP_STATE_BYTES = VOICE_GROUP_HEADER.size + MAX_VOICES * VOICE_STATE_BYTES
 # Output boundary, flags, pending count, fractional source numerator,
 # denominator, whole remaining source frames, remaining output frames.
 VOICE_HORIZON_LAYOUT = struct.Struct("<Q4I2Q")
@@ -1064,6 +1067,27 @@ class AudioDevice:
         voice.paused = bool(paused)
         return True
 
+    def set_voice_playback_gates(self, records) -> bool:
+        """Publish pause and delay for distinct live voices at one output boundary."""
+        if not isinstance(records, (tuple, list)) or not 1 <= len(records) <= MAX_VOICES:
+            return False
+        plans, seen = [], set()
+        for record in records:
+            if (not isinstance(record, (tuple, list)) or len(record) != 4
+                    or any(type(value) is not int for value in record)):
+                return False
+            handle, paused, delay, reserved = record
+            voice = self._completion_voice(handle)
+            if (voice is None or handle in seen or paused not in (0, 1)
+                    or not 0 <= delay <= MAX_START_DELAY_FRAMES or reserved != 0):
+                return False
+            seen.add(handle)
+            plans.append((voice, bool(paused), delay))
+        self.sync()
+        for voice, paused, delay in plans:
+            voice.paused, voice.start_delay = paused, delay
+        return True
+
     def _admit(self, handle, pcm, frames, *, channels, sample_bytes, tag,
                float32=False, float64=False, planar=False, append=False, loop=False,
                loop_region=None, play_region=None):
@@ -1642,6 +1666,10 @@ class AudioDevice:
         if voice is None:
             return None
         self.sync()
+        return self._voice_state_snapshot(voice)
+
+    @staticmethod
+    def _voice_state_snapshot(voice):
         flags = ((VOICE_ACTIVE if voice.active else 0)
                  | (VOICE_PAUSED if voice.paused else 0)
                  | (VOICE_LOOPING if voice.loop else 0)
@@ -1650,6 +1678,13 @@ class AudioDevice:
                           voice.phase, voice.source_rate, voice.start_delay,
                           voice.resampling_mode, voice.consumed_frames,
                           voice.completed_buffers)
+
+    def voice_group_state(self) -> tuple[int, tuple[VoiceState | None, ...]]:
+        """One reached frame and all eight handle-indexed optional state records."""
+        self.sync()
+        return self.rendered, tuple(self._voice_state_snapshot(self.voices[handle])
+                                    if handle in self.voices else None
+                                    for handle in range(1, MAX_VOICES + 1))
 
     def queue_state(self, handle: int) -> VoiceQueueState | None:
         """Synchronize once, then observe active and pending buffer metadata."""
@@ -1904,6 +1939,7 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "SetVoiceOutputMatrixRamp", "SetVoiceAutomationProfile",
                  "SetVoicePaused", "SetVoiceSampleRate", "SetVoiceSampleRateRamp",
                  "SetVoiceResamplingMode", "SetVoiceLoopRegion", "SetVoiceStartDelay", "VoicePosition",
+                 "SetVoicePlaybackGates", "GetVoiceGroupState",
                  "FramesRendered", "GetVoiceState", "GetVoiceQueueState", "GetVoiceSourceFormats", "GetVoiceAutomationState", "GetVoicePlaybackHorizon",
                  "ReadVoiceCompletion", "ReadVoiceCompletions", "PeekVoiceCompletions", "AcknowledgeVoiceCompletions", "GetVoiceCompletionStats", "FlushVoiceQueue", "CancelVoiceQueuedRange", "CancelVoiceQueuedTag", "StopVoice",
                  "SetVoicePosition", "SetVoiceLoopCount", "VoiceLoopCount") + tuple(
@@ -2434,6 +2470,36 @@ def audio_services(device: AudioDevice, memory):
     def set_voice_start_delay(handle=0, frames=0, *_rest):
         return int(device.set_start_delay(handle, frames & 0xFFFFFFFF))
 
+    def set_voice_playback_gates(pointer=0, count=0, *_rest):
+        count = bus_dword(count)
+        if (memory is None or type(pointer) is not int or pointer <= 0
+                or count is None or not 1 <= count <= MAX_VOICES):
+            return 0
+        try:
+            records = tuple(VOICE_GATE_RECORD.iter_unpack(
+                memory.read(pointer, count * VOICE_GATE_RECORD.size)))
+        except MemoryFault:
+            return 0
+        return int(device.set_voice_playback_gates(records))
+
+    def get_voice_group_state(pointer=0, size=0, *_rest):
+        if (memory is None or type(pointer) is not int or pointer <= 0
+                or bus_dword(size) != VOICE_GROUP_STATE_BYTES):
+            return 0
+        try:
+            memory.check_write(pointer, VOICE_GROUP_STATE_BYTES)
+        except MemoryFault:
+            return 0
+        frame, states = device.voice_group_state()
+        if frame > COUNTER_MAX:
+            return 0
+        live = sum(1 << i for i, state in enumerate(states) if state is not None)
+        raw = VOICE_GROUP_HEADER.pack(frame, live, 0) + b"".join(
+            VOICE_STATE_LAYOUT.pack(*state) if state is not None else bytes(VOICE_STATE_BYTES)
+            for state in states)
+        memory.write(pointer, raw)
+        return 1
+
     def voice_position(handle=0, *_rest):
         return device.position(handle) & 0xFFFFFFFF
 
@@ -2754,6 +2820,8 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "SetVoiceResamplingMode"): set_voice_resampling_mode,
         ("audio.dll", "SetVoiceLoopRegion"): set_voice_loop_region,
         ("audio.dll", "SetVoiceStartDelay"): set_voice_start_delay,
+        ("audio.dll", "SetVoicePlaybackGates"): set_voice_playback_gates,
+        ("audio.dll", "GetVoiceGroupState"): get_voice_group_state,
         ("audio.dll", "VoicePosition"): voice_position,
         ("audio.dll", "FramesRendered"): frames_rendered,
         ("audio.dll", "GetVoiceState"): get_voice_state,
