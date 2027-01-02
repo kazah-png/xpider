@@ -9503,3 +9503,20 @@ XInput independence, complete descriptors and rollback, and repeated
 authored imports through all four engines. Input advances 31% → 32%,
 weighted 57.89% → 57.92% (57.9% displayed), for the first configurable
 nonlinear analog response stage; no host input or physical devices.
+
+
+### Transactional voice envelope profiles
+
+The synthetic voice mixer now accepts one exact 48-byte descriptor
+covering the four independent master, channel, matrix and rate
+envelopes at a single reached output boundary. Each duration remains
+independent; a malformed final constituent aborts before any elapsed
+playback synchronization. Existing scalar setters share the same
+retarget operation and the 88-byte snapshot remains unchanged.
+[Five regressions](../tests/test_audio_voice_profile.py) check 1,024
+seeded profiles against independent rational envelope ledgers,
+numerical playback equivalence to scalar controls, spans and strict
+bounds, paused bulk endpoints and repeated named imports through all
+four engines. Audio stays 35%, weighted 57.92% (57.9% displayed):
+coherent control of an existing synthetic mixer, not a new codec,
+device or physical audio path.

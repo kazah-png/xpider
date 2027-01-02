@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Install all four synthetic voice automation targets with one checked
+  profile: master and channels, signed stereo matrix and source rate.
+  Validate every constituent before synchronization and retarget
+  independently from the reached boundary. Keep the existing snapshot
+  and scalar setters; no partial profile or unrelated control change.
+
 - Decode the 32/64-bit memory-only MOVNTI forms directly in the
   Python JIT and portable native core. Preserve the interpreter's
   exact unaligned scalar stores and flags; reject register

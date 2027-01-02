@@ -7410,6 +7410,25 @@ without exposing or enumerating another real Windows heap.
   synchronization; invalid requests return 0 without output or sync.
   Success returns 1 without consuming completion records. This is
   synthetic metadata, not a native audio descriptor or codec API.
+- `SetVoiceAutomationProfile(handle, address, size)` replaces the
+  four independent voice envelope targets at one reached output-frame
+  boundary. The low DWORD size is exactly 48 bytes: five unsigned
+  DWORDs (master Q16 target, duration, left and right Q16 targets,
+  channel duration), four signed DWORDs (LL, LR, RL, RR coefficients),
+  then three unsigned DWORDs (matrix duration, source rate Hz, rate
+  duration). Gains must be 0..65536, coefficients -65536..65536, rate
+  8000..96000 and each duration 0..480000. Unlike legacy scalar gain
+  clamping, out-of-range profile constituents are rejected. Validate
+  the live handle and complete readable record and freeze all four
+  targets before synchronizing once. Each starts from its reached
+  value, settles immediately for zero duration or an equal target,
+  and otherwise retains its independent output-frame ramp. Returns
+  1 on success, 0 on invalid handle, span or constituent without
+  synchronization or partial change. The existing 88-byte automation
+  snapshot observes the result; scalar setters can still retarget
+  their individual envelope. Do not edit the queue, routing, device
+  envelope, source format, position or pause state except for ordinary
+  elapsed playback. No physical audio endpoint is involved.
 - `GetVoiceAutomationState(handle, output, size)` reports the
   four independent voice envelopes at a single output-clock boundary.
   The low DWORD size is exactly 88 bytes. The first QWORD is the

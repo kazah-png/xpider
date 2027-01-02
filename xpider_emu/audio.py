@@ -80,6 +80,7 @@ SOURCE_INTERLEAVED, SOURCE_PLANAR = 1, 2
 # QWORD output boundary followed by current/target/remaining for each
 # envelope. Matrix coefficients are signed; the other values are unsigned.
 VOICE_AUTOMATION_LAYOUT = struct.Struct("<Q8I8iI3I")
+VOICE_AUTOMATION_PROFILE = struct.Struct("<5I4i3I")  # four targets/durations
 DEVICE_AUTOMATION_LAYOUT = struct.Struct("<Q4I")
 DEVICE_MATRIX_AUTOMATION_LAYOUT = struct.Struct("<Q3I8iI")  # gain and signed matrix
 VOICE_AUX_SEND_LAYOUT = struct.Struct("<4I")  # Q16 gains, zero at primary bus
@@ -225,6 +226,14 @@ class MixBusAutomationState(NamedTuple):
     gain: AutomationRamp
     matrix: AutomationRamp
     voices: int
+
+
+def _retarget_envelope(current, target, frames):
+    # Keep the original reached endpoints, so partitioning elapsed
+    # time never feeds rounding error back into the interpolation.
+    if frames == 0 or current == target:
+        return target, None
+    return current, (current, target, frames, 0)
 
 
 def _automation_ramp(current, ramp) -> AutomationRamp:
@@ -881,13 +890,8 @@ class AudioDevice:
             return False
         self.sync()
         target = min(VOLUME_UNITY, target & 0xFFFFFFFF)
-        if frames == 0 or voice.volume == target:
-            voice.volume = target
-            voice.volume_ramp = None
-        else:
-            # Keep the original endpoints so partitioning the elapsed time
-            # never feeds rounding error back into the interpolation.
-            voice.volume_ramp = (voice.volume, target, frames, 0)
+        voice.volume, voice.volume_ramp = _retarget_envelope(
+            voice.volume, target, frames)
         return True
 
     def set_channel_volumes(self, handle: int, left: int, right: int) -> bool:
@@ -911,11 +915,8 @@ class AudioDevice:
         self.sync()
         targets = (min(VOLUME_UNITY, left & 0xFFFFFFFF),
                    min(VOLUME_UNITY, right & 0xFFFFFFFF))
-        if frames == 0 or voice.channel_volumes == targets:
-            voice.channel_volumes = targets
-            voice.channel_volume_ramp = None
-        else:
-            voice.channel_volume_ramp = (voice.channel_volumes, targets, frames, 0)
+        voice.channel_volumes, voice.channel_volume_ramp = _retarget_envelope(
+            voice.channel_volumes, targets, frames)
         return True
 
     def set_output_matrix(self, handle: int, coefficients) -> bool:
@@ -933,11 +934,8 @@ class AudioDevice:
                for x in matrix):
             return False
         self.sync()
-        if frames == 0 or voice.output_matrix == matrix:
-            voice.output_matrix = matrix
-            voice.output_matrix_ramp = None
-        else:
-            voice.output_matrix_ramp = (voice.output_matrix, matrix, frames, 0)
+        voice.output_matrix, voice.output_matrix_ramp = _retarget_envelope(
+            voice.output_matrix, matrix, frames)
         return True
 
     def get_output_matrix(self, handle: int) -> tuple[int, int, int, int] | None:
@@ -959,11 +957,38 @@ class AudioDevice:
                 or type(frames) is not int or not 0 <= frames <= MAX_RATE_RAMP_FRAMES):
             return False
         self.sync()
-        if frames == 0 or voice.source_rate == target:
-            voice.source_rate = target
-            voice.source_rate_ramp = None
-        else:
-            voice.source_rate_ramp = (voice.source_rate, target, frames, 0)
+        voice.source_rate, voice.source_rate_ramp = _retarget_envelope(
+            voice.source_rate, target, frames)
+        return True
+
+    def set_voice_automation_profile(self, handle: int, record) -> bool:
+        """Retarget all four independent voice envelopes at one boundary."""
+        voice = self._completion_voice(handle)
+        if (voice is None or not isinstance(record, (tuple, list))
+                or len(record) != 12):
+            return False
+        record = tuple(record)
+        if any(type(value) is not int for value in record):
+            return False
+        master, master_frames, left, right, channel_frames = record[:5]
+        matrix = record[5:9]
+        matrix_frames, rate, rate_frames = record[9:]
+        if (any(not 0 <= gain <= VOLUME_UNITY for gain in (master, left, right))
+                or any(not -VOLUME_UNITY <= value <= VOLUME_UNITY for value in matrix)
+                or any(not 0 <= frames <= MAX_VOLUME_RAMP_FRAMES for frames in
+                       (master_frames, channel_frames, matrix_frames))
+                or not MIN_SOURCE_RATE <= rate <= MAX_SOURCE_RATE
+                or not 0 <= rate_frames <= MAX_RATE_RAMP_FRAMES):
+            return False
+        self.sync()
+        voice.volume, voice.volume_ramp = _retarget_envelope(
+            voice.volume, master, master_frames)
+        voice.channel_volumes, voice.channel_volume_ramp = _retarget_envelope(
+            voice.channel_volumes, (left, right), channel_frames)
+        voice.output_matrix, voice.output_matrix_ramp = _retarget_envelope(
+            voice.output_matrix, matrix, matrix_frames)
+        voice.source_rate, voice.source_rate_ramp = _retarget_envelope(
+            voice.source_rate, rate, rate_frames)
         return True
 
     def set_resampling_mode(self, handle: int, mode: int) -> bool:
@@ -1876,7 +1901,7 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "SetMixBusCaptureEnabled", "GetMixBusCaptureRange", "ReadMixBusCapture",
                  "SetVoiceVolume", "SetVoiceVolumeRamp", "SetVoiceChannelVolumes",
                  "SetVoiceChannelVolumeRamp", "SetVoiceOutputMatrix", "GetVoiceOutputMatrix",
-                 "SetVoiceOutputMatrixRamp",
+                 "SetVoiceOutputMatrixRamp", "SetVoiceAutomationProfile",
                  "SetVoicePaused", "SetVoiceSampleRate", "SetVoiceSampleRateRamp",
                  "SetVoiceResamplingMode", "SetVoiceLoopRegion", "SetVoiceStartDelay", "VoicePosition",
                  "FramesRendered", "GetVoiceState", "GetVoiceQueueState", "GetVoiceSourceFormats", "GetVoiceAutomationState", "GetVoicePlaybackHorizon",
@@ -2377,6 +2402,18 @@ def audio_services(device: AudioDevice, memory):
         except MemoryFault:
             return 0
 
+    def set_voice_automation_profile(handle=0, pointer=0, size=0, *_rest):
+        if (device._completion_voice(handle) is None or memory is None
+                or type(pointer) is not int or pointer <= 0
+                or bus_dword(size) != VOICE_AUTOMATION_PROFILE.size):
+            return 0
+        try:
+            record = VOICE_AUTOMATION_PROFILE.unpack(
+                memory.read(pointer, VOICE_AUTOMATION_PROFILE.size))
+        except MemoryFault:
+            return 0
+        return int(device.set_voice_automation_profile(handle, record))
+
     def set_voice_paused(handle=0, paused=0, *_rest):
         return 1 if device.set_paused(handle, bool(paused & 0xFFFFFFFF)) else 0
 
@@ -2705,6 +2742,7 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "ReadMixBusCapture"): read_mix_bus_capture,
         ("audio.dll", "SetVoiceVolume"): set_voice_volume,
         ("audio.dll", "SetVoiceVolumeRamp"): set_voice_volume_ramp,
+        ("audio.dll", "SetVoiceAutomationProfile"): set_voice_automation_profile,
         ("audio.dll", "SetVoiceChannelVolumes"): set_voice_channel_volumes,
         ("audio.dll", "SetVoiceChannelVolumeRamp"): set_voice_channel_volume_ramp,
         ("audio.dll", "SetVoiceOutputMatrix"): set_voice_output_matrix,
