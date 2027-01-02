@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Decode the 32/64-bit memory-only MOVNTI forms directly in the
+  Python JIT and portable native core. Preserve the interpreter's
+  exact unaligned scalar stores and flags; reject register
+  destinations and unsupported mandatory/LOCK prefixes consistently.
+
 - Retarget the four independent virtual mix-bus gains and signed
   matrices as one checked output-boundary profile, with independent
   durations. Snapshot all four reached/target/remaining states and

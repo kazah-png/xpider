@@ -3230,6 +3230,8 @@ class CPU:
                 # F2/F3 prefixes and the 0F maps need the SIMD dispatch.
             else:
                 second = self._fetch(1)
+                if second == 0xC3:
+                    raise UnsupportedInstruction(f"unsupported MOVNTI prefix at {start:#x}")
                 if second in (0x38, 0x3A):
                     if repeat_prefix == 0xF2 and second == 0x38:
                         third = self._fetch(1)
@@ -4341,6 +4343,8 @@ class CPU:
                 self._write_reg(reg, mask, 32)
                 return
             if second == 0xc3:
+                if lock_prefix:
+                    raise UnsupportedInstruction(f"unsupported MOVNTI prefix at {start:#x}")
                 # MOVNTI stores a general-purpose register with a non-temporal
                 # hint. Cache effects are not modeled, but the memory access
                 # and its permissions are.

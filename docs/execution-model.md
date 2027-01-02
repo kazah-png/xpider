@@ -864,6 +864,21 @@ The emitted block engine delegates these forms. No new CPUID claim is
 made. See the [Intel instruction descriptions](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2a-manual.pdf)
 for the public encodings.
 
+## Scalar non-temporal store
+
+The public [MOVNTI encodings](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2b-manual.pdf)
+(NP 0F C3 /r, REX.W for the qword) store only the selected low DWORD
+or complete QWORD to a writable memory destination. The cache hint is
+modeled as an ordinary exact, possibly unaligned write; no adjacent
+byte is accessed and no register, vector or flag changes. The Python
+JIT and portable direct native dispatcher execute ordinary ModRM/SIB
+and final RIP-relative addresses without calling the host instruction.
+The interpreter also admits existing FS/GS-relative addressing;
+emitted blocks delegate these forms and address-size overrides remain
+outside the subset. Register destinations, 66/F2/F3 and LOCK are
+rejected before writing. There is no modeled cache, write-combining,
+memory ordering change or new CPUID bit.
+
 ## ADX independent carry chains
 
 The public [ADCX and ADOX instructions](https://cdrdv2-public.intel.com/789575/253666-sdm-vol-2a.pdf)

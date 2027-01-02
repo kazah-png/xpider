@@ -1320,6 +1320,14 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
     int reg;
     if (!fetch8(cpu, &second)) return 0;
     if (lock && (second == 0x2B || second == 0xE7 || second == 0xF7)) return -1;
+    if (second == 0xC3) {
+        /* MOVNTI: r32/r64 to one checked writable memory span. Cache
+         * hints and write-combining hardware are not modeled. */
+        if (mandatory || operand16 || repeat || lock) return -1;
+        if (!decode_modrm(cpu, rex, &reg, &op)) return 0;
+        if (op.kind == OP_REG) return -1;
+        return write_operand(cpu, &op, width, cpu->rip, cpu->regs[reg]);
+    }
     if (second == 0xD0 || second == 0x7C || second == 0x7D) {
         if (lock || !((operand16 && repeat == 0) || (!operand16 && repeat == 0xF2))) return -1;
         return run_sse(cpu, rex, mandatory, second);
