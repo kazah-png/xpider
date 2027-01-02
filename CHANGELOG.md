@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Install selected controller V5 filter profiles as one checked bank
+  at a shared guest tick, with due script events under the old bank,
+  independent latch rules and one final publication per selected slot.
+  Read the complete four-slot configuration without polling.
+
 - Execute legacy packed CVTPS2DQ/CVTTPS2DQ and CVTDQ2PD/CVTPD2DQ/CVTTPD2DQ
   directly in decoded Python and the portable native core. Retain the
   fixed conversion mode, exact m64/m128 sources, integer indefinite

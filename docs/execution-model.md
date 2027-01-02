@@ -8161,6 +8161,23 @@ without exposing or enumerating another real Windows heap.
   getters return 1 for success or 0 for invalid index, size, span
   or configuration. This is solely a synthetic filtered projection;
   raw packets, raw buttons, named XInput and motors are unaffected.
+- `SetControllerFilterBank(mask, pointer, size)` installs any nonempty
+  subset of four V5 profiles at one shared guest tick. The exact
+  800-byte array contains four 200-byte records in slot order.
+  The mask is strictly 1..15; all 800 source bytes must be readable
+  even if only one slot is selected. Validate and freeze all seven
+  constituents of every selected profile, including reserved fields,
+  before polling; unselected record contents are ignored. Advance
+  due script changes under the old bank at one tick, replace every
+  selected configuration, then publish at most one final filtered
+  packet and merged edge per selected slot in slot order. Legacy
+  latch reset/retention rules apply; unselected configuration and
+  independent raw/XInput/motor histories are not edited.
+  `GetControllerFilterBank(pointer, size)` writes the exact 800-byte
+  bank (all four slots, including disconnected ones) without polling
+  and with no modification on invalid output. Both calls return 1
+  for success and 0 for invalid mask, size, span or selected profile.
+  No host input or action generation is introduced.
 - `GetControllerFilteredPacket(index, pointer)` returns a separate
   coherent 40-byte calibrated snapshot in the same header and payload
   layout as the raw packet. Its revision and last-change tick start at

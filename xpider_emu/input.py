@@ -122,6 +122,7 @@ RESPONSE_CURVE_LAYOUT = struct.Struct("<18I")
 FILTER_PROFILE_V4_LAYOUT = struct.Struct("<12H14H2B4bH4H20H18I")
 AXIS_BUTTON_RELEASE_LAYOUT = struct.Struct("<10H")
 FILTER_PROFILE_V5_LAYOUT = struct.Struct("<12H14H2B4bH4H20H18I10H")
+FILTER_BANK_BYTES = MAX_CONTROLLERS * FILTER_PROFILE_V5_LAYOUT.size
 _RESPONSE_SCALE = 65536
 _LINEAR_CURVE = (16384, 32768, 49152)
 _DEFAULT_RESPONSE_CURVES = (_LINEAR_CURVE,) * 6
@@ -1229,13 +1230,9 @@ class InputDevice:
     def response_curves(self, index: int):
         return self._response_curves[index] if self._valid_index(index) else None
 
-    def _install_filter(self, index, *, calibration=None, buttons=None, analog=None, radial=None,
+    def _replace_filter(self, index, *, calibration=None, buttons=None, analog=None, radial=None,
                         axis_buttons=None, response=None, axis_release=None):
-        # Due script transitions use the old configuration. Replace only
-        # validated fields, then publish the final filtered state once.
-        tick = int(self.now())
-        self._sync_to(tick)
-        previous = self._visible_filtered_packet_state(index)
+        """Install already validated fields without polling or publishing."""
         if calibration is not None:
             self._calibrations[index] = calibration
         if buttons is not None:
@@ -1260,8 +1257,23 @@ class InputDevice:
         self._axis_button_release[index] = axis_release
         if response is not None:
             self._response_curves[index] = response
-        self._record_filtered_packet(index, previous, tick)
+
+    def _install_filter_bank(self, snapshots):
+        """Publish selected validated configurations at one guest boundary."""
+        tick = int(self.now())
+        self._sync_to(tick)
+        previous = {index: self._visible_filtered_packet_state(index)
+                    for index, _ in snapshots}
+        for index, fields in snapshots:
+            self._replace_filter(index, **fields)
+        for index, _ in snapshots:
+            self._record_filtered_packet(index, previous[index], tick)
         return True
+
+    def _install_filter(self, index, **fields):
+        # Due script transitions use old configuration. Replace only
+        # validated fields, then publish the final filtered state once.
+        return self._install_filter_bank(((index, fields),))
 
     def set_axis_calibration(self, index: int, calibration) -> bool:
         """Replace all six threshold/saturation pairs as one checked record."""
@@ -1299,33 +1311,41 @@ class InputDevice:
     def set_filter_profile(self, index: int, calibration, buttons, analog, *, radial=None,
                            axis_buttons=None, response=None, axis_release=None) -> bool:
         """Validate all parts before publishing at most one filtered change."""
+        fields = self._filter_profile_snapshot(index, calibration, buttons, analog,
+                                               radial=radial, axis_buttons=axis_buttons,
+                                               response=response, axis_release=axis_release)
+        return fields is not None and self._install_filter(index, **fields)
+
+    def _filter_profile_snapshot(self, index, calibration, buttons, analog, *, radial=None,
+                                 axis_buttons=None, response=None, axis_release=None):
+        """Freeze and validate a complete or legacy partial configuration."""
         if not self._valid_index(index):
-            return False
+            return None
         calibration = self._calibration_snapshot(calibration)
         buttons = self._button_map_snapshot(buttons)
         analog = self._analog_map_snapshot(analog)
         if calibration is None or buttons is None or analog is None:
-            return False
+            return None
         if radial is not None:
             radial = self._radial_snapshot(radial)
             if radial is None:
-                return False
+                return None
         if axis_buttons is not None:
             axis_buttons = self._axis_button_map_snapshot(axis_buttons)
             if axis_buttons is None:
-                return False
+                return None
         if response is not None:
             response = self._response_snapshot(response)
             if response is None:
-                return False
+                return None
         if axis_release is not None:
             axis_release = self._axis_button_release_snapshot(
                 axis_release, self._axis_button_maps[index] if axis_buttons is None else axis_buttons)
             if axis_release is None:
-                return False
-        return self._install_filter(index, calibration=calibration, buttons=buttons,
-                                    analog=analog, radial=radial, axis_buttons=axis_buttons,
-                                    response=response, axis_release=axis_release)
+                return None
+        return dict(calibration=calibration, buttons=buttons, analog=analog,
+                    radial=radial, axis_buttons=axis_buttons,
+                    response=response, axis_release=axis_release)
 
     def filter_profile(self, index: int):
         """Return the three immutable configuration records without polling."""
@@ -1428,6 +1448,7 @@ INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
                  "SetControllerFilterProfileV4", "GetControllerFilterProfileV4",
                  "SetControllerAxisButtonReleaseThresholds", "GetControllerAxisButtonReleaseThresholds",
                  "SetControllerFilterProfileV5", "GetControllerFilterProfileV5",
+                 "SetControllerFilterBank", "GetControllerFilterBank",
                  "GetControllerFilteredState", "GetControllerPacket", "GetControllerDeviceSnapshot",
                  "ReadControllerPacketEvent", "GetControllerPacketEventStats",
                  "ReadControllerPacketEvents", "ReadControllerButtonEvents",
@@ -1891,38 +1912,82 @@ def input_services(device: InputDevice, memory):
             return 0
         return 1
 
+    def profile_values(index, values, version):
+        if values[32] != 0:
+            return None
+        calibration = tuple((values[i], values[i+1]) for i in range(0, 12, 2))
+        axis_buttons = tuple(zip(values[37:57:2], values[38:57:2])) if version >= 3 else None
+        response = tuple(values[i:i+3] for i in range(57, 75, 3)) if version >= 4 else None
+        return device._filter_profile_snapshot(
+            index, calibration, values[12:26], values[26:32],
+            radial=(values[33:35], values[35:37]), axis_buttons=axis_buttons,
+            response=response, axis_release=values[75:85] if version == 5 else None)
+
+    def pack_profile(index, version):
+        layout = (FILTER_PROFILE_EX_LAYOUT, FILTER_PROFILE_V3_LAYOUT, FILTER_PROFILE_V4_LAYOUT,
+                  FILTER_PROFILE_V5_LAYOUT)[version-2]
+        calibration, buttons, analog = device.filter_profile(index)
+        axis_buttons = device.axis_button_map(index) if version >= 3 else ()
+        response = device.response_curves(index) if version >= 4 else ()
+        release = device.axis_button_release_thresholds(index) if version == 5 else ()
+        return layout.pack(
+            *(v for pair in calibration for v in pair), *buttons, *analog, 0,
+            *(v for pair in device.radial_calibration(index) for v in pair),
+            *(v for pair in axis_buttons for v in pair),
+            *(v for knots in response for v in knots), *release)
+
     def set_filter_profile_ex(index=0, pointer=0, size=0, *_rest, version=2):
-        layout = (FILTER_PROFILE_EX_LAYOUT, FILTER_PROFILE_V3_LAYOUT, FILTER_PROFILE_V4_LAYOUT, FILTER_PROFILE_V5_LAYOUT)[version-2]
+        layout = (FILTER_PROFILE_EX_LAYOUT, FILTER_PROFILE_V3_LAYOUT, FILTER_PROFILE_V4_LAYOUT,
+                  FILTER_PROFILE_V5_LAYOUT)[version-2]
         if not radial_args(index, pointer, size, layout):
             return 0
         try:
             values = layout.unpack(memory.read(pointer, size))
         except MemoryFault:
             return 0
-        if values[32] != 0:
-            return 0
-        calibration = tuple((values[i], values[i+1]) for i in range(0, 12, 2))
-        axis_buttons = tuple(zip(values[37:57:2], values[38:57:2])) if version >= 3 else None
-        response = tuple(values[i:i+3] for i in range(57, 75, 3)) if version >= 4 else None
-        return int(device.set_filter_profile(index, calibration, values[12:26],
-                                           values[26:32], radial=(values[33:35], values[35:37]),
-                                           axis_buttons=axis_buttons, response=response,
-                                           axis_release=values[75:85] if version == 5 else None))
+        fields = profile_values(index, values, version)
+        return int(fields is not None and device._install_filter(index, **fields))
 
     def get_filter_profile_ex(index=0, pointer=0, size=0, *_rest, version=2):
-        layout = (FILTER_PROFILE_EX_LAYOUT, FILTER_PROFILE_V3_LAYOUT, FILTER_PROFILE_V4_LAYOUT, FILTER_PROFILE_V5_LAYOUT)[version-2]
+        layout = (FILTER_PROFILE_EX_LAYOUT, FILTER_PROFILE_V3_LAYOUT, FILTER_PROFILE_V4_LAYOUT,
+                  FILTER_PROFILE_V5_LAYOUT)[version-2]
         if not radial_args(index, pointer, size, layout):
             return 0
-        calibration, buttons, analog = device.filter_profile(index)
-        axis_buttons = device.axis_button_map(index) if version >= 3 else ()
-        response = device.response_curves(index) if version >= 4 else ()
-        release = device.axis_button_release_thresholds(index) if version == 5 else ()
         try:
-            memory.write(pointer, layout.pack(
-                *(v for pair in calibration for v in pair), *buttons, *analog, 0,
-                *(v for pair in device.radial_calibration(index) for v in pair),
-                *(v for pair in axis_buttons for v in pair),
-                *(v for knots in response for v in knots), *release))
+            memory.write(pointer, pack_profile(index, version))
+        except MemoryFault:
+            return 0
+        return 1
+
+    def bank_args(pointer, size):
+        return (type(pointer) is int and 0 < pointer <= (1 << 64)-FILTER_BANK_BYTES
+                and type(size) is int and size == FILTER_BANK_BYTES and memory is not None)
+
+    def set_filter_bank(mask=0, pointer=0, size=0, *_rest):
+        if (type(mask) is not int or not 1 <= mask < 1 << MAX_CONTROLLERS
+                or not bank_args(pointer, size)):
+            return 0
+        try:
+            raw = memory.read(pointer, size)
+        except MemoryFault:
+            return 0
+        snapshots = []
+        for index in range(MAX_CONTROLLERS):
+            if not mask & (1 << index):
+                continue
+            values = FILTER_PROFILE_V5_LAYOUT.unpack_from(raw, index * FILTER_PROFILE_V5_LAYOUT.size)
+            fields = profile_values(index, values, 5)
+            if fields is None:
+                return 0
+            snapshots.append((index, fields))
+        return int(device._install_filter_bank(tuple(snapshots)))
+
+    def get_filter_bank(pointer=0, size=0, *_rest):
+        if not bank_args(pointer, size):
+            return 0
+        try:
+            memory.write(pointer, b"".join(pack_profile(index, 5)
+                                          for index in range(MAX_CONTROLLERS)))
         except MemoryFault:
             return 0
         return 1
@@ -2149,6 +2214,8 @@ def input_services(device: InputDevice, memory):
         ("input.dll", "GetControllerAxisButtonReleaseThresholds"): get_axis_button_release_thresholds,
         ("input.dll", "SetControllerFilterProfileV5"): lambda *args: set_filter_profile_ex(*args, version=5),
         ("input.dll", "GetControllerFilterProfileV5"): lambda *args: get_filter_profile_ex(*args, version=5),
+        ("input.dll", "SetControllerFilterBank"): set_filter_bank,
+        ("input.dll", "GetControllerFilterBank"): get_filter_bank,
         ("input.dll", "GetControllerFilteredState"): get_controller_filtered_state,
         ("input.dll", "ReadControllerButtonEvent"): read_button_event,
         ("input.dll", "GetControllerButtonEventStats"): get_button_event_stats,
