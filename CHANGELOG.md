@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Decode twelve legacy SSE SQRT/MIN/MAX PS/PD/SS/SD forms directly
+  in the Python JIT and portable native core. Reuse existing
+  arithmetic and checked scalar/packed reads; preserve old scalar
+  upper lanes, YMM high halves and flags, and reject incompatible
+  prefixes before publication.
+
 - Configure independent release thresholds and latches for ten final
   synthetic analog-to-button routes. Preserve each latch even when
   merged destinations obscure a transition; clear on disconnect or

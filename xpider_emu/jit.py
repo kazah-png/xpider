@@ -472,6 +472,9 @@ def _decode(window, address):
         return None
     if lock and opcode == 0x0F and length < len(window) and window[length] in (0x2B, 0xE7, 0xF7):
         return None
+    if (opcode == 0x0F and length < len(window) and window[length] in (0x51, 0x5D, 0x5F)
+            and (lock or (operand16 and repeat))):
+        return None
     if opcode == 0x0F and length < len(window) and window[length] == 0xC3:
         if mandatory or lock:
             return None
@@ -1035,7 +1038,7 @@ def _decode_escaped(window, address, length, rex, width, mandatory=0):
                                 address + length)
         return length, handler, False
     if second in (0x10, 0x11, 0x12, 0x13, 0x16, 0x17, 0x28, 0x29, 0x57, 0x6F, 0x7F, 0x6E, 0x7E,
-                  0xD7, 0xC2, 0xC4, 0xC5, 0xC6, 0x14, 0x15, 0x50, 0xEF, 0xFE, 0x76, 0x70, 0x71, 0x72, 0x73, 0x58, 0x59, 0x5C, 0x5E,
+                  0xD7, 0xC2, 0xC4, 0xC5, 0xC6, 0x14, 0x15, 0x50, 0xEF, 0xFE, 0x76, 0x70, 0x71, 0x72, 0x73, 0x51, 0x58, 0x59, 0x5C, 0x5D, 0x5E, 0x5F,
                   0x2E, 0x2F, 0x5A, 0x5B, 0x2A, 0x2C, 0x2D, 0x2B, 0xE7, 0xF7) or second in _LANEWISE:
         return _decode_sse(window, address, length, rex, width, mandatory, second)
     if 0x40 <= second <= 0x4F or 0x90 <= second <= 0x9F or second == 0xAF:
@@ -2181,7 +2184,7 @@ def _decode_sse(window, address, length, rex, width, mandatory, second):
         return (length, _call_method("_convert_fp_to_int",
                                      (operand, reg, fp_width, register_width,
                                       second == 0x2C), next_rip), False)
-    if second in (0x58, 0x59, 0x5C, 0x5E):
+    if second in (0x51, 0x58, 0x59, 0x5C, 0x5D, 0x5E, 0x5F):
         if mandatory not in (0, 0x66, 0xF2, 0xF3):
             return None
         decoded = _decode_modrm(window, length, rex)
@@ -2573,7 +2576,7 @@ def _fp_mask_compare(reg, first, operand, bits, width, immediate, scalar, next_r
 
 
 def _fp_arithmetic(operation, operand, reg, width, scalar, next_rip):
-    """Floating-point ADD/MUL/SUB/DIV.
+    """Floating-point SQRT/ADD/MUL/SUB/MIN/DIV/MAX.
 
     The interpreter's own helpers are reused on purpose: the work is Python
     float arithmetic in both cases, so sharing the code guarantees the same

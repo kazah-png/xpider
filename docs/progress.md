@@ -9575,3 +9575,19 @@ same-tick legacy interaction, and repeated authored imports through
 all four engines. Input advances 32% → 33%, weighted 57.92% →
 57.95% (58.0% displayed): the first
 stateful analog threshold projection, not host input or physical devices.
+
+
+### Direct legacy SSE square roots and floating extrema
+
+All twelve legacy SQRT/MIN/MAX PS/PD/SS/SD variants now execute via
+direct decoded Python JIT and native paths, reusing the interpreter's
+numeric behavior and the existing VEX arithmetic in the portable
+core. Scalar reads retain unaffected XMM lanes; the packed source
+is checked in full, with legacy upper YMM halves and flags unchanged.
+[Five regressions](../tests/test_legacy_fp_direct.py) compare 7,680
+authored register/memory operations against a numeric oracle and
+the host instruction bytes, check independent registers and aliases,
+signed zeros, NaN and infinity rules, complete memory spans and
+prefix rejection. CPU stays 41%, recompiler 98%, weighted 57.95%
+(58.0% displayed): direct execution of already modeled instructions,
+not a new CPU mode or complete FP exception environment.

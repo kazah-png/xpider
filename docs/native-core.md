@@ -106,6 +106,17 @@ machine state after every step is identical. The direction flag does not live
 in the flag word the runtime syncs, so the runner hands it over with
 `xpider_set_df` on every state load; `CLD`/`STD` stay with the interpreter.
 
+The twelve legacy SQRT/MIN/MAX scalar and packed single/double
+forms also run without falling back. All use the portable core's
+existing floating-point operation helper and the legacy scalar,
+packed and segment-aware operand paths. Whole-source validation,
+old destination merge, YMM high-half retention and flags follow
+the interpreter. The decoded Python JIT likewise uses its existing
+numeric helpers rather than redecoding the instruction. A GNU
+hardware differential fixture executes 7,680 register/memory cases
+with the same authored bytes; a separate raw-bit fixture checks
+NaNs, signs and infinities under the fixed model.
+
 VEX is in as well. The core decodes the `C5` and `C4` prefixes, keeps the
 128-bit upper half of every YMM register beside the XMM file, and executes:
 

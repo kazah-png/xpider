@@ -3230,6 +3230,8 @@ class CPU:
                 # F2/F3 prefixes and the 0F maps need the SIMD dispatch.
             else:
                 second = self._fetch(1)
+                if second in (0x51, 0x5D, 0x5F) and (lock_prefix or (operand16 and repeat_prefix)):
+                    raise UnsupportedInstruction(f"unsupported SSE floating prefix at {start:#x}")
                 if second == 0xC3:
                     raise UnsupportedInstruction(f"unsupported MOVNTI prefix at {start:#x}")
                 if second in (0x38, 0x3A):
@@ -4225,6 +4227,8 @@ class CPU:
             return
         if opcode == 0x0f:
             second = self._fetch(1)
+            if second in (0x51, 0x5D, 0x5F) and lock_prefix:
+                raise UnsupportedInstruction(f"unsupported SSE floating prefix at {start:#x}")
             if second in (0x28, 0x29, 0x10, 0x11):
                 # MOVAPS uses aligned operands; MOVUPS allows unaligned ones.
                 # Both move an entire 128-bit XMM register.

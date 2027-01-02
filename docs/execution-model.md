@@ -86,6 +86,19 @@ any specific processor's undefined behavior.
 
 - Scalar and packed `ADD`, `SUB`, `MUL`, `DIV`, `SQRT`, `MIN` and `MAX` are
   available for single and double precision.
+- All twelve legacy SQRT/MIN/MAX PS, PD, SS and SD forms are
+  decoded directly by the Python JIT and portable native core as
+  well as the interpreter. Reuse the fixed floating-point arithmetic
+  rather than add separate rounding or NaN rules. SQRT ignores the
+  old destination's numeric value; MIN/MAX retain source bits on
+  equal values or NaNs. A scalar operation reads only m32/m64 or
+  the low source lane and retains the other XMM bits; packed forms
+  require the whole m128 (the existing relaxed alignment model).
+  Every form retains the destination upper YMM half and integer flags.
+  LOCK and conflicting 66 plus F2/F3 prefixes are rejected before
+  destination publication. No new MXCSR/exception mode is implied.
+  Compare masked numeric results with the
+  [Intel SDM, Volume 1, Table 11-1](https://cdrdv2-public.intel.com/843827/253665-sdm-vol-1-dec-24.pdf#page=280).
 - `COMISS`/`UCOMISS` and `COMISD`/`UCOMISD` set ZF, PF and CF; an unordered
   comparison sets all three.
 - Conversions cover `CVTSI2SS/SD`, `CVTSS2SI`/`CVTSD2SI` (round to nearest

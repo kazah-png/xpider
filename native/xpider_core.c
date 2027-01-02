@@ -1320,6 +1320,8 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
     int reg;
     if (!fetch8(cpu, &second)) return 0;
     if (lock && (second == 0x2B || second == 0xE7 || second == 0xF7)) return -1;
+    if ((second == 0x51 || second == 0x5D || second == 0x5F)
+            && (lock || (operand16 && repeat))) return -1;
     if (second == 0xC3) {
         /* MOVNTI: r32/r64 to one checked writable memory span. Cache
          * hints and write-combining hardware are not modeled. */
@@ -1507,8 +1509,8 @@ static int run_escaped(xpider_cpu *cpu, unsigned rex, unsigned width,
             || second == 0xC4 || second == 0xC5 || second == 0xC6
             || second == 0x14 || second == 0x15 || second == 0x50
             || second == 0x70 || second == 0x71 || second == 0x72
-            || second == 0x73 || second == 0x58 || second == 0x59
-            || second == 0x5C || second == 0x5E || second == 0x2E
+            || second == 0x73 || second == 0x51 || second == 0x58 || second == 0x59
+            || second == 0x5C || second == 0x5D || second == 0x5E || second == 0x5F || second == 0x2E
             || second == 0x2F)
         return run_sse(cpu, rex, mandatory, second);
     if (mandatory == 0xF3 && (second == 0xB8 || second == 0xBC
@@ -2768,8 +2770,8 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
         if (mandatory != 0x66) return -1;
     } else if (second == 0x2E || second == 0x2F) {
         if (mandatory != 0 && mandatory != 0x66) return -1;
-    } else if (second == 0x58 || second == 0x59 || second == 0x5C
-            || second == 0x5E) {
+    } else if (second == 0x51 || second == 0x58 || second == 0x59 || second == 0x5C
+            || second == 0x5D || second == 0x5E || second == 0x5F) {
         if (mandatory != 0 && mandatory != 0x66 && mandatory != 0xF2
                 && mandatory != 0xF3) return -1;
     } else {
@@ -2872,8 +2874,9 @@ static int run_sse(xpider_cpu *cpu, unsigned rex, unsigned mandatory,
         set_flag(cpu, XPIDER_FLAG_OF, 0);
         return 1;
     }
-    if (second == 0x58 || second == 0x59 || second == 0x5C || second == 0x5E) {
-        /* ADD/MUL/SUB/DIV: packed 32 without a prefix, packed 64 with 66,
+    if (second == 0x51 || second == 0x58 || second == 0x59 || second == 0x5C
+            || second == 0x5D || second == 0x5E || second == 0x5F) {
+        /* SQRT/ADD/MUL/SUB/MIN/DIV/MAX: packed 32 without a prefix, packed 64 with 66,
          * scalar 64 with F2 and scalar 32 with F3. */
         unsigned fp_width = (mandatory == 0x66 || mandatory == 0xF2) ? 64 : 32;
         int scalar_form = mandatory == 0xF2 || mandatory == 0xF3;
