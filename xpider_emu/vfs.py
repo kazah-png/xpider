@@ -88,6 +88,7 @@ LOCKFILE_EXCLUSIVE_LOCK = 2
 MAX_TREE_DEPTH = 8
 TREE_ROOT = "C:\\Xpider"
 EXTENDED_DOS_PREFIX = "\\\\?\\"
+VIRTUAL_VOLUME_GUID = EXTENDED_DOS_PREFIX + "Volume{00000000-0000-0000-0000-000000000001}\\"
 CURRENT_DIRECTORY_UNITS = 260
 FIND_NAME_UNITS = 260
 FIND_DATA_SIZE = 592
@@ -1924,6 +1925,62 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             return fail(ERROR_INVALID_PARAMETER)
         return 1
 
+    def read_volume_identity(pointer, *, wide):
+        if type(pointer) is not int or not 0 < pointer < 1 << 64:
+            return None
+        return (_read_utf16(memory, pointer, CURRENT_DIRECTORY_UNITS) if wide
+                else _read_ascii_path(memory, pointer))
+
+    def get_volume_name_for_mount(pointer=0, output=0, capacity=0, *_rest, wide=True):
+        name = read_volume_identity(pointer, wide=wide)
+        if name is None or type(capacity) is not int:
+            return fail(ERROR_INVALID_PARAMETER)
+        root = VIRTUAL_VOLUME_ROOT.casefold()
+        identity = VIRTUAL_VOLUME_GUID.casefold()
+        if name.casefold() not in (root, EXTENDED_DOS_PREFIX+root, identity):
+            return fail(ERROR_PATH_NOT_FOUND)
+        data = (VIRTUAL_VOLUME_GUID+"\0").encode("utf-16-le" if wide else "ascii")
+        if (capacity & 0xFFFFFFFF) < len(VIRTUAL_VOLUME_GUID)+1:
+            return fail(ERROR_INSUFFICIENT_BUFFER)
+        if type(output) is not int or output <= 0:
+            return fail(ERROR_INVALID_PARAMETER)
+        try:
+            memory.write(output, data)
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        return 1
+
+    def get_volume_paths_for_name(pointer=0, output=0, capacity=0, required=0, *_rest, wide=True):
+        name = read_volume_identity(pointer, wide=wide)
+        if name is None or type(capacity) is not int:
+            return fail(ERROR_INVALID_PARAMETER)
+        if name.casefold() != VIRTUAL_VOLUME_GUID.casefold():
+            return fail(ERROR_PATH_NOT_FOUND)
+        units = capacity & 0xFFFFFFFF
+        data = (VIRTUAL_VOLUME_ROOT+"\0\0").encode("utf-16-le" if wide else "ascii")
+        width = 2 if wide else 1
+        needed = len(data)//width
+        checked = min(units, needed)*width
+        if (type(required) is not int or required <= 0
+                or type(output) is not int or not 0 <= output < 1 << 64
+                or (checked and (not output or
+                                 output < required+4 and required < output+checked))):
+            return fail(ERROR_INVALID_PARAMETER)
+        try:
+            memory.check_write(required, 4)
+            if checked:
+                memory.check_write(output, checked)
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        # One complete MULTI_SZ or none; on a short buffer only the
+        # required length is written, never a partial mount path.
+        if units < needed:
+            memory.write(required, struct.pack("<I", needed))
+            return fail(ERROR_MORE_DATA)
+        memory.write(output, data)
+        memory.write(required, struct.pack("<I", needed))
+        return 1
+
     def root_geometry(root, *, wide):
         # Both root-only APIs share the same logical aggregate and fixed
         # sector geometry. No per-file rounding or physical allocation.
@@ -2108,6 +2165,10 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             ("kernel32.dll", "GetVolumeInformationByHandleW"): get_volume_information_by_handle,
             ("kernel32.dll", "GetVolumePathNameW"): get_volume_path_name,
             ("kernel32.dll", "GetVolumePathNameA"): partial(get_volume_path_name, wide=False),
+            ("kernel32.dll", "GetVolumeNameForVolumeMountPointW"): get_volume_name_for_mount,
+            ("kernel32.dll", "GetVolumeNameForVolumeMountPointA"): partial(get_volume_name_for_mount, wide=False),
+            ("kernel32.dll", "GetVolumePathNamesForVolumeNameW"): get_volume_paths_for_name,
+            ("kernel32.dll", "GetVolumePathNamesForVolumeNameA"): partial(get_volume_paths_for_name, wide=False),
             ("kernel32.dll", "GetDiskFreeSpaceW"): get_disk_free_space,
             ("kernel32.dll", "GetDiskFreeSpaceA"): partial(get_disk_free_space, wide=False),
             ("kernel32.dll", "GetDiskFreeSpaceExW"): get_disk_free_space_ex,
@@ -2126,6 +2187,8 @@ FILE_TREE_SYMBOLS = ("GetCurrentDirectoryW", "SetCurrentDirectoryW", "GetFullPat
                      "GetDriveTypeW", "GetVolumeInformationW", "GetVolumeInformationByHandleW",
                      "GetLogicalDriveStringsA", "GetDriveTypeA", "GetVolumeInformationA",
                      "GetVolumePathNameW", "GetVolumePathNameA",
+                     "GetVolumeNameForVolumeMountPointW", "GetVolumeNameForVolumeMountPointA",
+                     "GetVolumePathNamesForVolumeNameW", "GetVolumePathNamesForVolumeNameA",
                      "GetDiskFreeSpaceW", "GetDiskFreeSpaceA",
                      "GetDiskFreeSpaceExW", "GetDiskFreeSpaceExA",
                      "GetDiskSpaceInformationW", "GetDiskSpaceInformationA")

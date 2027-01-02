@@ -3374,6 +3374,28 @@ without exposing or enumerating another real Windows heap.
   Root input can alias an output because it is snapshotted first.
   There is no narrow by-handle variant; the defined W entry is retained.
   No physical capacity is implied.
+- Tree-only [GetVolumeNameForVolumeMountPointW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getvolumenameforvolumemountpointw)
+  and its ASCII A alias map the explicit `C:\` / `\\?\C:\` root and the
+  fixed identity itself to `\\?\Volume{00000000-0000-0000-0000-000000000001}\`.
+  This 50-code-unit NUL-terminated synthetic name is constant across
+  supplied trees, not a host UUID or a permanent disk identifier.
+  Matching is case-insensitive, requires the trailing backslash, and
+  does not accept directory names or other GUIDs. Capacity uses the
+  low DWORD, including NUL; shorter capacities fail with 122 and no write.
+  [GetVolumePathNamesForVolumeNameW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getvolumepathnamesforvolumenamew)
+  and A accept only the fixed GUID and return the single mount
+  MULTI_SZ `C:\\0\0` (five code units including both NULs), plus
+  the required/copy count 5 in a mandatory writable DWORD. A short
+  capacity including null output/zero capacity writes only this count
+  and fails with 234; deliberately no partial mount strings are written.
+  Check the actual or short declared output span and the count span for
+  writable, disjoint storage before either write. Both APIs read the
+  complete name before publishing so input storage may be reused.
+  Unknown names fail with 3, malformed pointers or spans with 87,
+  and success leaves last error. The GUID is a descriptive identity
+  accepted only by these two query pairs, not a new CreateFile namespace
+  or a handle to an underlying device. No mount mutation, host
+  enumeration, allocation, or raw device access is introduced.
 - Tree-only [GetVolumePathNameW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getvolumepathnamew)
   and its A alias classify a bounded lexical path on the single
   descriptive volume, independently of whether that file or directory
