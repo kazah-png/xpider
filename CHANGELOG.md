@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Enumerate the single synthetic CPU set through
+  GetSystemCpuSetInformation, with an exact 32-byte record, separate
+  writable length, checked fifth argument and explicit size queries.
+  No host topology lookup or CPU-set assignment.
+
 - Coordinate synthetic pause and start-delay gates across up to
   eight distinct live voices at one output boundary, validating
   every record before synchronization. Observe the shared frame,

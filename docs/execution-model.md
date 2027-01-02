@@ -2602,6 +2602,24 @@ disjoint from the length field; success returns one and the actual
 size, leaving other bytes untouched. Failures other than shortage
 leave both outputs unchanged.
 
+[GetSystemCpuSetInformation](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getsystemcpusetinformation)
+returns one 32-byte x64 CPU-set record for the same synthetic single
+logical processor. Size=32, type=CpuSetInformation (0), stable opaque
+ID=0x100; group, logical processor, core, nominal cache index, NUMA
+node, efficiency, flags, scheduling class, reserved bytes and allocation
+tag are all zero. There is no parked, reserved or exclusive CPU set.
+Accept only null or the current-process pseudohandle and a zero low
+DWORD Flags argument (the fifth Win64 argument); other process handles
+fail with error 6. BufferLength is a separate low DWORD byte capacity;
+ReturnedLength is a mandatory writable DWORD (read permission is not
+needed). Null or short output returns zero/error 122 and writes only
+32 to the length. For non-null output, validate the supplied prefix up
+to 32 bytes and reject overlap with the length. A sufficient capacity
+writes exactly 32 bytes and the length; success returns one and
+preserves last error. Invalid spans, flags or scalar arguments fail
+without changing either output. This is descriptive only: no CPU-set
+assignment, scheduling policy, actual cache topology or host lookup.
+
 The legacy [GetLogicalProcessorInformation](https://learn.microsoft.com/windows/win32/api/sysinfoapi/nf-sysinfoapi-getlogicalprocessorinformation)
 uses the same checked byte-capacity convention, but returns exactly
 three 32-byte x64 records (96 bytes): core, NUMA node and package.

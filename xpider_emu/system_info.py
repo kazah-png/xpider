@@ -25,6 +25,8 @@ ERROR_INSUFFICIENT_BUFFER = 122
 SYSTEM_INFO_LAYOUT = struct.Struct("<HHIQQQIIIHH")
 MEMORY_STATUS_LAYOUT = struct.Struct("<II7Q")
 PROCESSOR_NUMBER_LAYOUT = struct.Struct("<HBB")
+CPU_SET_LAYOUT = struct.Struct("<IIIH6BIQ")
+SYNTHETIC_CPU_SET_ID = 0x100
 GROUP_AFFINITY_LAYOUT = struct.Struct("<QH6x")
 RELATION_PROCESSOR_CORE = 0
 RELATION_NUMA_NODE = 1
@@ -41,7 +43,7 @@ SYSTEM_SYMBOLS = ("GetSystemInfo", "GetNativeSystemInfo", "GetActiveProcessorCou
                   "GetNumaNodeProcessorMask", "GetNumaNodeProcessorMaskEx",
                   "GetNumaProcessorNode", "GetNumaProcessorNodeEx", "GlobalMemoryStatusEx",
                   "GetNumaAvailableMemoryNode", "GetNumaAvailableMemoryNodeEx",
-                  "GetPhysicallyInstalledSystemMemory")
+                  "GetPhysicallyInstalledSystemMemory", "GetSystemCpuSetInformation")
 
 
 def system_info_record(page_size, granularity):
@@ -101,6 +103,10 @@ def system_services(memory, *, page_size, granularity, set_last_error=None,
                       (RELATION_PROCESSOR_CORE, RELATION_NUMA_NODE, RELATION_PROCESSOR_PACKAGE))
     group_affinity = GROUP_AFFINITY_LAYOUT.pack(ACTIVE_MASK, 0)
     affinity = ACTIVE_MASK.to_bytes(8, "little")
+    # One unallocated, unparked guest CPU set. The identifier is a
+    # stable part of this synthetic topology, not a host CPU identity.
+    cpu_set = CPU_SET_LAYOUT.pack(CPU_SET_LAYOUT.size, 0, SYNTHETIC_CPU_SET_ID,
+                                 0, 0, 0, 0, 0, 0, 0, 0, 0)
 
     def fail(error=ERROR_INVALID_PARAMETER):
         if set_last_error is not None:
@@ -222,6 +228,35 @@ def system_services(memory, *, page_size, granularity, set_last_error=None,
         memory.write(returned_length, size)
         return 1
 
+    def get_cpu_set_information(output=0, capacity=0, returned_length=0,
+                                process=0, flags=0, *_rest):
+        if type(process) is not int or process not in (0, CURRENT_PROCESS):
+            return fail(ERROR_INVALID_HANDLE)
+        capacity = unsigned_arg(capacity, 0xffffffff)
+        if (capacity is None or unsigned_arg(flags, 0xffffffff) != 0
+                or not pointer(returned_length)
+                or type(output) is not int or not 0 <= output < 1 << 64):
+            return fail()
+        # ReturnedLength is output-only, not an in/out size field.
+        # A null or short buffer reports exactly the required size.
+        # For a non-null buffer validate only its used or supplied prefix.
+        extent = min(capacity, len(cpu_set)) if output else 0
+        if extent and overlap(output, extent, returned_length, 4):
+            return fail()
+        try:
+            memory.check_write(returned_length, 4)
+            if extent:
+                memory.check_write(output, extent)
+        except MemoryFault:
+            return fail()
+        size = len(cpu_set).to_bytes(4, "little")
+        if not output or capacity < len(cpu_set):
+            memory.write(returned_length, size)
+            return fail(ERROR_INSUFFICIENT_BUFFER)
+        memory.write(output, cpu_set)
+        memory.write(returned_length, size)
+        return 1
+
     def get_logical_information(relationship=0, output=0, returned_length=0, *_rest):
         return write_sized_record(relationships.get(unsigned_arg(relationship, 0xFFFFFFFF)),
                                   output, returned_length)
@@ -292,6 +327,7 @@ def system_services(memory, *, page_size, granularity, set_last_error=None,
         ("kernel32.dll", "GetCurrentProcessorNumberEx"): get_processor_ex,
         ("kernel32.dll", "GetProcessAffinityMask"): get_process_affinity,
         ("kernel32.dll", "GetLogicalProcessorInformationEx"): get_logical_information,
+        ("kernel32.dll", "GetSystemCpuSetInformation"): get_cpu_set_information,
         ("kernel32.dll", "GetLogicalProcessorInformation"): get_legacy_information,
         ("kernel32.dll", "GetProcessGroupAffinity"): get_process_group_affinity,
         ("kernel32.dll", "GetNumaHighestNodeNumber"): get_numa_highest_node,
