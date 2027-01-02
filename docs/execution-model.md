@@ -2615,6 +2615,22 @@ disjoint from the length field; success returns one and the actual
 size, leaving other bytes untouched. Failures other than shortage
 leave both outputs unchanged.
 
+[GetWindowsDirectoryA/W](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getwindowsdirectoryw),
+[GetSystemWindowsDirectoryA/W](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemwindowsdirectoryw)
+and [GetSystemDirectoryA/W](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemdirectoryw)
+describe the fixed guest installation within the Win32 memory opt-in.
+The first two report `C:\Windows`, the last `C:\Windows\System32`.
+They take a guest output pointer followed by a low-DWORD character
+capacity. A shortage (including a zero-size probe) returns the
+required count including the terminator and leaves the output and
+last error alone. Sufficient capacity writes exactly the terminated
+ASCII or UTF-16LE path, returning the count excluding the terminator.
+A malformed argument or insufficient mapped writable extent on the
+copy path returns zero/error 87 without writing. Successful calls
+preserve last error. These are descriptive strings on the synthetic
+C: drive: no host directory discovery, directory creation, per-user
+redirection, installed DLLs or file-system existence is implied.
+
 [GetSystemCpuSetInformation](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getsystemcpusetinformation)
 returns one 32-byte x64 CPU-set record for the same synthetic single
 logical processor. Size=32, type=CpuSetInformation (0), stable opaque

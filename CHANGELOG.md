@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Report fixed synthetic Windows and system directory paths through
+  the three A/W system-directory query pairs. Count characters, not
+  bytes, and return the required capacity without truncating output;
+  no host discovery or directory creation.
+
 - Reposition the rational source cursors of up to eight live PCM
   voices at one output-frame boundary. Check the entire request before
   synchronization and all reached buffer bounds before changing a

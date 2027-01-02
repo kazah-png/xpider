@@ -34,6 +34,16 @@ RELATION_PROCESSOR_PACKAGE = 3
 RELATION_GROUP = 4
 RELATION_ALL = 0xFFFF
 
+# Descriptive paths on the same virtual C: drive as the guest module.
+# They do not create directories, discover the host or enable DLL loading.
+SYSTEM_DIRECTORY_PATHS = {
+    "GetWindowsDirectory": r"C:\Windows",
+    "GetSystemWindowsDirectory": r"C:\Windows",
+    "GetSystemDirectory": r"C:\Windows\System32",
+}
+SYSTEM_DIRECTORY_SYMBOLS = tuple(name + suffix for name in SYSTEM_DIRECTORY_PATHS
+                                 for suffix in ("A", "W"))
+
 SYSTEM_SYMBOLS = ("GetSystemInfo", "GetNativeSystemInfo", "GetActiveProcessorCount",
                   "GetMaximumProcessorCount", "GetActiveProcessorGroupCount",
                   "GetMaximumProcessorGroupCount", "GetCurrentProcessorNumber",
@@ -43,7 +53,7 @@ SYSTEM_SYMBOLS = ("GetSystemInfo", "GetNativeSystemInfo", "GetActiveProcessorCou
                   "GetNumaNodeProcessorMask", "GetNumaNodeProcessorMaskEx",
                   "GetNumaProcessorNode", "GetNumaProcessorNodeEx", "GlobalMemoryStatusEx",
                   "GetNumaAvailableMemoryNode", "GetNumaAvailableMemoryNodeEx",
-                  "GetPhysicallyInstalledSystemMemory", "GetSystemCpuSetInformation")
+                  "GetPhysicallyInstalledSystemMemory", "GetSystemCpuSetInformation") + SYSTEM_DIRECTORY_SYMBOLS
 
 
 def system_info_record(page_size, granularity):
@@ -130,6 +140,22 @@ def system_services(memory, *, page_size, granularity, set_last_error=None,
         except MemoryFault:
             return fail()
         return result  # Zero for the VOID queries, one for BOOL success.
+
+    def directory_query(path, wide):
+        # The API takes output first, unlike GetCurrentDirectory. Count
+        # characters, not bytes, and never write a truncated path.
+        unit = 2 if wide else 1
+        data = path.encode("utf-16-le" if wide else "ascii") + bytes(unit)
+        required = len(data) // unit
+        def query(output=0, capacity=0, *_rest):
+            count = unsigned_arg(capacity, 0xffffffff)
+            if (count is None or type(output) is not int
+                    or not 0 <= output < 1 << 64):
+                return fail()
+            if count < required:
+                return required
+            return write_record(output, data, result=required - 1)
+        return query
 
     def backing_usage():
         # One nominal physical/commit backing budget shared by the
@@ -313,6 +339,8 @@ def system_services(memory, *, page_size, granularity, set_last_error=None,
         return write_processor_node(output, 2, group == 0 and processor == 0)
 
     return {
+        **{("kernel32.dll", name + suffix): directory_query(path, suffix == "W")
+           for name, path in SYSTEM_DIRECTORY_PATHS.items() for suffix in ("A", "W")},
         ("kernel32.dll", "GetSystemInfo"): get_system_info,
         ("kernel32.dll", "GlobalMemoryStatusEx"): global_memory_status,
         ("kernel32.dll", "GetPhysicallyInstalledSystemMemory"): get_installed_memory,
