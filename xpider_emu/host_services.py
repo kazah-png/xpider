@@ -74,8 +74,8 @@ class StackArgumentService:
     def __post_init__(self) -> None:
         if not callable(self.callback):
             raise TypeError("stack argument service must be callable")
-        if type(self.count) is not int or not 1 <= self.count <= 4:
-            raise ValueError("stack argument count must be between one and four")
+        if type(self.count) is not int or not 1 <= self.count <= 5:
+            raise ValueError("stack argument count must be between one and five")
 
     def __call__(self, *args: int) -> int:
         return self.callback(*args)
@@ -110,7 +110,7 @@ class HostServiceCPU(CPU):
     access. A trusted callback can raise GuestExit to halt the guest and record
     its exit code without returning to the guest caller. ThreadExit instead
     terminates only the scheduled thread without returning.
-    StackArgumentService can opt into one to four additional integer
+    StackArgumentService can opt into one to five additional integer
     arguments after the home area. Floating-point
     arguments remain unsupported.
 

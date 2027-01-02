@@ -11,7 +11,8 @@ from .memory import MemoryFault
 TEXT_SYMBOLS = ("MultiByteToWideChar", "WideCharToMultiByte",
                 "lstrlenA", "lstrlenW", "CompareStringOrdinal", "FindStringOrdinal",
                 "IsValidCodePage", "GetCPInfo", "GetCPInfoExA", "GetCPInfoExW",
-                "LCMapStringA", "LCMapStringW")
+                "LCMapStringA", "LCMapStringW", "LCMapStringEx",
+                "LocaleNameToLCID", "LCIDToLocaleName", "IsValidLocaleName")
 CP_UTF8 = 65001
 LOCALE_INVARIANT = 0x7f
 LCMAP_LOWERCASE, LCMAP_UPPERCASE = 0x100, 0x200
@@ -201,6 +202,51 @@ def text_services(memory, *, set_last_error=None):
             return fail(ERROR_INVALID_PARAMETER)
         return required
 
+    def invariant_name(pointer):
+        # LOCALE_NAME_INVARIANT is a nonnull pointer to an empty WCHAR
+        # string, distinct from NULL (the unsupported user default).
+        if type(pointer) is not int or not 0 < pointer <= MAX_U64 - 1:
+            return False
+        try:
+            return memory.read(pointer, 2) == bytes(2)
+        except MemoryFault:
+            return False
+
+    def locale_name_to_lcid(pointer=0, flags=0, *_args):
+        if _dword(flags) != 0 or not invariant_name(pointer):
+            return fail(ERROR_INVALID_PARAMETER)
+        return LOCALE_INVARIANT
+
+    def lcid_to_locale_name(locale=0, output=0, capacity=0, flags=0, *_args):
+        capacity = _dword(capacity)
+        if (_dword(locale) != LOCALE_INVARIANT or _dword(flags) != 0
+                or capacity is None or capacity > 0x7fffffff):
+            return fail(ERROR_INVALID_PARAMETER)
+        if capacity == 0:
+            return 1  # Required count includes the one WCHAR terminator.
+        if type(output) is not int or not 0 < output <= MAX_U64 - 1:
+            return fail(ERROR_INVALID_PARAMETER)
+        try:
+            memory.write(output, bytes(2))
+        except MemoryFault:
+            return fail(ERROR_INVALID_PARAMETER)
+        return 1
+
+    def is_valid_locale_name(pointer=0, *_args):
+        # A predicate over the explicitly admitted invariant identity,
+        # not a host installed-locale or language capability query.
+        return int(invariant_name(pointer))
+
+    def map_invariant_string_ex(locale=0, flags=0, source=0, count=0,
+                                output=0, capacity=0, version=0,
+                                reserved=0, sort_handle=0, *_args):
+        if (not invariant_name(locale)
+                or any(type(value) is not int or value != 0
+                       for value in (version, reserved, sort_handle))):
+            return fail(ERROR_INVALID_PARAMETER)
+        return map_invariant_string(LOCALE_INVARIANT, flags, source, count,
+                                    output, capacity, width=2)
+
     def string_length(pointer=0, *_args, width):
         # Both APIs explicitly accept null; count raw bytes or WCHARs,
         # not decoded Unicode scalars or host code-page characters.
@@ -268,4 +314,8 @@ def text_services(memory, *, set_last_error=None):
             ("kernel32.dll", "GetCPInfoExA"): lambda *args: get_cp_info_ex(*args, wide=False),
             ("kernel32.dll", "GetCPInfoExW"): lambda *args: get_cp_info_ex(*args, wide=True),
             ("kernel32.dll", "LCMapStringA"): lambda *args: map_invariant_string(*args, width=1),
-            ("kernel32.dll", "LCMapStringW"): lambda *args: map_invariant_string(*args, width=2)}
+            ("kernel32.dll", "LCMapStringW"): lambda *args: map_invariant_string(*args, width=2),
+            ("kernel32.dll", "LCMapStringEx"): map_invariant_string_ex,
+            ("kernel32.dll", "LocaleNameToLCID"): locale_name_to_lcid,
+            ("kernel32.dll", "LCIDToLocaleName"): lcid_to_locale_name,
+            ("kernel32.dll", "IsValidLocaleName"): is_valid_locale_name}

@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Admit the explicit invariant locale name in the named locale ID
+  conversions, validity predicate and LCMapStringEx. Reuse bounded
+  ASCII UTF-16LE case mapping, check the three reserved arguments
+  and read all five Win64 stack slots for the nine-argument import.
+
 - Execute ordinary GFX10 binary32 and binary16 reciprocal square
   roots in compact and promoted forms, with one nearest-even rounding
   from exact integer squared-grid comparisons rather than a rounded

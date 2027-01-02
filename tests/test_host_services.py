@@ -61,9 +61,25 @@ class HostServiceTests(unittest.TestCase):
         self.assertEqual(seen, [])
         self.assertEqual(cpu.regs, before)
         self.assertEqual(cpu.rip, 0x3000)
-        for count in (0, 5, True, 1.5):
+        for count in (0, 6, True, 1.5):
             with self.assertRaises(ValueError):
                 StackArgumentService(lambda *args: 0, count)
+
+    def test_fifth_stack_slot_must_be_readable_before_callback(self):
+        cpu = make_cpu(b"\xf4")
+        cpu.rip = 0x3000
+        # The first four extra slots fit; only the fifth is unmapped.
+        cpu.regs["rsp"] = 0x20b8
+        cpu.memory.write(0x20b8, (0x1000).to_bytes(8, "little"))
+        seen = []
+        cpu.register_service(0x3000, StackArgumentService(
+            lambda *args: seen.append(args) or 0, 5))
+        before = cpu.regs.copy()
+        with self.assertRaises(MemoryFault):
+            cpu.step()
+        self.assertEqual(seen, [])
+        self.assertEqual(cpu.regs, before)
+        self.assertEqual(cpu.rip, 0x3000)
 
     def test_invalid_stack_prevents_callback(self):
         called = []

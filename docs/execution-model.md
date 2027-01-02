@@ -2337,6 +2337,31 @@ available; the runtime does not require host ADX or change CPUID.
   from the guest stack under the environment opt-in. No host locale,
   normalization, sorting, or ANSI code-page lookup is added.
 
+- [LocaleNameToLCID](https://learn.microsoft.com/en-us/windows/win32/api/winnls/nf-winnls-localenametolcid)
+  and [LCIDToLocaleName](https://learn.microsoft.com/en-us/windows/win32/api/winnls/nf-winnls-lcidtolocalename)
+  expose just the explicit invariant identity: nonnull pointer to
+  one terminating WCHAR (empty string) and LCID 0x7f. Both check
+  zero low-DWORD flags. The latter returns 1 for a zero-capacity
+  probe or writes exactly two zero bytes and returns 1; counts
+  include the terminator. Invalid identifiers, flags, negative
+  signed capacities or malformed used spans return 0/error 87 in
+  this checked profile. Success preserves last error.
+  [IsValidLocaleName](https://learn.microsoft.com/en-us/windows/win32/api/winnls/nf-winnls-isvalidlocalename)
+  returns 1 for the readable invariant name and 0 otherwise, with
+  no last-error mutation. It reads only the first complete WCHAR.
+- [LCMapStringEx](https://learn.microsoft.com/en-us/windows/win32/api/winnls/nf-winnls-lcmapstringex)
+  admits that same explicit name, with zero version pointer,
+  reserved pointer and sort handle (all full-width arguments).
+  Once the identity is resolved, it calls the existing LCMapStringW
+  subset for the same flags, counted/terminated text, exact probes
+  and checked in-place/disjoint output rules. All five additional
+  Win64 stack arguments are snapshotted from one readable span before
+  invoking the trusted service; no callback runs if the last slot
+  is missing. Other names, null/default locale aliases, neutral
+  or custom locale flags, version records, sort handles and
+  host-installed locale discovery are not implemented.
+
+
 ## Bounded ordinal text queries
 
 - The same environment opt-in exposes
