@@ -4,6 +4,7 @@ import re
 
 from .memory import MemoryFault
 from .text_conversion import TEXT_SYMBOLS, text_services
+from .system_info import SYSTEM_DIRECTORY_PATHS
 from .startup_data import (MAX_COMMAND_LINE_BYTES, MAX_ENVIRONMENT_BYTES, MAX_ENVIRONMENT_ENTRIES,
                            encode_environment_block, encode_utf16)
 
@@ -15,8 +16,10 @@ ENVIRONMENT_SYMBOLS = ("GetCommandLineW", "GetEnvironmentVariableW",
                        "SetStdHandle", "SetStdHandleEx",
                        "GetEnvironmentVariableA", "ExpandEnvironmentStringsA",
                        "SetEnvironmentVariableA", "GetEnvironmentStringsA",
-                       "FreeEnvironmentStringsA", "GetCommandLineA", "SetEnvironmentStringsW")
+                       "FreeEnvironmentStringsA", "GetCommandLineA", "SetEnvironmentStringsW",
+                       "GetTempPathW", "GetTempPathA")
 MAX_STRING_BYTES = MAX_ENVIRONMENT_BYTES
+MAX_TEMP_PATH_UNITS = 261
 # Separate from the bounded file-view, heap, and VRAM arenas.
 ENVIRONMENT_COPY_BASE = 0x7FF700000000
 MAX_ENVIRONMENT_COPIES = 32
@@ -300,6 +303,38 @@ def environment_services(memory, startup, environment, *, set_last_error=None,
                 return fail(ERROR_NO_UNICODE_TRANSLATION)
         return store(output, capacity, payload, include_nul=False, unit=1 if ansi else 2)
 
+    def get_temp_path(capacity=0, output=0, *_args, ansi=False):
+        if not u64(capacity):
+            return fail(ERROR_INVALID_PARAMETER)
+        # Observe the current explicit environment, not its old creation
+        # snapshot or the host process. Empty entries supply no path.
+        path = next((values[key].decode("utf-16-le")
+                     for key in ("tmp", "temp", "userprofile") if values.get(key)),
+                    SYSTEM_DIRECTORY_PATHS["GetWindowsDirectory"])
+        # This subset accepts already absolute, ordinary C: drive paths;
+        # no host lookup, current-directory guess, device alias, traversal
+        # or percent expansion. Keep the chosen spelling, add one slash.
+        path = path.replace("/", "\\")
+        if path[:3].casefold() != "c:\\":
+            return fail(ERROR_INVALID_PARAMETER)
+        tail = path[3:].rstrip("\\")
+        if tail and any(not part or part in (".", "..") or part.endswith((".", " "))
+                        or any(c in '<>:"|*?' or ord(c) < 32 for c in part)
+                        for part in tail.split("\\")):
+            return fail(ERROR_INVALID_PARAMETER)
+        path = path[:3] + (tail + "\\" if tail else "")
+        wide = path.encode("utf-16-le") + bytes(2)
+        if len(wide) > 2 * MAX_TEMP_PATH_UNITS:
+            return fail(ERROR_INVALID_PARAMETER)
+        if ansi:
+            try:
+                payload = path.encode("ascii") + bytes(1)
+            except UnicodeEncodeError:
+                return fail(ERROR_NO_UNICODE_TRANSLATION)
+        else:
+            payload = wide
+        return store(output, capacity, payload, include_nul=False, unit=1 if ansi else 2)
+
     def expand_variables(source, output, capacity, *_args, ansi=False):
         reader = _read_ascii if ansi else _read_wide
         try:
@@ -444,7 +479,8 @@ def environment_services(memory, startup, environment, *, set_last_error=None,
                               lambda *args: set_variable(*args, ansi=True),
                               lambda *args: get_strings(*args, ansi=True),
                               lambda *args: free_strings(*args, ansi=True),
-                              get_command_line_a, set_environment_strings))}
+                              get_command_line_a, set_environment_strings, get_temp_path,
+                              lambda *args: get_temp_path(*args, ansi=True)))}
     services.update(text_services(memory, set_last_error=set_last_error))
     return services
 

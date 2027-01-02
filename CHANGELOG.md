@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Query the temporary directory through GetTempPathA/W using the
+  current explicit guest TMP, TEMP, USERPROFILE order and synthetic
+  Windows-directory fallback. Return exact character counts and
+  terminated paths without any host filesystem or environment query.
+
 - Admit the explicit invariant locale name in the named locale ID
   conversions, validity predicate and LCMapStringEx. Reuse bounded
   ASCII UTF-16LE case mapping, check the three reserved arguments

@@ -2314,6 +2314,30 @@ available; the runtime does not require host ADX or change CPUID.
   zero/87 and successful queries preserve last error. ACP/OEM aliases
   are not resolved, and no new conversion or host locale is exposed.
 
+- [GetTempPathW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-gettemppathw)
+  and its [A alias](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-gettemppatha)
+  select the first nonempty value of the current explicit environment
+  in TMP, TEMP, USERPROFILE order (case-insensitive names); otherwise
+  use the fixed synthetic Windows directory. Both mutation forms
+  therefore affect subsequent queries, without changing old owned
+  environment copies. The bounded profile admits ordinary already
+  absolute C: drive paths, normalizes slash separators and ensures
+  one final backslash, preserving spelling. It rejects a malformed
+  selected path rather than silently choosing a lower-priority one,
+  including relative paths, other drives and device/UNC aliases,
+  parent/dot components and malformed ordinary components. No
+  percent expansion or current-directory interpolation is performed.
+  The output is at most 261 UTF-16 code units including its NUL;
+  ANSI is exact ASCII or fails with error 1113. Low DWORD capacity
+  precedes the output pointer. A shortage (including a zero probe)
+  returns the required character count including NUL and writes
+  nothing; a sufficient checked output receives the complete path
+  and the return count excludes NUL. Unsupported arguments or
+  malformed used spans return zero/error 87; successful calls
+  preserve last error. This is path metadata only: it does not
+  validate file existence, consult the host, create a directory,
+  grant access, or implement GetTempPath2 or privilege profiles.
+
 - [LCMapStringW](https://learn.microsoft.com/en-us/windows/win32/api/winnls/nf-winnls-lcmapstringw)
   and its [A alias](https://learn.microsoft.com/en-us/windows/win32/api/winnls/nf-winnls-lcmapstringa)
   admit only the explicit invariant LCID 0x7f and one of LCMAP_LOWERCASE
