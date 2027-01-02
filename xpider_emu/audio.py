@@ -91,6 +91,9 @@ VOICE_AUX_SEND_STATE_LAYOUT = struct.Struct("<Q6I")  # frame, primary, reserved,
 VOICE_ROUTING_PROFILE_LAYOUT = struct.Struct("<10I")  # primary, reserved, four targets and durations
 VOICE_AUX_SEND_RAMP_LAYOUT = struct.Struct("<8I")  # four targets, four durations
 VOICE_AUX_SEND_AUTOMATION_LAYOUT = struct.Struct("<Q14I")  # frame, primary, reserved, currents/targets/remaining
+VOICE_ROUTING_GROUP_RECORD = struct.Struct("<11I")  # handle, single-voice routing profile
+VOICE_ROUTING_GROUP_SLOT = struct.Struct("<14I")  # primary, reserved, currents/targets/remaining
+VOICE_ROUTING_GROUP_BYTES = VOICE_GROUP_HEADER.size + MAX_VOICES * VOICE_ROUTING_GROUP_SLOT.size
 MIX_BUS_STATE_LAYOUT = struct.Struct("<Q4I")  # frame, next/target/remaining gain, live voices
 MIX_BUS_AUTOMATION_LAYOUT = struct.Struct("<Q3I8i2I")  # gain, signed matrix, live voices
 MIX_BUS_PROFILE_RECORD = struct.Struct("<II4iI")  # gain target/duration, matrix target/duration
@@ -635,18 +638,30 @@ class AudioDevice:
         their reached gain, never from their previous target.
         """
         voice = self._completion_voice(handle)
-        if (voice is None or not self._valid_mix_bus(primary)
+        profile = self._checked_routing_profile(primary, targets, durations)
+        if voice is None or profile is None:
+            return False
+        self.sync()
+        self._install_routing_profile(voice, *profile)
+        return True
+
+    @classmethod
+    def _checked_routing_profile(cls, primary, targets, durations):
+        if (not cls._valid_mix_bus(primary)
                 or not isinstance(targets, (tuple, list))
                 or not isinstance(durations, (tuple, list))
                 or len(targets) != MIX_BUS_COUNT or len(durations) != MIX_BUS_COUNT):
-            return False
+            return None
         targets, durations = tuple(targets), tuple(durations)
         if (any(type(gain) is not int or not 0 <= gain <= VOLUME_UNITY for gain in targets)
                 or any(type(n) is not int or not 0 <= n <= MAX_VOLUME_RAMP_FRAMES
                        for n in durations)
                 or targets[primary] or durations[primary]):
-            return False
-        self.sync()
+            return None
+        return primary, targets, durations
+
+    @staticmethod
+    def _install_routing_profile(voice, primary, targets, durations):
         previous = voice.mix_bus
         currents, ramps = [], []
         for bus, (current, target, duration) in enumerate(zip(voice.aux_sends, targets, durations)):
@@ -665,6 +680,26 @@ class AudioDevice:
         voice.mix_bus = primary
         voice.aux_sends = tuple(currents)
         voice.aux_send_ramps = tuple(ramps)
+
+    def set_voice_routing_group(self, records) -> bool:
+        """Switch routes for distinct live voices at one output boundary."""
+        if not isinstance(records, (tuple, list)) or not 1 <= len(records) <= MAX_VOICES:
+            return False
+        plans, seen = [], set()
+        for record in records:
+            if (not isinstance(record, (tuple, list)) or len(record) != 11
+                    or any(type(value) is not int for value in record)):
+                return False
+            handle, primary, reserved, *values = record
+            voice = self._completion_voice(handle)
+            profile = self._checked_routing_profile(primary, values[:4], values[4:])
+            if voice is None or handle in seen or reserved or profile is None:
+                return False
+            plans.append((voice, profile))
+            seen.add(handle)
+        self.sync()
+        for voice, profile in plans:
+            self._install_routing_profile(voice, *profile)
         return True
 
     def voice_aux_send_state(self, handle: int) -> VoiceAuxSendState | None:
@@ -679,12 +714,22 @@ class AudioDevice:
         if voice is None:
             return None
         self.sync()
+        return self._voice_routing_snapshot(voice)
+
+    def _voice_routing_snapshot(self, voice):
         ramps = tuple(_automation_ramp(gain, ramp)
                       for gain, ramp in zip(voice.aux_sends, voice.aux_send_ramps))
         return VoiceAuxSendAutomationState(
             self.rendered, voice.mix_bus, voice.aux_sends,
             tuple(ramp.target[0] for ramp in ramps),
             tuple(ramp.remaining for ramp in ramps))
+
+    def voice_routing_group_state(self):
+        """One reached frame and all eight handle-indexed optional routes."""
+        self.sync()
+        return self.rendered, tuple(self._voice_routing_snapshot(self.voices[handle])
+                                   if handle in self.voices else None
+                                   for handle in range(1, MAX_VOICES + 1))
 
     def set_mix_bus_volume(self, bus: int, target: int) -> bool:
         return self.set_mix_bus_volume_ramp(bus, target, 0)
@@ -1929,7 +1974,7 @@ AUDIO_SYMBOLS = ("CreateVoice", "ReleaseVoice", "SubmitBuffer",
                  "SubmitSurround71Buffer", "QueueSurround71Buffer",
                  "SetDeviceVolume", "SetDeviceVolumeRamp", "GetDeviceVolume", "GetDeviceAutomationState",
                  "SetDeviceMatrix", "SetDeviceMatrixRamp", "GetDeviceMatrixAutomationState",
-                 "SetVoiceBus", "GetVoiceBus", "SetVoiceAuxSends", "GetVoiceAuxSendState", "SetVoiceAuxSendRamps", "GetVoiceAuxSendAutomationState", "SetVoiceRoutingProfile", "SetMixBusVolume", "SetMixBusVolumeRamp", "GetMixBusState",
+                 "SetVoiceBus", "GetVoiceBus", "SetVoiceAuxSends", "GetVoiceAuxSendState", "SetVoiceAuxSendRamps", "GetVoiceAuxSendAutomationState", "SetVoiceRoutingProfile", "SetVoiceRoutingGroup", "GetVoiceRoutingGroupState", "SetMixBusVolume", "SetMixBusVolumeRamp", "GetMixBusState",
                  "SetMixBusMatrix", "SetMixBusMatrixRamp", "GetMixBusAutomationState",
                  "SetMixBusAutomationProfile", "GetMixBusAutomationProfileState",
                  "GetDeviceCaptureRange", "ReadDeviceCapture",
@@ -2197,6 +2242,38 @@ def audio_services(device: AudioDevice, memory):
         if reserved:
             return 0
         return int(device.set_voice_routing_profile(handle, primary, values[:4], values[4:]))
+
+    def set_voice_routing_group(pointer=0, count=0, *_rest):
+        count = bus_dword(count)
+        if (memory is None or type(pointer) is not int or pointer <= 0
+                or count is None or not 1 <= count <= MAX_VOICES):
+            return 0
+        try:
+            records = tuple(VOICE_ROUTING_GROUP_RECORD.iter_unpack(
+                memory.read(pointer, count * VOICE_ROUTING_GROUP_RECORD.size)))
+        except MemoryFault:
+            return 0
+        return int(device.set_voice_routing_group(records))
+
+    def get_voice_routing_group_state(pointer=0, size=0, *_rest):
+        if (memory is None or type(pointer) is not int or pointer <= 0
+                or bus_dword(size) != VOICE_ROUTING_GROUP_BYTES):
+            return 0
+        try:
+            memory.check_write(pointer, VOICE_ROUTING_GROUP_BYTES)
+        except MemoryFault:
+            return 0
+        frame, states = device.voice_routing_group_state()
+        if frame > COUNTER_MAX:
+            return 0
+        live = sum(1 << i for i, state in enumerate(states) if state is not None)
+        raw = VOICE_GROUP_HEADER.pack(frame, live, 0) + b"".join(
+            VOICE_ROUTING_GROUP_SLOT.pack(state.primary, 0, *state.current,
+                                          *state.target, *state.remaining)
+            if state is not None else bytes(VOICE_ROUTING_GROUP_SLOT.size)
+            for state in states)
+        memory.write(pointer, raw)
+        return 1
 
     def get_voice_aux_send_automation_state(handle=0, pointer=0, size=0, *_rest):
         if (device._completion_voice(handle) is None
@@ -2785,6 +2862,8 @@ def audio_services(device: AudioDevice, memory):
         ("audio.dll", "GetVoiceAuxSendState"): get_voice_aux_send_state,
         ("audio.dll", "SetVoiceAuxSendRamps"): set_voice_aux_send_ramps,
         ("audio.dll", "SetVoiceRoutingProfile"): set_voice_routing_profile,
+        ("audio.dll", "SetVoiceRoutingGroup"): set_voice_routing_group,
+        ("audio.dll", "GetVoiceRoutingGroupState"): get_voice_routing_group_state,
         ("audio.dll", "GetVoiceAuxSendAutomationState"): get_voice_aux_send_automation_state,
         ("audio.dll", "SetMixBusVolume"): set_mix_bus_volume,
         ("audio.dll", "SetMixBusVolumeRamp"): set_mix_bus_volume_ramp,

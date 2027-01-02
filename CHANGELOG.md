@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Switch the primary bus and all auxiliary send envelopes for up to
+  eight distinct voices at one output boundary, with complete
+  validation before synchronization. Observe the shared frame and
+  all live routing slots in one fixed snapshot.
+
 - Sample alpha-only A8 and opaque BGRX8 linear/sRGB views,
   keeping complete encoded spans, stored-X independence, decoded
   swizzles and ordinary byte-domain filtering and blending.

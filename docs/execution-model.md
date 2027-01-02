@@ -6916,6 +6916,26 @@ without exposing or enumerating another real Windows heap.
   automation snapshot reports the resulting primary and auxiliaries;
   legacy SetVoiceBus still cancels all sends, and no source, queue,
   playback or completion controls change.
+  `SetVoiceRoutingGroup(address, count)` extends the same operation
+  to one through eight distinct live voice handles. The low DWORD
+  count selects contiguous 44-byte little-endian records, each a
+  handle DWORD followed by the exact 40-byte routing profile above.
+  The entire input and every profile are checked and frozen before
+  one synchronization; duplicate/absent handles, reserved bits and
+  invalid final fields leave every route unmodified and do not sync.
+  At the common output boundary each selected voice promotes/demotes
+  its own primary and retargets from its own reached gains; unselected
+  routes and other controls are not directly changed.
+  `GetVoiceRoutingGroupState(output, size)` writes exactly 464 bytes:
+  QWORD next output-frame index, DWORD live-slot mask (bits 0..7
+  for handles 1..8), reserved DWORD zero, followed by eight 56-byte
+  records in handle order. Each record is the individual 64-byte
+  auxiliary automation state without its initial QWORD frame.
+  Missing slots are all zero, while live idle voices retain their
+  configured routes; the live mask distinguishes them. Validate the
+  full writable span before one sync and reject a boundary outside
+  QWORD range without writing. Both group calls return 1 or 0.
+  They share the original handle reuse, envelope and mixing semantics.
   No recursive routing, effects, native API or host endpoint.
 - Each bus starts with its own signed Q16.16 identity stereo
   matrix. `SetMixBusMatrix(bus, address, size)` and
