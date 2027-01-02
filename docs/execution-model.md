@@ -8417,6 +8417,35 @@ without exposing or enumerating another real Windows heap.
   schedule reports the current segment deadline and is unchanged
   for ordinary requests. Both calls return 1 on success, 0 for
   invalid/disconnected slots; observation does not consume events.
+- `SetControllerVibrationBank(mask, pointer, size)` is a synthetic
+  four-slot one-shot/indefinite request interface. A nonzero four-bit
+  selection mask and exact full 32-byte size select four fixed slot
+  records of eight bytes each (`<IHH`: duration in guest microseconds
+  and left/right motor words). Unselected records must be all zero.
+  Zero duration selects an indefinite request; 1..10,000,000
+  selects a bounded one-shot. The complete readable source, all
+  selected records and nonwrapping QWORD deadlines are validated
+  before one synchronization. After due script and motor transitions,
+  all selected slots must be connected; otherwise no direct request
+  is changed. Successful publication replaces every selected request
+  and cancels its old sequence/deadline at the same tick, installing
+  requests before emitting changed effective levels in slot order.
+  Unselected slots retain their own requests and sequences apart from
+  ordinary elapsed virtual time. Disabled XInput gates only output,
+  not the shared request boundary or deadline progression.
+- `GetControllerVibrationBank(pointer, size)` checks the complete
+  writable 176-byte span and exact size before one synchronization.
+  The `<QII` header is observation tick, connected mask and enabled
+  (0 or 1). Four 40-byte `<2Q2I4H2I` records in slot order contain
+  next/final deadlines, sequence ordinal/count, requested left/right,
+  effective left/right, flags (bit 0 timed, bit 2 sequence), and a
+  reserved zero. A one-shot repeats its deadline in both fields and
+  has zero ordinal/count. An indefinite or inactive request has both
+  deadlines and ordinal/count zero. Disconnected slots are all-zero
+  records; the header distinguishes them from connected idle slots.
+  Neither operation consumes event captures or alters input revisions.
+  Both return 1 on success, 0 on invalid records/spans or tick range;
+  no partial request or output publication. No physical motors.
 - The Python device's `vibration_events()` returns an immutable snapshot of the
   latest 256 effective transitions as (guest tick, index, left, right);
   `vibration_dropped` counts older discarded entries. Duplicate levels do not

@@ -6,6 +6,11 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Replace one-shot or indefinite motor requests for a selected subset
+  of the four virtual controllers at a shared tick, with one checked
+  four-slot observation covering existing sequence boundaries and
+  requested/effective motor values.
+
 - Execute ordinary GFX10 binary32 and binary16 reciprocals using
   exact integer division and one nearest-even rounding. Both
   compact and promoted unmodified encodings handle signed zero,

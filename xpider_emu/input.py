@@ -41,6 +41,14 @@ VIBRATION_SEGMENT_LAYOUT = struct.Struct("<IHH")
 # requested/effective motor WORDs, active/enabled flags, reserved.
 VIBRATION_SEQUENCE_LAYOUT = struct.Struct("<3Q2I4H2I")
 VIBRATION_SEQUENCE_ACTIVE = 1
+# Four fixed slot records: duration (zero is indefinite), motor WORDs.
+VIBRATION_BANK_BYTES = MAX_CONTROLLERS * VIBRATION_SEGMENT_LAYOUT.size
+# Shared tick, connected mask and enabled flag; each slot has next/final
+# deadlines, sequence ordinal/count, requested/effective WORDs, flags/reserved.
+VIBRATION_BANK_HEADER = struct.Struct("<QII")
+VIBRATION_BANK_SLOT = struct.Struct("<2Q2I4H2I")
+VIBRATION_BANK_STATE_BYTES = VIBRATION_BANK_HEADER.size + MAX_CONTROLLERS * VIBRATION_BANK_SLOT.size
+VIBRATION_BANK_SEQUENCE = 4
 MAX_VIBRATION_EVENTS = 256
 BUTTON_EVENT_BYTES = 16
 BUTTON_EVENT_STATS_BYTES = 16
@@ -947,12 +955,72 @@ class InputDevice:
         self._sync_to(tick)
         if not self.connected[index]:
             return False
-        self._motor_requests[index] = (left, right)
-        self._motor_sequences[index] = None
-        self._motor_deadlines[index] = None if duration is None else tick + duration
-        if self._xinput_enabled:
-            self._set_motor_state(index, left, right, tick)
+        self._replace_vibration_requests(((index, duration, left, right),), tick)
         return True
+
+    def _replace_vibration_requests(self, requests, tick):
+        # Install every requested schedule before publishing motor edges.
+        # Callers already validated values, connected slots and deadlines.
+        for index, duration, left, right in requests:
+            self._motor_requests[index] = (left, right)
+            self._motor_sequences[index] = None
+            self._motor_deadlines[index] = None if duration is None else tick + duration
+        if self._xinput_enabled:
+            for index, _, left, right in requests:
+                self._set_motor_state(index, left, right, tick)
+
+    def set_vibration_bank(self, mask, records) -> bool:
+        """Replace selected connected slots at one synthetic time boundary."""
+        if (type(mask) is not int or not 1 <= mask < 1 << MAX_CONTROLLERS
+                or not isinstance(records, (tuple, list)) or len(records) != MAX_CONTROLLERS):
+            return False
+        frozen = []
+        for index, row in enumerate(records):
+            if (not isinstance(row, (tuple, list)) or len(row) != 3
+                    or any(type(value) is not int for value in row)):
+                return False
+            duration, left, right = row
+            if not mask & (1 << index):
+                if (duration, left, right) != (0, 0, 0):
+                    return False
+                continue
+            if (not 0 <= duration <= MAX_VIBRATION_DURATION_TICKS
+                    or not 0 <= left <= VIBRATION_MAX or not 0 <= right <= VIBRATION_MAX):
+                return False
+            frozen.append((index, duration or None, left, right))
+        tick = int(self.now())
+        if not 0 <= tick <= _MAX_U64 - max(duration or 0 for _, duration, _, _ in frozen):
+            return False
+        self._sync_to(tick)
+        if any(not self.connected[index] for index, _, _, _ in frozen):
+            return False
+        self._replace_vibration_requests(tuple(frozen), tick)
+        return True
+
+    def vibration_bank_state(self) -> bytes | None:
+        """Read all connected request and sequence states at one tick."""
+        tick = int(self.now())
+        if not 0 <= tick <= _MAX_U64:
+            return None
+        self._sync_to(tick)
+        mask = sum(1 << index for index, connected in enumerate(self.connected) if connected)
+        result = bytearray(VIBRATION_BANK_HEADER.pack(tick, mask, int(self._xinput_enabled)))
+        for index in range(MAX_CONTROLLERS):
+            if not self.connected[index]:
+                result.extend(bytes(VIBRATION_BANK_SLOT.size))
+                continue
+            deadline = self._motor_deadlines[index]
+            final = deadline or 0
+            ordinal = count = 0
+            flags = VIBRATION_TIMED if deadline is not None else 0
+            sequence = self._motor_sequences[index]
+            if sequence is not None:
+                segments, ordinal = sequence
+                final, count = segments[-1][0], len(segments)
+                flags |= VIBRATION_BANK_SEQUENCE
+            result.extend(VIBRATION_BANK_SLOT.pack(deadline or 0, final, ordinal, count,
+                *self._motor_requests[index], *self._vibration[index], flags, 0))
+        return bytes(result)
 
     def set_vibration(self, index: int, left: int, right: int) -> bool:
         """Set an indefinite virtual motor request and cancel any deadline."""
@@ -1431,7 +1499,8 @@ INPUT_SYMBOLS = ("GetControllerCount", "GetControllerState",
                  "GetControllerButtons", "SetControllerVibration",
                  "GetControllerVibration", "SetControllerVibrationFor",
                  "GetControllerVibrationSchedule", "SetControllerVibrationSequence",
-                 "GetControllerVibrationSequenceState", "ReadControllerButtonEvent",
+                 "GetControllerVibrationSequenceState", "SetControllerVibrationBank",
+                 "GetControllerVibrationBank", "ReadControllerButtonEvent",
                  "ReadControllerVibrationEvent", "ReadControllerVibrationEvents",
                  "PeekControllerVibrationEvents", "AcknowledgeControllerVibrationEvents",
                  "GetControllerVibrationEventStats",
@@ -1667,6 +1736,34 @@ def input_services(device: InputDevice, memory):
             return 0
         return int(device.set_vibration_sequence(index, tuple(
             VIBRATION_SEGMENT_LAYOUT.iter_unpack(raw))))
+
+    def vibration_bank_args(pointer, size, expected):
+        return (memory is not None and type(pointer) is int
+                and 0 < pointer <= (1 << 64) - expected
+                and type(size) is int and size == expected)
+
+    def set_vibration_bank(mask=0, pointer=0, size=0, *_rest):
+        if (type(mask) is not int or not 1 <= mask < 1 << MAX_CONTROLLERS
+                or not vibration_bank_args(pointer, size, VIBRATION_BANK_BYTES)):
+            return 0
+        try:
+            raw = memory.read(pointer, size)
+        except MemoryFault:
+            return 0
+        return int(device.set_vibration_bank(mask, tuple(VIBRATION_SEGMENT_LAYOUT.iter_unpack(raw))))
+
+    def get_vibration_bank(pointer=0, size=0, *_rest):
+        if not vibration_bank_args(pointer, size, VIBRATION_BANK_STATE_BYTES):
+            return 0
+        try:
+            memory.check_write(pointer, size)
+            snapshot = device.vibration_bank_state()
+            if snapshot is None:
+                return 0
+            memory.write(pointer, snapshot)
+        except MemoryFault:
+            return 0
+        return 1
 
     def get_vibration_sequence_state(index=0, pointer=0, size=0, *_rest):
         if (not device._valid_index(index) or memory is None
@@ -2230,6 +2327,8 @@ def input_services(device: InputDevice, memory):
         ("input.dll", "GetControllerVibrationSchedule"): get_controller_vibration_schedule,
         ("input.dll", "SetControllerVibrationSequence"): set_vibration_sequence,
         ("input.dll", "GetControllerVibrationSequenceState"): get_vibration_sequence_state,
+        ("input.dll", "SetControllerVibrationBank"): set_vibration_bank,
+        ("input.dll", "GetControllerVibrationBank"): get_vibration_bank,
         ("input.dll", "GetControllerCount"): get_controller_count,
         ("input.dll", "GetControllerState"): get_controller_state,
         ("input.dll", "GetControllerButtons"): get_controller_buttons,
