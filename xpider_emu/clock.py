@@ -145,6 +145,27 @@ def clock_services(cpu, scheduler=None, memory=None, *, set_last_error=None):
             set_last_error(ERROR_INVALID_PARAMETER)
         return 0
 
+    def get_system_time_adjustment(adjustment=0, increment=0, disabled=0,
+                                   *_args, width=4):
+        # The virtual clock never applies an external correction. Both
+        # widths describe its nominal one-microsecond advance, not a
+        # physical timer interrupt or a writable clock mode.
+        outputs = ((adjustment, FILETIME_PER_TICK.to_bytes(width, "little")),
+                   (increment, FILETIME_PER_TICK.to_bytes(width, "little")),
+                   (disabled, (1).to_bytes(4, "little")))
+        if (memory is None or any(type(p) is not int or p <= 0 for p, _ in outputs)
+                or any(a < b+len(y) and b < a+len(x)
+                       for i, (a, x) in enumerate(outputs) for b, y in outputs[i+1:])):
+            return invalid_conversion()
+        try:
+            for pointer, data in outputs:
+                memory.check_write(pointer, len(data))
+        except MemoryFault:
+            return invalid_conversion()
+        for pointer, data in outputs:
+            memory.write(pointer, data)
+        return 1
+
     def convert(source, output, size, transform):
         if (memory is None or type(source) is not int or source <= 0
                 or type(output) is not int or output <= 0):
@@ -339,6 +360,9 @@ def clock_services(cpu, scheduler=None, memory=None, *, set_last_error=None):
         ("kernel32.dll", "GetSystemTimeAsFileTime"): get_system_time_as_filetime,
         ("kernel32.dll", "GetSystemTimePreciseAsFileTime"): get_system_time_as_filetime,
         ("kernel32.dll", "GetSystemTime"): get_system_time,
+        ("kernel32.dll", "GetSystemTimeAdjustment"): get_system_time_adjustment,
+        ("kernel32.dll", "GetSystemTimeAdjustmentPrecise"): (
+            lambda *args: get_system_time_adjustment(*args, width=8)),
         ("kernel32.dll", "GetLocalTime"): get_system_time,
         ("kernel32.dll", "FileTimeToLocalFileTime"): convert_local_filetime,
         ("kernel32.dll", "LocalFileTimeToFileTime"): convert_local_filetime,
@@ -367,6 +391,7 @@ CLOCK_SYMBOLS = ("GetTickCount", "GetTickCount64",
                  "QueryUnbiasedInterruptTime", "QueryUnbiasedInterruptTimePrecise",
                  "CompareFileTime", "GetSystemTimeAsFileTime",
                  "GetSystemTimePreciseAsFileTime", "GetSystemTime",
+                 "GetSystemTimeAdjustment", "GetSystemTimeAdjustmentPrecise",
                  "FileTimeToSystemTime", "SystemTimeToFileTime",
                  "FileTimeToDosDateTime", "DosDateTimeToFileTime",
                  "GetLocalTime", "FileTimeToLocalFileTime", "LocalFileTimeToFileTime",

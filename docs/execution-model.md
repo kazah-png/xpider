@@ -2374,6 +2374,21 @@ available; the runtime does not require host ADX or change CPUID.
   void semantics (the service ABI returns zero); null or invalid output
   is a terminal synthetic diagnostic, not a partial write or BOOL
   result. No configurable timezone, clock adjustment or physical RTC is modeled.
+- [`GetSystemTimeAdjustment`](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemtimeadjustment)
+  and [`GetSystemTimeAdjustmentPrecise`](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemtimeadjustmentprecise)
+  describe the fixed synthetic clock. Their first two mandatory outputs
+  are respectively DWORDs or QWORDs; the third is a DWORD BOOL in both
+  forms. Both adjustment and increment are the nominal ten 100-ns
+  units per virtual microsecond, with disabled set to 1. This is a
+  fixed descriptive value even when periodic adjustment is disabled,
+  not a measurement of a hardware timer interrupt. All three complete
+  independently writable spans must be disjoint before any output.
+  Success returns 1 and preserves last error; malformed, overlapping
+  or inaccessible outputs fail with 0 and optional error 87 without
+  partial publication. No time synchronization, adjustment setter,
+  privileged operation, host clock read or scheduler change is added.
+  The result is independent of elapsed dispatches, idle jumps and
+  absolute FILETIME saturation.
 - [`FileTimeToSystemTime`](https://learn.microsoft.com/windows/win32/api/timezoneapi/nf-timezoneapi-filetimetosystemtime)
   and [`SystemTimeToFileTime`](https://learn.microsoft.com/windows/win32/api/timezoneapi/nf-timezoneapi-systemtimetofiletime)
   convert explicit guest records without consulting or advancing the
