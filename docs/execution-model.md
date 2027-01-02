@@ -5694,7 +5694,9 @@ without exposing or enumerating another real Windows heap.
   add signed little-endian word channels (two, four and eight bytes,
   all with two-byte alignment). IDs 37 R11G11B10_FLOAT and 38
   R9G9B9E5_SHAREDEXP add two packed unsigned-float DWORD views with
-  four-byte alignment. These are local synthetic format IDs,
+  four-byte alignment. ID 39 A8_UNORM has one alpha byte with
+  byte alignment; IDs 40 BGRX8 and 41 BGRX8_SRGB have four stored
+  bytes (B,G,R,X) and four-byte alignment. These are local synthetic format IDs,
   not DXGI enum values.
   Other uncompressed colour offsets and pitches
   must be multiples of the texel size;
@@ -5712,6 +5714,15 @@ without exposing or enumerating another real Windows heap.
   Explicit sRGB output and mip-generation commands do not introduce
   compressed render targets, compressed mip generation, hardware layouts
   or native surface descriptors.
+- A8_UNORM supplies zero RGB and the stored alpha byte; BGRX8
+  supplies the three reordered colour bytes and opaque alpha regardless
+  of the stored X byte. BGRX8_SRGB applies the existing inverse transfer
+  to RGB alone, leaving alpha at 255. These synthetic views follow the
+  public [DXGI format descriptions](https://learn.microsoft.com/en-us/windows/win32/api/dxgiformat/ne-dxgiformat-dxgi_format)
+  (B8G8R8X8_UNORM and its sRGB variant). All stored bytes, including X,
+  must be readable and count toward pitched, mip, array and feedback spans.
+  Swizzle, filtering, alpha tests and blending use the decoded channels;
+  the underlying bytes are not changed. No new render-target format.
 - The wide linear views decode little-endian R, RG or RGBA words,
   or a single little-endian 10:10:10:2 DWORD with R in bits 0..9, G in
   10..19, B in 20..29 and A in 30..31, based on the public

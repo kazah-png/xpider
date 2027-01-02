@@ -6,6 +6,10 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Sample alpha-only A8 and opaque BGRX8 linear/sRGB views,
+  keeping complete encoded spans, stored-X independence, decoded
+  swizzles and ordinary byte-domain filtering and blending.
+
 - Open existing immutable virtual files or explicit tree directories
   through CreateFile2, with a checked optional 32-byte x64 parameter
   record and fifth Win64 argument. Reuse existing named-open rights,

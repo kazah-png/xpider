@@ -238,6 +238,9 @@ TEXTURE_RG16_SNORM = 35
 TEXTURE_RGBA16_SNORM = 36
 TEXTURE_R11G11B10_FLOAT = 37
 TEXTURE_R9G9B9E5_SHAREDEXP = 38
+TEXTURE_A8_UNORM = 39
+TEXTURE_BGRX8 = 40
+TEXTURE_BGRX8_SRGB = 41
 _SNORM_TEXTURE_WORDS = {
     TEXTURE_R8_SNORM: (1, 1),
     TEXTURE_RG8_SNORM: (1, 2),
@@ -281,6 +284,9 @@ _TEXTURE_LAYOUTS += ((1, 1, 1), (1, 2, 2), (1, 4, 4),
                      (1, 2, 2), (1, 4, 2), (1, 8, 2))
 # Two unsigned floating-point layouts, each one packed DWORD.
 _TEXTURE_LAYOUTS += ((1, 4, 4),) * 2
+# Alpha-only byte and opaque BGRX DWORDs (linear and sRGB).
+_TEXTURE_LAYOUTS += ((1, 1, 1), (1, 4, 4), (1, 4, 4))
+_SRGB_BASE_FORMATS[TEXTURE_BGRX8_SRGB] = TEXTURE_BGRX8
 
 
 def _srgb_linear_value(encoded: int, maximum: int) -> int:
@@ -2140,9 +2146,13 @@ class GpuDevice:
             g = (self._bc_snorm_channel(data[8:], pixel)
                  if format_id == TEXTURE_BC5_SNORM else 0)
             rgba = 0xFF000000 | r | (g << 8)
-        elif format_id == TEXTURE_BGRA8:
+        elif format_id in (TEXTURE_BGRA8, TEXTURE_BGRX8):
             b, g, r, a = data
+            if format_id == TEXTURE_BGRX8:
+                a = 255  # The X byte is storage padding, not alpha.
             rgba = r | (g << 8) | (b << 16) | (a << 24)
+        elif format_id == TEXTURE_A8_UNORM:
+            rgba = data[0] << 24  # Missing RGB components are zero.
         elif format_id in (TEXTURE_R8, TEXTURE_RG8):
             rgba = 0xFF000000 | int.from_bytes(data, "little")
         elif format_id in (TEXTURE_R16_UNORM, TEXTURE_RG16_UNORM,

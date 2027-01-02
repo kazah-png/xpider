@@ -97,7 +97,7 @@ class PackedFloatTests(unittest.TestCase):
             self.assertEqual(decode(),project(0xffffffff,fmt)+expected[4:])
             state=(gpu.texture,gpu.texture_layers,gpu.texture_format)
             for args in ((TEXTURE_OFFSET+2,3,7,20,fmt),(TEXTURE_OFFSET,3,7,13,fmt),
-                         (VRAM_SIZE-4,2,1,8,fmt),(VRAM_SIZE-4,1,1,4,39)):
+                         (VRAM_SIZE-4,2,1,8,fmt),(VRAM_SIZE-4,1,1,4,42)):
                 self.assertFalse(gpu.set_texture_format(*args))
                 self.assertEqual((gpu.texture,gpu.texture_layers,gpu.texture_format),state)
             short=Memory();short.map(VRAM_BASE,FRAMEBUFFER_BYTES,"rw")
