@@ -9520,3 +9520,21 @@ bounds, paused bulk endpoints and repeated named imports through all
 four engines. Audio stays 35%, weighted 57.92% (57.9% displayed):
 coherent control of an existing synthetic mixer, not a new codec,
 device or physical audio path.
+
+
+### Ordinary binary16 and binary32 square roots
+
+The bounded wave model now admits ordinary V_SQRT_F32 and V_SQRT_F16
+in compact and promoted GFX10 encodings. Compute exact roots on the
+target significand grid with a single nearest-even rounding; binary32
+denormal inputs flush to signed zero while binary16 denormals are
+retained, following the documented ordinary instruction distinction.
+Signed zero, positive infinity and canonical arithmetic NaN have
+defined results, with EXEC lane publication and unchanged VCC/SCC.
+[Five regressions](../tests/test_rdna_sqrt.py) cover every binary16
+word in both encodings, all binary32 exponent classes and seeded
+boundary/square cases against squared rational midpoints, special
+values, masks/constants/modifier rejection and a synthetic guest
+texture through all four engines. GPU stays 89%, weighted 57.92%
+(57.9% displayed): wider bounded shader arithmetic, not hardware
+approximation parity or programmable FP state.

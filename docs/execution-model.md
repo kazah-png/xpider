@@ -4578,6 +4578,24 @@ without exposing or enumerating another real Windows heap.
   ambiguous FP inline selectors. Inactive dwords, VCC and SCC remain
   unchanged. No modifiers, programmable rounding/exception mode or
   physical GPU parity is claimed.
+  Ordinary [V_SQRT_F32](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=150)
+  and [V_SQRT_F16](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=155)
+  use VOP1 opcodes 51 and 85 and promoted VOP3A 435 and 469;
+  the four encodings match the [LLVM 19.1.7 GFX10 assembly fixture](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/test/MC/AMDGPU/gfx10_asm_vop1.s).
+  Compute positive finite roots directly on the destination
+  significand grid using an integer square root and exact squared
+  midpoint comparison; round once nearest-even. As described by
+  the ordinary FP32 instruction, binary32 subnormal inputs flush
+  to their signed zero (an instruction-specific exception to the
+  general gradual-underflow model); binary16 subnormal inputs
+  remain supported. Signed zeros and positive infinity are
+  preserved, negative nonzero values and NaNs produce the model's
+  canonical arithmetic NaN. Half inline constants use binary16
+  values and low-half operands; active half destinations clear
+  their high halves. Other lanes and VCC/SCC are unchanged;
+  modifiers and unused fields are rejected. This deterministic
+  result is not a claim about hardware approximation bits,
+  programmable FP mode, exception flags or a physical GPU.
   Four unmodified [VOP2 FP16 arithmetic forms](https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content#page=143)
   (`V_ADD_F16`, `V_SUB_F16`, `V_SUBREV_F16`, `V_MUL_F16`,
   opcodes 50–53 and corresponding VOP3A 306–309) evaluate the

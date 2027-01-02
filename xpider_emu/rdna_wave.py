@@ -263,6 +263,7 @@ V_TRUNC_F32 = 33
 V_CEIL_F32 = 34
 V_RNDNE_F32 = 35
 V_FLOOR_F32 = 36
+V_SQRT_F32 = 51
 V_NOT_B32 = 55
 V_BFREV_B32 = 56
 V_FFBH_U32 = 57
@@ -274,6 +275,7 @@ V_CVT_F16_U16, V_CVT_F16_I16 = 80, 81
 V_CVT_U16_F16, V_CVT_I16_F16 = 82, 83
 SHORT_TO_HALF = frozenset((V_CVT_F16_U16, V_CVT_F16_I16))
 HALF_TO_SHORT = frozenset((V_CVT_U16_F16, V_CVT_I16_F16))
+V_SQRT_F16 = 85
 V_FREXP_MANT_F16, V_FREXP_EXP_I16_F16 = 89, 90
 V_FLOOR_F16, V_CEIL_F16, V_TRUNC_F16 = 91, 92, 93
 V_RNDNE_F16, V_FRACT_F16 = 94, 95
@@ -906,6 +908,44 @@ CONVERSIONS = {
 }
 
 
+def _sqrt_float(word: int, half: bool) -> int:
+    """Fixed ordinary square root, rounded once to the target format."""
+    fraction_bits, exponent_bits, bias = (10, 5, 15) if half else (23, 8, 127)
+    sign_mask = 1 << (fraction_bits + exponent_bits)
+    exponent_max = (1 << exponent_bits) - 1
+    fraction_mask = (1 << fraction_bits) - 1
+    sign = word & sign_mask
+    fraction = word & fraction_mask
+    exponent = (word >> fraction_bits) & exponent_max
+    infinity = exponent_max << fraction_bits
+    nan = infinity | (1 << (fraction_bits - 1))
+    # RDNA2's ordinary FP32 square root flushes a denormal input
+    # to its signed zero; the ordinary FP16 operation retains it.
+    if exponent == 0 and (not fraction or not half):
+        return sign
+    if sign or (exponent == exponent_max and fraction):
+        return nan
+    if exponent == exponent_max:
+        return infinity
+    # x = significand * 2**scale. Choose the grid for sqrt(x);
+    # every nonzero finite root in these formats is normal. Scaling
+    # the radicand into squared grid units always shifts left.
+    significand = ((1 << fraction_bits) | fraction) if exponent else fraction
+    scale = max(1, exponent) - bias - fraction_bits
+    root_exponent = (significand.bit_length() - 1 + scale) // 2
+    radicand = significand << (scale + 2 * (fraction_bits - root_exponent))
+    root = math.isqrt(radicand)
+    # Compare against the exact midpoint between adjacent roots,
+    # including nearest-even at an exact midpoint.
+    midpoint = (2 * root + 1) ** 2
+    if 4 * radicand > midpoint or (4 * radicand == midpoint and root & 1):
+        root += 1
+    if root == 1 << (fraction_bits + 1):
+        root >>= 1
+        root_exponent += 1
+    return ((root_exponent + bias) << fraction_bits) | (root & fraction_mask)
+
+
 def _reverse_bits(value: int) -> int:
     for shift, mask in ((1, 0x55555555), (2, 0x33333333), (4, 0x0F0F0F0F),
                         (8, 0x00FF00FF), (16, 0x0000FFFF)):
@@ -932,6 +972,7 @@ UNARY_BITS = {
 UNARY_VOP1 = {V_MOV_B32: "move",
               **dict.fromkeys(CONVERSIONS, "convert"),
               **dict.fromkeys(FLOAT_ROUND, "float-round"),
+              V_SQRT_F32: "sqrt-float", V_SQRT_F16: "sqrt-float",
               **dict.fromkeys(HALF_ROUND, "half-round"),
               **dict.fromkeys(HALF_DECOMPOSE, "half-decompose"),
               **dict.fromkeys(FLOAT_DECOMPOSE, "float-decompose"),
@@ -2345,6 +2386,11 @@ def _wave_steps(instructions, global_data, initial_scalars=(), *, lds=None):
             values = tuple(CONVERSIONS[op](a) for a in left)
         elif kind == "float-round":
             values = tuple(_round_float(a, FLOAT_ROUND[op]) for a in left)
+        elif kind == "sqrt-float":
+            half = op == V_SQRT_F16
+            if half and src0 in FLOAT_INLINE:
+                left = (single_to_half(FLOAT_INLINE[src0], 0),) * WAVE_LANES
+            values = tuple(_sqrt_float(a, half) for a in left)
         elif kind == "half-round":
             if src0 in FLOAT_INLINE:
                 left = (single_to_half(FLOAT_INLINE[src0], 0),) * WAVE_LANES

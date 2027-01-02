@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Execute ordinary GFX10 binary32 and binary16 square roots in
+  compact and promoted encodings. Compute integer-grid roots
+  rounded once nearest-even; preserve signed zero and positive
+  infinity, canonicalize invalid values, flush FP32 subnormal
+  inputs while retaining FP16 subnormals. Keep masks and flags.
+
 - Install all four synthetic voice automation targets with one checked
   profile: master and channels, signed stereo matrix and source rate.
   Validate every constituent before synchronization and retarget
