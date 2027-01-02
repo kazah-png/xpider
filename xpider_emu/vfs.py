@@ -299,6 +299,7 @@ class VirtualFiles:
         # field distinguishes exclusive from shared acquisition.
         self._range_locks: list[tuple[_FileHandle, int, int, bool]] = []
         self._stream_searches: set[int] = set()
+        self._volume_searches: set[int] = set()
         self._next_handle = FILE_HANDLE_BASE
         self._mappings: dict[int, tuple[bytes, int]] = {}
         self._views: dict[int, tuple[object, int, object, int]] = {}
@@ -316,8 +317,10 @@ class VirtualFiles:
 
     def handle_count(self) -> int:
         """Issued file, directory, mapping and search references, not views."""
-        return (len(self._handles) + len(self._mappings)
-                + len(self._searches) + len(self._stream_searches))
+        return len(self._handles) + len(self._mappings) + self._search_count()
+
+    def _search_count(self) -> int:
+        return len(self._searches) + len(self._stream_searches) + len(self._volume_searches)
 
     def _allocate_handle(self) -> int:
         # Files, mappings and searches share one non-recycling namespace, but have
@@ -686,7 +689,7 @@ class VirtualFiles:
                        for name, data in self._contents.items()]
         if not pattern:
             return INVALID_HANDLE, None, ERROR_INVALID_PARAMETER
-        if len(self._searches) + len(self._stream_searches) >= MAX_SEARCHES:
+        if self._search_count() >= MAX_SEARCHES:
             return INVALID_HANDLE, None, ERROR_TOO_MANY_OPEN_FILES
         try:
             if len(pattern.encode("utf-16-le")) >= 2 * FIND_NAME_UNITS:
@@ -763,7 +766,7 @@ class VirtualFiles:
         attributes, size = info
         if attributes == FILE_ATTRIBUTE_DIRECTORY:
             return INVALID_HANDLE, None, ERROR_HANDLE_EOF
-        if len(self._searches) + len(self._stream_searches) >= MAX_SEARCHES:
+        if self._search_count() >= MAX_SEARCHES:
             return INVALID_HANDLE, None, ERROR_TOO_MANY_OPEN_FILES
         handle = self._allocate_handle()
         if handle == INVALID_HANDLE:
@@ -777,6 +780,29 @@ class VirtualFiles:
         """A live stream search is exhausted; all other handles are invalid."""
         return (ERROR_HANDLE_EOF if type(handle) is int and handle in self._stream_searches
                 else ERROR_INVALID_HANDLE)
+
+    def find_first_volume(self) -> tuple[int, int]:
+        """Consume the only synthetic volume and retain a typed search handle."""
+        if not self._tree:
+            return INVALID_HANDLE, ERROR_INVALID_PARAMETER
+        if self._search_count() >= MAX_SEARCHES:
+            return INVALID_HANDLE, ERROR_TOO_MANY_OPEN_FILES
+        handle = self._allocate_handle()
+        if handle == INVALID_HANDLE:
+            return handle, ERROR_NOT_ENOUGH_MEMORY
+        self._volume_searches.add(handle)
+        return handle, 0
+
+    def find_next_volume(self, handle: int) -> int:
+        """The one admitted volume has already been returned by FindFirst."""
+        return (ERROR_NO_MORE_FILES if type(handle) is int and handle in self._volume_searches
+                else ERROR_INVALID_HANDLE)
+
+    def find_volume_close(self, handle: int) -> int:
+        if type(handle) is not int or handle not in self._volume_searches:
+            return 0
+        self._volume_searches.remove(handle)
+        return 1
 
     def find_close(self, handle: int) -> int:
         if type(handle) is not int:
@@ -1931,6 +1957,40 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
         return (_read_utf16(memory, pointer, CURRENT_DIRECTORY_UNITS) if wide
                 else _read_ascii_path(memory, pointer))
 
+    def checked_volume_output(output, capacity, *, wide):
+        # The GUID and its terminator are always exactly 50 character units.
+        if type(capacity) is not int or not 0 <= capacity <= IO_COUNTER_MAX:
+            return None, ERROR_INVALID_PARAMETER
+        if (capacity & 0xFFFFFFFF) < len(VIRTUAL_VOLUME_GUID) + 1:
+            return None, ERROR_INSUFFICIENT_BUFFER
+        data = (VIRTUAL_VOLUME_GUID+"\0").encode("utf-16-le" if wide else "ascii")
+        if type(output) is not int or not 0 < output <= (1 << 64)-len(data):
+            return None, ERROR_INVALID_PARAMETER
+        try:
+            memory.check_write(output, len(data))
+        except MemoryFault:
+            return None, ERROR_INVALID_PARAMETER
+        return data, 0
+
+    def find_first_volume(output=0, capacity=0, *_rest, wide=True):
+        data, error = checked_volume_output(output, capacity, wide=wide)
+        if error:
+            return fail(error, INVALID_HANDLE)
+        handle, error = table.find_first_volume()
+        if error:
+            return fail(error, INVALID_HANDLE)
+        memory.write(output, data)
+        return handle
+
+    def find_next_volume(handle=0, output=0, capacity=0, *_rest, wide=True):
+        _, error = checked_volume_output(output, capacity, wide=wide)
+        if error:
+            return fail(error)
+        return fail(table.find_next_volume(handle))
+
+    def find_volume_close(handle=0, *_rest):
+        return 1 if table.find_volume_close(handle) else fail(ERROR_INVALID_HANDLE)
+
     def get_volume_name_for_mount(pointer=0, output=0, capacity=0, *_rest, wide=True):
         name = read_volume_identity(pointer, wide=wide)
         if name is None or type(capacity) is not int:
@@ -2165,6 +2225,11 @@ def file_services(table: VirtualFiles, memory, *, set_last_error=None,
             ("kernel32.dll", "GetVolumeInformationByHandleW"): get_volume_information_by_handle,
             ("kernel32.dll", "GetVolumePathNameW"): get_volume_path_name,
             ("kernel32.dll", "GetVolumePathNameA"): partial(get_volume_path_name, wide=False),
+            ("kernel32.dll", "FindFirstVolumeW"): find_first_volume,
+            ("kernel32.dll", "FindFirstVolumeA"): partial(find_first_volume, wide=False),
+            ("kernel32.dll", "FindNextVolumeW"): find_next_volume,
+            ("kernel32.dll", "FindNextVolumeA"): partial(find_next_volume, wide=False),
+            ("kernel32.dll", "FindVolumeClose"): find_volume_close,
             ("kernel32.dll", "GetVolumeNameForVolumeMountPointW"): get_volume_name_for_mount,
             ("kernel32.dll", "GetVolumeNameForVolumeMountPointA"): partial(get_volume_name_for_mount, wide=False),
             ("kernel32.dll", "GetVolumePathNamesForVolumeNameW"): get_volume_paths_for_name,
@@ -2187,6 +2252,7 @@ FILE_TREE_SYMBOLS = ("GetCurrentDirectoryW", "SetCurrentDirectoryW", "GetFullPat
                      "GetDriveTypeW", "GetVolumeInformationW", "GetVolumeInformationByHandleW",
                      "GetLogicalDriveStringsA", "GetDriveTypeA", "GetVolumeInformationA",
                      "GetVolumePathNameW", "GetVolumePathNameA",
+                     "FindFirstVolumeW", "FindFirstVolumeA", "FindNextVolumeW", "FindNextVolumeA", "FindVolumeClose",
                      "GetVolumeNameForVolumeMountPointW", "GetVolumeNameForVolumeMountPointA",
                      "GetVolumePathNamesForVolumeNameW", "GetVolumePathNamesForVolumeNameA",
                      "GetDiskFreeSpaceW", "GetDiskFreeSpaceA",

@@ -6,6 +6,12 @@ All notable changes to Xpider are documented here.
 
 ### Added
 
+- Enumerate the single descriptive virtual volume with tree-only
+  FindFirstVolumeA/W, FindNextVolumeA/W and FindVolumeClose.
+  Validate the complete GUID output before issuing a typed reference,
+  share the existing search quota, preserve distinct close and
+  exhausted-handle semantics and never enumerate host storage.
+
 - Execute ordinary GFX10 binary32 and binary16 square roots in
   compact and promoted encodings. Compute integer-grid roots
   rounded once nearest-even; preserve signed zero and positive

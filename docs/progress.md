@@ -9538,3 +9538,21 @@ values, masks/constants/modifier rejection and a synthetic guest
 texture through all four engines. GPU stays 89%, weighted 57.92%
 (57.9% displayed): wider bounded shader arithmetic, not hardware
 approximation parity or programmable FP state.
+
+
+### Typed synthetic volume enumeration
+
+The explicit immutable tree now enumerates its one descriptive GUID
+through tree-only FindFirstVolumeA/W, FindNextVolumeA/W and
+FindVolumeClose. The first call checks the complete output before
+allocating an independent nonrecycled search reference; further calls
+report exhaustion without a write. Volume, file and stream searches
+share the 32-reference quota, while volume searches require their own
+typed close operation and participate in process handle accounting.
+[Five regressions](../tests/test_vfs_volume_search.py) cover exact
+A/W identity and reverse mount queries, empty trees, mixed quotas and
+typed handles, complete spans and exhaustion, 2,048 seeded lifetimes
+and repeated named imports across all four engines. Storage remains
+7%, weighted 57.92% (57.9% displayed): a search lifecycle for an
+existing read-only virtual volume, not additional storage, a device
+namespace or host enumeration.

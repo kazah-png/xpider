@@ -3411,6 +3411,28 @@ without exposing or enumerating another real Windows heap.
   accepted only by these two query pairs, not a new CreateFile namespace
   or a handle to an underlying device. No mount mutation, host
   enumeration, allocation, or raw device access is introduced.
+- Tree-only [FindFirstVolumeW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findfirstvolumew)
+  and its ASCII A alias enumerate that same one descriptive volume,
+  even for an empty tree. The first call validates a low-DWORD
+  character capacity of at least 50 and a complete writable
+  terminated GUID span before issuing a search reference from the
+  non-recycling handle namespace; it publishes only the actual
+  50 character units. Success returns the typed reference and
+  preserves last error. Short capacity fails with 122, invalid
+  argument/span with 87, full shared search quota with 4, and
+  exhausted handle namespace with 8; failure returns
+  INVALID_HANDLE_VALUE and leaves output and allocation unchanged.
+  [FindNextVolumeW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findnextvolumew)
+  and A validate the same output arguments but a live volume search
+  is already exhausted, returning zero and error 18 without writing.
+  [FindVolumeClose](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findvolumeclose)
+  alone releases that reference, returning 1 without changing last
+  error. Wrong/stale search handles fail with 6, and volume searches
+  cannot be used with file/stream enumeration, FindClose, CloseHandle
+  or DuplicateHandle. File, stream and volume searches share the
+  same 32-reference quota and contribute to live process handle
+  accounting. No additional volume, host disk or mount enumeration,
+  device access, file mutation or storage allocation is introduced.
 - Tree-only [GetVolumePathNameW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getvolumepathnamew)
   and its A alias classify a bounded lexical path on the single
   descriptive volume, independently of whether that file or directory
